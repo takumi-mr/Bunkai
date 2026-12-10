@@ -1,0 +1,5 @@
+/target
+*.kaiseki.json
+samples/*.o
+samples/*.obj
+samples/*.lib
