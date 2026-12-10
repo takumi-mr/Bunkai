@@ -1,7 +1,13 @@
 //! Run LLVM's scalar optimizations on lifted IR.
 
 /// The pass pipeline (new pass manager syntax).
-pub const PIPELINE: &str = "function(sroa,early-cse,instcombine<no-verify-fixpoint>,simplifycfg,sroa,gvn,instcombine<no-verify-fixpoint>,simplifycfg,adce,instcombine<no-verify-fixpoint>,simplifycfg)";
+pub const PIPELINE: &str = concat!(
+    "function(sroa,early-cse,instcombine<no-verify-fixpoint>,simplifycfg,",
+    "sroa,gvn,instcombine<no-verify-fixpoint>,",
+    // Prove opaque integer predicates on SSA values before pruning dead edges.
+    "sccp,constraint-elimination,simplifycfg,",
+    "adce,instcombine<no-verify-fixpoint>,simplifycfg)",
+);
 
 /// Optimize an IR module given as text and return it as text.
 pub fn optimize(ir: &str) -> Result<String, String> {

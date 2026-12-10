@@ -76,6 +76,8 @@ LLVM は WASM プラグインの中では動かせないため、ネイティブ
 - [x] 🔴 `bunkai-llvm` クレートの骨組み（inkwell + LLVM 18。feature を切ってもビルド・テストが通る。CI の ARM Linux ジョブで feature ありもテスト）
 - [x] 🔴 x86-64 のリフト：レジスタとフラグを alloca に置き、スタックは静的なスタック高さ解析で `%frame` の中のスロットに対応づける。条件分岐は直前の比較から `icmp` を直接作る（パス `lift.llvm`：`requires: cfg` → `provides: ir.llvm`、CLI `bunkai lift`）
 - [x] 🔴 最適化パス（`llvm.opt`）：sroa / early-cse / instcombine / simplifycfg / gvn / adce で、レジスタ操作とスタックの退避を SSA の式にまとめる
+- [x] 🟡 難読化解除の初期対応：LLVM IR の定数伝播と整数比較の制約解析で、結果が確定する分岐と到達不能コードを構造化前に整理する
+- [ ] 🟡 TypeScript / Java などの入口を追加する際に、各入力の型変換・副作用・例外を考慮して分岐の到達可能性を判定し、証明済みの結果を使う CFG 整理を共通化する
 - [x] 🟡 python3（約 9,000 関数）と coreutils の全関数で、リフトした IR が LLVM の検証を通ることを確認
 - [ ] 🟡 リフトできない命令を減らす：x87、SSE の浮動小数点・整数 SIMD、`rep movs` / `rep stos`（memcpy / memset に変換）、`notrack jmp`、8 ビットの mul / div
 - [ ] 🟡 グローバル変数の型：今は `external global i8` へのポインタ。参照の幅からサイズと型を推測する

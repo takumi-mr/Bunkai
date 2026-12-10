@@ -67,6 +67,43 @@ fn llvm_simplifies_registers_and_flags() {
 }
 
 #[test]
+fn removes_opaque_branch_but_keeps_input_dependent_branches() {
+    if !llvm() {
+        return;
+    }
+    let ir = r#"
+declare void @rejected()
+declare void @accepted()
+declare void @junk()
+
+define void @check(i32 %a, i32 %b, i32 %c) {
+entry:
+  %ab = icmp ult i32 %a, %b
+  br i1 %ab, label %next, label %reject
+next:
+  %bc = icmp ult i32 %b, %c
+  br i1 %bc, label %guard, label %reject
+guard:
+  %ac = icmp ult i32 %a, %c
+  br i1 %ac, label %accept, label %dead
+accept:
+  call void @accepted()
+  ret void
+reject:
+  call void @rejected()
+  ret void
+dead:
+  call void @junk()
+  ret void
+}
+"#;
+    let optimized = bunkai_llvm::optimize(ir).unwrap();
+    assert!(!optimized.contains("call void @junk"), "{optimized}");
+    assert!(optimized.contains("call void @accepted"), "{optimized}");
+    assert!(optimized.contains("call void @rejected"), "{optimized}");
+}
+
+#[test]
 fn stack_spills_become_values() {
     // -O0 style: push rbp ; mov rbp, rsp ; mov [rbp-0x14], edi ; mov eax, [rbp-0x14]
     // add eax, eax ; mov [rbp-4], eax ; mov eax, [rbp-4] ; pop rbp ; ret
