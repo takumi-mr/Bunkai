@@ -76,6 +76,9 @@ enum Cmd {
         /// lift every function and report how much could not be lifted
         #[arg(long)]
         all: bool,
+        /// source language profile: auto (detect), c, rust or go
+        #[arg(long, default_value = "auto")]
+        lang: String,
     },
     /// Decompile a function to pseudo-C (x86-64, AArch64, RISC-V)
     Decompile {
@@ -218,13 +221,16 @@ fn main() -> Result<()> {
             target,
             raw_ir,
             all,
+            lang,
         } => {
             let p = analyze_file(&file, &opts)?;
+            let lang = bunkai_lang::select(&p, Some(&lang)).map_err(anyhow::Error::msg)?;
+            let abi = lang.abi(&p);
             if all {
                 let (mut ok, mut failed, mut insns, mut unlifted) = (0, 0, 0, 0);
                 let mut missing: std::collections::HashMap<String, usize> = Default::default();
                 for f in p.functions.values().filter(|f| f.thunk_of.is_none()) {
-                    match bunkai_llvm::lift(&p, f).and_then(|l| {
+                    match bunkai_llvm::lift_abi(&p, f, false, &abi).and_then(|l| {
                         if raw_ir {
                             Ok(l)
                         } else {
@@ -274,7 +280,7 @@ fn main() -> Result<()> {
             let f = p
                 .function_containing(addr)
                 .ok_or_else(|| anyhow!("no function at 0x{addr:x}"))?;
-            let l = bunkai_llvm::lift(&p, f).map_err(anyhow::Error::msg)?;
+            let l = bunkai_llvm::lift_abi(&p, f, false, &abi).map_err(anyhow::Error::msg)?;
             if l.unlifted > 0 {
                 eprintln!(
                     "[!] {} instructions could not be lifted (calls to @__bunkai_unlifted)",

@@ -93,7 +93,7 @@ LLVM は WASM プラグインの中では動かせないため、ネイティブ
 - [ ] 🟢 Go: `defer` の復元、文字列の比較・連結（`runtime.concatstring*`）の書き換え
 - [ ] 🟢 Go: インライン展開された `WriteString` などに由来する `runtime.panicunsafeslice*` 呼び出しの整理
 - [ ] 🟢 Go: 1.2〜1.15 の古い `.gopclntab` 形式、PE（`runtime.pclntab` シンボル経由）、ビッグエンディアン
-- [ ] 🟢 `bunkai lift` コマンドが言語の ABI（`--lang`）を使わない（今は SysV 固定）
+- [x] 🟢 `bunkai lift` と `bunkai lift --all` で言語プロファイルの ABI を使う（既定は自動判定、`--lang` で上書き）
 - [ ] 🟢 引数の数の推定: 値を渡すだけのラッパー関数は引数を実際より少なく数えることがある
 - [ ] 🟡 初回のデコンパイルが遅い（呼び出し先を再帰的に解析するため）。解析結果を Program の成果物として共有する
 - [ ] 🟢 Rust: sret（隠れた戻り値）、`panic`/`drop` の畳み込み、`::` を保った表示（言語風の printer）
