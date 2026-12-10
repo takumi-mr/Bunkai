@@ -69,9 +69,11 @@ pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
 
 /// Argument counts worked out so far, per binary and language: working them out means lifting and
 /// optimizing the callees, which later functions of the same binary share.
-static ARITY_CACHE: std::sync::LazyLock<
-    std::sync::Mutex<HashMap<String, HashMap<String, Option<usize>>>>,
-> = std::sync::LazyLock::new(Default::default);
+static ARITY_CACHE: std::sync::LazyLock<std::sync::Mutex<ArityCache>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// binary and language -> function -> argument count
+type ArityCache = HashMap<String, HashMap<String, Option<usize>>>;
 
 /// The function's IR after LLVM's simplification (`locs`: keep the machine addresses as debug locations).
 pub fn optimized(p: &Program, f: &Function, locs: bool, lang: &dyn Lang) -> Result<String, String> {
