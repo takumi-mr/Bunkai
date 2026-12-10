@@ -1,8 +1,9 @@
 use crate::{Evidence, Lang};
 use bunkai_core::Program;
+use bunkai_core::loader::Section;
 use bunkai_decomp::ast;
 use bunkai_llvm::Abi;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Go (gc toolchain): register-based calling convention since 1.17.
 pub struct Go;
@@ -57,15 +58,8 @@ impl Lang for Go {
                 (id, *a)
             })
             .collect();
-        for st in &mut f.body {
-            st.each_expr_mut(&mut |e| {
-                e.walk_mut(&mut |x| {
-                    if let ast::Expr::Call { args, .. } = x {
-                        string_args(p, &named, args);
-                    }
-                })
-            });
-        }
+        let mut string_types = HashSet::new();
+        rewrite_stmts(p, &named, &mut string_types, &mut f.body);
     }
     fn max_params(&self, p: &Program) -> std::collections::HashMap<u64, usize> {
         // a word of arguments per register at most: the table says how many bytes there are
@@ -85,21 +79,35 @@ impl Lang for Go {
     }
 }
 
-/// The address an argument holds, when it is a constant.
-fn const_addr(e: &ast::Expr, named: &HashMap<String, u64>) -> Option<u64> {
+/// The address an expression holds, when it is a constant (including pointer-width casts).
+fn const_addr(e: &ast::Expr, named: &HashMap<String, u64>, bits: u32) -> Option<u64> {
     match e {
         ast::Expr::Int(v) => u64::try_from(*v).ok(),
         ast::Expr::Global(g) => match g.strip_prefix("g_") {
             Some(h) => u64::from_str_radix(h, 16).ok(),
             None => named.get(g).copied(),
         },
+        ast::Expr::Cast { ty, e, .. } if ty.bits() == bits => const_addr(e, named, bits),
         _ => None,
     }
+}
+
+/// Read-only sections where Go places immutable data and static `string` headers (`.rodata`,
+/// `.rdata`, PIE `.data.rel.ro`, Mach-O `__DATA_CONST.__rodata`).
+fn is_ro_header_section(sec: &Section) -> bool {
+    !sec.exec
+        && (!sec.write
+            || sec.name.contains("rodata")
+            || sec.name.contains("rel.ro")
+            || sec.name.contains("__DATA_CONST"))
 }
 
 /// The text at `addr` if `len` bytes there read as a string literal.
 fn go_text(p: &Program, addr: u64, len: usize) -> Option<String> {
     if len == 0 || len > 4096 {
+        return None;
+    }
+    if p.bin.section_at(addr).is_some_and(|s| s.exec) {
         return None;
     }
     let b = p.bin.read(addr, len).filter(|b| b.len() == len)?;
@@ -109,12 +117,308 @@ fn go_text(p: &Program, addr: u64, len: usize) -> Option<String> {
         .then(|| t.to_string())
 }
 
+/// A static Go `string` header (`{ ptr, len }` in read-only data), as pointed to by the data word
+/// of an interface (`fmt.Println("hello")`, `panic("boom")`, ...).
+fn static_string(p: &Program, addr: u64) -> Option<String> {
+    if p.functions.contains_key(&addr) {
+        return None;
+    }
+    let word = (p.bin.info.bits / 8).max(1) as u64;
+    if !addr.is_multiple_of(word) {
+        return None;
+    }
+    let sec = p.bin.section_at(addr)?;
+    if !is_ro_header_section(sec)
+        || addr.checked_add(2 * word)? > sec.addr.saturating_add(sec.file_size)
+    {
+        return None;
+    }
+    let ptr = p.bin.read_ptr(addr)?;
+    let len = usize::try_from(p.bin.read_ptr(addr + word)?).ok()?;
+    let str_sec = p.bin.section_at(ptr)?;
+    if str_sec.exec || str_sec.write {
+        return None;
+    }
+    go_text(p, ptr, len)
+}
+
+/// Whether `addr` is a Go `abi.Type` descriptor of kind `string` (`Kind == 24`).
+fn is_string_type(p: &Program, addr: u64) -> bool {
+    let word = (p.bin.info.bits / 8).max(1) as u64;
+    if !addr.is_multiple_of(word) || p.functions.contains_key(&addr) {
+        return false;
+    }
+    let Some(sec) = p.bin.section_at(addr) else {
+        return false;
+    };
+    if !is_ro_header_section(sec) {
+        return false;
+    }
+    let Some(meta) = p.bin.read(addr + 2 * word, 8).filter(|b| b.len() == 8) else {
+        return false;
+    };
+    p.bin.read_ptr(addr) == Some(2 * word)
+        && p.bin.read_ptr(addr + word) == Some(word)
+        && u64::from(meta[5]) == word
+        && u64::from(meta[6]) == word
+        && (meta[7] & 0x1f) == 24
+}
+
+/// Whether `addr` holds a zero-length static `string` header (`{ 0, 0 }` or `{ ro_ptr, 0 }`).
+fn is_empty_string_header(p: &Program, addr: u64) -> bool {
+    let word = (p.bin.info.bits / 8).max(1) as u64;
+    if !addr.is_multiple_of(word) || p.functions.contains_key(&addr) {
+        return false;
+    }
+    let Some(sec) = p.bin.section_at(addr) else {
+        return false;
+    };
+    if !is_ro_header_section(sec)
+        || addr
+            .checked_add(2 * word)
+            .is_none_or(|end| end > sec.addr.saturating_add(sec.file_size))
+    {
+        return false;
+    }
+    let Some(ptr) = p.bin.read_ptr(addr) else {
+        return false;
+    };
+    p.bin.read_ptr(addr + word) == Some(0)
+        && (ptr == 0 || p.bin.section_at(ptr).is_some_and(|s| !s.exec && !s.write))
+}
+
+fn is_string_type_expr(
+    p: &Program,
+    named: &HashMap<String, u64>,
+    string_types: &HashSet<String>,
+    e: &ast::Expr,
+) -> bool {
+    match e {
+        ast::Expr::Var(v) => string_types.contains(v),
+        ast::Expr::Cast { ty, e, .. } if ty.bits() == p.bin.info.bits => {
+            is_string_type_expr(p, named, string_types, e)
+        }
+        _ => const_addr(e, named, p.bin.info.bits).is_some_and(|a| is_string_type(p, a)),
+    }
+}
+
+fn is_next_word(
+    a: &ast::Expr,
+    b: &ast::Expr,
+    word: u64,
+    named: &HashMap<String, u64>,
+    bits: u32,
+) -> bool {
+    let w = i128::from(word);
+    match (a, b) {
+        (ast::Expr::PtrAdd(ba, oa), ast::Expr::PtrAdd(bb, ob)) if ba == bb => {
+            matches!((&**oa, &**ob), (ast::Expr::Int(x), ast::Expr::Int(y)) if *y - *x == w)
+        }
+        (_, ast::Expr::PtrAdd(bb, ob)) if **bb == *a => **ob == ast::Expr::Int(w),
+        _ => const_addr(a, named, bits)
+            .zip(const_addr(b, named, bits))
+            .is_some_and(|(xa, xb)| xb == xa.wrapping_add(word)),
+    }
+}
+
+fn rewrite_stmts(
+    p: &Program,
+    named: &HashMap<String, u64>,
+    string_types: &mut HashSet<String>,
+    stmts: &mut [ast::Stmt],
+) {
+    let bits = p.bin.info.bits;
+    let word = u64::from((bits / 8).max(1));
+
+    // Empty `string` boxed in an `eface`: `*(slot) = &type:string; *(slot + word) = &zero_hdr;`.
+    let mut scan_types = string_types.clone();
+    let mut prev_type_slot: Option<ast::Expr> = None;
+    for st in stmts.iter_mut() {
+        match st {
+            ast::Stmt::Loc(_) => {}
+            ast::Stmt::Store { ptr, val, .. } => {
+                if let Some(prev) = &prev_type_slot
+                    && is_next_word(prev, ptr, word, named, bits)
+                    && const_addr(val, named, bits).is_some_and(|a| is_empty_string_header(p, a))
+                {
+                    *val = ast::Expr::Str(String::new());
+                }
+                prev_type_slot =
+                    is_string_type_expr(p, named, &scan_types, val).then(|| ptr.clone());
+            }
+            _ => {
+                prev_type_slot = None;
+                if let ast::Stmt::Assign(v, e) = st {
+                    if is_string_type_expr(p, named, &scan_types, e) {
+                        scan_types.insert(v.clone());
+                    } else {
+                        scan_types.remove(v);
+                    }
+                }
+            }
+        }
+    }
+
+    for st in stmts.iter_mut() {
+        match st {
+            ast::Stmt::Assign(v, e) => {
+                if is_string_type_expr(p, named, string_types, e) {
+                    string_types.insert(v.clone());
+                } else {
+                    string_types.remove(v);
+                }
+                rewrite_value(p, named, string_types, e);
+            }
+            ast::Stmt::Store { ptr, val, .. } => {
+                rewrite_addr_subexprs(p, named, string_types, ptr);
+                rewrite_value(p, named, string_types, val);
+            }
+            ast::Stmt::Expr(e) | ast::Stmt::Return(Some(e)) => {
+                rewrite_value(p, named, string_types, e);
+            }
+            ast::Stmt::If { cond, then, els } => {
+                rewrite_value(p, named, string_types, cond);
+                let mut then_types = string_types.clone();
+                rewrite_stmts(p, named, &mut then_types, then);
+                let mut else_types = string_types.clone();
+                rewrite_stmts(p, named, &mut else_types, els);
+                drop_assigned(string_types, then);
+                drop_assigned(string_types, els);
+            }
+            ast::Stmt::While { cond, body } | ast::Stmt::DoWhile { body, cond } => {
+                drop_assigned(string_types, body);
+                rewrite_value(p, named, string_types, cond);
+                let mut loop_types = string_types.clone();
+                rewrite_stmts(p, named, &mut loop_types, body);
+            }
+            ast::Stmt::Loop(body) => {
+                drop_assigned(string_types, body);
+                let mut loop_types = string_types.clone();
+                rewrite_stmts(p, named, &mut loop_types, body);
+            }
+            ast::Stmt::Switch { value, cases } => {
+                rewrite_value(p, named, string_types, value);
+                for c in cases {
+                    let mut case_types = string_types.clone();
+                    rewrite_stmts(p, named, &mut case_types, &mut c.body);
+                    drop_assigned(string_types, &c.body);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn drop_assigned(string_types: &mut HashSet<String>, stmts: &[ast::Stmt]) {
+    for st in stmts {
+        st.walk(&mut |s| {
+            if let ast::Stmt::Assign(v, _) = s {
+                string_types.remove(v);
+            }
+        });
+    }
+}
+
+/// Rewrite an expression in value position (not a dereference/store target or callee).
+fn rewrite_value(
+    p: &Program,
+    named: &HashMap<String, u64>,
+    string_types: &HashSet<String>,
+    e: &mut ast::Expr,
+) {
+    let bits = p.bin.info.bits;
+    if let Some(a) = const_addr(e, named, bits)
+        && let Some(s) = static_string(p, a)
+    {
+        *e = ast::Expr::Str(s);
+        return;
+    }
+    match e {
+        ast::Expr::Call { callee, args } => {
+            if !matches!(&**callee, ast::Expr::Global(_) | ast::Expr::Int(_)) {
+                rewrite_addr_subexprs(p, named, string_types, callee);
+            }
+            let mut k = 0;
+            while k + 1 < args.len() {
+                if is_string_type_expr(p, named, string_types, &args[k])
+                    && const_addr(&args[k + 1], named, bits)
+                        .is_some_and(|a| is_empty_string_header(p, a))
+                {
+                    args[k + 1] = ast::Expr::Str(String::new());
+                }
+                k += 1;
+            }
+            for a in args.iter_mut() {
+                rewrite_value(p, named, string_types, a);
+            }
+            string_args(p, named, args);
+        }
+        ast::Expr::Deref { ptr, .. } => rewrite_addr_subexprs(p, named, string_types, ptr),
+        ast::Expr::PtrAdd(base, off) => {
+            rewrite_addr_subexprs(p, named, string_types, base);
+            rewrite_addr_subexprs(p, named, string_types, off);
+        }
+        ast::Expr::Index(base, idx) => {
+            rewrite_addr_subexprs(p, named, string_types, base);
+            rewrite_addr_subexprs(p, named, string_types, idx);
+        }
+        ast::Expr::Cond(c, a, b) => {
+            rewrite_value(p, named, string_types, c);
+            rewrite_value(p, named, string_types, a);
+            rewrite_value(p, named, string_types, b);
+        }
+        ast::Expr::Cast { e: inner, .. } | ast::Expr::Un(_, inner) => {
+            rewrite_value(p, named, string_types, inner);
+        }
+        ast::Expr::Bin(
+            ast::BinOp::Eq | ast::BinOp::Ne | ast::BinOp::LAnd | ast::BinOp::LOr,
+            a,
+            b,
+        ) => {
+            rewrite_value(p, named, string_types, a);
+            rewrite_value(p, named, string_types, b);
+        }
+        ast::Expr::Bin(_, a, b) => {
+            rewrite_addr_subexprs(p, named, string_types, a);
+            rewrite_addr_subexprs(p, named, string_types, b);
+        }
+        _ => {}
+    }
+}
+
+/// Visit nested calls inside address or arithmetic expressions without turning base pointers or
+/// arithmetic constants into string literals.
+fn rewrite_addr_subexprs(
+    p: &Program,
+    named: &HashMap<String, u64>,
+    string_types: &HashSet<String>,
+    e: &mut ast::Expr,
+) {
+    match e {
+        ast::Expr::Call { .. } => rewrite_value(p, named, string_types, e),
+        ast::Expr::Un(_, a) | ast::Expr::Cast { e: a, .. } | ast::Expr::Deref { ptr: a, .. } => {
+            rewrite_addr_subexprs(p, named, string_types, a);
+        }
+        ast::Expr::Bin(_, a, b) | ast::Expr::PtrAdd(a, b) | ast::Expr::Index(a, b) => {
+            rewrite_addr_subexprs(p, named, string_types, a);
+            rewrite_addr_subexprs(p, named, string_types, b);
+        }
+        ast::Expr::Cond(a, b, c) => {
+            rewrite_addr_subexprs(p, named, string_types, a);
+            rewrite_addr_subexprs(p, named, string_types, b);
+            rewrite_addr_subexprs(p, named, string_types, c);
+        }
+        _ => {}
+    }
+}
+
 /// A Go string is two words, pointer and length; passed as arguments they are two neighbouring
 /// ones. `f(&data, 5)` where `data` holds `world` becomes `f("world")`.
 fn string_args(p: &Program, named: &HashMap<String, u64>, args: &mut Vec<ast::Expr>) {
+    let bits = p.bin.info.bits;
     let mut k = 0;
     while k + 1 < args.len() {
-        let text = const_addr(&args[k], named)
+        let text = const_addr(&args[k], named, bits)
             .zip(match &args[k + 1] {
                 ast::Expr::Int(n) => usize::try_from(*n).ok(),
                 _ => None,
@@ -285,6 +589,297 @@ mod tests {
         let mut args = vec![ast::Expr::Int(st.addr as i128), ast::Expr::Int(0)];
         string_args(&p, &named, &mut args);
         assert_eq!(args.len(), 2);
+    }
+
+    fn synthetic_go_program(bits: u32) -> Program {
+        use bunkai_core::loader::{Arch, BinaryInfo, Endian, Format};
+        let word = (bits / 8) as usize;
+        let put = |buf: &mut [u8], off: usize, v: u64| {
+            if word == 8 {
+                buf[off..off + 8].copy_from_slice(&v.to_le_bytes());
+            } else {
+                buf[off..off + 4].copy_from_slice(&(v as u32).to_le_bytes());
+            }
+        };
+
+        // Layout inside file `data` (0x400 bytes total):
+        // 0x000..0x040 -> .text   @ 0x1000 (r-x)
+        // 0x100..0x200 -> .rodata @ 0x2000 (r--)
+        // 0x200..0x280 -> .data.rel.ro @ 0x3000 (rw-, PIE relro)
+        // 0x280..0x300 -> .data   @ 0x4000 (rw-, mutable)
+        let mut data = vec![0u8; 0x300];
+        // Printable bytes in .text ("UH\x89\xe5...") must never be treated as string data.
+        data[0x000..0x005].copy_from_slice(b"HELLO");
+
+        // String bytes in .rodata:
+        // 0x2010: "hello" (5), 0x2020: "pie\n" (4), 0x2030: "mutable" (7)
+        data[0x110..0x115].copy_from_slice(b"hello");
+        data[0x120..0x124].copy_from_slice(b"pie\n");
+        data[0x130..0x137].copy_from_slice(b"mutable");
+
+        // 0x2040: `abi.Type` for `string` (Size_ = 2*word, PtrBytes = word, Kind = 24)
+        put(&mut data, 0x140, (2 * word) as u64);
+        put(&mut data, 0x140 + word, word as u64);
+        data[0x140 + 2 * word + 5] = word as u8;
+        data[0x140 + 2 * word + 6] = word as u8;
+        data[0x140 + 2 * word + 7] = 24;
+
+        // 0x2080: `abi.Type` for `int` (Size_ = word, PtrBytes = 0, Kind = 2)
+        put(&mut data, 0x180, word as u64);
+        put(&mut data, 0x180 + word, 0);
+        data[0x180 + 2 * word + 5] = word as u8;
+        data[0x180 + 2 * word + 6] = word as u8;
+        data[0x180 + 2 * word + 7] = 2;
+
+        // 0x20c0: static string header for "hello" -> { 0x2010, 5 }
+        put(&mut data, 0x1c0, 0x2010);
+        put(&mut data, 0x1c0 + word, 5);
+        // 0x20d0: empty static string header -> { 0, 0 }
+        put(&mut data, 0x1d0, 0);
+        put(&mut data, 0x1d0 + word, 0);
+        // 0x20e0: bogus header pointing into executable .text -> { 0x1000, 5 }
+        put(&mut data, 0x1e0, 0x1000);
+        put(&mut data, 0x1e0 + word, 5);
+
+        // 0x3010 (.data.rel.ro): static string header for "pie\n" -> { 0x2020, 4 }
+        put(&mut data, 0x210, 0x2020);
+        put(&mut data, 0x210 + word, 4);
+
+        // 0x4010 (.data, mutable): global string variable -> { 0x2030, 7 }
+        put(&mut data, 0x290, 0x2030);
+        put(&mut data, 0x290 + word, 7);
+
+        let bin = Binary {
+            info: BinaryInfo {
+                path: "test.elf".into(),
+                format: Format::Elf,
+                arch: if bits == 64 { Arch::X86_64 } else { Arch::X86 },
+                endian: Endian::Little,
+                bits,
+                entry: 0x1000,
+                base: 0x1000,
+                file_size: data.len() as u64,
+                libraries: vec![],
+            },
+            arm_modes: vec![],
+            sections: vec![
+                Section {
+                    name: ".text".into(),
+                    addr: 0x1000,
+                    size: 0x40,
+                    file_offset: 0x000,
+                    file_size: 0x40,
+                    read: true,
+                    write: false,
+                    exec: true,
+                },
+                Section {
+                    name: ".rodata".into(),
+                    addr: 0x2000,
+                    size: 0x100,
+                    file_offset: 0x100,
+                    file_size: 0x100,
+                    read: true,
+                    write: false,
+                    exec: false,
+                },
+                Section {
+                    name: ".data.rel.ro".into(),
+                    addr: 0x3000,
+                    size: 0x80,
+                    file_offset: 0x200,
+                    file_size: 0x80,
+                    read: true,
+                    write: true,
+                    exec: false,
+                },
+                Section {
+                    name: ".data".into(),
+                    addr: 0x4000,
+                    size: 0x80,
+                    file_offset: 0x280,
+                    file_size: 0x80,
+                    read: true,
+                    write: true,
+                    exec: false,
+                },
+            ],
+            symbols: vec![],
+            imports: vec![],
+            exports: vec![],
+            data,
+        };
+        Program::analyze(bin).unwrap()
+    }
+
+    #[test]
+    fn static_string_headers_in_interfaces_become_literals() {
+        use ast::{BinOp, Expr as E, Function, Stmt as S, Ty};
+        let p = synthetic_go_program(64);
+        let slot = |off: i128| E::PtrAdd(Box::new(E::Var("frame".into())), Box::new(E::Int(off)));
+        let mut f = Function {
+            name: "main_main".into(),
+            ret: Ty::Void,
+            params: vec![],
+            locals: vec![],
+            slots: vec![],
+            body: vec![
+                // fmt.Println("hello"): eface on stack via Global("g_20c0")
+                S::Store {
+                    ty: Ty::Int(64),
+                    ptr: slot(0x10),
+                    val: E::Global("g_2040".into()),
+                },
+                S::Loc(4),
+                S::Store {
+                    ty: Ty::Int(64),
+                    ptr: slot(0x18),
+                    val: E::Global("g_20c0".into()),
+                },
+                // PIE .data.rel.ro header as plain integer address (AArch64 / RISC-V style)
+                S::Store {
+                    ty: Ty::Int(64),
+                    ptr: slot(0x28),
+                    val: E::Int(0x3010),
+                },
+                // Empty string "" paired with type:string
+                S::Store {
+                    ty: Ty::Int(64),
+                    ptr: slot(0x30),
+                    val: E::Global("g_2040".into()),
+                },
+                S::Store {
+                    ty: Ty::Int(64),
+                    ptr: slot(0x38),
+                    val: E::Global("g_20d0".into()),
+                },
+                // Zero value paired with type:int must NOT become ""
+                S::Store {
+                    ty: Ty::Int(64),
+                    ptr: slot(0x40),
+                    val: E::Global("g_2080".into()),
+                },
+                S::Store {
+                    ty: Ty::Int(64),
+                    ptr: slot(0x48),
+                    val: E::Global("g_20d0".into()),
+                },
+                // Register-passed eface: takeAny("hello") and takeAny("") via hoisted type var
+                S::Assign("ty".into(), E::Global("g_2040".into())),
+                S::Expr(E::Call {
+                    callee: Box::new(E::Global("main_takeAny".into())),
+                    args: vec![E::Var("ty".into()), E::Global("g_20c0".into())],
+                }),
+                S::Expr(E::Call {
+                    callee: Box::new(E::Global("main_takeAny".into())),
+                    args: vec![E::Var("ty".into()), E::Global("g_20d0".into())],
+                }),
+                // Negative cases: mutable .data, pointer into .text, dereference/offset/math
+                S::Assign("mut_s".into(), E::Global("g_4010".into())),
+                S::Assign("code_s".into(), E::Global("g_20e0".into())),
+                S::Assign(
+                    "deref".into(),
+                    E::Deref {
+                        ty: Ty::Int(64),
+                        ptr: Box::new(E::Global("g_20c0".into())),
+                    },
+                ),
+                S::Assign(
+                    "math".into(),
+                    E::bin(BinOp::Xor, E::Var("x".into()), E::Int(0x20c0)),
+                ),
+            ],
+        };
+
+        Go.rewrite(&p, &mut f);
+
+        assert_eq!(
+            f.body[2],
+            S::Store {
+                ty: Ty::Int(64),
+                ptr: slot(0x18),
+                val: E::Str("hello".into()),
+            }
+        );
+        assert_eq!(
+            f.body[3],
+            S::Store {
+                ty: Ty::Int(64),
+                ptr: slot(0x28),
+                val: E::Str("pie\n".into()),
+            }
+        );
+        assert_eq!(
+            f.body[5],
+            S::Store {
+                ty: Ty::Int(64),
+                ptr: slot(0x38),
+                val: E::Str(String::new()),
+            }
+        );
+        assert_eq!(
+            f.body[7],
+            S::Store {
+                ty: Ty::Int(64),
+                ptr: slot(0x48),
+                val: E::Global("g_20d0".into()),
+            }
+        );
+        assert_eq!(
+            f.body[9],
+            S::Expr(E::Call {
+                callee: Box::new(E::Global("main_takeAny".into())),
+                args: vec![E::Var("ty".into()), E::Str("hello".into())],
+            })
+        );
+        assert_eq!(
+            f.body[10],
+            S::Expr(E::Call {
+                callee: Box::new(E::Global("main_takeAny".into())),
+                args: vec![E::Var("ty".into()), E::Str(String::new())],
+            })
+        );
+        assert_eq!(
+            f.body[11],
+            S::Assign("mut_s".into(), E::Global("g_4010".into()))
+        );
+        assert_eq!(
+            f.body[12],
+            S::Assign("code_s".into(), E::Global("g_20e0".into()))
+        );
+        assert_eq!(
+            f.body[13],
+            S::Assign(
+                "deref".into(),
+                E::Deref {
+                    ty: Ty::Int(64),
+                    ptr: Box::new(E::Global("g_20c0".into())),
+                },
+            )
+        );
+        assert_eq!(
+            f.body[14],
+            S::Assign(
+                "math".into(),
+                E::bin(BinOp::Xor, E::Var("x".into()), E::Int(0x20c0)),
+            )
+        );
+    }
+
+    #[test]
+    fn static_string_header_32bit() {
+        use ast::{Expr as E, Function, Stmt as S, Ty};
+        let p = synthetic_go_program(32);
+        let mut f = Function {
+            name: "main_main".into(),
+            ret: Ty::Void,
+            params: vec![],
+            locals: vec![],
+            slots: vec![],
+            body: vec![S::Return(Some(E::Int(0x20c0)))],
+        };
+        Go.rewrite(&p, &mut f);
+        assert_eq!(f.body[0], S::Return(Some(E::Str("hello".into()))));
     }
 
     /// A hand-made 1.20 table with two functions.
