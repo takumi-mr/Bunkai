@@ -602,6 +602,17 @@ impl Lifter<'_> {
             self.emit(format!("store i64 poison, ptr %{}", GPRS[r]));
         }
         self.emit(format!("store i64 {r}, ptr %rax"));
+        // further result registers: values the callee produced, known only through the call
+        for (k, reg) in self.abi.results.clone().into_iter().enumerate() {
+            let n = k + 1;
+            self.decls
+                .entry(format!("__bunkai_ret{n}"))
+                .or_insert_with(|| {
+                    format!("declare i64 @__bunkai_ret{n}(i64) readnone nounwind willreturn")
+                });
+            let v = self.calc(format!("call i64 @__bunkai_ret{n}(i64 {r})"));
+            self.emit(format!("store i64 {v}, ptr %{}", GPRS[reg]));
+        }
         self.flags = None;
     }
 
@@ -865,6 +876,9 @@ impl Lifter<'_> {
                 self.emit(format!("store i64 {v}, ptr %rbp"));
             }
             "call" => {
+                let never = i.flow == Flow::Call
+                    && i.target
+                        .is_some_and(|tg| (self.abi.never_returns)(&self.name_of(tg)));
                 let callee = match i.target {
                     Some(tg) if i.flow == Flow::Call => self.func_ref(tg),
                     _ => {
@@ -873,7 +887,7 @@ impl Lifter<'_> {
                     }
                 };
                 self.call(callee);
-                if noreturn {
+                if noreturn || never {
                     // noreturn call (exit, abort, __stack_chk_fail)
                     self.emit("unreachable");
                     return Some(true);

@@ -79,7 +79,12 @@ pub trait Lang: Sync {
         Default::default()
     }
     /// Rewrite a decompiled function toward this language's idioms.
-    fn rewrite(&self, _f: &mut ast::Function) {}
+    fn rewrite(&self, _p: &Program, _f: &mut ast::Function) {}
+    /// Whether NUL-terminated strings found in the binary are the string literals of this
+    /// language (Go strings carry a length instead and are not terminated).
+    fn c_strings(&self) -> bool {
+        true
+    }
 }
 
 /// The convention of the platform: Microsoft x64 on Windows, System V elsewhere.

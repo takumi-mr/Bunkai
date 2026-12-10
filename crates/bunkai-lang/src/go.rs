@@ -1,6 +1,8 @@
 use crate::{Evidence, Lang};
 use bunkai_core::Program;
+use bunkai_decomp::ast;
 use bunkai_llvm::Abi;
+use std::collections::HashMap;
 
 /// Go (gc toolchain): register-based calling convention since 1.17.
 pub struct Go;
@@ -33,6 +35,38 @@ impl Lang for Go {
     fn ignore_indirect_args(&self) -> bool {
         true
     }
+    fn c_strings(&self) -> bool {
+        false
+    }
+    fn rewrite(&self, p: &Program, f: &mut ast::Function) {
+        // the identifiers the output uses for labelled addresses
+        let named: HashMap<String, u64> = p
+            .labels
+            .iter()
+            .map(|(a, l)| {
+                let id = l
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || c == '_' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect();
+                (id, *a)
+            })
+            .collect();
+        for st in &mut f.body {
+            st.each_expr_mut(&mut |e| {
+                e.walk_mut(&mut |x| {
+                    if let ast::Expr::Call { args, .. } = x {
+                        string_args(p, &named, args);
+                    }
+                })
+            });
+        }
+    }
     fn max_params(&self, p: &Program) -> std::collections::HashMap<u64, usize> {
         // a word of arguments per register at most: the table says how many bytes there are
         let word = (p.bin.info.bits / 8).max(1) as usize;
@@ -48,6 +82,48 @@ impl Lang for Go {
         } else {
             crate::default_abi(p)
         }
+    }
+}
+
+/// The address an argument holds, when it is a constant.
+fn const_addr(e: &ast::Expr, named: &HashMap<String, u64>) -> Option<u64> {
+    match e {
+        ast::Expr::Int(v) => u64::try_from(*v).ok(),
+        ast::Expr::Global(g) => match g.strip_prefix("g_") {
+            Some(h) => u64::from_str_radix(h, 16).ok(),
+            None => named.get(g).copied(),
+        },
+        _ => None,
+    }
+}
+
+/// The text at `addr` if `len` bytes there read as a string literal.
+fn go_text(p: &Program, addr: u64, len: usize) -> Option<String> {
+    if len == 0 || len > 4096 {
+        return None;
+    }
+    let b = p.bin.read(addr, len).filter(|b| b.len() == len)?;
+    let t = std::str::from_utf8(b).ok()?;
+    t.chars()
+        .all(|c| !c.is_control() || matches!(c, '\n' | '\t' | '\r'))
+        .then(|| t.to_string())
+}
+
+/// A Go string is two words, pointer and length; passed as arguments they are two neighbouring
+/// ones. `f(&data, 5)` where `data` holds `world` becomes `f("world")`.
+fn string_args(p: &Program, named: &HashMap<String, u64>, args: &mut Vec<ast::Expr>) {
+    let mut k = 0;
+    while k + 1 < args.len() {
+        let text = const_addr(&args[k], named)
+            .zip(match &args[k + 1] {
+                ast::Expr::Int(n) => usize::try_from(*n).ok(),
+                _ => None,
+            })
+            .and_then(|(a, n)| go_text(p, a, n));
+        if let Some(t) = text {
+            args.splice(k..k + 2, [ast::Expr::Str(t)]);
+        }
+        k += 1;
     }
 }
 
@@ -172,6 +248,44 @@ fn parse_pclntab(d: &[u8]) -> Option<Vec<PcFunc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointer_and_length_become_a_literal() {
+        use bunkai_core::{Binary, LoadOptions};
+        let path = format!("{}/../../samples/hello_x64.elf", env!("CARGO_MANIFEST_DIR"));
+        let bin = Binary::load(
+            &path,
+            std::fs::read(&path).unwrap(),
+            &LoadOptions::default(),
+        )
+        .unwrap();
+        let p = Program::analyze(bin).unwrap();
+        let st = p
+            .strings
+            .iter()
+            .find(|s| s.value.len() >= 4 && s.value.is_ascii())
+            .unwrap();
+        let named = HashMap::new();
+        let mut args = vec![
+            ast::Expr::Int(7),
+            ast::Expr::Int(st.addr as i128),
+            ast::Expr::Int(4),
+            ast::Expr::Int(9),
+        ];
+        string_args(&p, &named, &mut args);
+        assert_eq!(
+            args,
+            vec![
+                ast::Expr::Int(7),
+                ast::Expr::Str(st.value[..4].to_string()),
+                ast::Expr::Int(9)
+            ]
+        );
+        // not text, or not a length: left alone
+        let mut args = vec![ast::Expr::Int(st.addr as i128), ast::Expr::Int(0)];
+        string_args(&p, &named, &mut args);
+        assert_eq!(args.len(), 2);
+    }
 
     /// A hand-made 1.20 table with two functions.
     fn table() -> Vec<u8> {

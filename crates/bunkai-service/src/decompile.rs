@@ -12,7 +12,7 @@ pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
         model: Some(model_for(p)),
         ..Options::default()
     };
-    for s in &p.strings {
+    for s in p.strings.iter().filter(|_| lang.c_strings()) {
         let n = match p.labels.get(&s.addr) {
             Some(l) => bunkai_llvm::ident(l),
             None => format!("g_{:x}", s.addr),
@@ -116,7 +116,7 @@ pub fn finish(p: &Program, lang: &dyn Lang, mut fs: Vec<ast::Function>) -> Vec<a
                 });
             }
         }
-        lang.rewrite(d);
+        lang.rewrite(p, d);
     }
     fs
 }

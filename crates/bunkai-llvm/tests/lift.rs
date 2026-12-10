@@ -177,3 +177,21 @@ fn calling_convention_decides_the_parameters() {
     );
     assert!(sig(&Abi::go()).contains("%arg_rax, i64 %arg_rbx"));
 }
+
+#[test]
+fn go_calls_return_in_several_registers_and_panics_end_the_block() {
+    use bunkai_llvm::Abi;
+    let p = sample("hello_x64.elf");
+    let main = func(&p, "main");
+    let sysv = bunkai_llvm::lift_abi(&p, main, false, &Abi::sysv())
+        .unwrap()
+        .ir;
+    assert!(!sysv.contains("__bunkai_ret"), "{sysv}");
+    let go = bunkai_llvm::lift_abi(&p, main, false, &Abi::go())
+        .unwrap()
+        .ir;
+    assert!(go.contains("call i64 @__bunkai_ret1(i64 "), "{go}");
+    assert!((Abi::go().never_returns)("runtime.morestack_noctxt"));
+    assert!((Abi::go().never_returns)("runtime.panicIndex"));
+    assert!(!(Abi::go().never_returns)("runtime.printstring"));
+}

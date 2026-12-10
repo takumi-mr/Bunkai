@@ -768,6 +768,7 @@ fn drop_assigns(b: &mut Vec<Stmt>, read: &HashSet<String>, changed: &mut bool) {
                 drop_assigns(&mut body, read, changed);
                 b.push(Stmt::Loop(body));
             }
+            Stmt::Expr(e) if e.is_result_of() => *changed = true,
             Stmt::Switch { value, mut cases } => {
                 for c in cases.iter_mut() {
                     drop_assigns(&mut c.body, read, changed);
@@ -1107,7 +1108,10 @@ impl<'a> S<'a> {
             };
         };
         let mut name = name.clone();
-        if name.starts_with("llvm.") {
+        if let Some(n) = name.strip_prefix("__bunkai_ret") {
+            // another result register of a call (see `Abi::results`)
+            name = format!("__ret{n}");
+        } else if name.starts_with("llvm.") {
             name = intrinsic(&name, &mut a);
         } else if let Some(&(_, fmt, drop, plain)) = PRINTF.iter().find(|p| p.0 == name) {
             if let Some(Expr::Str(s)) = a.get(fmt) {

@@ -304,3 +304,25 @@ entry:
     assert_eq!(env(Some(1), false), 1); // g takes one argument
     assert_eq!(env(None, true), 0); // passed on in their own registers to an unknown callee
 }
+
+#[test]
+fn overflow_intrinsics_become_an_operation_and_a_flag() {
+    let out = c(r#"
+declare { i64, i1 } @llvm.umul.with.overflow.i64(i64, i64)
+define i64 @f(i64 %arg_rdi, i64 %arg_rsi) {
+entry:
+  %m = call { i64, i1 } @llvm.umul.with.overflow.i64(i64 %arg_rdi, i64 %arg_rsi)
+  %v = extractvalue { i64, i1 } %m, 0
+  %o = extractvalue { i64, i1 } %m, 1
+  br i1 %o, label %bad, label %ok
+bad:
+  ret i64 0
+ok:
+  ret i64 %v
+}
+"#);
+    println!("{out}");
+    assert!(out.contains("__overflow_umul(rdi, rsi)"), "{out}");
+    assert!(out.contains("rdi * rsi"), "{out}");
+    assert!(!out.contains("extractvalue"), "{out}");
+}

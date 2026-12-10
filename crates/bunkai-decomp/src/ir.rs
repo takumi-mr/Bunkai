@@ -446,7 +446,88 @@ pub fn parse_module(src: &str) -> Result<Vec<Func>, String> {
             }
         }
     }
+    for f in &mut funcs {
+        lower_overflow(f);
+    }
     Ok(funcs)
+}
+
+/// `{iN, i1} @llvm.{u,s}{add,sub,mul}.with.overflow.iN` and its `extractvalue`s: the value is the
+/// plain operation, the flag a call to `__overflow_<op>` (LLVM produces these from range checks).
+fn lower_overflow(f: &mut Func) {
+    use std::collections::HashMap;
+    // pair name -> (operation, a, b, signed, result type)
+    let mut pairs: HashMap<String, (&'static str, Value, Value, bool, Ty)> = HashMap::new();
+    for i in f.blocks.iter_mut().flat_map(|b| b.insts.iter_mut()) {
+        match &i.op {
+            Op::Call {
+                callee: Value::Global(g),
+                args,
+            } if g.contains(".with.overflow.") && args.len() == 2 && i.dest.is_some() => {
+                let rest = g.strip_prefix("llvm.").unwrap_or(g);
+                let signed = rest.starts_with('s');
+                let op = match rest.get(1..4) {
+                    Some("add") => "add",
+                    Some("sub") => "sub",
+                    Some("mul") => "mul",
+                    _ => continue,
+                };
+                let ty = Ty::parse(g.rsplit('.').next().unwrap_or("i64"));
+                pairs.insert(
+                    i.dest.clone().unwrap(),
+                    (op, args[0].clone(), args[1].clone(), signed, ty),
+                );
+                // the pair itself is not a value in C: nothing is left of the call
+                i.dest = None;
+                i.ty = Ty::Void;
+                i.op = Op::Dbg {
+                    var: String::new(),
+                    v: Value::Undef,
+                };
+            }
+            Op::Other(t) => {
+                let Some(t) = t.strip_prefix("extractvalue ") else {
+                    continue;
+                };
+                let Some((head, idx)) = t.rsplit_once(',') else {
+                    continue;
+                };
+                let Some(name) = head
+                    .rsplit_once(' ')
+                    .map(|(_, n)| n.trim().trim_start_matches('%'))
+                else {
+                    continue;
+                };
+                let Some((op, a, b, signed, ty)) = pairs.get(&unquote(name)).cloned() else {
+                    continue;
+                };
+                match idx.trim() {
+                    "0" => {
+                        i.ty = ty.clone();
+                        i.opty = ty;
+                        i.op = Op::Bin {
+                            op: op.to_string(),
+                            a,
+                            b,
+                        };
+                    }
+                    "1" => {
+                        i.ty = Ty::Int(1);
+                        i.opty = Ty::Int(1);
+                        i.op = Op::Call {
+                            callee: Value::Global(format!(
+                                "__overflow_{}{op}",
+                                if signed { "s" } else { "u" }
+                            )),
+                            args: vec![a, b],
+                        };
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn inst(dest: Option<String>, ty: Ty, opty: Ty, op: Op) -> Result<Item, String> {

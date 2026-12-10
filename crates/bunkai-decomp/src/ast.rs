@@ -230,13 +230,20 @@ impl Expr {
     /// Reads memory or calls something: its value depends on when it is evaluated.
     pub fn has_effect(&self) -> bool {
         let mut r = false;
-        self.walk(&mut |e| r |= matches!(e, Expr::Deref { .. } | Expr::Call { .. }));
+        self.walk(&mut |e| {
+            r |= matches!(e, Expr::Deref { .. })
+                || (matches!(e, Expr::Call { .. }) && !e.is_result_of())
+        });
         r
     }
     pub fn has_call(&self) -> bool {
         let mut r = false;
-        self.walk(&mut |e| r |= matches!(e, Expr::Call { .. }));
+        self.walk(&mut |e| r |= matches!(e, Expr::Call { .. }) && !e.is_result_of());
         r
+    }
+    /// `__retN(v)`: a further return register of the call that made `v` (no effect of its own).
+    pub fn is_result_of(&self) -> bool {
+        matches!(self, Expr::Call { callee, .. } if matches!(&**callee, Expr::Global(g) if g.starts_with("__ret")))
     }
 }
 

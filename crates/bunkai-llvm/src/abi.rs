@@ -3,13 +3,42 @@
 
 use crate::operand::GPRS;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Abi {
     pub name: &'static str,
     /// argument registers, in order (indices into [`GPRS`])
     pub args: Vec<usize>,
     /// registers a call leaves undefined (the callee may use them freely)
     pub clobbered: Vec<usize>,
+    /// registers besides `rax` that carry return values (Go returns up to nine words)
+    pub results: Vec<usize>,
+    /// callees that never return, by name (beyond what the analysis finds by itself)
+    pub never_returns: fn(&str) -> bool,
+}
+
+fn none(_: &str) -> bool {
+    false
+}
+
+/// Go's runtime: the stack-growth slow path (it re-runs the function afterwards) and panics.
+fn go_never_returns(n: &str) -> bool {
+    matches!(
+        n,
+        "runtime.morestack"
+            | "runtime.morestack_noctxt"
+            | "runtime.gopanic"
+            | "runtime.throw"
+            | "runtime.goexit"
+            | "os.Exit"
+    ) || n.starts_with("runtime.fatal")
+        || (n.starts_with("runtime.panic")
+            && n[13..].starts_with(|c: char| {
+                c.is_ascii_uppercase()
+                    || n == "runtime.panicdivide"
+                    || n == "runtime.panicshift"
+                    || n == "runtime.panicoverflow"
+                    || n == "runtime.panicfloat"
+            }))
 }
 
 fn idx(r: &str) -> usize {
@@ -29,6 +58,8 @@ impl Abi {
             name: "sysv",
             args: regs(&["rdi", "rsi", "rdx", "rcx", "r8", "r9"]),
             clobbered: regs(&["rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "rax"]),
+            results: vec![],
+            never_returns: none,
         }
     }
 
@@ -38,6 +69,8 @@ impl Abi {
             name: "win64",
             args: regs(&["rcx", "rdx", "r8", "r9"]),
             clobbered: regs(&["rcx", "rdx", "r8", "r9", "r10", "r11", "rax"]),
+            results: vec![],
+            never_returns: none,
         }
     }
 
@@ -49,6 +82,8 @@ impl Abi {
             clobbered: regs(&[
                 "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11",
             ]),
+            results: regs(&["rbx", "rcx", "rdi", "rsi", "r8", "r9", "r10", "r11"]),
+            never_returns: go_never_returns,
         }
     }
 
