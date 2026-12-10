@@ -13,7 +13,8 @@ Bunkai は Rust 製の解析エンジンと React + TypeScript 製の GUI（Taur
 - [README.md](README.md)：機能一覧、対応形式・アーキテクチャ、CLI / GUI / MCP / デコンパイラの使い方、クレート構成
 - [docs/architecture.md](docs/architecture.md)：各クレートの内部設計、拡張手順（API 追加時の 4 か所変更、プラグイン・MCP ツール追加など）、データ表現や依存関係の制約
 - [TODO.md](TODO.md)：タスク一覧とロードマップ
-- [.github/workflows/ci.yml](.github/workflows/ci.yml)：各 OS のビルド手順と必要なシステムパッケージ
+- [.github/workflows/ci.yml](.github/workflows/ci.yml)：PR と `main` で実行する format・lint・test（Linux x86_64 のみ）
+- [.github/workflows/release.yml](.github/workflows/release.yml)：タグ（`v*`）で実行する各 OS のテストと release ビルド、必要なシステムパッケージ
 
 ## 運用ルール
 

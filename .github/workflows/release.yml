@@ -1,0 +1,64 @@
+name: Release build
+
+on:
+  push:
+    tags: ["v*"]
+  # to try the release build without a tag
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          # Temporarily disabled
+          # - os: macos-latest
+          #   target: aarch64-apple-darwin
+          # # Intel Macs: cross-compiled on the ARM runner (macos-13 runners are retired)
+          # - os: macos-latest
+          #   target: x86_64-apple-darwin
+          #   cross: true
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: oven-sh/setup-bun@v2
+      - name: Linux system deps for Tauri
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev gdbserver
+      - name: Frontend
+        working-directory: app
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      # CI tests on Linux x86_64 only, so the other platforms are tested here
+      - name: Tests
+        if: ${{ !matrix.cross }}
+        run: cargo test --workspace --target ${{ matrix.target }}
+      - name: CLI / browser-mode server
+        run: cargo build --release -p bunkai --target ${{ matrix.target }}
+      - name: Desktop app (installers)
+        working-directory: app
+        run: bun run tauri build --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bunkai-${{ matrix.target }}
+          path: |
+            target/${{ matrix.target }}/release/bunkai
+            target/${{ matrix.target }}/release/bunkai.exe
+            target/${{ matrix.target }}/release/bundle/**/*.deb
+            target/${{ matrix.target }}/release/bundle/**/*.AppImage
+            target/${{ matrix.target }}/release/bundle/**/*.dmg
+            target/${{ matrix.target }}/release/bundle/**/*.msi
+            target/${{ matrix.target }}/release/bundle/**/*-setup.exe
