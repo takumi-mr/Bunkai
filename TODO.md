@@ -84,7 +84,8 @@ LLVM は WASM プラグインの中では動かせないため、ネイティブ
 - [x] 🟡 スタックフレームをスロットに分け、最適化で SSA の値にする（`-O0` のコードの退避・復帰が消える）
 - [x] 🟡 言語プロファイル `bunkai-lang`：`Lang` トレイト（検出 / ABI / デマングル / AST 書き換え）、自動検出と UI・CLI（`--lang`）・sidecar での選択、リフターの ABI 化（SysV / Win64 / Go レジスタ ABI）、Rust の legacy・v0 デマングル
 - [x] 🟢 Go: `.gopclntab`（1.16 以降）から関数名と関数の開始位置を復元（`bunkai_lang::recover_symbols`、strip 済みでも可）
-- [ ] 🟢 Go: `string` (ptr, len)・スタック伸長チェック・`defer`/`panic` の書き換え、Go ABI の呼び出し先の引数数の推定（今は未使用レジスタが `/*undef*/0` で残る）
+- [x] 🟢 引数の数の推定を呼び出しグラフで行う（呼び出し先の引数数を最大 4 段まで再帰的に求め、プロトタイプ表も使う。渡すだけのレジスタは使用とみなさない。Go は `.gopclntab` の `args` を上限にする）
+- [ ] 🟢 Go: `string` (ptr, len)・スタック伸長チェック・`defer`/`panic` の書き換え
 - [ ] 🟢 Rust: sret（隠れた戻り値）、`panic`/`drop` の畳み込み、`::` を保った表示（言語風の printer）
 - [ ] 🟢 一覧・逆アセンブル側の名前もデマングルする（今はデコンパイル表示のみ）
 - [x] 🟡 `bunkai-decomp` クレート：最適化後の IR テキストを読み、支配木・後支配木・自然ループから if / while / do-while / switch / break / continue を復元して AST を作る。式は単一使用の値を畳み込み、phi は辺上の代入にする（CLI `bunkai decompile [--ast] [--all]`）

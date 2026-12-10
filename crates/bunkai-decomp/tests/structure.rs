@@ -263,3 +263,44 @@ entry:
     // a pointer local is declared with the star on the name
     assert!(!out.contains("**v"), "{out}");
 }
+
+#[test]
+fn quoted_callee_names_may_hold_parentheses() {
+    // Go symbols look like `fmt.(*pp).doPrintln`
+    let out = c(r#"
+declare i64 @"fmt.(*pp).doPrintln"(i64, i64)
+define i64 @f(i64 %arg_rdi, i64 %arg_rsi) {
+entry:
+  %r = call i64 @"fmt.(*pp).doPrintln"(i64 %arg_rdi, i64 %arg_rsi)
+  ret i64 %r
+}
+"#);
+    assert!(out.contains("fmt___pp__doPrintln(rdi, rsi)"), "{out}");
+}
+
+#[test]
+fn parameters_only_handed_to_a_narrower_callee_are_unused() {
+    use bunkai_decomp::ArityEnv;
+    let ms = bunkai_decomp::ir::parse_module(
+        r#"
+define i64 @f(i64 %arg_rdi, i64 %arg_rsi, i64 %arg_rdx) {
+entry:
+  %r = call i64 @g(i64 %arg_rdi, i64 %arg_rsi, i64 %arg_rdx)
+  ret i64 %r
+}
+"#,
+    )
+    .unwrap();
+    let env = |n: Option<usize>, ignore: bool| {
+        bunkai_decomp::arity_in(
+            &ms[0],
+            &ArityEnv {
+                known: &move |_| n,
+                ignore_indirect_args: ignore,
+            },
+        )
+    };
+    assert_eq!(env(None, false), 3); // nothing known: all are uses
+    assert_eq!(env(Some(1), false), 1); // g takes one argument
+    assert_eq!(env(None, true), 0); // passed on in their own registers to an unknown callee
+}

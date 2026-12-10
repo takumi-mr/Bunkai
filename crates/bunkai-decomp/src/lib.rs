@@ -17,7 +17,7 @@ pub mod proto;
 mod structure;
 
 pub use datamodel::{DataModel, TypeStyle, with_style};
-pub use structure::{Options, arity, decompile_func};
+pub use structure::{ArityEnv, Options, arity, arity_in, decompile_func};
 
 /// Decompile every function of an IR module.
 pub fn decompile(ir_text: &str, opts: &Options) -> Result<Vec<ast::Function>, String> {

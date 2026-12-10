@@ -30,6 +30,17 @@ impl Lang for Go {
         }
         0
     }
+    fn ignore_indirect_args(&self) -> bool {
+        true
+    }
+    fn max_params(&self, p: &Program) -> std::collections::HashMap<u64, usize> {
+        // a word of arguments per register at most: the table says how many bytes there are
+        let word = (p.bin.info.bits / 8).max(1) as usize;
+        pclntab(&p.bin)
+            .into_iter()
+            .map(|f| (f.addr, f.args as usize / word))
+            .collect()
+    }
     fn abi(&self, p: &Program) -> Abi {
         // the register ABI only exists on amd64
         if p.bin.info.arch == bunkai_core::Arch::X86_64 {
@@ -60,6 +71,27 @@ fn uint_at(d: &[u8], o: usize, size: usize) -> Option<u64> {
 /// The functions Go's runtime table (`.gopclntab`) lists, with their names. Handles the formats
 /// of Go 1.16 and later (little endian); a binary stripped of its symbol table keeps this table.
 pub fn pclntab_symbols(bin: &Binary) -> Vec<Symbol> {
+    pclntab(bin)
+        .into_iter()
+        .map(|f| Symbol {
+            name: f.name,
+            addr: f.addr,
+            size: f.size,
+            kind: SymbolKind::Function,
+        })
+        .collect()
+}
+
+/// One entry of the runtime function table.
+pub struct PcFunc {
+    pub name: String,
+    pub addr: u64,
+    pub size: u64,
+    /// size in bytes of the function's arguments and results (the `args` of its `_func`)
+    pub args: u32,
+}
+
+pub fn pclntab(bin: &Binary) -> Vec<PcFunc> {
     let Some(sec) = bin
         .sections
         .iter()
@@ -73,7 +105,7 @@ pub fn pclntab_symbols(bin: &Binary) -> Vec<Symbol> {
     parse_pclntab(d).unwrap_or_default()
 }
 
-fn parse_pclntab(d: &[u8]) -> Option<Vec<Symbol>> {
+fn parse_pclntab(d: &[u8]) -> Option<Vec<PcFunc>> {
     let magic = u32_at(d, 0)?;
     // 0xfffffffa: Go 1.16-1.17; 0xfffffff0: 1.18-1.19; 0xfffffff1: 1.20+
     let (has_text_start, modern) = match magic {
@@ -94,7 +126,7 @@ fn parse_pclntab(d: &[u8]) -> Option<Vec<Symbol>> {
     } else {
         (0, word(2)? as usize, word(6)? as usize)
     };
-    let mut entries: Vec<(u64, String)> = vec![];
+    let mut entries: Vec<(u64, String, u32)> = vec![];
     for k in 0..nfunc {
         // 1.18+: (entryoff u32, funcoff u32); 1.16: (entry uintptr, funcoff uintptr)
         let (entry, funcoff) = if modern {
@@ -115,21 +147,23 @@ fn parse_pclntab(d: &[u8]) -> Option<Vec<Symbol>> {
         let Ok(name) = std::str::from_utf8(&s[..end]) else {
             continue;
         };
+        // _func: entry (4 or ptr bytes), nameoff int32, args int32
+        let args = u32_at(d, name_at + 4).unwrap_or(0);
         if !name.is_empty() {
-            entries.push((entry, name.to_string()));
+            entries.push((entry, name.to_string(), args));
         }
     }
     entries.sort();
-    let mut out: Vec<Symbol> = Vec::with_capacity(entries.len());
-    for (k, (addr, name)) in entries.iter().enumerate() {
+    let mut out: Vec<PcFunc> = Vec::with_capacity(entries.len());
+    for (k, (addr, name, args)) in entries.iter().enumerate() {
         let size = entries
             .get(k + 1)
-            .map_or(0, |(next, _)| next.saturating_sub(*addr));
-        out.push(Symbol {
+            .map_or(0, |(next, ..)| next.saturating_sub(*addr));
+        out.push(PcFunc {
             name: name.clone(),
             addr: *addr,
             size,
-            kind: SymbolKind::Function,
+            args: *args,
         });
     }
     Some(out)

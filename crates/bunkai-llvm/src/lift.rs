@@ -223,11 +223,16 @@ impl Lifter<'_> {
     }
     /// `@"name"` of a function, declared when not the one being lifted
     fn func_ref(&mut self, a: u64) -> String {
-        let n = ident(&self.name_of(a));
+        let mut n = ident(&self.name_of(a));
         if a != self.f.addr {
+            // two functions may share a name (Go has assembly stubs under the same symbol)
+            if n == ident(&self.name_of(self.f.addr)) {
+                n = format!("{n}_{a:x}");
+            }
+            let params = vec!["i64"; self.abi.args.len()].join(", ");
             self.decls
                 .entry(n.clone())
-                .or_insert_with(|| format!("declare i64 @\"{n}\"(i64, i64, i64, i64, i64, i64)"));
+                .or_insert_with(|| format!("declare i64 @\"{n}\"({params})"));
         }
         format!("@\"{n}\"")
     }

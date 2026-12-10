@@ -68,6 +68,16 @@ pub trait Lang: Sync {
     fn demangle(&self, _symbol: &str) -> Option<String> {
         None
     }
+    /// Arguments handed to an indirect call do not count as uses of a parameter (see
+    /// `bunkai_decomp::Options::ignore_indirect_args`).
+    fn ignore_indirect_args(&self) -> bool {
+        false
+    }
+    /// Upper bound of the number of parameters of functions, by address, when the binary says
+    /// (Go's runtime table records the size of every function's arguments).
+    fn max_params(&self, _p: &Program) -> std::collections::HashMap<u64, usize> {
+        Default::default()
+    }
     /// Rewrite a decompiled function toward this language's idioms.
     fn rewrite(&self, _f: &mut ast::Function) {}
 }

@@ -34,10 +34,35 @@ pub struct Options {
     pub string_addrs: HashMap<u64, String>,
     /// sizes of `int`/`long`/pointers, for library prototypes (`None`: LP64)
     pub model: Option<DataModel>,
+    /// arguments handed to an indirect call, or passed on unchanged in the same register to a
+    /// callee of unknown arity, do not make a parameter "used" (for ABIs with so many argument
+    /// registers that most of them are only passed along, like Go's)
+    pub ignore_indirect_args: bool,
+    /// the function has at most this many parameters (known from the binary)
+    pub max_params: Option<usize>,
+}
+
+/// What `arity_in` needs to know about the world around a function.
+pub struct ArityEnv<'a> {
+    /// how many arguments a callee takes, when known
+    pub known: &'a dyn Fn(&str) -> Option<usize>,
+    pub ignore_indirect_args: bool,
 }
 
 /// How many leading parameters a function really uses.
 pub fn arity(f: &ir::Func) -> usize {
+    arity_in(
+        f,
+        &ArityEnv {
+            known: &|_| None,
+            ignore_indirect_args: false,
+        },
+    )
+}
+
+/// Like [`arity`], but a parameter that is only handed to a callee as an argument the callee
+/// does not take (it takes fewer, or is called indirectly and `ignore_indirect_args`) is no use.
+pub fn arity_in(f: &ir::Func, env: &ArityEnv) -> usize {
     let mut used: HashSet<&str> = HashSet::new();
     for b in &f.blocks {
         for i in &b.insts {
@@ -49,6 +74,19 @@ pub fn arity(f: &ir::Func) -> usize {
                     .filter(|(k, a)| matches!(a, Value::Local(n) if f.params.get(*k).is_some_and(|p| p.0 == *n)))
                     .map(|(k, _)| k + 1)
                     .collect::<Vec<_>>(),
+                Op::Call { callee: Value::Global(g), args } => match (env.known)(g) {
+                    Some(n) => (n + 1..=args.len()).collect(),
+                    // unknown callee: a parameter handed on in its own register is most
+                    // likely just not touched (every Go function passes all nine along)
+                    None if env.ignore_indirect_args => args
+                        .iter()
+                        .enumerate()
+                        .filter(|(k, a)| matches!(a, Value::Local(n) if f.params.get(*k).is_some_and(|p| p.0 == *n)))
+                        .map(|(k, _)| k + 1)
+                        .collect(),
+                    None => vec![],
+                },
+                Op::Call { args, .. } if env.ignore_indirect_args => (1..=args.len()).collect(),
                 _ => vec![],
             };
             for (k, v) in i.op.values().into_iter().enumerate() {
@@ -248,7 +286,14 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
         need_label: BTreeSet::new(),
         open: vec![],
         stops: vec![],
-        self_arity: arity(f),
+        self_arity: arity_in(
+            f,
+            &ArityEnv {
+                known: &|n| o.arity.get(n).copied(),
+                ignore_indirect_args: o.ignore_indirect_args,
+            },
+        )
+        .min(o.max_params.unwrap_or(usize::MAX)),
         min_loc: None,
         dloc: HashMap::new(),
         slot_of,
@@ -311,8 +356,7 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
         .params
         .iter()
         .rposition(|(n, _)| used.contains(&s.params[n]))
-        .map_or(0, |i| i + 1)
-        .min(s.self_arity.max(1));
+        .map_or(0, |i| i + 1);
     // parameters that were kept in a slot (`mov [rbp-0x14], edi`)
     let mut slots = std::mem::take(&mut s.slots);
     for (n, _) in &f.params[..nparams] {
@@ -1038,13 +1082,25 @@ impl<'a> S<'a> {
         }
     }
 
+    /// Drop the trailing arguments that are no arguments: registers nobody set, and (for ABIs
+    /// with many argument registers) parameters passed straight on.
+    fn trim_args(&self, a: &mut Vec<Expr>) {
+        while match a.last() {
+            Some(Expr::Undef) => true,
+            Some(Expr::Var(v)) => {
+                self.o.ignore_indirect_args && self.params.values().any(|x| x == v)
+            }
+            _ => false,
+        } {
+            a.pop();
+        }
+    }
+
     fn call(&mut self, callee: &Value, args: &[Value]) -> Expr {
         let mut a: Vec<Expr> = args.iter().map(|v| self.val(v)).collect();
         let Value::Global(name) = callee else {
             let c = self.val(callee);
-            while a.last() == Some(&Expr::Undef) {
-                a.pop();
-            }
+            self.trim_args(&mut a);
             return Expr::Call {
                 callee: Box::new(c),
                 args: a,
@@ -1072,7 +1128,10 @@ impl<'a> S<'a> {
             a.truncate(self.self_arity);
         } else if let Some(p) = proto::lookup(&name, &self.model) {
             if p.variadic {
-                while a.last() == Some(&Expr::Undef) {
+                // what the register held on entry beyond the fixed arguments is no argument
+                while a.len() > p.params.len() && matches!(a.last(), Some(Expr::Undef))
+                    || matches!(a.last(), Some(Expr::Var(v)) if a.len() > p.params.len() && self.params.values().any(|x| x == v))
+                {
                     a.pop();
                 }
                 if a.len() < p.params.len() {
@@ -1084,9 +1143,7 @@ impl<'a> S<'a> {
         } else if let Some(n) = known_arity(&name).or_else(|| self.o.arity.get(&name).copied()) {
             a.truncate(n);
         } else {
-            while a.last() == Some(&Expr::Undef) {
-                a.pop();
-            }
+            self.trim_args(&mut a);
         }
         Expr::Call {
             callee: Box::new(Expr::Global(ast_name(&name))),

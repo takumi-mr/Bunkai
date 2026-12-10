@@ -3,9 +3,11 @@
 use bunkai_core::{Function, Program};
 use bunkai_decomp::{DataModel, Options, TypeStyle, ast, ir};
 use bunkai_lang::Lang;
+use std::collections::HashMap;
 
 /// Options for the structurer: string literals by global name, argument counts of callees.
 pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
+    let caps = lang.max_params(p);
     let mut o = Options {
         model: Some(model_for(p)),
         ..Options::default()
@@ -18,20 +20,58 @@ pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
         o.strings.insert(n, s.value.clone());
         o.string_addrs.insert(s.addr, s.value.clone());
     }
-    for callee in module.iter().flat_map(|m| m.callees()) {
-        if let Some(g) = p
+    o.ignore_indirect_args = lang.ignore_indirect_args();
+    let key = format!(
+        "{}|{}|{:x}|{}",
+        p.bin.info.path,
+        p.bin.info.file_size,
+        p.bin.info.entry,
+        lang.id()
+    );
+    let cached: HashMap<String, Option<usize>> = ARITY_CACHE
+        .lock()
+        .ok()
+        .and_then(|c| c.get(&key).cloned())
+        .unwrap_or_default();
+    let mut ar = Arities {
+        p,
+        lang,
+        by_name: p
             .functions
             .values()
-            .find(|g| g.thunk_of.is_none() && bunkai_llvm::ident(&g.name) == callee)
-            && let Ok(t) = optimized(p, g, false, lang)
-            && let Ok(ms) = ir::parse_module(&t)
-            && let Some(m) = ms.iter().find(|m| m.name == callee)
-        {
-            o.arity.insert(callee.clone(), bunkai_decomp::arity(m));
+            .filter(|g| g.thunk_of.is_none())
+            .map(|g| (bunkai_llvm::ident(&g.name), g))
+            .collect(),
+        memo: cached.clone(),
+        model: model_for(p),
+        caps: &caps,
+    };
+    if let [m] = module
+        && let Some(g) = ar.by_name.get(&m.name)
+    {
+        o.max_params = caps.get(&g.addr).copied();
+    }
+    for callee in module.iter().flat_map(|m| m.callees()) {
+        if let Some(n) = ar.of(&callee, ARITY_DEPTH) {
+            o.arity.insert(callee.clone(), n);
         }
+    }
+    if let Ok(mut c) = ARITY_CACHE.lock() {
+        c.entry(key).or_default().extend(
+            ar.memo
+                .iter()
+                .filter(|(_, v)| v.is_some())
+                .map(|(k, v)| (k.clone(), *v)),
+        );
     }
     o
 }
+
+/// Argument counts worked out so far, per binary and language: working them out means lifting and
+/// optimizing the callees, which later functions of the same binary share.
+static ARITY_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<HashMap<String, HashMap<String, Option<usize>>>>,
+> = std::sync::LazyLock::new(Default::default);
 
 /// The function's IR after LLVM's simplification (`locs`: keep the machine addresses as debug locations).
 pub fn optimized(p: &Program, f: &Function, locs: bool, lang: &dyn Lang) -> Result<String, String> {
@@ -165,4 +205,56 @@ fn line_addrs_now(f: &Function, fs: &[ast::Function]) -> (String, Vec<Option<u64
         map.extend(m.into_iter().map(|l| l.map(|l| base + l as u64 - 1)));
     }
     (text, map)
+}
+
+/// How far down the call graph a callee's argument count is worked out (below that, a callee's
+/// argument count is unknown and every argument handed to it counts as a use).
+const ARITY_DEPTH: u32 = 4;
+
+/// Argument counts of functions, worked out from their own bodies: a parameter only counts when
+/// something uses it, and handing it to a callee that takes fewer arguments is no use.
+struct Arities<'a> {
+    p: &'a Program,
+    lang: &'a dyn Lang,
+    by_name: HashMap<String, &'a Function>,
+    /// `None` while being worked out (recursion) or when it could not be
+    memo: HashMap<String, Option<usize>>,
+    model: DataModel,
+    caps: &'a HashMap<u64, usize>,
+}
+
+impl Arities<'_> {
+    fn of(&mut self, name: &str, depth: u32) -> Option<usize> {
+        if let Some(v) = self.memo.get(name) {
+            return *v;
+        }
+        let Some(g) = self.by_name.get(name).copied() else {
+            // not part of the binary: a library function we know the prototype of
+            return bunkai_decomp::proto::lookup(name, &self.model).map(|p| p.params.len());
+        };
+        if depth == 0 {
+            return None;
+        }
+        self.memo.insert(name.to_string(), None);
+        let r = (|| {
+            let t = optimized(self.p, g, false, self.lang).ok()?;
+            let ms = ir::parse_module(&t).ok()?;
+            let m = ms.iter().find(|m| m.name == name)?;
+            let known: HashMap<String, usize> = m
+                .callees()
+                .into_iter()
+                .filter_map(|c| self.of(&c, depth - 1).map(|n| (c, n)))
+                .collect();
+            let n = bunkai_decomp::arity_in(
+                m,
+                &bunkai_decomp::ArityEnv {
+                    known: &|c| known.get(c).copied(),
+                    ignore_indirect_args: self.lang.ignore_indirect_args(),
+                },
+            );
+            Some(n.min(self.caps.get(&g.addr).copied().unwrap_or(usize::MAX)))
+        })();
+        self.memo.insert(name.to_string(), r);
+        r
+    }
 }

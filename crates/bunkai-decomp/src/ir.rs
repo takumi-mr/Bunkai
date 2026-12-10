@@ -663,7 +663,18 @@ const ARG_ATTRS: &[&str] = &[
 ];
 
 fn parse_call(dest: Option<String>, body: &str) -> Result<Item, String> {
-    let open = body.find('(').ok_or("call without arguments")?;
+    // the first `(` outside quotes: a Go symbol like `@"fmt.(*pp).doPrintln"` holds some
+    let mut quoted = false;
+    let open = body
+        .char_indices()
+        .find(|(_, c)| {
+            if *c == '"' {
+                quoted = !quoted;
+            }
+            *c == '(' && !quoted
+        })
+        .map(|(i, _)| i)
+        .ok_or("call without arguments")?;
     // the callee is the last word before the argument list; its constant-expression
     // forms (`bitcast (...)`) are not produced by the lifter
     let prefix = &body[..open];
@@ -677,8 +688,11 @@ fn parse_call(dest: Option<String>, body: &str) -> Result<Item, String> {
         .ok_or("call without return type")?;
     let mut depth = 0;
     let mut close = body.len();
+    let mut quoted = false;
     for (i, c) in body[open..].char_indices() {
         match c {
+            '"' => quoted = !quoted,
+            _ if quoted => {}
             '(' => depth += 1,
             ')' => {
                 depth -= 1;
