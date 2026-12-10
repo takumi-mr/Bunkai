@@ -1,0 +1,467 @@
+//! bunkai-service: the frontend-facing API shared by the HTTP server (browser
+//! mode) and the Tauri desktop app. Every call returns JSON so both transports
+//! hand the same payloads to the React UI.
+
+use bunkai_core::{Arch, Binary, Function, LoadOptions, Program, XrefKind};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::RwLock;
+
+// ------------------------------------------------------------------ errors
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorKind {
+    BadRequest,
+    NotFound,
+    Internal,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Error {
+    pub kind: ErrorKind,
+    pub message: String,
+}
+
+impl Error {
+    fn bad(m: impl Into<String>) -> Error {
+        Error { kind: ErrorKind::BadRequest, message: m.into() }
+    }
+    fn not_found(m: impl Into<String>) -> Error {
+        Error { kind: ErrorKind::NotFound, message: m.into() }
+    }
+    fn internal(m: impl Into<String>) -> Error {
+        Error { kind: ErrorKind::Internal, message: m.into() }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for Error {}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+// ------------------------------------------------------------------ helpers
+
+pub fn parse_addr(s: &str) -> Option<u64> {
+    let s = s.trim();
+    if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        u64::from_str_radix(h, 16).ok()
+    } else if !s.is_empty() && s.chars().all(|c| c.is_ascii_hexdigit()) {
+        u64::from_str_radix(s, 16).ok()
+    } else {
+        None
+    }
+}
+
+/// Options for files without a recognised header.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RawOptions {
+    /// architecture name (x86, x86_64, arm, thumb, arm64, mips, mips64, ppc, ppc64, riscv32, riscv64)
+    pub arch: Option<String>,
+    pub base: Option<String>,
+    #[serde(default)]
+    pub big_endian: bool,
+}
+
+impl RawOptions {
+    pub fn to_load_options(&self) -> Result<LoadOptions> {
+        let raw_arch = match self.arch.as_deref().filter(|a| !a.is_empty()) {
+            Some(a) => Some(Arch::parse(a).ok_or_else(|| Error::bad(format!("unknown arch {a}")))?),
+            None => None,
+        };
+        let base = self.base.as_deref().unwrap_or("0");
+        let raw_base = parse_addr(base).ok_or_else(|| Error::bad(format!("bad base address {base}")))?;
+        Ok(LoadOptions { raw_arch, raw_base, raw_big_endian: self.big_endian })
+    }
+}
+
+pub fn analyze_bytes(name: &str, data: Vec<u8>, opts: &LoadOptions) -> Result<Program> {
+    let bin = Binary::load(name, data, opts).map_err(|e| Error::bad(e.to_string()))?;
+    Program::analyze(bin).map_err(Error::bad)
+}
+
+pub fn analyze_file(path: &str, opts: &LoadOptions) -> Result<Program> {
+    let data = std::fs::read(path).map_err(|e| Error::not_found(format!("reading {path}: {e}")))?;
+    analyze_bytes(path, data, opts)
+}
+
+fn h(a: u64) -> String {
+    format!("0x{a:x}")
+}
+
+fn addr(s: &str) -> Result<u64> {
+    parse_addr(s).ok_or_else(|| Error::bad(format!("bad address '{s}'")))
+}
+
+/// Extension of the annotation file stored next to an analysed binary.
+pub const SIDECAR_EXT: &str = "bunkai.json";
+
+// ------------------------------------------------------------------ session
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct Annotations {
+    #[serde(default)]
+    pub names: BTreeMap<u64, String>,
+    #[serde(default)]
+    pub comments: BTreeMap<u64, String>,
+}
+
+pub struct Session {
+    pub prog: Program,
+    pub ann: Annotations,
+    /// where annotations are persisted; None for in-memory (uploaded) files
+    pub sidecar: Option<PathBuf>,
+}
+
+impl Session {
+    pub fn new(prog: Program, sidecar: Option<PathBuf>) -> Session {
+        let ann = sidecar
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        Session { prog, ann, sidecar }
+    }
+
+    pub fn name_of(&self, a: u64) -> Option<String> {
+        self.ann.names.get(&a).cloned().or_else(|| self.prog.labels.get(&a).cloned())
+    }
+
+    fn func_name(&self, f: &Function) -> String {
+        self.ann.names.get(&f.addr).cloned().unwrap_or_else(|| f.name.clone())
+    }
+
+    fn save(&self) -> Result<()> {
+        if let Some(p) = &self.sidecar {
+            std::fs::write(p, serde_json::to_string_pretty(&self.ann).unwrap()).map_err(|e| Error::internal(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    fn summary(&self) -> Value {
+        json!({ "functions": self.prog.functions.len(), "path": self.prog.bin.info.path })
+    }
+}
+
+// ------------------------------------------------------------------ service
+
+/// Thread-safe holder of the currently open program.
+#[derive(Default)]
+pub struct Service {
+    inner: RwLock<Option<Session>>,
+}
+
+impl Service {
+    pub fn new() -> Service {
+        Service::default()
+    }
+
+    fn read<T>(&self, f: impl FnOnce(&Session) -> Result<T>) -> Result<T> {
+        let g = self.inner.read().map_err(|_| Error::internal("lock poisoned"))?;
+        f(g.as_ref().ok_or_else(|| Error::not_found("no file loaded"))?)
+    }
+
+    fn write<T>(&self, f: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
+        let mut g = self.inner.write().map_err(|_| Error::internal("lock poisoned"))?;
+        f(g.as_mut().ok_or_else(|| Error::not_found("no file loaded"))?)
+    }
+
+    pub fn set_program(&self, prog: Program, sidecar: Option<PathBuf>) -> Value {
+        let s = Session::new(prog, sidecar);
+        let v = s.summary();
+        *self.inner.write().unwrap() = Some(s);
+        v
+    }
+
+    /// Analyse a file on disk; annotations are persisted next to it.
+    pub fn open_path(&self, path: &str, raw: &RawOptions) -> Result<Value> {
+        let prog = analyze_file(path, &raw.to_load_options()?)?;
+        Ok(self.set_program(prog, Some(PathBuf::from(format!("{path}.{SIDECAR_EXT}")))))
+    }
+
+    /// Analyse bytes (uploads); annotations live in memory.
+    pub fn open_bytes(&self, name: &str, data: Vec<u8>, raw: &RawOptions) -> Result<Value> {
+        let prog = analyze_bytes(name, data, &raw.to_load_options()?)?;
+        Ok(self.set_program(prog, None))
+    }
+
+    pub fn is_loaded(&self) -> bool {
+        self.inner.read().map(|g| g.is_some()).unwrap_or(false)
+    }
+
+    pub fn info(&self) -> Result<Value> {
+        self.read(|s| {
+            let p = &s.prog;
+            let i = &p.bin.info;
+            Ok(json!({
+                "path": i.path, "format": i.format, "arch": i.arch, "bits": i.bits, "endian": i.endian,
+                "entry": h(i.entry), "base": h(i.base), "file_size": i.file_size, "libraries": i.libraries,
+                "persistent": s.sidecar.is_some(),
+                "counts": { "functions": p.functions.len(), "imports": p.bin.imports.len(), "exports": p.bin.exports.len(),
+                            "symbols": p.bin.symbols.len(), "strings": p.strings.len() },
+                "sections": p.bin.sections.iter().map(|s| json!({
+                    "name": s.name, "addr": h(s.addr), "size": s.size, "offset": h(s.file_offset), "file_size": s.file_size,
+                    "perm": format!("{}{}{}", if s.read {'r'} else {'-'}, if s.write {'w'} else {'-'}, if s.exec {'x'} else {'-'}),
+                })).collect::<Vec<_>>(),
+            }))
+        })
+    }
+
+    pub fn functions(&self) -> Result<Value> {
+        self.read(|s| {
+            Ok(Value::Array(
+                s.prog
+                    .functions
+                    .values()
+                    .map(|f| {
+                        json!({
+                            "addr": h(f.addr), "name": s.func_name(f), "size": f.size, "blocks": f.blocks.len(),
+                            "insns": f.insn_count(), "thunk": f.thunk_of,
+                            "xrefs": s.prog.xrefs_to.get(&f.addr).map(|v| v.len()).unwrap_or(0),
+                        })
+                    })
+                    .collect(),
+            ))
+        })
+    }
+
+    pub fn function(&self, at: &str) -> Result<Value> {
+        let a = addr(at)?;
+        self.read(|s| {
+            let f = s.prog.function_containing(a).ok_or_else(|| Error::not_found(format!("no function at {at}")))?;
+            let name_of = |x: u64| s.name_of(x);
+            let blocks: Vec<Value> = f
+                .blocks
+                .iter()
+                .map(|b| {
+                    json!({
+                        "start": h(b.start), "end": h(b.end),
+                        "succs": b.succs.iter().map(|x| h(*x)).collect::<Vec<_>>(),
+                        "insns": b.insns.iter().map(|i| json!({
+                            "a": h(i.addr),
+                            "b": i.bytes.iter().map(|x| format!("{x:02x}")).collect::<String>(),
+                            "m": i.mnemonic, "o": i.op_str, "f": i.flow,
+                            "t": i.target.map(h),
+                            "tn": i.target.and_then(|t| s.name_of(t)),
+                            "lbl": if i.addr != f.addr { s.ann.names.get(&i.addr).cloned() } else { None },
+                            "ac": s.prog.auto_comment_with(i, &name_of),
+                            "c": s.ann.comments.get(&i.addr),
+                            "x": s.prog.xrefs_to.get(&i.addr).map(|v| v.len()).unwrap_or(0),
+                        })).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            let callers: Vec<Value> = s
+                .prog
+                .xrefs_to
+                .get(&f.addr)
+                .into_iter()
+                .flatten()
+                .filter(|x| x.kind == XrefKind::Call)
+                .filter_map(|x| x.func)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .map(|c| json!({ "addr": h(c), "name": s.name_of(c) }))
+                .collect();
+            let callees: Vec<Value> = f.calls.iter().map(|c| json!({ "addr": h(*c), "name": s.name_of(*c) })).collect();
+            Ok(json!({
+                "addr": h(f.addr), "name": s.func_name(f), "size": f.size, "thunk": f.thunk_of,
+                "comment": s.ann.comments.get(&f.addr),
+                "blocks": blocks, "callers": callers, "callees": callees,
+            }))
+        })
+    }
+
+    pub fn symbols(&self) -> Result<Value> {
+        self.read(|s| {
+            let b = &s.prog.bin;
+            let thunks: BTreeMap<&str, u64> = s.prog.functions.values().filter_map(|f| f.thunk_of.as_deref().map(|t| (t, f.addr))).collect();
+            Ok(json!({
+                "imports": b.imports.iter().map(|i| json!({
+                    "name": i.name, "library": i.library, "slot": h(i.slot), "stub": i.stub.map(h),
+                    "thunk": thunks.get(i.name.as_str()).map(|a| h(*a)),
+                })).collect::<Vec<_>>(),
+                "exports": b.exports.iter().map(|e| json!({"name": e.name, "addr": h(e.addr)})).collect::<Vec<_>>(),
+                "symbols": b.symbols.iter().map(|x| json!({"name": x.name, "addr": h(x.addr), "size": x.size, "kind": x.kind})).collect::<Vec<_>>(),
+            }))
+        })
+    }
+
+    pub fn strings(&self) -> Result<Value> {
+        self.read(|s| {
+            Ok(Value::Array(
+                s.prog
+                    .strings
+                    .iter()
+                    .map(|x| {
+                        json!({"addr": h(x.addr), "enc": x.encoding, "value": x.value, "section": x.section,
+                               "xrefs": s.prog.xrefs_to.get(&x.addr).map(|v| v.len()).unwrap_or(0)})
+                    })
+                    .collect(),
+            ))
+        })
+    }
+
+    pub fn xrefs(&self, at: &str) -> Result<Value> {
+        let a = addr(at)?;
+        self.read(|s| {
+            let v: Vec<Value> = s
+                .prog
+                .xrefs_to
+                .get(&a)
+                .into_iter()
+                .flatten()
+                .map(|x| {
+                    let insn = x.func.and_then(|f| s.prog.functions.get(&f)).and_then(|f| f.insns().find(|i| i.addr == x.from));
+                    json!({
+                        "from": h(x.from), "kind": x.kind,
+                        "func": x.func.map(h), "func_name": x.func.and_then(|f| s.name_of(f)),
+                        "text": insn.map(|i| format!("{} {}", i.mnemonic, i.op_str)),
+                    })
+                })
+                .collect();
+            Ok(json!({ "addr": h(a), "name": s.name_of(a), "xrefs": v }))
+        })
+    }
+
+    pub fn hex(&self, at: &str, len: Option<usize>) -> Result<Value> {
+        let a = addr(at)?;
+        self.read(|s| {
+            let b = &s.prog.bin;
+            let sec = b.section_at(a).ok_or_else(|| Error::not_found("address not mapped"))?;
+            let len = len.unwrap_or(1024).min(1 << 16);
+            let bytes = b.read(a, len).unwrap_or(&[]);
+            Ok(json!({
+                "addr": h(a), "section": sec.name, "sec_start": h(sec.addr), "sec_end": h(sec.addr + sec.size),
+                "bytes": bytes.iter().map(|x| format!("{x:02x}")).collect::<String>(),
+                "func": s.prog.function_containing(a).map(|f| h(f.addr)),
+                "name": s.name_of(a),
+                "string": s.prog.string_at(a).map(|x| &x.value),
+            }))
+        })
+    }
+
+    pub fn resolve(&self, q: &str) -> Result<Value> {
+        let t = q.trim();
+        self.read(|s| {
+            let found = s
+                .ann
+                .names
+                .iter()
+                .find(|(_, n)| n.as_str() == t)
+                .map(|(a, _)| *a)
+                .or_else(|| s.prog.functions.values().find(|f| f.name == t).map(|f| f.addr))
+                .or_else(|| s.prog.labels.iter().find(|(_, n)| n.as_str() == t).map(|(a, _)| *a))
+                .or_else(|| parse_addr(t))
+                .ok_or_else(|| Error::not_found(format!("cannot resolve '{t}'")))?;
+            Ok(json!({
+                "addr": h(found),
+                "func": s.prog.function_containing(found).map(|f| h(f.addr)),
+                "mapped": s.prog.bin.is_mapped(found),
+            }))
+        })
+    }
+
+    pub fn callgraph(&self, at: &str) -> Result<Value> {
+        let a = addr(at)?;
+        self.read(|s| {
+            // two levels of callees and one level of callers
+            let mut nodes = BTreeSet::from([a]);
+            let mut edges = BTreeSet::new();
+            let mut frontier = vec![a];
+            for _ in 0..2 {
+                let mut next = vec![];
+                for f in frontier {
+                    if let Some(func) = s.prog.functions.get(&f) {
+                        for &c in &func.calls {
+                            edges.insert((f, c));
+                            if nodes.insert(c) {
+                                next.push(c);
+                            }
+                        }
+                    }
+                }
+                frontier = next;
+            }
+            for x in s.prog.xrefs_to.get(&a).into_iter().flatten() {
+                if let (XrefKind::Call, Some(f)) = (x.kind, x.func) {
+                    nodes.insert(f);
+                    edges.insert((f, a));
+                }
+            }
+            Ok(json!({
+                "root": h(a),
+                "nodes": nodes.iter().map(|n| json!({"addr": h(*n), "name": s.name_of(*n).unwrap_or_else(|| h(*n))})).collect::<Vec<_>>(),
+                "edges": edges.iter().map(|(x, y)| json!([h(*x), h(*y)])).collect::<Vec<_>>(),
+            }))
+        })
+    }
+
+    pub fn rename(&self, at: &str, name: &str) -> Result<Value> {
+        let a = addr(at)?;
+        let name = name.trim().to_string();
+        self.write(|s| {
+            if name.is_empty() {
+                s.ann.names.remove(&a);
+            } else {
+                if name.chars().any(|c| c.is_whitespace()) {
+                    return Err(Error::bad("names cannot contain whitespace"));
+                }
+                s.ann.names.insert(a, name);
+            }
+            s.save()?;
+            Ok(json!({"ok": true}))
+        })
+    }
+
+    pub fn comment(&self, at: &str, comment: &str) -> Result<Value> {
+        let a = addr(at)?;
+        self.write(|s| {
+            if comment.trim().is_empty() {
+                s.ann.comments.remove(&a);
+            } else {
+                s.ann.comments.insert(a, comment.to_string());
+            }
+            s.save()?;
+            Ok(json!({"ok": true}))
+        })
+    }
+
+    pub fn project_export(&self) -> Result<Value> {
+        self.read(|s| Ok(serde_json::to_value(&s.ann).unwrap()))
+    }
+
+    pub fn project_import(&self, v: Value) -> Result<Value> {
+        let ann: Annotations = serde_json::from_value(v).map_err(|e| Error::bad(e.to_string()))?;
+        self.write(|s| {
+            s.ann = ann;
+            s.save()?;
+            Ok(json!({"ok": true}))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raw_roundtrip() {
+        let svc = Service::new();
+        assert!(svc.info().is_err());
+        let raw = RawOptions { arch: Some("x86_64".into()), base: Some("0x1000".into()), big_endian: false };
+        svc.open_bytes("t.bin", vec![0xe8, 0x01, 0, 0, 0, 0xc3, 0xc3], &raw).unwrap();
+        assert_eq!(svc.functions().unwrap().as_array().unwrap().len(), 2);
+        svc.rename("0x1006", "helper").unwrap();
+        let f = svc.function("0x1000").unwrap();
+        assert_eq!(f["callees"][0]["name"], "helper");
+        assert_eq!(svc.resolve("helper").unwrap()["addr"], "0x1006");
+    }
+}

@@ -1,0 +1,85 @@
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { useEffect, useMemo, useRef } from "react";
+import { displayComment } from "../insn";
+import { useStore } from "../store";
+import type { Insn } from "../types";
+import { big, pad } from "../util";
+import { Operands } from "./Operands";
+
+type Row = { kind: "header" } | { kind: "label"; addr: string; text: string; xrefs: number } | { kind: "insn"; ins: Insn } | { kind: "gap" };
+
+export function Listing() {
+  const { func, cur, select, go } = useStore();
+  const scroller = useRef<HTMLDivElement>(null);
+
+  const rows = useMemo((): Row[] => {
+    if (!func) return [];
+    const out: Row[] = [{ kind: "header" }];
+    const blocks = [...func.blocks].sort((a, b) => (big(a.start) < big(b.start) ? -1 : 1));
+    for (const b of blocks) {
+      if (b.start !== func.addr) {
+        out.push({ kind: "gap" });
+        out.push({ kind: "label", addr: b.start, text: b.insns[0].lbl || "loc_" + b.start.slice(2), xrefs: b.insns[0].x });
+      }
+      for (const ins of b.insns) out.push({ kind: "insn", ins });
+    }
+    return out;
+  }, [func]);
+
+  const v = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scroller.current,
+    estimateSize: i => (rows[i].kind === "header" ? (func?.comment ? 4 : 3) * 18 + 10 : rows[i].kind === "gap" ? 6 : 18),
+    overscan: 30,
+  });
+
+  // keep the current address visible (on navigation)
+  useEffect(() => {
+    const i = rows.findIndex(r => (r.kind === "insn" && r.ins.a === cur) || (r.kind === "label" && r.addr === cur));
+    if (i >= 0) v.scrollToIndex(i, { align: "auto" });
+  }, [cur, rows]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (!func) return <div className="empty">Open a binary to start.</div>;
+
+  return (
+    <div className="view listing" ref={scroller}>
+      <div style={{ height: v.getTotalSize(), position: "relative" }}>
+        {v.getVirtualItems().map(it => {
+          const r = rows[it.index];
+          const style = { transform: `translateY(${it.start}px)`, height: it.size };
+          if (r.kind === "gap") return <div key={it.key} className="lrow" style={style} />;
+          if (r.kind === "header")
+            return (
+              <div key={it.key} className={"lrow fhdr" + (cur === func.addr ? " sel" : "")} style={style} onClick={() => select(func.addr)}>
+                <div>; ================ FUNCTION ================</div>
+                <div>; <span className="fn">{func.name}</span>  @ {func.addr}   size={func.size}   blocks={func.blocks.length}{func.thunk ? `   thunk → ${func.thunk}` : ""}</div>
+                {func.comment ? <div className="uc">; {func.comment}</div> : null}
+                <div>; callers: {func.callers.length === 0 ? "—" : func.callers.slice(0, 8).map((c, i) => (
+                  <span key={c.addr}>{i ? ", " : ""}<span className="tok name" onClick={e => { e.stopPropagation(); go(c.addr); }}>{c.name ?? c.addr}</span></span>
+                ))}{func.callers.length > 8 ? " …" : ""}</div>
+              </div>
+            );
+          if (r.kind === "label")
+            return (
+              <div key={it.key} className={"lrow lbl" + (cur === r.addr ? " sel" : "")} style={style} onClick={() => select(r.addr)}>
+                {r.text}:{r.xrefs ? <span className="xc">[XREF {r.xrefs}]</span> : null}
+              </div>
+            );
+          const ins = r.ins;
+          const ac = displayComment(ins, func);
+          return (
+            <div key={it.key} className={"lrow" + (cur === ins.a ? " sel" : "")} style={style}
+              onClick={() => select(ins.a)} onDoubleClick={() => ins.t && go(ins.t)}>
+              <span className="ad">{pad(ins.a)}</span>
+              <span className="by">{ins.b.slice(0, 20)}</span>
+              <span className="mn">{ins.m}</span>
+              <span className="op"><Operands ins={ins} /></span>
+              {ins.c ? <span className="uc">; {ins.c}</span> : null}
+              {ac ? <span className="cm">; {ac}</span> : null}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

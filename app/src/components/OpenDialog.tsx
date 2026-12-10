@@ -1,0 +1,67 @@
+import { useState } from "react";
+import { api, isTauri } from "../api";
+import { useStore } from "../store";
+import type { RawOptions } from "../types";
+
+const ARCHES = ["x86", "x86_64", "arm", "thumb", "arm64", "mips", "mips64", "ppc", "ppc64", "riscv32", "riscv64"];
+
+export function useOpener() {
+  const { loadAll, showToast, setBusy } = useStore();
+  return async (src: { path: string } | { file: File }, raw: RawOptions = {}) => {
+    const name = "path" in src ? src.path.split(/[\\/]/).pop() : src.file.name;
+    setBusy(`analyzing ${name}…`);
+    try {
+      const r = "path" in src ? await api.openPath(src.path, raw) : await api.openFile(src.file, raw);
+      showToast(`${name}: ${r.functions} functions`);
+      await loadAll();
+    } catch (e) {
+      showToast("failed: " + (e as Error).message, 5000);
+    } finally {
+      setBusy(null);
+    }
+  };
+}
+
+export function OpenDialog() {
+  const { info, setOpenDialog } = useStore();
+  const open = useOpener();
+  const [over, setOver] = useState(false);
+  const [raw, setRaw] = useState<RawOptions>({ arch: "", base: "0x0", big_endian: false });
+
+  const browse = async () => {
+    if (isTauri) {
+      const { open: pick } = await import("@tauri-apps/plugin-dialog");
+      const path = await pick({ multiple: false, directory: false });
+      if (typeof path === "string") await open({ path }, raw);
+    } else {
+      const inp = document.createElement("input");
+      inp.type = "file";
+      inp.onchange = () => inp.files?.[0] && open({ file: inp.files[0] }, raw);
+      inp.click();
+    }
+  };
+
+  return (
+    <div className="overlay" onClick={e => e.target === e.currentTarget && info && setOpenDialog(false)}>
+      <div className="card">
+        <h2>Open binary</h2>
+        <div className={"dz" + (over ? " over" : "")}
+          onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
+          onDrop={e => { e.preventDefault(); setOver(false); const f = e.dataTransfer.files[0]; if (f) open({ file: f }, raw); }}>
+          Drop an ELF / PE / Mach-O / raw file here<br />or <a onClick={browse}>browse…</a>
+        </div>
+        <div className="row2">
+          <label>Raw arch</label>
+          <select value={raw.arch} onChange={e => setRaw({ ...raw, arch: e.target.value })}>
+            <option value="">auto-detect (ELF/PE/Mach-O)</option>
+            {ARCHES.map(a => <option key={a}>{a}</option>)}
+          </select>
+          <label>base</label>
+          <input value={raw.base} onChange={e => setRaw({ ...raw, base: e.target.value })} style={{ width: 110 }} />
+          <label><input type="checkbox" checked={raw.big_endian} onChange={e => setRaw({ ...raw, big_endian: e.target.checked })} /> BE</label>
+        </div>
+        <div className="row2 end">{info && <button onClick={() => setOpenDialog(false)}>Close</button>}</div>
+      </div>
+    </div>
+  );
+}

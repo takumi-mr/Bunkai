@@ -1,0 +1,91 @@
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { useMemo, useRef, useState } from "react";
+import { useStore, type LeftTab } from "../store";
+import { big } from "../util";
+
+interface Col { label: string; cls: string; key?: string }
+interface Row { key: string; go: string; cells: string[]; title?: string; current?: boolean; onString?: boolean }
+
+const TABS: [LeftTab, string][] = [["functions", "Functions"], ["imports", "Imports"], ["exports", "Exports"], ["strings", "Strings"], ["sections", "Sections"]];
+
+export function SymbolPanel() {
+  const { ltab, setLTab, info, funcs, syms, strings, func, go, select, setCTab } = useStore();
+  const [filter, setFilter] = useState("");
+  const [sort, setSort] = useState<{ key: string; dir: number }>({ key: "addr", dir: 1 });
+  const scroller = useRef<HTMLDivElement>(null);
+
+  const { cols, rows } = useMemo((): { cols: Col[]; rows: Row[] } => {
+    const q = filter.toLowerCase();
+    const m = (...s: string[]) => !q || s.some(x => x.toLowerCase().includes(q));
+    switch (ltab) {
+      case "functions": {
+        const list = funcs.filter(f => m(f.name, f.addr));
+        const k = sort.key as "addr" | "name" | "size" | "xrefs";
+        list.sort((a, b) => {
+          const x = k === "addr" ? big(a.addr) : a[k], y = k === "addr" ? big(b.addr) : b[k];
+          return (x < y ? -1 : x > y ? 1 : 0) * sort.dir;
+        });
+        return {
+          cols: [{ label: "Name", cls: "n", key: "name" }, { label: "Address", cls: "a", key: "addr" }, { label: "Size", cls: "d", key: "size" }, { label: "Xr", cls: "d", key: "xrefs" }],
+          rows: list.map(f => ({ key: f.addr, go: f.addr, cells: [(f.thunk ? "⇢ " : "") + f.name, f.addr, String(f.size), String(f.xrefs)], title: f.name, current: func?.addr === f.addr })),
+        };
+      }
+      case "imports":
+        return {
+          cols: [{ label: "Name", cls: "n" }, { label: "Library", cls: "d" }, { label: "Slot", cls: "a" }],
+          rows: (syms?.imports ?? []).filter(i => m(i.name, i.library)).map(i => ({ key: i.slot + i.name, go: i.thunk ?? i.stub ?? i.slot, cells: [i.name, i.library, i.slot] })),
+        };
+      case "exports":
+        return {
+          cols: [{ label: "Name", cls: "n" }, { label: "Address", cls: "a" }],
+          rows: (syms?.exports ?? []).filter(e => m(e.name)).map(e => ({ key: e.addr + e.name, go: e.addr, cells: [e.name, e.addr] })),
+        };
+      case "strings":
+        return {
+          cols: [{ label: "String", cls: "s" }, { label: "Address", cls: "a" }, { label: "Xr", cls: "d" }, { label: "Enc", cls: "d" }],
+          rows: strings.filter(s => m(s.value)).map(s => ({ key: s.addr, go: s.addr, cells: [s.value, s.addr, String(s.xrefs), s.enc], title: s.value, onString: true })),
+        };
+      case "sections":
+        return {
+          cols: [{ label: "Name", cls: "n" }, { label: "Address", cls: "a" }, { label: "Size", cls: "d" }, { label: "Perm", cls: "d" }],
+          rows: (info?.sections ?? []).filter(s => m(s.name)).map(s => ({ key: s.addr + s.name, go: s.addr, cells: [s.name, s.addr, String(s.size), s.perm] })),
+        };
+    }
+  }, [ltab, filter, sort, funcs, syms, strings, info, func]);
+
+  const v = useVirtualizer({ count: rows.length, getScrollElement: () => scroller.current, estimateSize: () => 20, overscan: 20 });
+  const grid = cols.length === 4 ? "minmax(0,1fr) 13ch 7ch 4ch" : cols.length === 3 ? "minmax(0,1fr) minmax(0,10ch) 13ch" : "minmax(0,1fr) 13ch";
+
+  const open = (r: Row) => {
+    if (r.onString) { select(r.go); setCTab("hex"); } else go(r.go);
+  };
+
+  return (
+    <section className="panel">
+      <div className="tabs">
+        {TABS.map(([t, label]) => <div key={t} className={"tab" + (t === ltab ? " on" : "")} onClick={() => setLTab(t)}>{label}</div>)}
+      </div>
+      <input className="filter" placeholder={`Filter ${rows.length.toLocaleString()} items…`} value={filter} onChange={e => setFilter(e.target.value)} />
+      <div className="vhead" style={{ gridTemplateColumns: grid }}>
+        {cols.map(c => (
+          <div key={c.label} onClick={() => c.key && setSort(s => ({ key: c.key!, dir: s.key === c.key ? -s.dir : 1 }))}>
+            {c.label}{c.key && sort.key === c.key && ltab === "functions" ? (sort.dir > 0 ? " ▲" : " ▼") : ""}
+          </div>
+        ))}
+      </div>
+      <div className="list" ref={scroller}>
+        <div style={{ height: v.getTotalSize(), position: "relative" }}>
+          {v.getVirtualItems().map(it => {
+            const r = rows[it.index];
+            return (
+              <div key={r.key} className={"vrow" + (r.current ? " cur" : "")} title={r.title}
+                style={{ transform: `translateY(${it.start}px)`, gridTemplateColumns: grid }} onClick={() => open(r)}>
+                {r.cells.map((c, i) => <div key={i} className={cols[i].cls}>{c}</div>)}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </section>
+  );
+}

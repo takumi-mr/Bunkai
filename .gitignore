@@ -3,3 +3,6 @@
 samples/*.o
 samples/*.obj
 samples/*.lib
+app/node_modules
+app/dist
+app/src-tauri/gen

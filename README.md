@@ -1,6 +1,6 @@
 # Bunkai (分解)
 
-Ghidra / IDA のようなバイナリ解析プラットフォームです。Rust 製の解析エンジンと、ブラウザで動く GUI を 1 つの実行ファイルにまとめています。
+Ghidra / IDA のようなバイナリ解析プラットフォームです。Rust 製の解析エンジンに、React 製の GUI を組み合わせています。GUI は Tauri のデスクトップアプリとしても、ブラウザ版としても使えます。
 
 - **動作環境**: Windows / macOS / Linux（x86_64・ARM64）。ブラウザ以外の依存はありません。
 - **読み込める形式**: ELF、PE (EXE/DLL)、Mach-O（Fat/Universal を含む）、ヘッダの無い Raw バイナリ（ファームウェア・シェルコード）
@@ -22,10 +22,24 @@ Ghidra / IDA のようなバイナリ解析プラットフォームです。Rust
 
 ## 使い方
 
+### デスクトップアプリ（Tauri）
+
 ```sh
-cargo build --release
-./target/release/bunkai serve path/to/binary --open   # GUI (http://127.0.0.1:8765)
-./target/release/bunkai serve                         # 空で起動し、GUI 上でファイルをドロップ
+cd app
+bun install
+bun run tauri dev                 # 開発（ホットリロード）
+bun run tauri build               # インストーラ（.msi / .dmg / .deb / .AppImage）を作成
+../target/release/bunkai-app path/to/binary   # ファイルを指定して起動
+```
+
+ファイルはネイティブのダイアログから開くか、ウィンドウにドラッグ＆ドロップします。Linux では先に Tauri 用のシステムライブラリ（webkit2gtk など）が必要です。CI の `.github/workflows/ci.yml` を参照してください。
+
+### ブラウザ版と CLI
+
+```sh
+(cd app && bun install && bun run build)   # UI をビルドする（bunkai に埋め込まれる）
+cargo build --release -p bunkai
+./target/release/bunkai serve path/to/binary --open   # http://127.0.0.1:8765
 
 ./target/release/bunkai info    samples/hello_x64.elf
 ./target/release/bunkai disasm  samples/hello_x64.elf main
@@ -34,7 +48,9 @@ cargo build --release
 ./target/release/bunkai funcs firmware.bin --raw thumb --base 0x08000000
 ```
 
-### GUI のキー操作（Ghidra / IDA 風）
+UI だけを開発するときは、`bunkai serve <file>` を起動したまま `cd app && bun run dev` を実行します。`/api` は Vite が bunkai に転送します。
+
+### キー操作（Ghidra / IDA 風）
 
 | キー | 動作 |
 |---|---|
@@ -50,17 +66,18 @@ cargo build --release
 
 ```
 crates/
-  bunkai-core/        解析エンジン（ライブラリ）
-    loader.rs          ELF/PE/Mach-O/Raw → 共通モデル (Binary)   [goblin]
-    disasm.rs          マルチアーキテクチャ逆アセンブル + 制御フロー分類   [capstone]
-    analysis.rs        関数の発見、CFG、xref、サンク解決（rayon で並列化）
-    strings.rs         文字列の抽出
-  bunkai/             CLI + HTTP サーバ (axum)
-    ui/index.html      GUI（依存なしの SPA。バイナリに埋め込み）
+  bunkai-core/         解析エンジン（ローダ、逆アセンブラ、関数/CFG/xref 解析）
+  bunkai-service/      UI 向け API（セッション、アノテーション、JSON 応答）
+  bunkai/              CLI + ブラウザ版の HTTP サーバ (axum)。app/dist を埋め込む
+app/                   フロントエンド（bun + Vite + React + TypeScript + zustand）
+  src/api.ts           通信層：Tauri では invoke、ブラウザでは fetch を使う
+  src/components/      シンボル一覧、リスティング、関数グラフ、コールグラフ、Hex、インスペクタ
+  src/graph/           グラフのレイアウト（Sugiyama 方式の簡易版）とパン/ズーム
+  src-tauri/           デスクトップアプリ（Tauri 2）。コマンドは bunkai-service を呼ぶだけ
 samples/               テスト用バイナリ（build.sh で再生成）
 ```
 
-GUI はローカルの HTTP API (`/api/*`) と通信します。そのため Tauri などでデスクトップアプリ化したり、エディタ拡張やスクリプトから同じ API を使ったりすることもできます。
+React の UI は 1 つのコードで、デスクトップ版（Tauri IPC）とブラウザ版（HTTP）の両方に対応しています。どちらの経路も `bunkai-service` の同じ関数を呼びます。
 
 ## 性能の目安
 
@@ -76,4 +93,4 @@ GUI はローカルの HTTP API (`/api/*`) と通信します。そのため Tau
 - [ ] Python / Lua によるスクリプティング API、プラグイン
 - [ ] バイナリ差分（BinDiff 風）
 - [ ] デバッガ連携 (gdb-remote)
-- [ ] Tauri によるネイティブデスクトップアプリ化
+- [ ] アプリのアイコン（現在は Tauri の既定アイコン）

@@ -1,0 +1,31 @@
+import type { Func, Insn } from "./types";
+
+/** Name shown for a branch/call target: symbol, user label, or loc_xxx inside the function. */
+export function targetName(ins: Insn, f: Func | null): string | null {
+  if (!ins.t) return null;
+  if (ins.tn) return ins.tn;
+  const b = f?.blocks.find(b => b.start === ins.t);
+  if (b) return b.insns[0].lbl || "loc_" + ins.t.slice(2);
+  return null;
+}
+
+/** Auto comment without the part that only repeats the target name already shown in the operand. */
+export function displayComment(ins: Insn, f: Func | null): string {
+  let ac = ins.ac || "";
+  const tn = targetName(ins, f);
+  if (tn && ac.startsWith(tn)) ac = ac.slice(tn.length).replace(/^,\s*/, "");
+  return ac;
+}
+
+/** Operand text with the branch target replaced by its name (for plain-text views). */
+export function operandText(ins: Insn, f: Func | null): string {
+  const tn = targetName(ins, f);
+  if (!ins.t || !tn) return ins.o;
+  return ins.o.replace(new RegExp("#?" + ins.t, "i"), tn);
+}
+
+export function findInsn(f: Func | null, addr: string | null): Insn | null {
+  if (!f || !addr) return null;
+  for (const b of f.blocks) for (const i of b.insns) if (i.a === addr) return i;
+  return null;
+}

@@ -1,0 +1,153 @@
+import { create } from "zustand";
+import { api } from "./api";
+import { findInsn } from "./insn";
+import type { Func, FuncSummary, Info, StringEntry, Symbols } from "./types";
+import { hex } from "./util";
+
+export type LeftTab = "functions" | "imports" | "exports" | "strings" | "sections";
+export type CenterTab = "listing" | "graph" | "callgraph" | "hex";
+
+interface PromptState { title: string; value: string; hint: string; resolve: (v: string | null) => void }
+
+interface State {
+  info: Info | null;
+  funcs: FuncSummary[];
+  syms: Symbols | null;
+  strings: StringEntry[];
+  func: Func | null;
+  cur: string | null;
+  ltab: LeftTab;
+  ctab: CenterTab;
+  hist: string[];
+  hpos: number;
+  toast: string | null;
+  busy: string | null;
+  prompt: PromptState | null;
+  openDialog: boolean;
+  /** bumps whenever annotations change so views refetch */
+  rev: number;
+
+  loadAll(): Promise<void>;
+  go(addr: string, push?: boolean): Promise<void>;
+  back(): void;
+  fwd(): void;
+  select(addr: string): void;
+  setLTab(t: LeftTab): void;
+  setCTab(t: CenterTab): void;
+  refresh(): Promise<void>;
+  showToast(msg: string, ms?: number): void;
+  ask(title: string, value?: string, hint?: string): Promise<string | null>;
+  renameAt(): Promise<void>;
+  commentAt(): Promise<void>;
+  gotoPrompt(): Promise<void>;
+  setBusy(msg: string | null): void;
+  setOpenDialog(v: boolean): void;
+}
+
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+export const useStore = create<State>((set, get) => ({
+  info: null, funcs: [], syms: null, strings: [], func: null, cur: null,
+  ltab: "functions", ctab: "listing", hist: [], hpos: -1, toast: null, busy: null, prompt: null, openDialog: false, rev: 0,
+
+  async loadAll() {
+    let info: Info;
+    try {
+      info = await api.info();
+    } catch {
+      set({ info: null, openDialog: true });
+      return;
+    }
+    const [funcs, syms, strings] = await Promise.all([api.functions(), api.symbols(), api.strings()]);
+    set({ info, funcs, syms, strings, func: null, cur: null, hist: [], hpos: -1, openDialog: false });
+    const entry = funcs.find(f => f.name === "main" || f.name === "_main") ?? funcs.find(f => f.addr === info.entry) ?? funcs[0];
+    if (entry) await get().go(entry.addr);
+    else if (info.sections.length) await get().go(info.sections[0].addr);
+  },
+
+  async go(addr, push = true) {
+    addr = hex(addr);
+    let r;
+    try {
+      r = await api.resolve(addr);
+    } catch (e) {
+      get().showToast((e as Error).message);
+      return;
+    }
+    if (!r.mapped && !r.func) {
+      get().showToast("address not mapped: " + addr);
+      return;
+    }
+    if (push) {
+      const hist = get().hist.slice(0, get().hpos + 1);
+      // remember where we jumped from, so "back" returns to that exact line
+      const here = get().cur;
+      if (here && hist.length) hist[hist.length - 1] = here;
+      hist.push(addr);
+      set({ hist, hpos: hist.length - 1 });
+    }
+    if (r.func) {
+      const f = get().func;
+      const func = f && f.addr === r.func ? f : await api.func(r.func);
+      set({ func, cur: addr, ctab: get().ctab === "hex" ? "listing" : get().ctab });
+    } else {
+      set({ cur: addr, ctab: "hex" });
+    }
+  },
+  back() {
+    const { hpos, hist } = get();
+    if (hpos > 0) { set({ hpos: hpos - 1 }); get().go(hist[hpos - 1], false); }
+  },
+  fwd() {
+    const { hpos, hist } = get();
+    if (hpos < hist.length - 1) { set({ hpos: hpos + 1 }); get().go(hist[hpos + 1], false); }
+  },
+  select(addr) { set({ cur: addr }); },
+  setLTab(ltab) { set({ ltab }); },
+  setCTab(ctab) { set({ ctab }); },
+
+  async refresh() {
+    const f = get().func;
+    const [funcs, func] = await Promise.all([api.functions(), f ? api.func(f.addr) : Promise.resolve(null)]);
+    set({ funcs, func, rev: get().rev + 1 });
+  },
+  showToast(msg, ms = 2400) {
+    clearTimeout(toastTimer);
+    set({ toast: msg });
+    toastTimer = setTimeout(() => set({ toast: null }), ms);
+  },
+  ask(title, value = "", hint = "") {
+    return new Promise(resolve => set({ prompt: { title, value, hint, resolve: v => { set({ prompt: null }); resolve(v); } } }));
+  },
+
+  async renameAt() {
+    const { cur, func } = get();
+    if (!cur) return;
+    const ins = findInsn(func, cur);
+    // rename what the instruction points at; otherwise the label/function here
+    let target = cur;
+    if (ins?.t) target = ins.t;
+    else if (func && func.addr !== cur && !func.blocks.some(b => b.start === cur)) target = func.addr;
+    const current = target === func?.addr ? func.name : ins?.t === target ? ins.tn ?? "" : "";
+    const v = await get().ask(`Rename ${target}`, current, "empty = restore default name");
+    if (v === null) return;
+    try { await api.rename(target, v); } catch (e) { get().showToast((e as Error).message); return; }
+    await get().refresh();
+  },
+  async commentAt() {
+    const { cur, func } = get();
+    if (!cur) return;
+    const ins = findInsn(func, cur);
+    const v = await get().ask(`Comment @ ${cur}`, ins?.c ?? (cur === func?.addr ? func.comment ?? "" : ""), "empty = delete");
+    if (v === null) return;
+    await api.comment(cur, v);
+    await get().refresh();
+  },
+  async gotoPrompt() {
+    const v = await get().ask("Go to", "", "address (hex) or symbol name");
+    if (!v) return;
+    try { const r = await api.resolve(v); await get().go(r.addr); } catch (e) { get().showToast((e as Error).message); }
+  },
+  setBusy(busy) { set({ busy }); },
+  setOpenDialog(openDialog) { set({ openDialog }); },
+}));

@@ -1,8 +1,8 @@
 mod server;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 use clap::{Parser, Subcommand};
-use bunkai_core::{Arch, Binary, LoadOptions, Program};
+use bunkai_core::{LoadOptions, Program};
 
 #[derive(Parser)]
 #[command(name = "bunkai", version, about = "Multi-platform binary analysis toolkit")]
@@ -59,32 +59,10 @@ enum Cmd {
     },
 }
 
-pub fn parse_addr(s: &str) -> Option<u64> {
-    let s = s.trim();
-    if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-        u64::from_str_radix(h, 16).ok()
-    } else if s.chars().all(|c| c.is_ascii_hexdigit()) && !s.is_empty() {
-        u64::from_str_radix(s, 16).ok()
-    } else {
-        None
-    }
-}
+use bunkai_service::{parse_addr, RawOptions};
 
-pub fn load_options(raw: Option<&str>, base: &str, big: bool) -> Result<LoadOptions> {
-    Ok(LoadOptions {
-        raw_arch: match raw {
-            Some(a) => Some(Arch::parse(a).ok_or_else(|| anyhow!("unknown arch {a}"))?),
-            None => None,
-        },
-        raw_base: parse_addr(base).ok_or_else(|| anyhow!("bad base address {base}"))?,
-        raw_big_endian: big,
-    })
-}
-
-pub fn analyze_file(path: &str, opts: &LoadOptions) -> Result<Program> {
-    let data = std::fs::read(path).with_context(|| format!("reading {path}"))?;
-    let bin = Binary::load(path, data, opts)?;
-    Program::analyze(bin).map_err(|e| anyhow!(e))
+fn analyze_file(path: &str, opts: &LoadOptions) -> Result<Program> {
+    bunkai_service::analyze_file(path, opts).map_err(|e| anyhow!(e))
 }
 
 fn resolve(p: &Program, s: &str) -> Option<u64> {
@@ -104,7 +82,8 @@ fn main() -> Result<()> {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
     let cli = Cli::parse();
-    let opts = load_options(cli.raw.as_deref(), &cli.base, cli.big_endian)?;
+    let raw = RawOptions { arch: cli.raw.clone(), base: Some(cli.base.clone()), big_endian: cli.big_endian };
+    let opts = raw.to_load_options()?;
     match cli.cmd {
         Cmd::Info { file } => {
             let p = analyze_file(&file, &opts)?;
@@ -197,7 +176,7 @@ fn main() -> Result<()> {
         }
         Cmd::Serve { file, port, host, open } => {
             let rt = tokio::runtime::Runtime::new()?;
-            rt.block_on(server::run(file, opts, host, port, open))?;
+            rt.block_on(server::run(file, raw, host, port, open))?;
         }
     }
     Ok(())

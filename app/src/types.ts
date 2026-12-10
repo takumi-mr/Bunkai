@@ -1,0 +1,29 @@
+export type Hex = string; // addresses travel as "0x..." strings (64-bit safe)
+
+export interface Section { name: string; addr: Hex; size: number; offset: Hex; file_size: number; perm: string }
+export interface Info {
+  path: string; format: string; arch: string; bits: number; endian: string;
+  entry: Hex; base: Hex; file_size: number; libraries: string[]; persistent: boolean;
+  counts: { functions: number; imports: number; exports: number; symbols: number; strings: number };
+  sections: Section[];
+}
+export interface FuncSummary { addr: Hex; name: string; size: number; blocks: number; insns: number; thunk: string | null; xrefs: number }
+export interface Insn {
+  a: Hex; b: string; m: string; o: string; f: string;
+  t: Hex | null; tn: string | null; lbl: string | null; ac: string | null; c: string | null; x: number;
+}
+export interface Block { start: Hex; end: Hex; succs: Hex[]; insns: Insn[] }
+export interface NamedAddr { addr: Hex; name: string | null }
+export interface Func {
+  addr: Hex; name: string; size: number; thunk: string | null; comment: string | null;
+  blocks: Block[]; callers: NamedAddr[]; callees: NamedAddr[];
+}
+export interface Import { name: string; library: string; slot: Hex; stub: Hex | null; thunk: Hex | null }
+export interface Symbols { imports: Import[]; exports: { name: string; addr: Hex }[]; symbols: { name: string; addr: Hex; size: number; kind: string }[] }
+export interface StringEntry { addr: Hex; enc: string; value: string; section: string; xrefs: number }
+export interface Xref { from: Hex; kind: "call" | "jump" | "data"; func: Hex | null; func_name: string | null; text: string | null }
+export interface Xrefs { addr: Hex; name: string | null; xrefs: Xref[] }
+export interface HexDump { addr: Hex; section: string; sec_start: Hex; sec_end: Hex; bytes: string; func: Hex | null; name: string | null; string: string | null }
+export interface Resolved { addr: Hex; func: Hex | null; mapped: boolean }
+export interface CallGraph { root: Hex; nodes: { addr: Hex; name: string }[]; edges: [Hex, Hex][] }
+export interface RawOptions { arch?: string; base?: string; big_endian?: boolean }
