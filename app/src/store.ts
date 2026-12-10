@@ -5,7 +5,7 @@ import type { Func, FuncSummary, Info, StringEntry, Symbols } from "./types";
 import { hex } from "./util";
 
 export type LeftTab = "functions" | "imports" | "exports" | "strings" | "sections";
-export type CenterTab = "listing" | "graph" | "callgraph" | "hex";
+export type CenterTab = "listing" | "decompile" | "graph" | "callgraph" | "hex";
 
 interface PromptState { title: string; value: string; hint: string; resolve: (v: string | null) => void }
 

@@ -114,6 +114,8 @@ bunkai lift --all /usr/bin/python3                # 全関数を変換し、変�
 
 ### デコンパイル
 
+GUI では中央の `Decompile` タブで見られます（関数名をクリックするとその関数へ移動）。LLVM の `opt` が PATH にあるか、feature `llvm` が必要です。
+
 最適化した IR から if / while / switch を復元し、疑似 C を出力します。構造にできない箇所は `goto` とラベルで残します。
 
 ```sh

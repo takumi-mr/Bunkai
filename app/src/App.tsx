@@ -5,6 +5,7 @@ import { FunctionGraph } from "./components/FunctionGraph";
 import { Header } from "./components/Header";
 import { HexView } from "./components/HexView";
 import { Inspector } from "./components/Inspector";
+import { DecompileView } from "./components/DecompileView";
 import { Listing } from "./components/Listing";
 import { OpenDialog, useOpener } from "./components/OpenDialog";
 import { PromptModal } from "./components/PromptModal";
@@ -12,7 +13,7 @@ import { SymbolPanel } from "./components/SymbolPanel";
 import { findInsn } from "./insn";
 import { useStore, type CenterTab } from "./store";
 
-const CTABS: [CenterTab, string][] = [["listing", "Listing"], ["graph", "Function Graph"], ["callgraph", "Call Graph"], ["hex", "Hex"]];
+const CTABS: [CenterTab, string][] = [["listing", "Listing"], ["decompile", "Decompile"], ["graph", "Function Graph"], ["callgraph", "Call Graph"], ["hex", "Hex"]];
 
 function Splitter({ onDrag }: { onDrag: (x: number) => void }) {
   return (
@@ -103,6 +104,7 @@ export default function App() {
             {CTABS.map(([t, label]) => <div key={t} className={"tab" + (s.ctab === t ? " on" : "")} onClick={() => s.setCTab(t)}>{label}</div>)}
           </div>
           {s.ctab === "listing" && <Listing />}
+          {s.ctab === "decompile" && <DecompileView />}
           {s.ctab === "graph" && <FunctionGraph />}
           {s.ctab === "callgraph" && <CallGraph />}
           {s.ctab === "hex" && <HexView />}

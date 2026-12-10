@@ -96,3 +96,12 @@ footer { background: var(--bg2); border-top: 1px solid var(--line); color: var(-
 .fhdr .fn.prov { text-decoration: underline dotted; }
 .sugg { border: 1px dashed var(--line); border-radius: 4px; padding: 6px; margin: 6px 0; display: grid; gap: 4px; }
 button.mini { padding: 0 5px; font-size: 11px; }
+
+/* decompile view */
+.decomp { font-family: var(--mono); font-size: 12.5px; line-height: 18px; }
+.decomp .dbar { display: flex; gap: 14px; align-items: center; padding: 4px 10px; background: #20232a; border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 1; }
+.decomp .dbar .grow { flex: 1; } .decomp .dbar .dim { color: var(--dim); } .decomp .dbar .warn { color: var(--mn); }
+.decomp .code { margin: 0; padding: 8px 10px; }
+.decomp .cl { white-space: pre; } .decomp .cl:hover { background: #23262e; }
+.decomp .ln { display: inline-block; width: 4ch; margin-right: 2ch; text-align: right; color: #5c6370; user-select: none; }
+.c-cmt { color: var(--cmt); } .c-str { color: var(--str); } .c-kw { color: var(--ucm); } .c-ty { color: var(--mn); } .c-lbl { color: var(--red); }

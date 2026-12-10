@@ -341,33 +341,9 @@ fn main() -> Result<()> {
             let f = p
                 .function_containing(addr)
                 .ok_or_else(|| anyhow!("no function at 0x{addr:x}"))?;
-            let mut o = bunkai_decomp::Options::default();
-            for s in &p.strings {
-                let n = match p.labels.get(&s.addr) {
-                    Some(l) => bunkai_llvm::ident(l),
-                    None => format!("g_{:x}", s.addr),
-                };
-                o.strings.insert(n, s.value.clone());
-            }
-            let ir = |g: &bunkai_core::Function| -> Result<String, anyhow::Error> {
-                let l = bunkai_llvm::lift(&p, g).map_err(anyhow::Error::msg)?;
-                bunkai_llvm::optimize(&l.ir).map_err(anyhow::Error::msg)
-            };
-            let text = ir(f)?;
+            let text = bunkai_service::decompile::optimized(&p, f).map_err(anyhow::Error::msg)?;
             let module = bunkai_decomp::ir::parse_module(&text).map_err(anyhow::Error::msg)?;
-            // how many arguments each callee really takes, from its own optimized IR
-            for callee in module.iter().flat_map(|m| m.callees()) {
-                if let Some(g) = p
-                    .functions
-                    .values()
-                    .find(|g| g.thunk_of.is_none() && bunkai_llvm::ident(&g.name) == callee)
-                    && let Ok(t) = ir(g)
-                    && let Ok(ms) = bunkai_decomp::ir::parse_module(&t)
-                    && let Some(m) = ms.iter().find(|m| m.name == callee)
-                {
-                    o.arity.insert(callee.clone(), bunkai_decomp::arity(m));
-                }
-            }
+            let o = bunkai_service::decompile::options(&p, &module);
             for m in &module {
                 let d = bunkai_decomp::decompile_func(m, &o);
                 if ast {

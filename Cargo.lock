@@ -413,6 +413,8 @@ name = "bunkai-service"
 version = "0.1.0"
 dependencies = [
  "bunkai-core",
+ "bunkai-decomp",
+ "bunkai-llvm",
  "regex",
  "serde",
  "serde_json",

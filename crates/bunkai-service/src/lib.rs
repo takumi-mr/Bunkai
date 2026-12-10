@@ -10,6 +10,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::RwLock;
 
+pub mod decompile;
 pub mod naming;
 pub use naming::Suggestion;
 
@@ -508,6 +509,52 @@ impl Service {
                 .map(|f| json!({ "addr": h(f.addr), "name": s.func_name(f), "insns": f.insn_count(), "prov": s.provisional(f.addr) }))
                 .collect();
             Ok(Value::Array(q))
+        })
+    }
+
+    /// Pseudo-C of the function containing `at`, with the callees it names (for links in the UI).
+    pub fn decompile(&self, at: &str) -> Result<Value> {
+        let a = addr(at)?;
+        self.read(|s| {
+            let f = s
+                .prog
+                .function_containing(a)
+                .ok_or_else(|| Error::not_found(format!("no function at {at}")))?;
+            if f.thunk_of.is_some() {
+                return Err(Error::bad("a thunk has nothing to decompile"));
+            }
+            let fs = decompile::decompile(&s.prog, f).map_err(|e| {
+                Error::internal(format!(
+                    "decompile failed: {}",
+                    e.lines().next().unwrap_or("")
+                ))
+            })?;
+            let c: String = fs.iter().map(|d| d.to_c()).collect::<Vec<_>>().join("\n");
+            // identifiers in the output that are functions of this binary
+            let words: BTreeSet<&str> = c
+                .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                .filter(|w| !w.is_empty())
+                .collect();
+            let mut links = serde_json::Map::new();
+            for g in s.prog.functions.values() {
+                let n = s
+                    .prog
+                    .labels
+                    .get(&g.addr)
+                    .cloned()
+                    .unwrap_or_else(|| g.name.clone());
+                let id = decompile::c_ident(&n);
+                if words.contains(id.as_str()) {
+                    links.insert(id, json!(h(g.addr)));
+                }
+            }
+            Ok(json!({
+                "addr": h(f.addr),
+                "name": s.func_name(f),
+                "c": c,
+                "gotos": c.matches("goto ").count(),
+                "links": links,
+            }))
         })
     }
 

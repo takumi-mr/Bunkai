@@ -1,5 +1,5 @@
 // One API, two transports: Tauri IPC in the desktop app, HTTP in browser mode.
-import type { Suggestions, CallGraph, Func, FuncSummary, HexDump, Info, RawOptions, Resolved, StringEntry, Symbols, Xrefs } from "./types";
+import type { Decompiled, Suggestions, CallGraph, Func, FuncSummary, HexDump, Info, RawOptions, Resolved, StringEntry, Symbols, Xrefs } from "./types";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -29,6 +29,7 @@ export const api = {
   info: () => call<Info>("info"),
   functions: () => call<FuncSummary[]>("functions"),
   func: (addr: string) => call<Func>("function", { addr }, { path: `/function/${addr}` }),
+  decompile: (addr: string) => call<Decompiled>("decompile", { addr }, { path: `/decompile/${addr}` }),
   symbols: () => call<Symbols>("symbols"),
   strings: () => call<StringEntry[]>("strings"),
   xrefs: (addr: string) => call<Xrefs>("xrefs", { addr }, { path: `/xrefs/${addr}` }),

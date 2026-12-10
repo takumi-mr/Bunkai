@@ -43,6 +43,11 @@ fn function(svc: Svc<'_>, addr: String) -> R {
     svc.function(&addr)
 }
 #[tauri::command]
+async fn decompile(svc: Svc<'_>, addr: String) -> R {
+    let s = svc.inner().clone();
+    blocking(move || s.decompile(&addr)).await
+}
+#[tauri::command]
 fn symbols(svc: Svc<'_>) -> R {
     svc.symbols()
 }
@@ -120,6 +125,7 @@ pub fn run() {
             info,
             functions,
             function,
+            decompile,
             symbols,
             strings,
             xrefs,

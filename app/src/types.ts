@@ -39,3 +39,14 @@ export interface HexDump { addr: Hex; section: string; sec_start: Hex; sec_end: 
 export interface Resolved { addr: Hex; func: Hex | null; mapped: boolean }
 export interface CallGraph { root: Hex; nodes: { addr: Hex; name: string }[]; edges: [Hex, Hex][] }
 export interface RawOptions { arch?: string; base?: string; big_endian?: boolean }
+
+export interface Decompiled {
+  addr: string;
+  name: string;
+  /** pseudo-C */
+  c: string;
+  /** number of `goto` the structuring could not avoid */
+  gotos: number;
+  /** identifiers in `c` that are functions of the binary -> address */
+  links: Record<string, string>;
+}
