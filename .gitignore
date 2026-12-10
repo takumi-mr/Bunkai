@@ -1,4 +1,5 @@
 /target
+/.task
 *.bunkai.json
 samples/*.o
 samples/*.obj

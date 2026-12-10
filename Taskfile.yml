@@ -1,0 +1,151 @@
+# https://taskfile.dev — `task` lists the tasks. CI runs the same ones.
+version: "3"
+
+vars:
+  BIN: '{{.CARGO_TARGET_DIR | default "target" | toSlash}}/release/bunkai{{exeExt}}'
+
+tasks:
+  default:
+    desc: List the tasks
+    silent: true
+    cmds:
+      - task --list
+
+  # --- frontend ---
+
+  install:
+    desc: Install frontend dependencies (bun.lock is not rewritten)
+    run: once
+    dir: app
+    sources: [package.json, bun.lock]
+    status:
+      - test -d node_modules
+    cmds:
+      - bun install --frozen-lockfile >&2
+
+  ui:
+    desc: Type check and build the UI into app/dist (embedded into the binaries)
+    run: once
+    deps: [install]
+    dir: app
+    sources:
+      - src/**/*
+      - public/**/*
+      - index.html
+      - package.json
+      - bun.lock
+      - tsconfig*.json
+      - vite.config.ts
+    generates:
+      - dist/index.html
+    cmds:
+      # stderr keeps `task cli -- export ...` output clean
+      - bun run build >&2
+
+  ui:dev:
+    desc: Vite dev server (keep `task serve` running for /api)
+    deps: [install]
+    dir: app
+    cmds:
+      - bun run dev
+
+  # --- run and build ---
+
+  build:
+    desc: Build the CLI / browser-mode server (release)
+    deps: [ui]
+    cmds:
+      - cargo build --release -p bunkai
+
+  cli:
+    desc: "Run the CLI: task cli -- info samples/hello_x64.elf"
+    deps: [ui]
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - cargo run --release -p bunkai -- {{.CLI_ARGS}}
+
+  serve:
+    desc: "Start the browser UI: task serve -- samples/hello_x64.elf --open"
+    deps: [ui]
+    dir: "{{.USER_WORKING_DIR}}"
+    cmds:
+      - cargo run --release -p bunkai -- serve {{.CLI_ARGS}}
+
+  app:dev:
+    desc: Desktop app with hot reload
+    deps: [install]
+    dir: app
+    cmds:
+      - bun run tauri dev
+
+  app:build:
+    desc: Build the desktop app installers
+    deps: [install]
+    dir: app
+    cmds:
+      - bun run tauri build
+
+  # --- checks ---
+
+  fmt:
+    desc: Format the Rust code
+    cmds:
+      - cargo fmt --all
+
+  fmt:check:
+    desc: Check formatting
+    cmds:
+      - cargo fmt --all --check
+
+  lint:
+    desc: oxlint, UI type check and clippy (warnings are errors)
+    deps: [ui]
+    cmds:
+      - cd app && bun run lint
+      - cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    desc: Run the workspace tests (decompiler tests are skipped without LLVM `opt`)
+    deps: [ui]
+    cmds:
+      - cargo test --workspace
+
+  test:llvm:
+    desc: Test the in-process optimizer (needs LLVM 18 development files)
+    cmds:
+      - cargo test -p bunkai-llvm --features llvm
+
+  check:
+    desc: Format check, lint and test (what CI runs, except test:llvm)
+    cmds:
+      - task: fmt:check
+      - task: lint
+      - task: test
+
+  # --- regression ---
+
+  regress:core:
+    desc: "Dump funcs / disasm / export of every sample, to diff before and after: task regress:core OUT=target/before"
+    deps: [build]
+    vars:
+      OUT: '{{.OUT | default "target/regress"}}'
+    cmds:
+      - mkdir -p "{{.OUT}}"
+      - for: [hello.exe, hello_x64.elf, hello_arm64.elf, hello_arm64.macho, hello_mips.elf, hello_rv64.elf, hello_thumb.elf]
+        cmd: |
+          for c in funcs disasm export; do
+            "{{.BIN}}" $c samples/{{.ITEM}} > "{{.OUT}}/{{.ITEM}}.$c.txt"
+          done
+      - echo "written to {{.OUT}}"
+
+  regress:decomp:
+    desc: "Lift and decompile every function of a large binary: task regress:decomp -- <binary>"
+    deps: [build]
+    cmds:
+      - '"{{.BIN}}" lift --all {{.CLI_ARGS}}'
+      - '"{{.BIN}}" decompile --all {{.CLI_ARGS}}'
+
+  samples:
+    desc: Rebuild samples/ (needs gcc, clang, lld, llvm-dlltool)
+    cmds:
+      - sh samples/build.sh
