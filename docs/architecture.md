@@ -1,0 +1,92 @@
+# アーキテクチャと設計
+
+Bunkai の内部設計・モジュール構成・拡張時の設計制約をまとめています。機能概要や CLI / GUI の使い方は [README.md](../README.md) を参照してください。
+
+## 解析エンジン（`crates/bunkai-core`）
+
+UI・HTTP や、LLVM などの巨大な外部依存を持たない純粋な解析ライブラリです。
+
+- **主なモジュール**
+  - `plugin.rs`：`LoaderPlugin` / `ArchPlugin` / `CodeDecoder` / `AnalysisPass` トレイトと `PluginRegistry`
+  - `loader.rs` / `loaders/`：形式非依存の `Binary` モデルと、各形式（`elf` / `pe` / `macho`）および Raw バイナリの読み込み
+  - `disasm.rs` / `arch/`：命令モデル（`Insn`、制御フロー `Flow`）。`capstone.rs`（`CsEngine` / `CsDecoder`）を共通デコーダとし、各アーキテクチャは命令の意味づけ（`Semantics`：call / ret / jump / halt 判定、`mem_ref`）を実装
+  - `passes/`：解析パス実装（`labels` → `functions`（rayon 並列）→ `thunks` → `xrefs`）
+  - `analysis.rs` / `strings.rs`：解析結果 `Program`（関数、xref、ラベル、成果物）と文字列抽出
+- **WASM プラグインを見据えた境界設計**
+  - 各プラグイン trait は将来 WIT に写して WASM コンポーネント化する前提です。参照や `Arc` ではなく、バイト列・命令配列・アドレスの組など単純なデータで受け渡しし、1 命令ごとではなくブロック単位などでまとめて呼び出します。
+- **宣言的パイプライン**
+  - パスの実行順はハードコードせず、各パスが `requires()` / `provides()` で成果物名（組み込みは `labels` `functions` `cfg` `thunks` `xrefs`）を宣言し、`PluginRegistry::pipeline` がトポロジカルソートで決定します。
+  - プラグイン固有の成果物は `Program::artifacts` に名前付きで格納します（例：`ir.llvm`）。
+- **アーキテクチャ実装の注意点**
+  - Capstone のオペランド表記はアーキテクチャごとに異なります（RISC-V の分岐先は PC 相対値、ARM の即値は `#` 付きなど）。必ず実バイナリで検証します。
+  - 複数命令によるアドレス構築（ARM64 の `adrp+add`、RISC-V の `auipc+addi` など）は `ArchPlugin::block_refs` に実装します。
+  - ARM / Thumb の切り替え判定は ELF マッピングシンボル（`$a` / `$t`）に基づく `Binary::is_thumb_at` を使います。
+
+## デコンパイラ（`bunkai-llvm` / `bunkai-decomp` / `bunkai-lang`）
+
+### リフトと最適化（`crates/bunkai-llvm`）
+
+- **構成**：`operand.rs`（Intel 構文オペランド解析）、`lift.rs`（機械語 → テキストの LLVM IR）、`opt.rs`（LLVM による最適化）。
+- **LLVM 非依存のビルド**：リフト自体はテキスト生成のみで LLVM に依存しません。LLVM を使うのは `opt.rs` のみ（feature `llvm` 有効時は inkwell + LLVM 18、`LLVM_SYS_181_PREFIX` を使用。無効時は PATH 上の `opt` コマンドを実行）。feature `llvm` なしでもワークスペース全体のビルドとテストが通る状態を維持します（LLVM 不在環境のテストは最適化検証のみスキップ）。
+- **部分的な未対応命令の扱い**：変換できない命令は `@__bunkai_unlifted(アドレス)` の呼び出しとして残し、関数全体を失敗させません。
+
+### 構造化と疑似 C 出力（`crates/bunkai-decomp`）
+
+- **構成**：`ir.rs`（IR パーサ）、`cfg.rs`（支配木・後支配木・ループ検出）、`structure.rs`（制御構造と式の復元）、`ast.rs`（AST と出力）、`datamodel.rs`（データモデルと型表記）。
+- **独立性**：入力は IR テキストのみで、LLVM にも `bunkai-core` にも依存しません（テスト用の `dev-dependencies` のみ）。
+- **全域性と評価順**
+  - どのような CFG でも失敗させずに出力し、構造化できない辺は `goto` とラベルに落とします。
+  - 式の畳み込みでは `load` と `call` の評価順を保ち、`store` や `call` をまたいで移動させません（`tests/structure.rs` の `store_order_kept` で検証）。
+- **逆アセンブルとの行対応**
+  - リフタが付与する `!dbg` 位置（行番号 ＝ 関数の最小アドレスからのオフセット + 1）を IR パーサが読み、AST の `Stmt::Loc` マーカーとして文の直前に運びます。
+  - `opt` の先頭にある `clean_locs` がブロック末尾などの不要マーカーを整理します。新しい文を生成する処理では `self.mark(&mut out)` を呼びます。
+- **スタック変数と名前解決の分離**
+  - リフタはスタックスロットへの書き込みごとに `llvm.dbg.value(値, 変数 = スロット名 "rbp-0x14")` を出力します（`dbg.declare` は GEP 経由で最適化により消えるため不使用）。
+  - `structure.rs` の `slot_classes` が phi やキャストでつながる値を同一変数に束ね、`Function.slots`（C 変数名 → スロット）を返します。ユーザー定義名や AI の仮ラベル（`Annotations.var_names` / `suggested_vars`）の適用は `bunkai-service` 側で行い、`bunkai-decomp` は名前を持ちません。
+- **データモデルと型表記**
+  - AST はビット幅（`Ty::Int(32)` など）のみを保持し、`int` / `long` / `int32_t` などの表記は出力時に `DataModel` / `TypeStyle`（`to_c_styled` / `with_style`）が決定します。
+  - 幅から型名文字列への変換は `Ty::c` に一元化し、他の場所で型名を直接文字列として書きません。バイナリからのデータモデル判定（`model_for`）は `bunkai-service::decompile` が担います。
+
+### 言語プロファイル（`crates/bunkai-lang`）
+
+- `Lang` トレイトに言語（C / Rust / Go）ごとの自動検出、呼び出し規約（ABI）、シンボルデマングル（Rust legacy / v0 など）、Go の `.gopclntab` シンボル復元、AST のイディオム書き換えを実装します。
+
+## サービス・API・フロントエンド（`bunkai-service` / `bunkai` / `app`）
+
+単一の React フロントエンドが、Tauri デスクトップ版（IPC）とブラウザ版（HTTP）の両方で動作し、いずれも `bunkai-service` の同一メソッドを呼び出します。
+
+- **API 追加・変更時の 4 点セット**（1 か所でも欠けると片方の動作形態で壊れます）
+  1. `crates/bunkai-service/src/lib.rs`：`Service` のメソッドを実装し `Result<serde_json::Value>` を返す
+  2. `crates/bunkai/src/server.rs`：axum の HTTP ルートを追加（重い処理は `tokio::task::spawn_blocking`）
+  3. `app/src-tauri/src/lib.rs`：`#[tauri::command]` を追加して `generate_handler!` に登録（重い処理は `spawn_blocking`）
+  4. `app/src/api.ts`：`call(cmd, args, { path, method, body })` を追加し、Tauri のコマンド名・引数名と HTTP パスを一致させる
+- **アドレス表現**
+  - JSON API ではアドレスを常に `"0x..."` 形式の 16 進文字列で返します（JavaScript の `number` が `2^53` を超える 64 ビットアドレスを正確に扱えないため）。
+  - フロントエンドでのアドレス比較・計算には `BigInt`（`app/src/util.ts` の `big` / `hex`）を使います。
+- **フロントエンド構成（`app/`）**
+  - 環境差分（ファイルダイアログ、プロジェクト保存など）は `isTauri` で分岐します。
+  - 行数の多い一覧（関数一覧、リスティング）は全行を DOM に出さず、`@tanstack/react-virtual` で可視範囲のみ描画します。
+  - グローバル状態は `src/store.ts`（zustand）に集約し、アノテーション変更時は `refresh()` で `rev` を進めて関連ビューを再取得させます。
+  - `crates/bunkai` は `app/dist` を `rust-embed` でコンパイル時に埋め込み、`app/src-tauri` もビルド時に `app/dist` を必要とします。
+
+## MCP サーバと AI 名前推測（`bunkai-mcp` / `bunkai-ai`）
+
+### MCP ツール（`crates/bunkai-mcp`）
+
+- `lib.rs` が JSON-RPC を処理し、`tools.rs` の `TOOLS` 表でツールを定義します。解析ロジックはツール内に重複実装せず `bunkai-service` を呼び出します。
+- 応答は JSON の生ダンプではなく LLM が読みやすい短いテキストにし、件数の多い一覧には `filter` / `limit` を設けます。
+- 実機・プロセスを操作するツールは `hw: true`（`--allow-hw` 指定時のみ公開）、書き込み・リセット・消去を伴うツールは `destructive: true` とし、説明文にも人間への確認を求める旨を明記します。
+- アドレス空間：静的解析ツールはファイル上のアドレス、デバッグツールは実行時アドレスを扱います。シンボル名からの解決時はロードバイアスを加算します。
+
+### AI による仮の名前（`crates/bunkai-ai` / `bunkai-service::naming`）
+
+- **優先順位と保存先**：推測結果は `Annotations.suggested`（関数・データ）および `suggested_vars`（関数ごとのスタックスロット・引数レジスタ）に確信度・根拠・出どころ付きで保存します。`rename` とは分離されており、`Session::name_ex` は「人が付けた名前 ＞ 仮の名前（自動名のときのみ適用） ＞ 解析・シンボルの名前」の優先順で解決します。
+- **推測コンテキストと評価**：推測材料の生成は `bunkai-service/src/naming.rs` の `naming_context` に共通化されており、CLI の `bunkai label` と MCP の `naming_context` が同じ関数を使います。評価モード（`hide` / `--eval`）ではシンボル由来の名前を `sub_` / `data_` に伏せ、インポートと文字列のみを残します。
+- **API クライアント**：Claude API への HTTP 通信は `bunkai-ai/src/claude.rs` のみに集約し、テストは `tests/mock.rs` のモックサーバを使用します。
+
+## デバッグ接続（`crates/bunkai-debug`）
+
+- **構成**：`transport.rs`（TCP / シリアル通信路）、`gdb.rs`（GDB RSP クライアント `GdbRemote`）、`uart.rs`（UART コンソール）、`target.rs`（`DebugTarget` トレイト）。
+- GDB RSP 対応ターゲット（gdbserver、QEMU、OpenOCD、J-Link、Black Magic Probe）は `GdbRemote` で扱い、別方式（probe-rs など）を追加する場合は `DebugTarget` を実装します。
+- レジスタ定義は接続先の `target.xml` から動的に取得し、アーキテクチャ固定のレジスタ表は持ちません。
+- テストは `gdbserver` が無い環境では自動スキップされ、UART テストは擬似端末（pty）を使うため Unix 環境のみで実行されます。
