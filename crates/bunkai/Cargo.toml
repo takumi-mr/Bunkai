@@ -1,5 +1,5 @@
 [package]
-name = "kaiseki"
+name = "bunkai"
 version = "0.1.0"
 edition = "2024"
 
@@ -7,7 +7,7 @@ edition = "2024"
 anyhow = "1.0.105"
 axum = "0.8.9"
 clap = { version = "4.6.10", features = ["derive"] }
-kaiseki-core = { version = "0.1.0", path = "../kaiseki-core" }
+bunkai-core = { version = "0.1.0", path = "../bunkai-core" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tokio = { version = "1.54.1", features = ["full"] }

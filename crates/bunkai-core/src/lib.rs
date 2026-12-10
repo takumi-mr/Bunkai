@@ -1,4 +1,4 @@
-//! kaiseki-core: multi-format, multi-architecture binary analysis engine.
+//! bunkai-core: multi-format, multi-architecture binary analysis engine.
 
 pub mod analysis;
 pub mod disasm;

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/kaiseki-core", "crates/kaiseki"]
+members = ["crates/bunkai-core", "crates/bunkai"]
 
 [workspace.package]
 version = "0.1.0"

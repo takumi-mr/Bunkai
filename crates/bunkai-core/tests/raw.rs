@@ -1,4 +1,4 @@
-use kaiseki_core::{Arch, Binary, Flow, LoadOptions, Program};
+use bunkai_core::{Arch, Binary, Flow, LoadOptions, Program};
 
 fn raw(arch: Arch, base: u64, code: &[u8]) -> Program {
     let opts = LoadOptions { raw_arch: Some(arch), raw_base: base, raw_big_endian: false };

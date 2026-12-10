@@ -2,10 +2,10 @@ mod server;
 
 use anyhow::{anyhow, Context, Result};
 use clap::{Parser, Subcommand};
-use kaiseki_core::{Arch, Binary, LoadOptions, Program};
+use bunkai_core::{Arch, Binary, LoadOptions, Program};
 
 #[derive(Parser)]
-#[command(name = "kaiseki", version, about = "Multi-platform binary analysis toolkit")]
+#[command(name = "bunkai", version, about = "Multi-platform binary analysis toolkit")]
 struct Cli {
     /// Load the file as raw code for this architecture
     /// (x86, x86_64, arm, thumb, arm64, mips, mips64, ppc, ppc64, riscv32, riscv64)

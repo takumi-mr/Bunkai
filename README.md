@@ -1,4 +1,4 @@
-# Kaiseki (解析)
+# Bunkai (分解)
 
 Ghidra / IDA のようなバイナリ解析プラットフォームです。Rust 製の解析エンジンと、ブラウザで動く GUI を 1 つの実行ファイルにまとめています。
 
@@ -17,21 +17,21 @@ Ghidra / IDA のようなバイナリ解析プラットフォームです。Rust
 | 相互参照 | call / jump / data。rip 相対、ARM64 の `adrp+add/ldr`、RISC-V の `auipc+addi/ld`、ARM のリテラルプールと PIC の `add rX, pc`、ARM PLT のエミュレーションに対応 |
 | 文字列 | ASCII / UTF-16LE。参照元の命令に注釈を表示 |
 | GUI | シンボルツリー（関数・Imports・Exports・Strings・Sections）、リスティング、関数グラフ（CFG）、コールグラフ、Hex ビュー、インスペクタ（xref・呼び出し元/先） |
-| アノテーション | 名前の変更・コメント。`<file>.kaiseki.json` に自動保存し、エクスポート/インポートも可能 |
+| アノテーション | 名前の変更・コメント。`<file>.bunkai.json` に自動保存し、エクスポート/インポートも可能 |
 | CLI | `info` `funcs` `disasm` `strings` `imports` `xrefs` `export` (JSON) |
 
 ## 使い方
 
 ```sh
 cargo build --release
-./target/release/kaiseki serve path/to/binary --open   # GUI (http://127.0.0.1:8765)
-./target/release/kaiseki serve                         # 空で起動し、GUI 上でファイルをドロップ
+./target/release/bunkai serve path/to/binary --open   # GUI (http://127.0.0.1:8765)
+./target/release/bunkai serve                         # 空で起動し、GUI 上でファイルをドロップ
 
-./target/release/kaiseki info    samples/hello_x64.elf
-./target/release/kaiseki disasm  samples/hello_x64.elf main
-./target/release/kaiseki xrefs   samples/hello_x64.elf puts
-./target/release/kaiseki export  samples/hello.exe > analysis.json
-./target/release/kaiseki funcs firmware.bin --raw thumb --base 0x08000000
+./target/release/bunkai info    samples/hello_x64.elf
+./target/release/bunkai disasm  samples/hello_x64.elf main
+./target/release/bunkai xrefs   samples/hello_x64.elf puts
+./target/release/bunkai export  samples/hello.exe > analysis.json
+./target/release/bunkai funcs firmware.bin --raw thumb --base 0x08000000
 ```
 
 ### GUI のキー操作（Ghidra / IDA 風）
@@ -50,12 +50,12 @@ cargo build --release
 
 ```
 crates/
-  kaiseki-core/        解析エンジン（ライブラリ）
+  bunkai-core/        解析エンジン（ライブラリ）
     loader.rs          ELF/PE/Mach-O/Raw → 共通モデル (Binary)   [goblin]
     disasm.rs          マルチアーキテクチャ逆アセンブル + 制御フロー分類   [capstone]
     analysis.rs        関数の発見、CFG、xref、サンク解決（rayon で並列化）
     strings.rs         文字列の抽出
-  kaiseki/             CLI + HTTP サーバ (axum)
+  bunkai/             CLI + HTTP サーバ (axum)
     ui/index.html      GUI（依存なしの SPA。バイナリに埋め込み）
 samples/               テスト用バイナリ（build.sh で再生成）
 ```

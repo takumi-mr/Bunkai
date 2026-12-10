@@ -10,7 +10,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use kaiseki_core::{Binary, Function, LoadOptions, Program, XrefKind};
+use bunkai_core::{Binary, Function, LoadOptions, Program, XrefKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -30,7 +30,7 @@ struct Annotations {
 struct Session {
     prog: Program,
     ann: Annotations,
-    /// where annotations are persisted (`<file>.kaiseki.json`); None for uploads
+    /// where annotations are persisted (`<file>.bunkai.json`); None for uploads
     sidecar: Option<PathBuf>,
 }
 
@@ -94,7 +94,7 @@ pub async fn run(file: Option<String>, opts: LoadOptions, host: String, port: u1
         let t = std::time::Instant::now();
         let prog = analyze_file(&f, &opts)?;
         eprintln!("[*] {} functions, {} strings ({:.2?})", prog.functions.len(), prog.strings.len(), t.elapsed());
-        let sidecar = PathBuf::from(format!("{f}.kaiseki.json"));
+        let sidecar = PathBuf::from(format!("{f}.bunkai.json"));
         *state.write().unwrap() = Some(Session::new(prog, Some(sidecar)));
     }
 
@@ -119,7 +119,7 @@ pub async fn run(file: Option<String>, opts: LoadOptions, host: String, port: u1
     let addr = format!("{host}:{port}");
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     let url = format!("http://{addr}/");
-    eprintln!("[*] Kaiseki UI: {url}");
+    eprintln!("[*] Bunkai UI: {url}");
     if open {
         open_browser(&url);
     }
@@ -416,7 +416,7 @@ async fn project_export(State(st): State<AppState>) -> Response {
     let g = session!(st);
     let s = need!(g);
     (
-        [(header::CONTENT_DISPOSITION, "attachment; filename=\"project.kaiseki.json\"")],
+        [(header::CONTENT_DISPOSITION, "attachment; filename=\"project.bunkai.json\"")],
         Json(serde_json::to_value(&s.ann).unwrap()),
     )
         .into_response()

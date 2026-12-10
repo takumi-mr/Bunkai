@@ -30,7 +30,7 @@ jobs:
       - run: cargo build --release --target ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:
-          name: kaiseki-${{ matrix.target }}
+          name: bunkai-${{ matrix.target }}
           path: |
-            target/${{ matrix.target }}/release/kaiseki
-            target/${{ matrix.target }}/release/kaiseki.exe
+            target/${{ matrix.target }}/release/bunkai
+            target/${{ matrix.target }}/release/bunkai.exe

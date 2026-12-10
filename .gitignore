@@ -1,5 +1,5 @@
 /target
-*.kaiseki.json
+*.bunkai.json
 samples/*.o
 samples/*.obj
 samples/*.lib
