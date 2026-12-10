@@ -128,9 +128,23 @@ pub fn decode_linear(
 
 // ------------------------------------------------------------------ analysis passes
 
-/// One step of auto-analysis. Passes run in registration order over the same [`Program`].
+/// One step of auto-analysis.
+///
+/// Passes declare the named results ("artifacts") they need and produce; the
+/// registry orders them so that every pass runs after all providers of what it
+/// requires. A new pass (e.g. an LLVM lifter) therefore only states
+/// `requires: ["cfg"]` instead of naming the pass it must follow.
+///
+/// Built-in artifact names: `labels`, `functions`, `cfg`, `thunks`, `xrefs`.
+/// Larger results can be stored in [`Program::artifacts`](crate::Program::artifacts).
 pub trait AnalysisPass: Send + Sync {
     fn info(&self) -> PluginInfo;
+    fn requires(&self) -> &[&str] {
+        &[]
+    }
+    fn provides(&self) -> &[&str] {
+        &[]
+    }
     fn run(&self, program: &mut Program) -> Result<(), String>;
 }
 
@@ -172,20 +186,14 @@ impl PluginRegistry {
         self.arches.push(Arc::new(p));
         self
     }
-    /// Append a pass to the end of the pipeline.
+    /// Register a pass. Its position in the pipeline follows from `requires` / `provides`.
     pub fn add_pass(&mut self, p: impl AnalysisPass + 'static) -> &mut Self {
         self.passes.push(Arc::new(p));
         self
     }
-    /// Insert a pass right after the pass named `after` (or at the end).
-    pub fn insert_pass_after(&mut self, after: &str, p: impl AnalysisPass + 'static) -> &mut Self {
-        let i = self
-            .passes
-            .iter()
-            .position(|x| x.info().name == after)
-            .map(|i| i + 1)
-            .unwrap_or(self.passes.len());
-        self.passes.insert(i, Arc::new(p));
+    /// Unregister a pass by name (e.g. to replace a built-in one).
+    pub fn remove_pass(&mut self, name: &str) -> &mut Self {
+        self.passes.retain(|p| p.info().name != name);
         self
     }
 
@@ -198,8 +206,90 @@ impl PluginRegistry {
             .collect()
     }
 
+    /// Registered passes, in registration order (see [`Self::pipeline`] for run order).
     pub fn passes(&self) -> &[Arc<dyn AnalysisPass>] {
         &self.passes
+    }
+
+    /// Run order of the passes needed for `goals` (artifact names), or of all
+    /// passes when `goals` is `None`.
+    ///
+    /// A pass runs after every provider of each artifact it requires; ties keep
+    /// registration order. Fails on a requirement nobody provides or a cycle.
+    pub fn pipeline(&self, goals: Option<&[&str]>) -> Result<Vec<Arc<dyn AnalysisPass>>, String> {
+        let n = self.passes.len();
+        let providers = |a: &str| -> Vec<usize> {
+            (0..n)
+                .filter(|&j| self.passes[j].provides().contains(&a))
+                .collect()
+        };
+        // selection: everything, or the transitive providers of the goals
+        let mut selected = vec![goals.is_none(); n];
+        if let Some(goals) = goals {
+            let mut stack: Vec<String> = goals.iter().map(|g| g.to_string()).collect();
+            let mut seen = std::collections::HashSet::new();
+            while let Some(a) = stack.pop() {
+                if !seen.insert(a.clone()) {
+                    continue;
+                }
+                let ps = providers(&a);
+                if ps.is_empty() {
+                    return Err(format!("no pass provides `{a}`"));
+                }
+                for j in ps {
+                    selected[j] = true;
+                    stack.extend(self.passes[j].requires().iter().map(|r| r.to_string()));
+                }
+            }
+        }
+        // edges provider -> requirer
+        let mut deps: Vec<Vec<usize>> = vec![vec![]; n];
+        for i in (0..n).filter(|&i| selected[i]) {
+            for r in self.passes[i].requires() {
+                let ps = providers(r);
+                if ps.is_empty() {
+                    return Err(format!(
+                        "pass `{}` requires `{r}`, which no pass provides",
+                        self.passes[i].info().name
+                    ));
+                }
+                deps[i].extend(ps.into_iter().filter(|&j| j != i));
+            }
+        }
+        // Kahn's algorithm, lowest registration index first
+        let mut done = vec![false; n];
+        let mut order = Vec::new();
+        let total = selected.iter().filter(|s| **s).count();
+        while order.len() < total {
+            let next =
+                (0..n).find(|&i| selected[i] && !done[i] && deps[i].iter().all(|&j| done[j]));
+            let Some(i) = next else {
+                let stuck: Vec<String> = (0..n)
+                    .filter(|&i| selected[i] && !done[i])
+                    .map(|i| self.passes[i].info().name)
+                    .collect();
+                return Err(format!(
+                    "dependency cycle between passes: {}",
+                    stuck.join(", ")
+                ));
+            };
+            done[i] = true;
+            order.push(self.passes[i].clone());
+        }
+        Ok(order)
+    }
+
+    pub fn passes_mut(&mut self) -> &mut Vec<Arc<dyn AnalysisPass>> {
+        &mut self.passes
+    }
+    pub fn arches(&self) -> &[Arc<dyn ArchPlugin>] {
+        &self.arches
+    }
+    pub fn arches_mut(&mut self) -> &mut Vec<Arc<dyn ArchPlugin>> {
+        &mut self.arches
+    }
+    pub fn loaders(&self) -> &[Arc<dyn LoaderPlugin>] {
+        &self.loaders
     }
 
     pub fn arch_plugin(&self, arch: Arch) -> Option<Arc<dyn ArchPlugin>> {

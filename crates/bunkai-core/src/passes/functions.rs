@@ -19,6 +19,12 @@ impl AnalysisPass for FunctionsPass {
             "Seeds (entry, symbols, stubs, pointer tables, prologues) + recursive descent",
         )
     }
+    fn requires(&self) -> &[&str] {
+        &["labels"]
+    }
+    fn provides(&self) -> &[&str] {
+        &["functions", "cfg"]
+    }
     fn run(&self, p: &mut Program) -> Result<(), String> {
         discover(p);
         Ok(())

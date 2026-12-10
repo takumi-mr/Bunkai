@@ -6,6 +6,7 @@ use crate::loader::Binary;
 use crate::plugin::{ArchPlugin, CodeDecoder, PluginRegistry};
 use crate::strings::{self, StringEntry};
 use serde::{Deserialize, Serialize};
+use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -68,6 +69,46 @@ pub struct Program {
     /// instruction address -> owning function
     insn_owner: BTreeMap<u64, u64>,
     arch: Arc<dyn ArchPlugin>,
+    /// Results of analysis passes, by artifact name.
+    pub artifacts: Artifacts,
+}
+
+/// Named results of analysis passes.
+///
+/// Built-in results live in `Program`'s own fields and are only *marked* here;
+/// plugin results (an LLVM module, a decompiled AST...) are stored as values.
+#[derive(Default)]
+pub struct Artifacts {
+    present: std::collections::BTreeSet<String>,
+    values: HashMap<String, Box<dyn Any + Send + Sync>>,
+}
+
+impl Artifacts {
+    pub fn has(&self, name: &str) -> bool {
+        self.present.contains(name)
+    }
+    /// Record that `name` has been produced.
+    pub fn mark(&mut self, name: &str) {
+        self.present.insert(name.to_string());
+    }
+    pub fn insert<T: Any + Send + Sync>(&mut self, name: &str, value: T) {
+        self.mark(name);
+        self.values.insert(name.to_string(), Box::new(value));
+    }
+    pub fn get<T: Any>(&self, name: &str) -> Option<&T> {
+        self.values.get(name)?.downcast_ref()
+    }
+    pub fn get_mut<T: Any>(&mut self, name: &str) -> Option<&mut T> {
+        self.values.get_mut(name)?.downcast_mut()
+    }
+    /// Forget an artifact so the passes providing it run again.
+    pub fn invalidate(&mut self, name: &str) {
+        self.present.remove(name);
+        self.values.remove(name);
+    }
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.present.iter().map(String::as_str)
+    }
 }
 
 impl Program {
@@ -76,14 +117,32 @@ impl Program {
         Program::analyze_with(bin, PluginRegistry::global())
     }
 
-    /// Analyze with the architecture plugin and pass pipeline of `registry`.
+    /// Analyze with the architecture plugin and all passes of `registry`.
     pub fn analyze_with(bin: Binary, registry: &PluginRegistry) -> Result<Program, String> {
         let mut p = Program::new(bin, registry)?;
-        for pass in registry.passes() {
-            pass.run(&mut p)
-                .map_err(|e| format!("{}: {e}", pass.info().name))?;
-        }
+        p.run_passes(registry, None)?;
         Ok(p)
+    }
+
+    /// Run the passes needed for `goals` (all when `None`) in dependency order,
+    /// skipping passes whose artifacts are all present already.
+    pub fn run_passes(
+        &mut self,
+        registry: &PluginRegistry,
+        goals: Option<&[&str]>,
+    ) -> Result<(), String> {
+        for pass in registry.pipeline(goals)? {
+            let provides = pass.provides();
+            if !provides.is_empty() && provides.iter().all(|a| self.artifacts.has(a)) {
+                continue;
+            }
+            pass.run(self)
+                .map_err(|e| format!("{}: {e}", pass.info().name))?;
+            for a in provides {
+                self.artifacts.mark(a);
+            }
+        }
+        Ok(())
     }
 
     /// An unanalyzed program (strings extracted, nothing else).
@@ -109,6 +168,7 @@ impl Program {
             string_at,
             insn_owner: BTreeMap::new(),
             arch,
+            artifacts: Artifacts::default(),
         })
     }
 

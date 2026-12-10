@@ -25,11 +25,74 @@ impl AnalysisPass for CountFunctions {
             builtin: false,
         }
     }
+    fn requires(&self) -> &[&str] {
+        &["cfg"]
+    }
+    fn provides(&self) -> &[&str] {
+        &["count"]
+    }
     fn run(&self, p: &mut Program) -> Result<(), String> {
         let n = p.functions.len();
-        p.labels.insert(0, format!("functions={n}"));
+        p.artifacts.insert("count", n);
         Ok(())
     }
+}
+
+/// Stand-in for a lifter: consumes the CFG, produces an IR artifact.
+struct FakeLift;
+
+impl AnalysisPass for FakeLift {
+    fn info(&self) -> PluginInfo {
+        PluginInfo {
+            name: "lift".into(),
+            kind: PluginKind::Pass,
+            description: "test".into(),
+            builtin: false,
+        }
+    }
+    fn requires(&self) -> &[&str] {
+        &["cfg", "xrefs"]
+    }
+    fn provides(&self) -> &[&str] {
+        &["ir"]
+    }
+    fn run(&self, p: &mut Program) -> Result<(), String> {
+        assert!(p.artifacts.has("xrefs"), "ran before xrefs");
+        let ir: Vec<String> = p
+            .functions
+            .values()
+            .map(|f| format!("define @{}", f.name))
+            .collect();
+        p.artifacts.insert("ir", ir);
+        Ok(())
+    }
+}
+
+struct NeedsMissing;
+
+impl AnalysisPass for NeedsMissing {
+    fn info(&self) -> PluginInfo {
+        PluginInfo {
+            name: "broken".into(),
+            kind: PluginKind::Pass,
+            description: "test".into(),
+            builtin: false,
+        }
+    }
+    fn requires(&self) -> &[&str] {
+        &["nothing-provides-this"]
+    }
+    fn run(&self, _p: &mut Program) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+fn names(r: &PluginRegistry, goals: Option<&[&str]>) -> Vec<String> {
+    r.pipeline(goals)
+        .unwrap()
+        .iter()
+        .map(|p| p.info().name)
+        .collect()
 }
 
 #[test]
@@ -56,11 +119,61 @@ fn builtin_registry_lists_everything() {
 }
 
 #[test]
-fn custom_pass_runs_after_functions() {
-    let mut r = PluginRegistry::builtin();
-    r.insert_pass_after("functions", CountFunctions);
+fn builtin_pipeline_order() {
+    let r = PluginRegistry::builtin();
+    assert_eq!(names(&r, None), ["labels", "functions", "thunks", "xrefs"]);
+}
+
+#[test]
+fn custom_pass_is_ordered_by_requirements() {
+    // registered first, but must run after the passes providing what it needs
+    let mut r = PluginRegistry::empty();
+    r.add_pass(FakeLift).add_pass(CountFunctions);
+    for p in PluginRegistry::builtin().passes() {
+        r.passes_mut().push(p.clone());
+    }
+    for a in PluginRegistry::builtin().arches() {
+        r.arches_mut().push(a.clone());
+    }
+    assert_eq!(
+        names(&r, None),
+        ["labels", "functions", "count", "thunks", "xrefs", "lift"]
+    );
     let p = Program::analyze_with(raw(), &r).unwrap();
-    assert_eq!(p.labels.get(&0).map(String::as_str), Some("functions=2"));
+    assert_eq!(p.artifacts.get::<usize>("count"), Some(&2));
+    assert_eq!(p.artifacts.get::<Vec<String>>("ir").map(Vec::len), Some(2));
+}
+
+#[test]
+fn goals_select_only_needed_passes() {
+    let mut r = PluginRegistry::builtin();
+    r.add_pass(FakeLift).add_pass(CountFunctions);
+    assert_eq!(
+        names(&r, Some(&["count"])),
+        ["labels", "functions", "count"]
+    );
+    assert_eq!(
+        names(&r, Some(&["ir"])),
+        ["labels", "functions", "xrefs", "lift"]
+    );
+}
+
+#[test]
+fn incremental_run_skips_existing_artifacts() {
+    let mut r = PluginRegistry::builtin();
+    let mut p = Program::analyze_with(raw(), &r).unwrap();
+    r.add_pass(FakeLift);
+    p.run_passes(&r, Some(&["ir"])).unwrap();
+    assert_eq!(p.functions.len(), 2);
+    assert!(p.artifacts.has("ir"));
+}
+
+#[test]
+fn unsatisfied_requirement_is_an_error() {
+    let mut r = PluginRegistry::builtin();
+    r.add_pass(NeedsMissing);
+    let err = r.pipeline(None).err().expect("should fail");
+    assert!(err.contains("nothing-provides-this"));
 }
 
 #[test]

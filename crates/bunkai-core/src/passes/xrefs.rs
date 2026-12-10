@@ -10,6 +10,12 @@ impl AnalysisPass for XrefsPass {
     fn info(&self) -> PluginInfo {
         PluginInfo::builtin(PluginKind::Pass, "xrefs", "Code and data cross references")
     }
+    fn requires(&self) -> &[&str] {
+        &["functions"]
+    }
+    fn provides(&self) -> &[&str] {
+        &["xrefs"]
+    }
     fn run(&self, p: &mut Program) -> Result<(), String> {
         let mut xs = Vec::new();
         for f in p.functions.values() {

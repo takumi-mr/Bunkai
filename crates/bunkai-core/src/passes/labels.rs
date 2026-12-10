@@ -13,6 +13,9 @@ impl AnalysisPass for LabelsPass {
             "Names from symbols, exports, imports and strings",
         )
     }
+    fn provides(&self) -> &[&str] {
+        &["labels"]
+    }
     fn run(&self, p: &mut Program) -> Result<(), String> {
         for s in &p.bin.symbols {
             p.labels.entry(s.addr).or_insert_with(|| s.name.clone());

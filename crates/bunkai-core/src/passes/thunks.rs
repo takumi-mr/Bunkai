@@ -15,6 +15,12 @@ impl AnalysisPass for ThunksPass {
             "Name small functions that only jump to an import",
         )
     }
+    fn requires(&self) -> &[&str] {
+        &["functions"]
+    }
+    fn provides(&self) -> &[&str] {
+        &["thunks"]
+    }
     fn run(&self, p: &mut Program) -> Result<(), String> {
         let slots: HashMap<u64, String> = p
             .bin

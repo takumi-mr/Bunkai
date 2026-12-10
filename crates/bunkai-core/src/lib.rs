@@ -12,7 +12,7 @@ pub mod passes;
 pub mod plugin;
 pub mod strings;
 
-pub use analysis::{BasicBlock, Function, Program, Xref, XrefKind};
+pub use analysis::{Artifacts, BasicBlock, Function, Program, Xref, XrefKind};
 pub use disasm::{Flow, Insn};
 pub use loader::{Arch, Binary, Endian, Format, LoadOptions};
 pub use plugin::{

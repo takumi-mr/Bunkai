@@ -96,10 +96,27 @@ fn main() -> Result<()> {
     let opts = raw.to_load_options()?;
     match cli.cmd {
         Cmd::Plugins => {
+            let reg = bunkai_core::PluginRegistry::global();
             println!("{:<8} {:<10} DESCRIPTION", "KIND", "NAME");
-            for p in bunkai_core::PluginRegistry::global().plugins() {
+            for p in reg.plugins() {
                 let kind = format!("{:?}", p.kind).to_lowercase();
                 println!("{:<8} {:<10} {}", kind, p.name, p.description);
+            }
+            println!("\nPipeline (run order):");
+            println!("  {:<3} {:<10} {:<22} PROVIDES", "#", "PASS", "REQUIRES");
+            for (i, p) in reg
+                .pipeline(None)
+                .map_err(anyhow::Error::msg)?
+                .iter()
+                .enumerate()
+            {
+                println!(
+                    "  {:<3} {:<10} {:<22} {}",
+                    i + 1,
+                    p.info().name,
+                    p.requires().join(", "),
+                    p.provides().join(", ")
+                );
             }
         }
         Cmd::Info { file } => {
