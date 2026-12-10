@@ -6,6 +6,8 @@ Ghidra / IDA のようなバイナリ解析プラットフォームです。Rust
 - **読み込める形式**: ELF、PE (EXE/DLL)、Mach-O（Fat/Universal を含む）、ヘッダの無い Raw バイナリ（ファームウェア・シェルコード）
 - **対応アーキテクチャ**: x86, x86-64, ARM, Thumb（ARM/Thumb の混在に対応）, AArch64, MIPS32/64（遅延スロットに対応）, PowerPC 32/64, RISC-V 32/64（圧縮命令 C 拡張を含む）
 
+![listing](docs/screenshot-listing.png)
+
 ## 機能
 
 | | |
