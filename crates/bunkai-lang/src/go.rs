@@ -394,6 +394,7 @@ fn rewrite_value(
         }
         _ => {}
     }
+    rewrite_string_call(e);
 }
 
 /// Visit nested calls inside address or arithmetic expressions without turning base pointers or
@@ -438,6 +439,72 @@ fn string_args(p: &Program, named: &HashMap<String, u64>, args: &mut Vec<ast::Ex
             args.splice(k..k + 2, [ast::Expr::Str(t)]);
         }
         k += 1;
+    }
+}
+
+/// The `n` strings at the start of `args`: a literal is one argument (see [`string_args`]), any
+/// other string is its pointer and length.
+fn go_strings(args: &[ast::Expr], n: usize) -> Option<Vec<ast::Expr>> {
+    let mut out = vec![];
+    let mut k = 0;
+    while out.len() < n {
+        match args.get(k)? {
+            e @ ast::Expr::Str(_) => {
+                out.push(e.clone());
+                k += 1;
+            }
+            ast::Expr::Undef => return None,
+            ptr => {
+                let len = args.get(k + 1).filter(|l| **l != ast::Expr::Undef)?;
+                out.push(ast::Expr::Call {
+                    callee: Box::new(ast::Expr::Global("string".into())),
+                    args: vec![ptr.clone(), len.clone()],
+                });
+                k += 2;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Go's string runtime calls in the terms of the source:
+/// - `runtime.concatstringN(buf, a, b, ..)` (2 to 4 operands) is `a + b + ..`
+/// - `runtime.memequal(p, q, n)` is `memcmp(p, q, n) == 0`
+/// - `runtime.cmpstring(a, b)` takes its operands as strings
+///
+/// Argument registers beyond what the callee takes are stale values: they are dropped.
+fn rewrite_string_call(e: &mut ast::Expr) {
+    let ast::Expr::Call { callee, args } = e else {
+        return;
+    };
+    let ast::Expr::Global(g) = &**callee else {
+        return;
+    };
+    let new = match g.as_str() {
+        "runtime_memequal" if args.len() >= 3 => Some(ast::Expr::bin(
+            ast::BinOp::Eq,
+            ast::Expr::Call {
+                callee: Box::new(ast::Expr::Global("memcmp".into())),
+                args: args[..3].to_vec(),
+            },
+            ast::Expr::Int(0),
+        )),
+        "runtime_cmpstring" => go_strings(args, 2).map(|s| ast::Expr::Call {
+            callee: callee.clone(),
+            args: s,
+        }),
+        n => n
+            .strip_prefix("runtime_concatstring")
+            .and_then(|c| c.parse::<usize>().ok())
+            .filter(|c| (2..=4).contains(c))
+            .and_then(|c| go_strings(args.get(1..)?, c))
+            .and_then(|s| {
+                s.into_iter()
+                    .reduce(|a, b| ast::Expr::bin(ast::BinOp::Add, a, b))
+            }),
+    };
+    if let Some(n) = new {
+        *e = n;
     }
 }
 
@@ -910,6 +977,101 @@ mod tests {
         };
         Go.rewrite(&p, &mut f);
         assert_eq!(f.body[0], S::Return(Some(E::Str("hello".into()))));
+    }
+
+    fn call(name: &str, args: Vec<ast::Expr>) -> ast::Expr {
+        ast::Expr::Call {
+            callee: Box::new(ast::Expr::Global(name.into())),
+            args,
+        }
+    }
+
+    fn var(n: &str) -> ast::Expr {
+        ast::Expr::Var(n.into())
+    }
+
+    fn str_of(p: &str, l: &str) -> ast::Expr {
+        call("string", vec![var(p), var(l)])
+    }
+
+    #[test]
+    fn string_runtime_calls_become_operators() {
+        use ast::{BinOp, Expr as E};
+        let mut e = call(
+            "runtime_concatstring2",
+            vec![var("buf"), var("p"), var("n"), E::Str("!".into())],
+        );
+        rewrite_string_call(&mut e);
+        assert_eq!(e, E::bin(BinOp::Add, str_of("p", "n"), E::Str("!".into())));
+
+        // three operands, a literal in the middle; registers past the operands are stale
+        let mut e = call(
+            "runtime_concatstring3",
+            vec![
+                var("buf"),
+                var("p"),
+                var("n"),
+                E::Str(":".into()),
+                var("q"),
+                var("m"),
+                var("stale"),
+            ],
+        );
+        rewrite_string_call(&mut e);
+        assert_eq!(
+            e,
+            E::bin(
+                BinOp::Add,
+                E::bin(BinOp::Add, str_of("p", "n"), E::Str(":".into())),
+                str_of("q", "m")
+            )
+        );
+
+        // too few arguments, five operands (they spill to the stack): left alone
+        let short = call(
+            "runtime_concatstring2",
+            vec![var("buf"), var("p"), var("n")],
+        );
+        let mut e = short.clone();
+        rewrite_string_call(&mut e);
+        assert_eq!(e, short);
+        let five = call("runtime_concatstring5", vec![var("a"); 9]);
+        let mut e = five.clone();
+        rewrite_string_call(&mut e);
+        assert_eq!(e, five);
+
+        let mut e = call(
+            "runtime_memequal",
+            vec![var("p"), var("q"), var("n"), var("x")],
+        );
+        rewrite_string_call(&mut e);
+        assert_eq!(
+            e,
+            E::bin(
+                BinOp::Eq,
+                call("memcmp", vec![var("p"), var("q"), var("n")]),
+                E::Int(0)
+            )
+        );
+
+        let mut e = call(
+            "runtime_cmpstring",
+            vec![var("p"), var("n"), E::Str("zz".into()), var("x")],
+        );
+        rewrite_string_call(&mut e);
+        assert_eq!(
+            e,
+            call(
+                "runtime_cmpstring",
+                vec![str_of("p", "n"), E::Str("zz".into())]
+            )
+        );
+
+        // other calls are none of its business
+        let other = call("main_f", vec![var("a")]);
+        let mut e = other.clone();
+        rewrite_string_call(&mut e);
+        assert_eq!(e, other);
     }
 
     /// A hand-made 1.20 table with two functions.

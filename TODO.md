@@ -94,7 +94,9 @@ LLVM は WASM プラグインの中では動かせないため、ネイティブ
 - [x] 🟢 Go: 複数戻り値を `a, b := f()` の形で表示（読まれない位置は `_`、末尾の `_` は省略。呼び出しと結び付けられない値は `__retN(v)` のまま）
 - [ ] 🟢 Go: 比較のあと LLVM が呼び出し結果を定数などに置き換えると `__ret6(0)` のように残る（1692 関数で 6 行）。戻り値の数が分からないため、持ち回るだけのレジスタが結果の位置に出ることもある
 - [ ] 🟡 LLVM 19 以降の `opt` を使うと、`call range(...) i64 @llvm.ctpop.i64` のような戻り値の属性を IR パーサが読めず、デコンパイルに失敗する（Go 1.25 の amd64 バイナリで 1685 関数中 7 関数）
-- [ ] 🟢 Go: `defer` の復元、文字列の比較・連結（`runtime.concatstring*`）の書き換え
+- [x] 🟢 Go: 文字列の連結（`runtime.concatstring2〜4` → `a + b`）、比較（`runtime.memequal` → `memcmp(..) == 0`、`runtime.cmpstring` の引数を文字列に）の書き換え
+- [ ] 🟢 Go: 文字列の連結 5 個以上（引数がレジスタに収まらずスタック渡し）と `runtime.concatstrings`（スライス渡し）、長さ・先頭バイトのインライン比較（`a == "magic"`）の復元
+- [ ] 🟢 Go: `defer` の復元。open-coded（フレームのビットと終了時の `call` で、`deferwrapN` のクロージャ）、`deferprocStack`（レコードの +0x18 に関数）、`deferproc`（ループ内。`newobject` のクロージャ）の 3 形を `defer f(..)` に直す。最適化済み IR（`opt`）で形を確かめてから実装する
 - [ ] 🟢 Go: インライン展開された `WriteString` などに由来する `runtime.panicunsafeslice*` 呼び出しの整理
 - [ ] 🟢 Go: 1.2〜1.15 の古い `.gopclntab` 形式、PE（`runtime.pclntab` シンボル経由）、ビッグエンディアン
 - [x] 🟢 `bunkai lift` と `bunkai lift --all` で言語プロファイルの ABI を使う（既定は自動判定、`--lang` で上書き）
