@@ -69,6 +69,14 @@ UI・HTTP や、LLVM などの巨大な外部依存を持たない純粋な解�
   - グローバル状態は `src/store.ts`（zustand）に集約し、アノテーション変更時は `refresh()` で `rev` を進めて関連ビューを再取得させます。
   - `crates/bunkai` は `app/dist` を `rust-embed` でコンパイル時に埋め込み、`app/src-tauri` もビルド時に `app/dist` を必要とします。
 
+## プロジェクト（`bunkai-service::project`）
+
+- プロジェクトはディレクトリで、`bunkai-project.json`（ファイル一覧と `version`）、`files/<id>/annotations.json`、`cache/<id>.json` を持ちます。
+- ファイルのパスは、プロジェクトの中や隣にあるものは相対パス、それ以外は絶対パスで保存します。
+- `id` はディレクトリ名に使うため、読み込み時に区切り文字や `..` を拒否します（他人が作った一覧を開くことがあるため）。
+- キャッシュは内容の SHA-256・読み込みオプション・解析器のバージョンがすべて一致するときだけ使います。解析器のバージョンはリリースでしか変わらないので、キャッシュする内容を増やすときは開発中の古い結果に注意します。
+- `Service::open_path` がプロジェクトを受け付けるので、`serve`・MCP の `open`・デスクトップアプリは同じ経路で開けます。
+
 ## MCP サーバと AI 名前推測（`bunkai-mcp` / `bunkai-ai`）
 
 ### MCP ツール（`crates/bunkai-mcp`）

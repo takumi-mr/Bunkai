@@ -12,6 +12,7 @@ use std::sync::RwLock;
 
 pub mod decompile;
 pub mod naming;
+pub mod project;
 pub use naming::Suggestion;
 
 // ------------------------------------------------------------------ errors
@@ -74,7 +75,7 @@ pub fn parse_addr(s: &str) -> Option<u64> {
 }
 
 /// Options for files without a recognised header.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RawOptions {
     /// architecture name (x86, x86_64, arm, thumb, arm64, mips, mips64, ppc, ppc64, riscv32, riscv64)
     pub arch: Option<String>,
@@ -84,6 +85,10 @@ pub struct RawOptions {
 }
 
 impl RawOptions {
+    fn is_default(&self) -> bool {
+        *self == RawOptions::default()
+    }
+
     pub fn to_load_options(&self) -> Result<LoadOptions> {
         let raw_arch = match self.arch.as_deref().filter(|a| !a.is_empty()) {
             Some(a) => Some(Arch::parse(a).ok_or_else(|| Error::bad(format!("unknown arch {a}")))?),
@@ -246,9 +251,21 @@ impl Service {
     }
 
     /// Analyse a file on disk; annotations are persisted next to it.
+    /// A project directory (or its manifest) opens the project's main binary.
     pub fn open_path(&self, path: &str, raw: &RawOptions) -> Result<Value> {
+        if project::Project::find(std::path::Path::new(path)).is_some() {
+            let p = project::Project::open(std::path::Path::new(path))?;
+            return self.open_entry(&p, p.main_entry()?);
+        }
         let prog = analyze_file(path, &raw.to_load_options()?)?;
         Ok(self.set_program(prog, Some(PathBuf::from(format!("{path}.{SIDECAR_EXT}")))))
+    }
+
+    /// Analyse one file of a project; annotations are persisted in the project.
+    pub fn open_entry(&self, p: &project::Project, e: &project::Entry) -> Result<Value> {
+        let file = p.file_path(e);
+        let prog = analyze_file(&file.to_string_lossy(), &e.raw.to_load_options()?)?;
+        Ok(self.set_program(prog, Some(p.annotations_path(e))))
     }
 
     /// Analyse bytes (uploads); annotations live in memory.

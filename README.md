@@ -18,7 +18,7 @@ Ghidra / IDA のようなバイナリ解析プラットフォームです。Rust
 | 文字列 | ASCII / UTF-16LE。参照元の命令に注釈を表示 |
 | GUI | シンボルツリー（関数・Imports・Exports・Strings・Sections）、リスティング、関数グラフ（CFG）、コールグラフ、Hex ビュー、インスペクタ（xref・呼び出し元/先） |
 | アノテーション | 名前の変更・コメント。`<file>.bunkai.json` に自動保存し、エクスポート/インポートも可能 |
-| CLI | `info` `funcs` `disasm` `strings` `imports` `xrefs` `export` (JSON) `plugins` `mcp` `label` `lift` |
+| CLI | `info` `funcs` `disasm` `strings` `imports` `xrefs` `export` (JSON) `plugins` `mcp` `label` `lift` `project` |
 | AI による仮ラベル | `bunkai label` が、関数・変数・グローバルの名前を Claude に推測させ、確信度つきの仮の名前（`name?`）として付ける |
 | AI エージェント | `bunkai mcp` で MCP サーバとして動作。静的解析・リネーム/コメント・デバッガ・UART をツールとして提供し、すべての操作を記録 |
 | デバッグ | GDB リモートプロトコル（gdbserver / QEMU / OpenOCD / J-Link / Black Magic Probe）と UART コンソール |
@@ -55,6 +55,22 @@ task build                                 # target/release/bunkai を作るだ�
 UI だけを開発するときは、`task serve -- <file>` を起動したまま `task ui:dev` を実行します。`/api` は Vite が bunkai に転送します。
 
 関数一覧と逆アセンブルのシンボル名は、言語プロファイルに従ってデマングルされます。GUI ではデコンパイルと同じ言語設定を使います。CLI の `funcs` と `disasm` は既定で言語を自動判定し、`--lang` で上書きできます。関数の指定には元のシンボル名、デマングル後の名前、アドレスを使えます。同じ表示名の関数が複数ある場合は、元のシンボル名かアドレスで指定してください。
+
+### プロジェクト（複数のファイルをまとめる）
+
+実行ファイルと、それが使うライブラリやデバッグファイルを 1 つのディレクトリにまとめます。
+
+```sh
+bunkai project new work.bunkai
+bunkai project add work.bunkai app                    # 実行ファイル
+bunkai project add work.bunkai libfoo.so --library
+bunkai project add work.bunkai app.debug --debug-for app
+bunkai project analyze work.bunkai                    # 解析して要約をキャッシュ
+bunkai project info work.bunkai
+bunkai serve work.bunkai                              # 最初の実行ファイルを開く
+```
+
+プロジェクト経由で開いたファイルの名前とコメントは、プロジェクトの中に保存します（追加時点の `<file>.bunkai.json` は引き継ぎます）。現状は土台の段階です。デバッグファイルは登録するだけでまだ読まず、キャッシュは要約だけ、GUI で開けるのは最初の実行ファイルだけです。
 
 ### AI エージェントから使う（MCP）
 

@@ -59,6 +59,13 @@ enum Cmd {
     Export { file: String },
     /// List the registered loader / architecture / analysis-pass plugins
     Plugins,
+    /// Group related files (binary, libraries, debug files) and cache their analysis
+    ///
+    /// `serve` and `mcp` accept a project directory and open its first binary.
+    Project {
+        #[command(subcommand)]
+        cmd: ProjectCmd,
+    },
     /// Serve the Model Context Protocol on stdin/stdout for AI agents
     Mcp {
         /// file to open at startup (agents can also call the `open` tool)
@@ -158,7 +165,97 @@ enum Cmd {
     },
 }
 
+#[derive(Subcommand)]
+enum ProjectCmd {
+    /// Create an empty project directory
+    New { dir: PathBuf },
+    /// Add a file; --raw / --base / --big-endian are remembered for it
+    Add {
+        dir: PathBuf,
+        file: PathBuf,
+        /// the file is a dynamic library
+        #[arg(long, conflicts_with = "debug_for")]
+        library: bool,
+        /// the file holds debug information of this file id (only recorded for now)
+        #[arg(long, value_name = "ID")]
+        debug_for: Option<String>,
+    },
+    /// List the files and what is cached about them
+    Info { dir: PathBuf },
+    /// Analyse the files whose cache is missing or stale
+    Analyze { dir: PathBuf },
+}
+
+fn project(cmd: ProjectCmd, raw: RawOptions) -> Result<()> {
+    match cmd {
+        ProjectCmd::New { dir } => {
+            Project::create(&dir)?;
+            println!("created {}", dir.display());
+        }
+        ProjectCmd::Add {
+            dir,
+            file,
+            library,
+            debug_for,
+        } => {
+            let role = match (&debug_for, library) {
+                (Some(_), _) => Role::Debug,
+                (None, true) => Role::Library,
+                (None, false) => Role::Binary,
+            };
+            // without --raw the format is detected, so nothing needs remembering
+            let raw = if raw.arch.is_some() {
+                raw
+            } else {
+                RawOptions::default()
+            };
+            let mut p = Project::open(&dir)?;
+            let e = p.add(&file, role, debug_for.as_deref(), raw)?;
+            println!("added {}", e.id);
+        }
+        ProjectCmd::Info { dir } => {
+            let p = Project::open(&dir)?;
+            for e in p.files() {
+                let role = format!("{:?}", e.role).to_lowercase();
+                println!("{}  [{role}]  {}", e.id, e.path);
+                if let Some(of) = &e.of {
+                    println!("    describes {of}");
+                } else if let Some(c) = p.cached(e) {
+                    println!(
+                        "    {} {}: {} functions, {} imports, {} exports",
+                        c.format, c.arch, c.functions, c.imports, c.exports
+                    );
+                    if !c.libraries.is_empty() {
+                        println!("    needs {}", c.libraries.join(", "));
+                    }
+                } else {
+                    println!("    not analysed");
+                }
+            }
+        }
+        ProjectCmd::Analyze { dir } => {
+            let p = Project::open(&dir)?;
+            let mut failed = 0;
+            for e in p.files().iter().filter(|e| e.role != Role::Debug) {
+                match p.analyze(&e.id) {
+                    Ok(c) => println!("{}: {} functions", e.id, c.functions),
+                    Err(err) => {
+                        failed += 1;
+                        eprintln!("{}: {err}", e.id);
+                    }
+                }
+            }
+            if failed > 0 {
+                return Err(anyhow!("{failed} files failed"));
+            }
+        }
+    }
+    Ok(())
+}
+
+use bunkai_service::project::{Project, Role};
 use bunkai_service::{RawOptions, parse_addr};
+use std::path::PathBuf;
 
 fn analyze_file(path: &str, opts: &LoadOptions) -> Result<Program> {
     bunkai_service::analyze_file(path, opts).map_err(|e| anyhow!(e))
@@ -193,6 +290,7 @@ fn main() -> Result<()> {
     };
     let opts = raw.to_load_options()?;
     match cli.cmd {
+        Cmd::Project { cmd } => project(cmd, raw)?,
         Cmd::Mcp {
             file,
             allow_hw,

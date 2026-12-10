@@ -12,3 +12,4 @@ bunkai-llvm = { version = "0.1.0", path = "../bunkai-llvm" } # x-release-please-
 regex = "1.13.2"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11.3"
