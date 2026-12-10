@@ -120,7 +120,27 @@ pub fn detect_from(e: &Evidence) -> (&'static dyn Lang, u8) {
 }
 
 pub fn detect(p: &Program) -> (&'static dyn Lang, u8) {
-    detect_from(&Evidence::of(p))
+    *p.artifacts
+        .get_or_init_shared("lang.detected", || detect_from(&Evidence::of(p)))
+}
+
+/// Resolve a displayed symbol after the caller has tried exact names and addresses.
+pub fn resolve_demangled(p: &Program, lang: &dyn Lang, name: &str) -> Result<Option<u64>, String> {
+    let mut matches = p
+        .labels
+        .iter()
+        .map(|(&addr, label)| (addr, label.as_str()))
+        .chain(p.functions.values().map(|f| (f.addr, f.name.as_str())))
+        .filter_map(|(addr, raw)| (lang.demangle(raw).as_deref() == Some(name)).then_some(addr));
+    let Some(addr) = matches.next() else {
+        return Ok(None);
+    };
+    if matches.any(|other| other != addr) {
+        return Err(format!(
+            "ambiguous demangled name '{name}'; use a mangled name or address"
+        ));
+    }
+    Ok(Some(addr))
 }
 
 /// The profile to use: the user's `choice` (`None` or `"auto"`: detect).

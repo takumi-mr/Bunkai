@@ -54,6 +54,8 @@ cargo build --release -p bunkai
 
 UI だけを開発するときは、`bunkai serve <file>` を起動したまま `cd app && bun run dev` を実行します。`/api` は Vite が bunkai に転送します。
 
+関数一覧と逆アセンブルのシンボル名は、言語プロファイルに従ってデマングルされます。GUI ではデコンパイルと同じ言語設定を使います。CLI の `funcs` と `disasm` は既定で言語を自動判定し、`--lang` で上書きできます。関数の指定には元のシンボル名、デマングル後の名前、アドレスを使えます。同じ表示名の関数が複数ある場合は、元のシンボル名かアドレスで指定してください。
+
 ### AI エージェントから使う（MCP）
 
 `bunkai mcp` は、標準入出力で [Model Context Protocol](https://modelcontextprotocol.io) を話すサーバです。Claude Code などのエージェントが、Bunkai の解析機能をツールとして呼び出し、自律的に解析を進められます。エージェントが付けた名前やコメントは `<file>.bunkai.json` に保存され、GUI でそのまま確認できます。
