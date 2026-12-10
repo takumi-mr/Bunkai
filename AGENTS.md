@@ -28,6 +28,7 @@ crates/bunkai-service/   UI 向け API。Session、アノテーション、JSON 
 crates/bunkai-debug/     デバッグ接続。transport.rs（TCP / シリアル）、gdb.rs（GDB RSP クライアント）、uart.rs（コンソール）、target.rs（DebugTarget trait）
 crates/bunkai-mcp/       MCP サーバ。lib.rs が JSON-RPC、tools.rs がツールの定義（TOOLS 表）と処理
 crates/bunkai-ai/        Claude API のクライアント（claude.rs、生の HTTP）と、仮の名前付け（lib.rs の label）
+crates/bunkai-llvm/      LLVM IR へのリフト。operand.rs（Intel 構文のオペランド）、lift.rs（x86-64 → テキストの IR）、opt.rs（最適化：feature `llvm` なら inkwell、なければ `opt` コマンド）
 crates/bunkai/           CLI（clap）と、ブラウザ版の HTTP サーバ（axum）。app/dist を rust-embed で埋め込む
 app/                     フロントエンド（React + TS + zustand + @tanstack/react-virtual）
   src/api.ts             通信層。Tauri では invoke、ブラウザでは fetch('/api/...')
@@ -90,6 +91,13 @@ UI から呼ぶ機能は、次の 4 か所を必ずそろえて変更します�
 - 推測の材料は `bunkai-service/src/naming.rs` の `naming_context` にまとめています。CLI の `bunkai label` と MCP の `naming_context` は同じものを使います。材料を変えたら `bunkai label --eval` で精度を比べてください。
 - `hide`（評価用）では、シンボル由来の名前を `sub_` / `data_` に置き換え、インポートと文字列だけを残します。
 - Claude API の呼び出しは `bunkai-ai/src/claude.rs` だけで行います。テストは実際の API を呼ばず、`tests/mock.rs` のモックサーバを使います。API キーをコードやテストに書かないでください。
+
+### デコンパイラ（bunkai-llvm）
+
+- リフトは LLVM に依存させません（テキストの IR を作るだけ）。LLVM を使うのは `opt.rs` だけで、feature `llvm` がなくても `cargo build --workspace` と `cargo test --workspace` が通る状態を保ちます。LLVM が見つからないテストは、最適化の確認だけを飛ばします。
+- feature `llvm` でビルドするには LLVM 18 の開発ファイル（Ubuntu では `llvm-18-dev libpolly-18-dev`）と `LLVM_SYS_181_PREFIX=/usr/lib/llvm-18` が必要です。
+- 命令を追加したら `bunkai lift --all <大きいバイナリ>` で、IR が LLVM の検証を通ること（failed が 0）と、変換できない命令の割合を確認します。
+- 変換できない命令は `@__bunkai_unlifted(アドレス)` の呼び出しとして残し、関数全体を失敗させません。
 
 ### デバッグ接続
 

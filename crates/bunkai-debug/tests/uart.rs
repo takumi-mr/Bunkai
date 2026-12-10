@@ -1,5 +1,7 @@
 //! Serial console against a fake device on a pseudo terminal.
-#![cfg(unix)]
+// macOS ptys reject the serial ioctls (IOSSIOSPEED: "Not a typewriter"), so the
+// fake device only works on Linux; real serial ports are not affected.
+#![cfg(target_os = "linux")]
 
 use bunkai_debug::{Console, Endpoint};
 use std::ffi::CStr;

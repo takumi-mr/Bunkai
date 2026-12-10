@@ -1,0 +1,15 @@
+[package]
+name = "bunkai-llvm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lift machine code to LLVM IR and simplify it with LLVM (decompiler front end)"
+
+[features]
+# Run LLVM's optimizer in process (needs LLVM 18: llvm-config-18 or LLVM_SYS_181_PREFIX).
+# Without it the lifter still works and `opt` from PATH is used when present.
+llvm = ["dep:inkwell"]
+
+[dependencies]
+bunkai-core = { version = "0.1.0", path = "../bunkai-core" }
+inkwell = { version = "0.11.0", default-features = false, features = ["llvm18-1-prefer-dynamic", "target-x86"], optional = true }

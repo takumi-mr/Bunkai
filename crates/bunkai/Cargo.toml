@@ -16,6 +16,11 @@ rust-embed = { version = "8.14.0", features = ["mime-guess"] }
 mime_guess = "2.0.5"
 bunkai-mcp = { version = "0.1.0", path = "../bunkai-mcp" }
 bunkai-ai = { version = "0.1.0", path = "../bunkai-ai" }
+bunkai-llvm = { version = "0.1.0", path = "../bunkai-llvm" }
+
+[features]
+# run LLVM's optimizer in process (needs LLVM 18 development files)
+llvm = ["bunkai-llvm/llvm"]
 
 [target."cfg(unix)".dependencies]
 libc = "0.2.191"

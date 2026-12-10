@@ -18,7 +18,7 @@ Ghidra / IDA のようなバイナリ解析プラットフォームです。Rust
 | 文字列 | ASCII / UTF-16LE。参照元の命令に注釈を表示 |
 | GUI | シンボルツリー（関数・Imports・Exports・Strings・Sections）、リスティング、関数グラフ（CFG）、コールグラフ、Hex ビュー、インスペクタ（xref・呼び出し元/先） |
 | アノテーション | 名前の変更・コメント。`<file>.bunkai.json` に自動保存し、エクスポート/インポートも可能 |
-| CLI | `info` `funcs` `disasm` `strings` `imports` `xrefs` `export` (JSON) `plugins` `mcp` `label` |
+| CLI | `info` `funcs` `disasm` `strings` `imports` `xrefs` `export` (JSON) `plugins` `mcp` `label` `lift` |
 | AI による仮ラベル | `bunkai label` が、関数・変数・グローバルの名前を Claude に推測させ、確信度つきの仮の名前（`name?`）として付ける |
 | AI エージェント | `bunkai mcp` で MCP サーバとして動作。静的解析・リネーム/コメント・デバッガ・UART をツールとして提供し、すべての操作を記録 |
 | デバッグ | GDB リモートプロトコル（gdbserver / QEMU / OpenOCD / J-Link / Black Magic Probe）と UART コンソール |
@@ -102,6 +102,18 @@ claude mcp add bunkai -- /path/to/bunkai mcp --allow-hw --journal bunkai-journal
 | `Esc` / `Alt+←` / `Alt+→` | 戻る / 進む |
 | `↑` `↓` | 行の移動 |
 
+### デコンパイラ（LLVM IR へのリフト）
+
+x86-64 の関数を LLVM IR に変換し、LLVM の最適化で式にまとめます（制御構造の復元と疑似 C の出力はこれから）。
+
+```sh
+bunkai lift samples/hello_x64.elf main            # 最適化した IR
+bunkai lift samples/hello_x64.elf main --raw-ir   # 変換しただけの IR
+bunkai lift --all /usr/bin/python3                # 全関数を変換し、変換できなかった命令を集計
+```
+
+最適化には LLVM 18 を使います。`cargo build --features llvm` でプロセス内に組み込むか（`llvm-18-dev` が必要）、PATH に `opt` があればそれを呼びます。変換だけなら LLVM は要りません。
+
 ### AI に名前を推測させる（`bunkai label`）
 
 ストリップされたバイナリの `sub_1189` のような関数に、AI（Claude）が推測した仮の名前を付けます。
@@ -128,6 +140,7 @@ crates/
   bunkai-debug/        デバッグ接続（GDB リモートプロトコル、UART、TCP / シリアルの通信路）
   bunkai-mcp/          MCP サーバ（AI エージェント向けのツール）
   bunkai-ai/           Claude API のクライアントと、仮の名前付け（bunkai label）
+  bunkai-llvm/         LLVM IR へのリフト（x86-64）と、LLVM による最適化（デコンパイラの前段）
   bunkai/              CLI + ブラウザ版の HTTP サーバ (axum)。app/dist を埋め込む
 app/                   フロントエンド（bun + Vite + React + TypeScript + zustand）
   src/api.ts           通信層：Tauri では invoke、ブラウザでは fetch を使う

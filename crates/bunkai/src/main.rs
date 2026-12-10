@@ -62,6 +62,21 @@ enum Cmd {
         #[arg(long)]
         journal: Option<std::path::PathBuf>,
     },
+    /// Lift a function to LLVM IR and simplify it with LLVM (x86-64)
+    ///
+    /// The optimizer runs in process when built with `--features llvm`,
+    /// otherwise through `opt` from LLVM on PATH.
+    Lift {
+        file: String,
+        /// function name or address (default: entry point)
+        target: Option<String>,
+        /// print the IR as lifted, without optimization
+        #[arg(long)]
+        raw_ir: bool,
+        /// lift every function and report how much could not be lifted
+        #[arg(long)]
+        all: bool,
+    },
     /// Ask Claude for provisional names of functions, variables and globals
     ///
     /// Walks the call graph bottom-up and stores suggestions (with confidence)
@@ -177,6 +192,83 @@ fn main() -> Result<()> {
             no_fallbacks,
             json,
         )?,
+        Cmd::Lift {
+            file,
+            target,
+            raw_ir,
+            all,
+        } => {
+            let p = analyze_file(&file, &opts)?;
+            if all {
+                let (mut ok, mut failed, mut insns, mut unlifted) = (0, 0, 0, 0);
+                let mut missing: std::collections::HashMap<String, usize> = Default::default();
+                for f in p.functions.values().filter(|f| f.thunk_of.is_none()) {
+                    match bunkai_llvm::lift(&p, f).and_then(|l| {
+                        if raw_ir {
+                            Ok(l)
+                        } else {
+                            bunkai_llvm::optimize(&l.ir).map(|_| l)
+                        }
+                    }) {
+                        Ok(l) => {
+                            ok += 1;
+                            unlifted += l.unlifted;
+                            for m in &l.unlifted_mnemonics {
+                                *missing.entry(m.clone()).or_default() += 1;
+                            }
+                            insns += f.insn_count();
+                        }
+                        Err(e) => {
+                            failed += 1;
+                            eprintln!(
+                                "{} @ 0x{:x}: {}",
+                                f.name,
+                                f.addr,
+                                e.lines().next().unwrap_or("")
+                            );
+                        }
+                    }
+                }
+                println!(
+                    "{ok} functions lifted{}, {failed} failed; {unlifted} of {insns} instructions not lifted ({:.1}%)",
+                    if raw_ir { "" } else { " and optimized" },
+                    100.0 * unlifted as f64 / insns.max(1) as f64
+                );
+                let mut top: Vec<_> = missing.into_iter().collect();
+                top.sort_by_key(|x| std::cmp::Reverse(x.1));
+                if !top.is_empty() {
+                    let t: Vec<String> = top
+                        .iter()
+                        .take(25)
+                        .map(|(m, n)| format!("{m} {n}"))
+                        .collect();
+                    println!("not lifted: {}", t.join(", "));
+                }
+                return Ok(());
+            }
+            let addr = match target {
+                Some(t) => resolve(&p, &t).ok_or_else(|| anyhow!("cannot resolve {t}"))?,
+                None => p.bin.info.entry,
+            };
+            let f = p
+                .function_containing(addr)
+                .ok_or_else(|| anyhow!("no function at 0x{addr:x}"))?;
+            let l = bunkai_llvm::lift(&p, f).map_err(anyhow::Error::msg)?;
+            if l.unlifted > 0 {
+                eprintln!(
+                    "[!] {} instructions could not be lifted (calls to @__bunkai_unlifted)",
+                    l.unlifted
+                );
+            }
+            if raw_ir {
+                print!("{}", l.ir);
+            } else {
+                print!(
+                    "{}",
+                    bunkai_llvm::optimize(&l.ir).map_err(anyhow::Error::msg)?
+                );
+            }
+        }
         Cmd::Plugins => {
             let reg = bunkai_core::PluginRegistry::global();
             println!("{:<8} {:<10} DESCRIPTION", "KIND", "NAME");

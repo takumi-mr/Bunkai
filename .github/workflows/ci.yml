@@ -34,6 +34,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev gdbserver
+      - name: LLVM 18 for the decompiler (in-process optimizer)
+        if: matrix.os == 'ubuntu-24.04-arm'
+        run: sudo apt-get install -y llvm-18-dev libpolly-18-dev
       - name: Frontend
         working-directory: app
         run: |
@@ -42,6 +45,11 @@ jobs:
       - name: Tests
         if: ${{ !matrix.cross }}
         run: cargo test --workspace --target ${{ matrix.target }}
+      - name: Decompiler with in-process LLVM
+        if: matrix.os == 'ubuntu-24.04-arm'
+        env:
+          LLVM_SYS_181_PREFIX: /usr/lib/llvm-18
+        run: cargo test -p bunkai-llvm --features llvm
       - name: CLI / browser-mode server
         run: cargo build --release -p bunkai --target ${{ matrix.target }}
       - name: Desktop app (installers)

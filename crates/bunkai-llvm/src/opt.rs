@@ -1,0 +1,100 @@
+//! Run LLVM's scalar optimizations on lifted IR.
+
+/// The pass pipeline (new pass manager syntax).
+pub const PIPELINE: &str = "function(sroa,early-cse,instcombine<no-verify-fixpoint>,simplifycfg,sroa,gvn,instcombine<no-verify-fixpoint>,simplifycfg,adce,instcombine<no-verify-fixpoint>,simplifycfg)";
+
+/// Optimize an IR module given as text and return it as text.
+pub fn optimize(ir: &str) -> Result<String, String> {
+    imp::optimize(ir)
+}
+
+/// Where the optimization runs: `in-process` or the path of `opt`.
+pub fn backend() -> Option<String> {
+    imp::backend()
+}
+
+#[cfg(feature = "llvm")]
+mod imp {
+    use super::PIPELINE;
+    use inkwell::OptimizationLevel;
+    use inkwell::context::Context;
+    use inkwell::memory_buffer::MemoryBuffer;
+    use inkwell::passes::PassBuilderOptions;
+    use inkwell::targets::{CodeModel, InitializationConfig, RelocMode, Target};
+
+    pub fn backend() -> Option<String> {
+        Some("in-process".into())
+    }
+
+    pub fn optimize(ir: &str) -> Result<String, String> {
+        Target::initialize_x86(&InitializationConfig::default());
+        let ctx = Context::create();
+        let buf = MemoryBuffer::create_from_memory_range_copy(ir.as_bytes(), "lifted");
+        let m = ctx.create_module_from_ir(buf).map_err(|e| e.to_string())?;
+        m.verify()
+            .map_err(|e| format!("lifted IR is invalid: {e}"))?;
+        // the lifted code's target, not the host's (Bunkai may run on ARM)
+        let triple = inkwell::targets::TargetTriple::create("x86_64-unknown-linux-gnu");
+        let target = Target::from_name("x86-64").ok_or("x86-64 target missing")?;
+        let tm = target
+            .create_target_machine(
+                &triple,
+                "x86-64",
+                "",
+                OptimizationLevel::Default,
+                RelocMode::Default,
+                CodeModel::Default,
+            )
+            .ok_or("cannot create target machine")?;
+        m.run_passes(PIPELINE, &tm, PassBuilderOptions::create())
+            .map_err(|e| e.to_string())?;
+        Ok(m.print_to_string().to_string())
+    }
+}
+
+#[cfg(not(feature = "llvm"))]
+mod imp {
+    use super::PIPELINE;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    fn find() -> Option<String> {
+        ["opt-18", "opt", "opt-19", "opt-20", "opt-17"]
+            .into_iter()
+            .find(|c| {
+                Command::new(c)
+                    .arg("--version")
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+            })
+            .map(String::from)
+    }
+
+    pub fn backend() -> Option<String> {
+        find()
+    }
+
+    pub fn optimize(ir: &str) -> Result<String, String> {
+        let opt =
+            find().ok_or("LLVM `opt` not found: install LLVM or build with `--features llvm`")?;
+        let mut c = Command::new(&opt)
+            .args(["-S", &format!("-passes={PIPELINE}"), "-o", "-", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("{opt}: {e}"))?;
+        c.stdin
+            .take()
+            .unwrap()
+            .write_all(ir.as_bytes())
+            .map_err(|e| e.to_string())?;
+        let o = c.wait_with_output().map_err(|e| e.to_string())?;
+        if !o.status.success() {
+            return Err(format!("{opt}: {}", String::from_utf8_lossy(&o.stderr)));
+        }
+        Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+    }
+}

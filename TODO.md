@@ -70,13 +70,18 @@
 ## LLVM ベースのデコンパイラ
 
 機械語を LLVM IR にリフトし、LLVM の最適化で式を簡単にしてから、制御構造を復元して疑似 C を出します。
-LLVM は大きいので本体には入れず、`bunkai-llvm` クレート（cargo の feature `llvm`）として、パイプラインに `requires: cfg` のパスで差し込みます。
+リフトは Rust だけでテキストの LLVM IR を作るので、LLVM がなくてもビルド・テストできます。最適化だけ LLVM を使い、feature `llvm`（inkwell + LLVM 18）ならプロセス内で、なければ PATH の `opt` で実行します。
 LLVM は WASM プラグインの中では動かせないため、ネイティブのオプション機能（または別プロセス）とします。
 
-- [ ] 🔴 `bunkai-llvm` クレートの骨組み（inkwell + LLVM 18。CI では feature を切ってビルドが通ること）
-- [ ] 🔴 x86-64 のリフト：レジスタとフラグを関数ローカルの alloca に置き、メモリは load / store、call / ret を関数呼び出しに変換（パス `lift.llvm`：`requires: cfg` → `provides: ir.llvm`）
-- [ ] 🔴 最適化パス（`llvm.opt`）：mem2reg / SROA / instcombine / simplifycfg / GVN / DCE で、レジスタ操作を SSA の式にまとめる
-- [ ] 🟡 呼び出し規約から引数と戻り値を復元し、スタックフレームをローカル変数に分ける（最適化が効くための前提）
+- [x] 🔴 `bunkai-llvm` クレートの骨組み（inkwell + LLVM 18。feature を切ってもビルド・テストが通る。CI の ARM Linux ジョブで feature ありもテスト）
+- [x] 🔴 x86-64 のリフト：レジスタとフラグを alloca に置き、スタックは静的なスタック高さ解析で `%frame` の中のスロットに対応づける。条件分岐は直前の比較から `icmp` を直接作る（パス `lift.llvm`：`requires: cfg` → `provides: ir.llvm`、CLI `bunkai lift`）
+- [x] 🔴 最適化パス（`llvm.opt`）：sroa / early-cse / instcombine / simplifycfg / gvn / adce で、レジスタ操作とスタックの退避を SSA の式にまとめる
+- [x] 🟡 python3（約 9,000 関数）と coreutils の全関数で、リフトした IR が LLVM の検証を通ることを確認
+- [ ] 🟡 リフトできない命令を減らす：x87、SSE の浮動小数点・整数 SIMD、`rep movs` / `rep stos`（memcpy / memset に変換）、`notrack jmp`、8 ビットの mul / div
+- [ ] 🟡 グローバル変数の型：今は `external global i8` へのポインタ。参照の幅からサイズと型を推測する
+- [ ] 🟡 Windows x64 の呼び出し規約（rcx, rdx, r8, r9 とシャドウ領域）。PE ではこちらを使う
+- [ ] 🟡 引数と戻り値の数を復元する（今は 6 引数・戻り値 i64 で固定。使われるレジスタと、呼び出し元での設定から決める）
+- [x] 🟡 スタックフレームをスロットに分け、最適化で SSA の値にする（`-O0` のコードの退避・復帰が消える）
 - [ ] 🟡 構造化（`decompile`）：LLVM IR の CFG から if / while / switch を復元して AST を作る（goto を減らすアルゴリズム）
 - [ ] 🟡 AST から疑似 C を出力。GUI にデコンパイル表示を追加し、逆アセンブルの行と対応づける
 - [ ] 🟡 AArch64 / RISC-V のリフト（各 `ArchPlugin` に命令の意味を書く）

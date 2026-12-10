@@ -1,0 +1,1230 @@
+//! x86-64 → LLVM IR (text).
+//!
+//! The lifted function keeps every general purpose register and the four
+//! arithmetic flags in allocas, so LLVM's `sroa` / `mem2reg` turn them into
+//! SSA values. The stack is not a register: a static stack-height analysis
+//! gives every instruction its `rsp` (and frame-pointer `rbp`) offset from the
+//! entry `rsp`, and stack accesses become accesses to one `%frame` alloca, so
+//! spilled locals also turn into SSA values. Conditions are taken straight
+//! from the last flag-setting instruction of the block when possible
+//! (`cmp a, b; jg` → `icmp sgt a, b`), with flag allocas as the fallback.
+//!
+//! Calls use the System V convention: rdi, rsi, rdx, rcx, r8, r9 in, rax out,
+//! caller-saved registers clobbered.
+
+use crate::operand::{GPRS, Mem, Operand, RBP, RIP, RSP, Reg, XMM, parse, split};
+use bunkai_core::{Arch, Flow, Function, Insn, Program};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write;
+
+const ARGS: [usize; 6] = [7, 6, 2, 1, 8, 9]; // rdi rsi rdx rcx r8 r9
+const CLOBBERED: [usize; 9] = [1, 2, 6, 7, 8, 9, 10, 11, 0];
+/// Bytes above the entry rsp kept in the frame (return address, stack arguments).
+const ABOVE: i64 = 64;
+
+/// A name usable as a quoted LLVM identifier.
+fn ident(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c == '"' || c == '\\' || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Stack {
+    rsp: Option<i64>,
+    /// rbp holds a stack address (frame pointer)
+    rbp: Option<i64>,
+}
+
+/// Stack height at the start of every block.
+fn stack_heights(f: &Function) -> HashMap<u64, Stack> {
+    let index: HashMap<u64, usize> = f
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.start, i))
+        .collect();
+    let mut at: HashMap<u64, Stack> = HashMap::new();
+    let Some(first) = f
+        .blocks
+        .iter()
+        .find(|b| b.start == f.addr)
+        .or(f.blocks.first())
+    else {
+        return at;
+    };
+    at.insert(
+        first.start,
+        Stack {
+            rsp: Some(0),
+            rbp: None,
+        },
+    );
+    let mut work = vec![first.start];
+    while let Some(s) = work.pop() {
+        let b = &f.blocks[index[&s]];
+        let mut st = at[&s];
+        for i in &b.insns {
+            st = step(st, i);
+        }
+        for succ in &b.succs {
+            if index.contains_key(succ) && !at.contains_key(succ) {
+                at.insert(*succ, st);
+                work.push(*succ);
+            }
+        }
+    }
+    at
+}
+
+/// Effect of one instruction on the stack state.
+fn step(mut st: Stack, i: &Insn) -> Stack {
+    let ops: Vec<Option<Operand>> = split(&i.op_str).into_iter().map(parse).collect();
+    let is = |k: usize, id: usize, bits: u32| matches!(ops.get(k), Some(Some(Operand::Reg(r))) if r.id == id && r.bits == bits);
+    let imm = |k: usize| match ops.get(k) {
+        Some(Some(Operand::Imm(v))) => Some(*v),
+        _ => None,
+    };
+    let add = |o: Option<i64>, d: i64| o.map(|x| x + d);
+    match i.mnemonic.as_str() {
+        "push" => st.rsp = add(st.rsp, -8),
+        "pop" => {
+            if is(0, RBP, 64) {
+                st.rbp = None;
+            }
+            st.rsp = add(st.rsp, 8);
+        }
+        "sub" if is(0, RSP, 64) => st.rsp = imm(1).and_then(|v| add(st.rsp, -v)),
+        "add" if is(0, RSP, 64) => st.rsp = imm(1).and_then(|v| add(st.rsp, v)),
+        "and" if is(0, RSP, 64) => {} // realignment: keep the offset (approximation)
+        "mov" if is(0, RBP, 64) && is(1, RSP, 64) => st.rbp = st.rsp,
+        "mov" if is(0, RSP, 64) && is(1, RBP, 64) => st.rsp = st.rbp,
+        "leave" => {
+            st.rsp = add(st.rbp, 8);
+            st.rbp = None;
+        }
+        "lea" if is(0, RSP, 64) => {
+            st.rsp = match ops.get(1) {
+                Some(Some(Operand::Mem(m))) if m.index.is_none() => match m.base {
+                    Some(b) if b.id == RBP => add(st.rbp, m.disp),
+                    Some(b) if b.id == RSP => add(st.rsp, m.disp),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        _ => {
+            // any other write to rbp makes it an ordinary register
+            if is(0, RBP, 64) || matches!(ops.first(), Some(Some(Operand::Reg(r))) if r.id == RBP) {
+                let writes = !matches!(i.mnemonic.as_str(), "cmp" | "test" | "push");
+                if writes {
+                    st.rbp = None;
+                }
+            }
+            if matches!(ops.first(), Some(Some(Operand::Reg(r))) if r.id == RSP)
+                && !matches!(i.mnemonic.as_str(), "cmp" | "test" | "push")
+            {
+                st.rsp = None;
+            }
+        }
+    }
+    st
+}
+
+/// The last flag-setting operation in the current block.
+#[derive(Clone)]
+enum Flags {
+    /// a - b (cmp / sub)
+    Sub {
+        ty: String,
+        a: String,
+        b: String,
+        r: String,
+    },
+    /// logic result (test / and / or / xor): CF = OF = 0
+    Logic { ty: String, r: String },
+    /// result only (add, inc, dec, shifts, ...): ZF / SF reliable
+    Result { ty: String, r: String },
+}
+
+struct Lifter<'a> {
+    prog: &'a Program,
+    f: &'a Function,
+    out: String,
+    tmp: usize,
+    /// declared callees / globals: name -> declaration
+    decls: BTreeMap<String, String>,
+    blocks: BTreeSet<u64>,
+    frame_size: i64,
+    frame_low: i64,
+    st: Stack,
+    flags: Option<Flags>,
+    unlifted: usize,
+    unlifted_mn: Vec<String>,
+    /// blocks synthesized for conditional tail calls
+    extra: String,
+}
+
+fn ty(bits: u32) -> String {
+    format!("i{bits}")
+}
+
+impl Lifter<'_> {
+    fn t(&mut self) -> String {
+        self.tmp += 1;
+        format!("%t{}", self.tmp)
+    }
+    fn emit(&mut self, s: impl AsRef<str>) {
+        self.out.push_str("  ");
+        self.out.push_str(s.as_ref());
+        self.out.push('\n');
+    }
+    fn calc(&mut self, expr: impl AsRef<str>) -> String {
+        let t = self.t();
+        self.emit(format!("{t} = {}", expr.as_ref()));
+        t
+    }
+
+    fn name_of(&self, a: u64) -> String {
+        self.prog
+            .labels
+            .get(&a)
+            .cloned()
+            .or_else(|| self.prog.functions.get(&a).map(|f| f.name.clone()))
+            .unwrap_or_else(|| format!("sub_{a:x}"))
+    }
+    /// `@"name"` of a function, declared when not the one being lifted
+    fn func_ref(&mut self, a: u64) -> String {
+        let n = ident(&self.name_of(a));
+        if a != self.f.addr {
+            self.decls
+                .entry(n.clone())
+                .or_insert_with(|| format!("declare i64 @\"{n}\"(i64, i64, i64, i64, i64, i64)"));
+        }
+        format!("@\"{n}\"")
+    }
+    /// pointer to a global at an absolute address
+    fn global(&mut self, a: u64) -> String {
+        if self.prog.functions.contains_key(&a) {
+            return self.func_ref(a);
+        }
+        let n = match self.prog.labels.get(&a) {
+            Some(l) => ident(l),
+            None => format!("g_{a:x}"),
+        };
+        self.decls
+            .entry(format!("g:{n}"))
+            .or_insert_with(|| format!("@\"{n}\" = external global i8 ; 0x{a:x}"));
+        format!("@\"{n}\"")
+    }
+
+    fn unlifted(&mut self, i: &Insn) {
+        self.unlifted += 1;
+        self.unlifted_mn.push(i.mnemonic.clone());
+        self.decls
+            .entry("__bunkai_unlifted".into())
+            .or_insert_with(|| "declare void @__bunkai_unlifted(i64)".into());
+        self.emit(format!(
+            "call void @__bunkai_unlifted(i64 {}) ; {} {}",
+            i.addr, i.mnemonic, i.op_str
+        ));
+        self.flags = None;
+    }
+
+    // ---- registers
+    fn read_reg(&mut self, r: Reg) -> String {
+        if r.id == RIP {
+            return "0".into(); // replaced by the caller (rip-relative operands use mem_ref)
+        }
+        if r.id >= XMM {
+            return self.calc(format!("load i128, ptr %xmm{}", r.id - XMM));
+        }
+        if r.id == RSP || (r.id == RBP && self.st.rbp.is_some()) {
+            let off = if r.id == RSP {
+                self.st.rsp
+            } else {
+                self.st.rbp
+            };
+            let p = self.stack_ptr(off.unwrap_or(0));
+            let v = self.calc(format!("ptrtoint ptr {p} to i64"));
+            return self.narrow(v, r);
+        }
+        let v = self.calc(format!("load i64, ptr %{}", GPRS[r.id]));
+        self.narrow(v, r)
+    }
+    fn narrow(&mut self, v: String, r: Reg) -> String {
+        if r.bits == 64 {
+            return v;
+        }
+        let v = if r.shift > 0 {
+            self.calc(format!("lshr i64 {v}, {}", r.shift))
+        } else {
+            v
+        };
+        self.calc(format!("trunc i64 {v} to {}", ty(r.bits)))
+    }
+    fn write_reg(&mut self, r: Reg, v: &str) {
+        if r.id == RSP {
+            return; // tracked statically
+        }
+        if r.id >= XMM {
+            self.emit(format!("store i128 {v}, ptr %xmm{}", r.id - XMM));
+            return;
+        }
+        let name = GPRS[r.id];
+        let full = match (r.bits, r.shift) {
+            (64, _) => v.to_string(),
+            (32, _) => self.calc(format!("zext i32 {v} to i64")),
+            (bits, shift) => {
+                let old = self.calc(format!("load i64, ptr %{name}"));
+                let mask = !(((1u64 << bits) - 1) << shift) as i64;
+                let kept = self.calc(format!("and i64 {old}, {mask}"));
+                let z = self.calc(format!("zext {} {v} to i64", ty(bits)));
+                let z = if shift > 0 {
+                    self.calc(format!("shl i64 {z}, {shift}"))
+                } else {
+                    z
+                };
+                self.calc(format!("or i64 {kept}, {z}"))
+            }
+        };
+        self.emit(format!("store i64 {full}, ptr %{name}"));
+    }
+
+    // ---- memory
+    fn stack_ptr(&mut self, off: i64) -> String {
+        let idx = off - self.frame_low;
+        self.calc(format!("getelementptr inbounds i8, ptr %frame, i64 {idx}"))
+    }
+    /// Pointer for a memory operand. `None` when it cannot be lifted.
+    fn address(&mut self, m: &Mem, i: &Insn) -> Option<String> {
+        if m.seg.is_some() {
+            // fs:[0x28] etc: thread-local data, modelled as an opaque pure address
+            if m.base.is_none() && m.index.is_none() {
+                self.decls.entry("__bunkai_tls".into()).or_insert_with(|| {
+                    "declare ptr @__bunkai_tls(i64) memory(none) nounwind willreturn".into()
+                });
+                return Some(self.calc(format!("call ptr @__bunkai_tls(i64 {})", m.disp)));
+            }
+            return None;
+        }
+        let base = m.base.map(|b| b.id);
+        if base == Some(RIP) {
+            let a = i.mem_ref?;
+            return Some(self.global(a));
+        }
+        // stack slots
+        if m.index.is_none() {
+            let off = match base {
+                Some(RSP) => self.st.rsp,
+                Some(RBP) if self.st.rbp.is_some() => self.st.rbp,
+                _ => None,
+            };
+            if let Some(o) = off {
+                return Some(self.stack_ptr(o + m.disp));
+            }
+            if base == Some(RSP) {
+                return None;
+            }
+        }
+        if base.is_none() && m.index.is_none() {
+            return Some(self.global(m.disp as u64));
+        }
+        let mut sum: Option<String> = None;
+        if let Some(b) = m.base {
+            sum = Some(self.read_reg(Reg { bits: 64, ..b }));
+        }
+        if let Some((r, s)) = m.index {
+            let v = self.read_reg(Reg { bits: 64, ..r });
+            let v = if s != 1 {
+                self.calc(format!("mul i64 {v}, {s}"))
+            } else {
+                v
+            };
+            sum = Some(match sum {
+                Some(x) => self.calc(format!("add i64 {x}, {v}")),
+                None => v,
+            });
+        }
+        let mut a = sum?;
+        if m.disp != 0 {
+            a = self.calc(format!("add i64 {a}, {}", m.disp));
+        }
+        Some(self.calc(format!("inttoptr i64 {a} to ptr")))
+    }
+
+    fn read(&mut self, op: &Operand, bits: u32, i: &Insn) -> Option<String> {
+        Some(match op {
+            Operand::Reg(r) => self.read_reg(*r),
+            Operand::Imm(v) => {
+                let v = if bits < 64 {
+                    (*v as i128 & ((1i128 << bits) - 1)) as i64
+                } else {
+                    *v
+                };
+                // as a signed constant of the right width
+                let v = if bits < 64 && v >= 1 << (bits - 1) {
+                    v - (1 << bits)
+                } else {
+                    v
+                };
+                v.to_string()
+            }
+            Operand::Mem(m) => {
+                let p = self.address(m, i)?;
+                self.calc(format!("load {}, ptr {p}, align 1", ty(bits)))
+            }
+        })
+    }
+    fn write(&mut self, op: &Operand, v: &str, bits: u32, i: &Insn) -> Option<()> {
+        match op {
+            Operand::Reg(r) => self.write_reg(*r, v),
+            Operand::Mem(m) => {
+                let p = self.address(m, i)?;
+                self.emit(format!("store {} {v}, ptr {p}, align 1", ty(bits)));
+            }
+            Operand::Imm(_) => return None,
+        }
+        Some(())
+    }
+
+    // ---- flags
+    fn set_flags(&mut self, fl: Flags) {
+        let (zf, sf, cf, of) = match &fl {
+            Flags::Sub { ty, a, b, r } => {
+                let zf = self.calc(format!("icmp eq {ty} {a}, {b}"));
+                let sf = self.calc(format!("icmp slt {ty} {r}, 0"));
+                let cf = self.calc(format!("icmp ult {ty} {a}, {b}"));
+                let x1 = self.calc(format!("xor {ty} {a}, {b}"));
+                let x2 = self.calc(format!("xor {ty} {a}, {r}"));
+                let x = self.calc(format!("and {ty} {x1}, {x2}"));
+                let of = self.calc(format!("icmp slt {ty} {x}, 0"));
+                (zf, sf, Some(cf), Some(of))
+            }
+            Flags::Logic { ty, r } => {
+                let zf = self.calc(format!("icmp eq {ty} {r}, 0"));
+                let sf = self.calc(format!("icmp slt {ty} {r}, 0"));
+                (zf, sf, Some("false".into()), Some("false".into()))
+            }
+            Flags::Result { ty, r } => {
+                let zf = self.calc(format!("icmp eq {ty} {r}, 0"));
+                let sf = self.calc(format!("icmp slt {ty} {r}, 0"));
+                (zf, sf, None, None)
+            }
+        };
+        self.emit(format!("store i1 {zf}, ptr %zf"));
+        self.emit(format!("store i1 {sf}, ptr %sf"));
+        if let Some(cf) = cf {
+            self.emit(format!("store i1 {cf}, ptr %cf"));
+        }
+        if let Some(of) = of {
+            self.emit(format!("store i1 {of}, ptr %of"));
+        }
+        self.flags = Some(fl);
+    }
+
+    /// i1 value of a condition code (`e`, `ne`, `g`, `ae`, ...).
+    fn cond(&mut self, cc: &str) -> String {
+        let (neg, base) = match cc {
+            "ne" | "nz" => (true, "e"),
+            "z" => (false, "e"),
+            "nae" | "c" => (false, "b"),
+            "nb" | "nc" => (true, "b"),
+            "ae" => (true, "b"),
+            "na" => (false, "be"),
+            "nbe" => (false, "a"),
+            "nge" => (false, "l"),
+            "nl" => (true, "l"),
+            "ge" => (true, "l"),
+            "ng" => (false, "le"),
+            "nle" => (false, "g"),
+            "ns" => (true, "s"),
+            "no" => (true, "o"),
+            "np" | "po" => (true, "p"),
+            "pe" => (false, "p"),
+            x => (false, x),
+        };
+        let direct = match (&self.flags, base) {
+            (Some(Flags::Sub { ty, a, b, .. }), _) => {
+                let p = match base {
+                    "e" => Some("eq"),
+                    "b" => Some("ult"),
+                    "be" => Some("ule"),
+                    "a" => Some("ugt"),
+                    "l" => Some("slt"),
+                    "le" => Some("sle"),
+                    "g" => Some("sgt"),
+                    _ => None,
+                };
+                p.map(|p| format!("icmp {p} {ty} {a}, {b}"))
+            }
+            (Some(Flags::Logic { ty, r }), _) => match base {
+                "e" | "be" => Some(format!("icmp eq {ty} {r}, 0")),
+                "a" => Some(format!("icmp ne {ty} {r}, 0")),
+                "s" | "l" => Some(format!("icmp slt {ty} {r}, 0")),
+                "le" => Some(format!("icmp sle {ty} {r}, 0")),
+                "g" => Some(format!("icmp sgt {ty} {r}, 0")),
+                "b" | "o" => Some("and i1 false, false".to_string()),
+                _ => None,
+            },
+            (Some(Flags::Result { ty, r }), "e") => Some(format!("icmp eq {ty} {r}, 0")),
+            (Some(Flags::Result { ty, r }), "s") => Some(format!("icmp slt {ty} {r}, 0")),
+            _ => None,
+        };
+        let v = match direct {
+            Some(e) => self.calc(e),
+            None => {
+                let ld = |s: &mut Self, f: &str| s.calc(format!("load i1, ptr %{f}"));
+                match base {
+                    "e" => ld(self, "zf"),
+                    "b" => ld(self, "cf"),
+                    "s" => ld(self, "sf"),
+                    "o" => ld(self, "of"),
+                    "be" => {
+                        let (c, z) = (ld(self, "cf"), ld(self, "zf"));
+                        self.calc(format!("or i1 {c}, {z}"))
+                    }
+                    "a" => {
+                        let (c, z) = (ld(self, "cf"), ld(self, "zf"));
+                        let o = self.calc(format!("or i1 {c}, {z}"));
+                        self.calc(format!("xor i1 {o}, true"))
+                    }
+                    "l" => {
+                        let (s, o) = (ld(self, "sf"), ld(self, "of"));
+                        self.calc(format!("xor i1 {s}, {o}"))
+                    }
+                    "le" => {
+                        let (s, o, z) = (ld(self, "sf"), ld(self, "of"), ld(self, "zf"));
+                        let l = self.calc(format!("xor i1 {s}, {o}"));
+                        self.calc(format!("or i1 {l}, {z}"))
+                    }
+                    "g" => {
+                        let (s, o, z) = (ld(self, "sf"), ld(self, "of"), ld(self, "zf"));
+                        let l = self.calc(format!("xor i1 {s}, {o}"));
+                        let le = self.calc(format!("or i1 {l}, {z}"));
+                        self.calc(format!("xor i1 {le}, true"))
+                    }
+                    _ => self.calc("freeze i1 poison"), // parity
+                }
+            }
+        };
+        if neg {
+            self.calc(format!("xor i1 {v}, true"))
+        } else {
+            v
+        }
+    }
+
+    // ---- calls
+    fn call(&mut self, callee: String) {
+        let mut args = vec![];
+        for r in ARGS {
+            let v = self.calc(format!("load i64, ptr %{}", GPRS[r]));
+            args.push(format!("i64 {v}"));
+        }
+        let r = self.calc(format!("call i64 {callee}({})", args.join(", ")));
+        for r in CLOBBERED {
+            self.emit(format!("store i64 poison, ptr %{}", GPRS[r]));
+        }
+        self.emit(format!("store i64 {r}, ptr %rax"));
+        self.flags = None;
+    }
+
+    /// A block that tail-calls `tg` (conditional jump out of the function).
+    fn tail_block(&mut self, tg: u64) -> String {
+        let name = format!("tail_{tg:x}_{}", self.tmp);
+        let (out, flags) = (std::mem::take(&mut self.out), self.flags.take());
+        let c = self.func_ref(tg);
+        self.call(c);
+        let v = self.calc("load i64, ptr %rax");
+        self.emit(format!("ret i64 {v}"));
+        let body = std::mem::replace(&mut self.out, out);
+        self.flags = flags;
+        let _ = write!(self.extra, "{name}:\n{body}");
+        format!("%{name}")
+    }
+    fn dead_block(&mut self, a: u64) -> String {
+        let name = format!("dead_{a:x}_{}", self.tmp);
+        let _ = write!(self.extra, "{name}:\n  unreachable\n");
+        format!("%{name}")
+    }
+
+    fn label(a: u64) -> String {
+        format!("%bb_{a:x}")
+    }
+
+    /// Lift one instruction. Returns true when it ended the block.
+    fn insn(&mut self, i: &Insn, last: bool, fall: Option<u64>, noreturn: bool) -> bool {
+        let parsed = split(&i.op_str)
+            .into_iter()
+            .map(parse)
+            .collect::<Option<Vec<_>>>();
+        let m = i.mnemonic.as_str();
+        let width = |o: &Operand| match o {
+            Operand::Reg(r) => r.bits,
+            Operand::Mem(m) => m.size * 8,
+            Operand::Imm(_) => 64,
+        };
+        let ok = parsed.and_then(|ops| {
+            let w0 = ops.first().map(width).unwrap_or(64);
+            self.semantic(i, m, &ops, w0, fall, last && noreturn)
+        });
+        let ended = match ok {
+            Some(e) => e,
+            None => {
+                self.unlifted(i);
+                false
+            }
+        };
+        self.st = step(self.st, i);
+        if last && !ended {
+            match fall {
+                Some(n) if self.blocks.contains(&n) => {
+                    self.emit(format!("br label {}", Self::label(n)))
+                }
+                _ => self.emit("unreachable"),
+            }
+        }
+        ended
+    }
+
+    /// The meaning of one instruction. `None` = not supported.
+    fn semantic(
+        &mut self,
+        i: &Insn,
+        m: &str,
+        ops: &[Operand],
+        w: u32,
+        fall: Option<u64>,
+        noreturn: bool,
+    ) -> Option<bool> {
+        let t = ty(w);
+        match m {
+            "nop" | "endbr64" | "endbr32" | "pause" | "prefetcht0" | "prefetchnta" => {}
+            "hlt" | "ud2" | "int3" => {
+                self.emit("unreachable");
+                return Some(true);
+            }
+            "mov" | "movabs" => {
+                // pick the width from whichever operand has one
+                let w = if matches!(ops[0], Operand::Mem(ref x) if x.size == 0) {
+                    width_of(&ops[1])
+                } else {
+                    w
+                };
+                let v = self.read(&ops[1], w, i)?;
+                self.write(&ops[0], &v, w, i)?;
+            }
+            "movzx" | "movsx" | "movsxd" => {
+                let ws = width_of(&ops[1]);
+                let v = self.read(&ops[1], ws, i)?;
+                let op = if m == "movzx" { "zext" } else { "sext" };
+                let v = if ws < w {
+                    self.calc(format!("{op} {} {v} to {t}", ty(ws)))
+                } else {
+                    v
+                };
+                self.write(&ops[0], &v, w, i)?;
+            }
+            "lea" => {
+                let Operand::Mem(mem) = &ops[1] else {
+                    return None;
+                };
+                let p = self.address(
+                    &Mem {
+                        size: 0,
+                        ..mem.clone()
+                    },
+                    i,
+                )?;
+                let v = self.calc(format!("ptrtoint ptr {p} to i64"));
+                let v = if w < 64 {
+                    self.calc(format!("trunc i64 {v} to {t}"))
+                } else {
+                    v
+                };
+                if !matches!(ops[0], Operand::Reg(r) if r.id == RSP) {
+                    self.write(&ops[0], &v, w, i)?;
+                }
+            }
+            "add" | "sub" | "and" | "or" | "xor" | "cmp" | "test" => {
+                if matches!(ops[0], Operand::Reg(r) if r.id == RSP) {
+                    return Some(false); // stack adjustment, tracked statically
+                }
+                let a = self.read(&ops[0], w, i)?;
+                let b = self.read(&ops[1], w, i)?;
+                let (op, kind) = match m {
+                    "add" => ("add", 0),
+                    "sub" | "cmp" => ("sub", 1),
+                    "and" | "test" => ("and", 2),
+                    "or" => ("or", 2),
+                    _ => ("xor", 2),
+                };
+                let r = self.calc(format!("{op} {t} {a}, {b}"));
+                let fl = match kind {
+                    0 => Flags::Result {
+                        ty: t.clone(),
+                        r: r.clone(),
+                    },
+                    1 => Flags::Sub {
+                        ty: t.clone(),
+                        a,
+                        b,
+                        r: r.clone(),
+                    },
+                    _ => Flags::Logic {
+                        ty: t.clone(),
+                        r: r.clone(),
+                    },
+                };
+                if m != "cmp" && m != "test" {
+                    self.write(&ops[0], &r, w, i)?;
+                }
+                self.set_flags(fl);
+            }
+            "inc" | "dec" | "neg" | "not" => {
+                let a = self.read(&ops[0], w, i)?;
+                let r = match m {
+                    "inc" => self.calc(format!("add {t} {a}, 1")),
+                    "dec" => self.calc(format!("sub {t} {a}, 1")),
+                    "neg" => self.calc(format!("sub {t} 0, {a}")),
+                    _ => self.calc(format!("xor {t} {a}, -1")),
+                };
+                self.write(&ops[0], &r, w, i)?;
+                if m != "not" {
+                    self.set_flags(Flags::Result { ty: t, r });
+                }
+            }
+            "imul" if ops.len() >= 2 => {
+                let (a, b) = if ops.len() == 3 {
+                    (self.read(&ops[1], w, i)?, self.read(&ops[2], w, i)?)
+                } else {
+                    (self.read(&ops[0], w, i)?, self.read(&ops[1], w, i)?)
+                };
+                let r = self.calc(format!("mul {t} {a}, {b}"));
+                self.write(&ops[0], &r, w, i)?;
+                self.set_flags(Flags::Result { ty: t, r });
+            }
+            "shl" | "sal" | "shr" | "sar" => {
+                let a = self.read(&ops[0], w, i)?;
+                let n = match ops.get(1) {
+                    Some(Operand::Imm(v)) => (v & if w == 64 { 63 } else { 31 }).to_string(),
+                    Some(o @ Operand::Reg(_)) => {
+                        let c = self.read(o, 8, i)?;
+                        let c = self.calc(format!("and i8 {c}, {}", if w == 64 { 63 } else { 31 }));
+                        if w > 8 {
+                            self.calc(format!("zext i8 {c} to {t}"))
+                        } else {
+                            c
+                        }
+                    }
+                    None => "1".into(),
+                    _ => return None,
+                };
+                let op = match m {
+                    "shr" => "lshr",
+                    "sar" => "ashr",
+                    _ => "shl",
+                };
+                let r = self.calc(format!("{op} {t} {a}, {n}"));
+                self.write(&ops[0], &r, w, i)?;
+                self.set_flags(Flags::Result { ty: t, r });
+            }
+            "cdqe" => {
+                let v = self.read_reg(Reg {
+                    id: 0,
+                    bits: 32,
+                    shift: 0,
+                });
+                let v = self.calc(format!("sext i32 {v} to i64"));
+                self.write_reg(
+                    Reg {
+                        id: 0,
+                        bits: 64,
+                        shift: 0,
+                    },
+                    &v,
+                );
+            }
+            "cdq" | "cqo" => {
+                let bits = if m == "cdq" { 32 } else { 64 };
+                let v = self.read_reg(Reg {
+                    id: 0,
+                    bits,
+                    shift: 0,
+                });
+                let s = self.calc(format!("ashr {} {v}, {}", ty(bits), bits - 1));
+                self.write_reg(
+                    Reg {
+                        id: 2,
+                        bits,
+                        shift: 0,
+                    },
+                    &s,
+                );
+            }
+            "push" => {
+                let v = self.read(&ops[0], 64, i)?;
+                let off = self.st.rsp? - 8;
+                let p = self.stack_ptr(off);
+                self.emit(format!("store i64 {v}, ptr {p}"));
+            }
+            "pop" => {
+                let p = self.stack_ptr(self.st.rsp?);
+                let v = self.calc(format!("load i64, ptr {p}"));
+                if let Operand::Reg(r) = ops[0]
+                    && r.id == RBP
+                {
+                    self.st.rbp = None;
+                }
+                self.write(&ops[0], &v, 64, i)?;
+            }
+            "leave" => {
+                let p = self.stack_ptr(self.st.rbp?);
+                let v = self.calc(format!("load i64, ptr {p}"));
+                self.emit(format!("store i64 {v}, ptr %rbp"));
+            }
+            "call" => {
+                let callee = match i.target {
+                    Some(tg) if i.flow == Flow::Call => self.func_ref(tg),
+                    _ => {
+                        let v = self.read(&ops[0], 64, i)?;
+                        self.calc(format!("inttoptr i64 {v} to ptr"))
+                    }
+                };
+                self.call(callee);
+                if noreturn {
+                    // noreturn call (exit, abort, __stack_chk_fail)
+                    self.emit("unreachable");
+                    return Some(true);
+                }
+            }
+            "ret" => {
+                let v = self.calc("load i64, ptr %rax");
+                self.emit(format!("ret i64 {v}"));
+                return Some(true);
+            }
+            "jmp" => match i.target {
+                Some(tg) if self.blocks.contains(&tg) => {
+                    self.emit(format!("br label {}", Self::label(tg)));
+                    return Some(true);
+                }
+                Some(tg) => {
+                    // tail call
+                    let c = self.func_ref(tg);
+                    self.call(c);
+                    let v = self.calc("load i64, ptr %rax");
+                    self.emit(format!("ret i64 {v}"));
+                    return Some(true);
+                }
+                None => {
+                    let v = self.read(&ops[0], 64, i)?;
+                    self.decls
+                        .entry("__bunkai_indirect_jump".into())
+                        .or_insert_with(|| "declare void @__bunkai_indirect_jump(i64)".into());
+                    self.emit(format!("call void @__bunkai_indirect_jump(i64 {v})"));
+                    self.emit("unreachable");
+                    return Some(true);
+                }
+            },
+            // 128-bit moves and logic (struct copies, zeroing); y/zmm are not modelled
+            "movups" | "movaps" | "movdqa" | "movdqu" | "movupd" | "movapd" | "lddqu"
+            | "vmovups" | "vmovaps" | "vmovdqa" | "vmovdqu" | "vmovdqa64" | "vmovdqu64"
+            | "vmovdqu8" | "vmovdqa32" | "vmovdqu32"
+                if ops.len() == 2 && width_of(&ops[0]).max(width_of(&ops[1])) == 128 =>
+            {
+                let v = self.read(&ops[1], 128, i)?;
+                self.write(&ops[0], &v, 128, i)?;
+            }
+            "pxor" | "xorps" | "xorpd" | "por" | "orps" | "orpd" | "pand" | "andps" | "andpd"
+            | "vpxor" | "vxorps" | "vxorpd" | "vpor" | "vpand" | "vpxorq" | "vpxord"
+                if ops.iter().all(|o| width_of(o) == 128) =>
+            {
+                let (d, a, b) = if ops.len() == 3 {
+                    (&ops[0], &ops[1], &ops[2])
+                } else {
+                    (&ops[0], &ops[0], &ops[1])
+                };
+                let op = if m.contains("xor") {
+                    "xor"
+                } else if m.contains("or") {
+                    "or"
+                } else {
+                    "and"
+                };
+                let v = if op == "xor" && a == b {
+                    "0".to_string()
+                } else {
+                    let x = self.read(a, 128, i)?;
+                    let y = self.read(b, 128, i)?;
+                    self.calc(format!("{op} i128 {x}, {y}"))
+                };
+                self.write(d, &v, 128, i)?;
+            }
+            "movd" | "movq" | "vmovd" | "vmovq" | "movsd" | "movss" | "vmovsd" | "vmovss"
+                if ops.len() == 2 =>
+            {
+                // movd / movss move 32 bits, movq / movsd 64
+                let bits = if m.ends_with("ss") || (m.ends_with('d') && !m.ends_with("sd")) {
+                    32
+                } else {
+                    64
+                };
+                let xmm = |o: &Operand| matches!(o, Operand::Reg(r) if r.id >= XMM);
+                let v = if xmm(&ops[1]) {
+                    let x = self.read(&ops[1], 128, i)?;
+                    self.calc(format!("trunc i128 {x} to i{bits}"))
+                } else {
+                    self.read(&ops[1], bits, i)?
+                };
+                if xmm(&ops[0]) {
+                    let merge = m.contains("movs") && xmm(&ops[1]);
+                    let z = self.calc(format!("zext i{bits} {v} to i128"));
+                    let full = if merge {
+                        let old = self.read(&ops[0], 128, i)?;
+                        let mask = format!("-{}", 1u128 << bits);
+                        let kept = self.calc(format!("and i128 {old}, {mask}"));
+                        self.calc(format!("or i128 {kept}, {z}"))
+                    } else {
+                        z
+                    };
+                    self.write(&ops[0], &full, 128, i)?;
+                } else {
+                    self.write(&ops[0], &v, bits, i)?;
+                }
+            }
+            "rol" | "ror" | "shld" | "shrd" => {
+                // funnel shifts: rol x, n = fshl(x, x, n); shld a, b, n = fshl(a, b, n)
+                let a = self.read(&ops[0], w, i)?;
+                let (b, cnt) = if m.starts_with("sh") {
+                    (self.read(&ops[1], w, i)?, ops.get(2))
+                } else {
+                    (a.clone(), ops.get(1))
+                };
+                let n = match cnt {
+                    Some(Operand::Imm(v)) => v.to_string(),
+                    Some(o @ Operand::Reg(_)) => {
+                        let c = self.read(o, 8, i)?;
+                        if w > 8 {
+                            self.calc(format!("zext i8 {c} to {t}"))
+                        } else {
+                            c
+                        }
+                    }
+                    None => "1".into(),
+                    _ => return None,
+                };
+                let f = if m == "rol" || m == "shld" {
+                    "fshl"
+                } else {
+                    "fshr"
+                };
+                let (x, y) = if m == "shrd" { (b, a) } else { (a, b) };
+                self.decls
+                    .entry(format!("llvm.{f}.{t}"))
+                    .or_insert_with(|| format!("declare {t} @llvm.{f}.{t}({t}, {t}, {t})"));
+                let r = self.calc(format!("call {t} @llvm.{f}.{t}({t} {x}, {t} {y}, {t} {n})"));
+                self.write(&ops[0], &r, w, i)?;
+                self.flags = None;
+            }
+            "bswap" => {
+                let a = self.read(&ops[0], w, i)?;
+                self.decls
+                    .entry(format!("llvm.bswap.{t}"))
+                    .or_insert_with(|| format!("declare {t} @llvm.bswap.{t}({t})"));
+                let r = self.calc(format!("call {t} @llvm.bswap.{t}({t} {a})"));
+                self.write(&ops[0], &r, w, i)?;
+            }
+            "xchg" => {
+                if ops[0] == ops[1] {
+                    return Some(false);
+                }
+                let a = self.read(&ops[0], w, i)?;
+                let b = self.read(&ops[1], w, i)?;
+                self.write(&ops[0], &b, w, i)?;
+                self.write(&ops[1], &a, w, i)?;
+            }
+            "bt" => {
+                let a = self.read(&ops[0], w, i)?;
+                let n = self.read(&ops[1], w, i)?;
+                let n = self.calc(format!("and {t} {n}, {}", w - 1));
+                let x = self.calc(format!("lshr {t} {a}, {n}"));
+                let c = self.calc(format!("trunc {t} {x} to i1"));
+                self.emit(format!("store i1 {c}, ptr %cf"));
+                self.flags = None;
+            }
+            "mul" | "div" | "idiv" | "imul" if ops.len() == 1 && w >= 16 => {
+                // rdx:rax op src
+                let (ax, dx) = (
+                    Reg {
+                        id: 0,
+                        bits: w,
+                        shift: 0,
+                    },
+                    Reg {
+                        id: 2,
+                        bits: w,
+                        shift: 0,
+                    },
+                );
+                let wide = format!("i{}", w * 2);
+                let src = self.read(&ops[0], w, i)?;
+                let signed = m.starts_with('i');
+                let ext = if signed { "sext" } else { "zext" };
+                let a = self.read_reg(ax);
+                let (q, r) = if m.ends_with("mul") {
+                    let x = self.calc(format!("{ext} {t} {a} to {wide}"));
+                    let y = self.calc(format!("{ext} {t} {src} to {wide}"));
+                    let p = self.calc(format!("mul {wide} {x}, {y}"));
+                    let lo = self.calc(format!("trunc {wide} {p} to {t}"));
+                    let h = self.calc(format!("lshr {wide} {p}, {w}"));
+                    let hi = self.calc(format!("trunc {wide} {h} to {t}"));
+                    (lo, hi)
+                } else {
+                    let d = self.read_reg(dx);
+                    let hi = self.calc(format!("zext {t} {d} to {wide}"));
+                    let hi = self.calc(format!("shl {wide} {hi}, {w}"));
+                    let lo = self.calc(format!("zext {t} {a} to {wide}"));
+                    let n = self.calc(format!("or {wide} {hi}, {lo}"));
+                    let y = self.calc(format!("{ext} {t} {src} to {wide}"));
+                    let (dv, rm) = if signed {
+                        ("sdiv", "srem")
+                    } else {
+                        ("udiv", "urem")
+                    };
+                    let q = self.calc(format!("{dv} {wide} {n}, {y}"));
+                    let r = self.calc(format!("{rm} {wide} {n}, {y}"));
+                    let q = self.calc(format!("trunc {wide} {q} to {t}"));
+                    let r = self.calc(format!("trunc {wide} {r} to {t}"));
+                    (q, r)
+                };
+                self.write_reg(ax, &q);
+                self.write_reg(dx, &r);
+                self.flags = None;
+            }
+            "adc" | "sbb" => {
+                let a = self.read(&ops[0], w, i)?;
+                let b = self.read(&ops[1], w, i)?;
+                let c = self.calc("load i1, ptr %cf");
+                let c = self.calc(format!("zext i1 {c} to {t}"));
+                let op = if m == "adc" { "add" } else { "sub" };
+                let r = self.calc(format!("{op} {t} {a}, {b}"));
+                let r = self.calc(format!("{op} {t} {r}, {c}"));
+                self.write(&ops[0], &r, w, i)?;
+                self.set_flags(Flags::Result { ty: t, r });
+            }
+            _ if m.starts_with('j') && i.flow == Flow::CondJump => {
+                let c = self.cond(&m[1..]);
+                let tg = i.target?;
+                let a = if self.blocks.contains(&tg) {
+                    Self::label(tg)
+                } else {
+                    self.tail_block(tg)
+                };
+                let b = match fall {
+                    Some(n) if self.blocks.contains(&n) => Self::label(n),
+                    _ => self.dead_block(i.end()),
+                };
+                self.emit(format!("br i1 {c}, label {a}, label {b}"));
+                return Some(true);
+            }
+            _ if m.starts_with("set") => {
+                let c = self.cond(&m[3..]);
+                let v = self.calc(format!("zext i1 {c} to i8"));
+                self.write(&ops[0], &v, 8, i)?;
+            }
+            _ if m.starts_with("cmov") => {
+                let c = self.cond(&m[4..]);
+                let a = self.read(&ops[0], w, i)?;
+                let b = self.read(&ops[1], w, i)?;
+                let v = self.calc(format!("select i1 {c}, {t} {b}, {t} {a}"));
+                self.write(&ops[0], &v, w, i)?;
+            }
+            _ => return None,
+        }
+        Some(false)
+    }
+}
+
+fn width_of(o: &Operand) -> u32 {
+    match o {
+        Operand::Reg(r) => r.bits,
+        Operand::Mem(m) if m.size > 0 => m.size * 8,
+        _ => 64,
+    }
+}
+
+/// Lifted IR of one function with a count of instructions that could not be lifted.
+pub struct Lifted {
+    pub ir: String,
+    pub unlifted: usize,
+    /// mnemonics of the instructions that could not be lifted
+    pub unlifted_mnemonics: Vec<String>,
+}
+
+/// Lift a function to an LLVM IR module (text).
+pub fn lift(prog: &Program, f: &Function) -> Result<Lifted, String> {
+    if prog.bin.info.arch != Arch::X86_64 {
+        return Err(format!(
+            "lifting {} is not supported yet (x86-64 only)",
+            prog.bin.info.arch
+        ));
+    }
+    let heights = stack_heights(f);
+    // frame bounds from every stack state seen
+    let mut low = 0i64;
+    for b in &f.blocks {
+        let mut st = heights.get(&b.start).copied().unwrap_or(Stack {
+            rsp: None,
+            rbp: None,
+        });
+        for i in &b.insns {
+            for o in [st.rsp, st.rbp].into_iter().flatten() {
+                low = low.min(o);
+            }
+            for op in split(&i.op_str).into_iter().filter_map(parse) {
+                if let Operand::Mem(m) = op {
+                    let base = match m.base.map(|r| r.id) {
+                        Some(RSP) => st.rsp,
+                        Some(RBP) => st.rbp,
+                        _ => None,
+                    };
+                    if let Some(b) = base {
+                        low = low.min(b + m.disp);
+                    }
+                }
+            }
+            st = step(st, i);
+        }
+    }
+    let low = (low - 16) & !15;
+    let size = -low + ABOVE;
+    let mut lf = Lifter {
+        prog,
+        f,
+        out: String::new(),
+        tmp: 0,
+        decls: BTreeMap::new(),
+        blocks: f.blocks.iter().map(|b| b.start).collect(),
+        frame_size: size,
+        frame_low: low,
+        st: Stack {
+            rsp: Some(0),
+            rbp: None,
+        },
+        flags: None,
+        unlifted: 0,
+        unlifted_mn: vec![],
+        extra: String::new(),
+    };
+    let fname = lf.func_ref(f.addr);
+    let mut head = String::new();
+    let _ = writeln!(
+        head,
+        "define i64 {fname}(i64 %arg_rdi, i64 %arg_rsi, i64 %arg_rdx, i64 %arg_rcx, i64 %arg_r8, i64 %arg_r9) {{"
+    );
+    let _ = writeln!(head, "entry:");
+    let _ = writeln!(head, "  %frame = alloca [{} x i8], align 16", lf.frame_size);
+    for r in GPRS {
+        if r != "rsp" {
+            let _ = writeln!(head, "  %{r} = alloca i64");
+        }
+    }
+    for k in 0..16 {
+        let _ = writeln!(head, "  %xmm{k} = alloca i128");
+    }
+    for fl in ["zf", "sf", "cf", "of"] {
+        let _ = writeln!(head, "  %{fl} = alloca i1");
+        let _ = writeln!(head, "  store i1 false, ptr %{fl}");
+    }
+    for r in GPRS {
+        if r == "rsp" {
+            continue;
+        }
+        let init = if ["rdi", "rsi", "rdx", "rcx", "r8", "r9"].contains(&r) {
+            format!("%arg_{r}")
+        } else {
+            "poison".into()
+        };
+        let _ = writeln!(head, "  store i64 {init}, ptr %{r}");
+    }
+    let first = f
+        .blocks
+        .iter()
+        .find(|b| b.start == f.addr)
+        .map(|b| b.start)
+        .or(f.blocks.first().map(|b| b.start));
+    let Some(first) = first else {
+        return Err("function has no code".into());
+    };
+    let _ = writeln!(head, "  br label {}", Lifter::label(first));
+
+    for (k, b) in f.blocks.iter().enumerate() {
+        let _ = writeln!(lf.out, "bb_{:x}:", b.start);
+        lf.flags = None;
+        lf.st = heights.get(&b.start).copied().unwrap_or(Stack {
+            rsp: None,
+            rbp: None,
+        });
+        let n = b.insns.len();
+        // fallthrough: the block that starts where this one ends
+        let fall = b
+            .insns
+            .last()
+            .map(|l| l.end())
+            .filter(|e| lf.blocks.contains(e))
+            .or_else(|| {
+                f.blocks
+                    .get(k + 1)
+                    .map(|x| x.start)
+                    .filter(|s| b.succs.contains(s))
+            });
+        let noreturn = b.succs.is_empty();
+        for (j, i) in b.insns.iter().enumerate() {
+            if lf.insn(i, j + 1 == n, fall, noreturn) && j + 1 < n {
+                break; // a terminator in the middle: the rest is dead
+            }
+        }
+        if n == 0 {
+            lf.emit("unreachable");
+        }
+    }
+    let mut ir = String::new();
+    let _ = writeln!(
+        ir,
+        "; lifted by bunkai from {} @ 0x{:x}",
+        ident(&f.name),
+        f.addr
+    );
+    let _ = writeln!(
+        ir,
+        "target datalayout = \"e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128\""
+    );
+    let _ = writeln!(ir, "target triple = \"x86_64-unknown-linux-gnu\"\n");
+    for (k, d) in &lf.decls {
+        if k.starts_with("g:") {
+            let _ = writeln!(ir, "{d}");
+        }
+    }
+    for (k, d) in &lf.decls {
+        if !k.starts_with("g:") {
+            let _ = writeln!(ir, "{d}");
+        }
+    }
+    ir.push('\n');
+    ir.push_str(&head);
+    ir.push_str(&lf.out);
+    ir.push_str(&lf.extra);
+    ir.push_str("}\n");
+    Ok(Lifted {
+        ir,
+        unlifted: lf.unlifted,
+        unlifted_mnemonics: lf.unlifted_mn,
+    })
+}

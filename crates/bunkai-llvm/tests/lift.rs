@@ -1,0 +1,149 @@
+use bunkai_core::{Arch, Binary, LoadOptions, PluginRegistry, Program};
+
+fn sample(name: &str) -> Program {
+    let path = format!("{}/../../samples/{name}", env!("CARGO_MANIFEST_DIR"));
+    let bin = Binary::load(
+        &path,
+        std::fs::read(&path).unwrap(),
+        &LoadOptions::default(),
+    )
+    .unwrap();
+    Program::analyze(bin).unwrap()
+}
+
+fn raw(code: &[u8]) -> Program {
+    let opts = LoadOptions {
+        raw_arch: Some(Arch::X86_64),
+        raw_base: 0x1000,
+        raw_big_endian: false,
+    };
+    Program::analyze(Binary::load("test", code.to_vec(), &opts).unwrap()).unwrap()
+}
+
+fn func<'a>(p: &'a Program, n: &str) -> &'a bunkai_core::Function {
+    p.functions.values().find(|f| f.name == n).unwrap()
+}
+
+/// LLVM is optional: the optimizing half runs only where `opt` or the `llvm` feature is there.
+fn llvm() -> bool {
+    let ok = bunkai_llvm::opt::backend().is_some();
+    if !ok {
+        eprintln!("LLVM not available: skipping the optimization checks");
+    }
+    ok
+}
+
+#[test]
+fn lifts_the_sample_completely() {
+    let p = sample("hello_x64.elf");
+    for f in p.functions.values().filter(|f| f.thunk_of.is_none()) {
+        let l = bunkai_llvm::lift(&p, f).unwrap();
+        assert_eq!(l.unlifted, 0, "{}: {:?}", f.name, l.unlifted_mnemonics);
+        assert!(l.ir.contains(&format!("define i64 @\"{}\"", f.name)));
+    }
+    let fib = bunkai_llvm::lift(&p, func(&p, "fib")).unwrap();
+    assert!(
+        fib.ir.contains("call i64 @\"fib\""),
+        "recursion is a direct call"
+    );
+}
+
+#[test]
+fn llvm_simplifies_registers_and_flags() {
+    if !llvm() {
+        return;
+    }
+    let p = sample("hello_x64.elf");
+    let fib = bunkai_llvm::optimize(&bunkai_llvm::lift(&p, func(&p, "fib")).unwrap().ir).unwrap();
+    // cmp edi, 1 ; jg  =>  one signed compare, no flag or register memory left
+    assert!(fib.contains("icmp sgt i32"), "{fib}");
+    assert!(!fib.contains("alloca"), "{fib}");
+    let main = bunkai_llvm::optimize(&bunkai_llvm::lift(&p, func(&p, "main")).unwrap().ir).unwrap();
+    assert!(
+        main.contains("icmp eq i32 %") && main.contains(", 1445"),
+        "the password checksum constant: {main}"
+    );
+    assert!(main.contains("@s_Correct_password_"), "{main}");
+}
+
+#[test]
+fn stack_spills_become_values() {
+    // -O0 style: push rbp ; mov rbp, rsp ; mov [rbp-0x14], edi ; mov eax, [rbp-0x14]
+    // add eax, eax ; mov [rbp-4], eax ; mov eax, [rbp-4] ; pop rbp ; ret
+    let code = [
+        0x55, 0x48, 0x89, 0xe5, 0x89, 0x7d, 0xec, 0x8b, 0x45, 0xec, 0x01, 0xc0, 0x89, 0x45, 0xfc,
+        0x8b, 0x45, 0xfc, 0x5d, 0xc3,
+    ];
+    let p = raw(&code);
+    let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+    assert_eq!(l.unlifted, 0, "{}", l.ir);
+    assert!(
+        l.ir.contains("getelementptr inbounds i8, ptr %frame"),
+        "{}",
+        l.ir
+    );
+    if !llvm() {
+        return;
+    }
+    let o = bunkai_llvm::optimize(&l.ir).unwrap();
+    assert!(
+        !o.contains("alloca") && !o.contains("load") && !o.contains("store"),
+        "{o}"
+    );
+    assert!(
+        o.contains("shl i64 %arg_rdi, 1") && o.contains("4294967294"),
+        "edi * 2, zero-extended: {o}"
+    );
+}
+
+#[test]
+fn conditional_tail_call_and_noreturn() {
+    // 0x1000: test edi, edi ; jne 0x1010 (another function) ; ud2
+    // 0x1010: xor eax, eax ; ret
+    let mut code = vec![0x85, 0xff, 0x75, 0x0c, 0x0f, 0x0b];
+    code.resize(0x10, 0x90);
+    code.extend([0x31, 0xc0, 0xc3]);
+    let mut p = raw(&code);
+    // make 0x1010 a function of its own (as if it had a symbol)
+    if !p.functions.contains_key(&0x1010) {
+        let mut f = p.functions[&0x1000].clone();
+        f.addr = 0x1010;
+        f.name = "callee".into();
+        f.blocks.retain(|b| b.start == 0x1010);
+        p.functions
+            .get_mut(&0x1000)
+            .unwrap()
+            .blocks
+            .retain(|b| b.start != 0x1010);
+        p.add_function(f);
+    }
+    let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+    assert!(l.ir.contains("unreachable"), "{}", l.ir);
+    if llvm() {
+        bunkai_llvm::optimize(&l.ir).unwrap();
+    }
+}
+
+#[test]
+fn passes_in_the_pipeline() {
+    let mut reg = PluginRegistry::builtin();
+    bunkai_llvm::register(&mut reg);
+    let order: Vec<String> = reg
+        .pipeline(Some(&["ir.llvm"]))
+        .unwrap()
+        .iter()
+        .map(|p| p.info().name)
+        .collect();
+    assert_eq!(order.last().map(String::as_str), Some("lift.llvm"));
+    let mut p = sample("hello_x64.elf");
+    p.run_passes(&reg, Some(&["ir.llvm"])).unwrap();
+    let ir = p
+        .artifacts
+        .get::<bunkai_llvm::IrModules>("ir.llvm")
+        .unwrap();
+    assert!(ir.0.values().any(|m| m.contains("@\"main\"")));
+    assert!(
+        !p.artifacts.has("ir.llvm.opt"),
+        "only what the goal needs runs"
+    );
+}
