@@ -57,6 +57,11 @@ pub enum Op {
         incoming: Vec<(Value, String)>,
     },
     Copy(Value),
+    /// `llvm.dbg.value`: `v` is now the variable `var` (a stack slot such as `rbp-0x14`)
+    Dbg {
+        var: String,
+        v: Value,
+    },
     Other(String),
 }
 
@@ -134,7 +139,8 @@ impl Op {
             Op::Gep { ptr, idx } => std::iter::once(ptr).chain(idx).collect(),
             Op::Call { callee, args } => std::iter::once(callee).chain(args).collect(),
             Op::Phi { incoming } => incoming.iter().map(|(v, _)| v).collect(),
-            Op::Other(_) => vec![],
+            // a debug value is not a use: it must not keep a value from being folded away
+            Op::Dbg { .. } | Op::Other(_) => vec![],
         }
     }
 }
@@ -337,6 +343,16 @@ pub fn parse_module(src: &str) -> Result<Vec<Func>, String> {
             locs.insert(id, n);
         }
     }
+    // `!N = !DILocalVariable(name: "rbp-0x14", ...)`
+    let mut vars: std::collections::HashMap<u32, String> = Default::default();
+    for l in src.lines().filter(|l| l.starts_with('!')) {
+        if let Some((id, rest)) = l[1..].split_once(" = !DILocalVariable(name: \"")
+            && let Ok(id) = id.parse::<u32>()
+            && let Some((name, _)) = rest.split_once('"')
+        {
+            vars.insert(id, name.to_string());
+        }
+    }
     let mut lines = src.lines();
     while let Some(raw) = lines.next() {
         let line = strip_comment(raw).trim().to_string();
@@ -385,6 +401,30 @@ pub fn parse_module(src: &str) -> Result<Vec<Func>, String> {
             }
         }
         let blk = block.get_or_insert_with(|| ("entry".to_string(), vec![]));
+        if let Some(d) = line.strip_prefix("call void @llvm.dbg.value(metadata ") {
+            let (_, rest) = split_word(d);
+            let v = parse_value(rest.split(',').next().unwrap_or(""));
+            let var = rest
+                .split("metadata !")
+                .nth(1)
+                .map(|t| {
+                    t.chars()
+                        .take_while(char::is_ascii_digit)
+                        .collect::<String>()
+                })
+                .and_then(|n| n.parse::<u32>().ok())
+                .and_then(|n| vars.get(&n).cloned());
+            if let Some(var) = var {
+                blk.1.push(Inst {
+                    dest: None,
+                    ty: Ty::Void,
+                    opty: Ty::Void,
+                    op: Op::Dbg { var, v },
+                    loc: None,
+                });
+            }
+            continue;
+        }
         let loc = line
             .rfind(", !dbg !")
             .and_then(|i| line[i + 8..].split(|c: char| !c.is_ascii_digit()).next())

@@ -108,3 +108,4 @@ button.mini { padding: 0 5px; font-size: 11px; }
 .decomp .cl.sel { background: var(--sel); }
 .decomp .cl.mapped { cursor: pointer; }
 .decomp .la { display: inline-block; width: 8ch; margin-right: 2ch; color: var(--addr); opacity: .75; user-select: none; }
+.c-var { color: #e6e9ef; cursor: text; } .c-var.prov { color: #c3a6ff; }

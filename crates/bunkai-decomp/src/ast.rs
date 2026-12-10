@@ -358,6 +358,8 @@ pub struct Function {
     pub ret: Ty,
     pub params: Vec<(String, Ty)>,
     pub locals: Vec<(String, Ty)>,
+    /// variables (parameters included) that the binary kept in a stack slot: C name -> slot (`rbp-0x14`)
+    pub slots: Vec<(String, String)>,
     pub body: Vec<Stmt>,
 }
 

@@ -135,6 +135,9 @@ pub struct Annotations {
     /// provisional names for stack slots: function -> slot (`rbp-0x14`) -> name
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub suggested_vars: BTreeMap<u64, BTreeMap<String, Suggestion>>,
+    /// names of stack variables set (or accepted) by the user: function -> slot -> name
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub var_names: BTreeMap<u64, BTreeMap<String, String>>,
 }
 
 pub struct Session {
@@ -481,6 +484,46 @@ impl Service {
         })
     }
 
+    /// Name (or, with an empty name, restore) the variable kept in stack slot `slot`
+    /// (`rbp-0x14`) of the function containing `at`.
+    pub fn rename_var(&self, at: &str, slot: &str, name: &str) -> Result<Value> {
+        let a = addr(at)?;
+        let name = name.trim().to_string();
+        if name.chars().any(|c| c.is_whitespace()) {
+            return Err(Error::bad("names cannot contain whitespace"));
+        }
+        self.write(|s| {
+            let f = s
+                .prog
+                .function_containing(a)
+                .map(|f| f.addr)
+                .ok_or_else(|| Error::not_found(format!("no function at {at}")))?;
+            if name.is_empty() {
+                if let Some(m) = s.ann.var_names.get_mut(&f) {
+                    m.remove(slot);
+                    if m.is_empty() {
+                        s.ann.var_names.remove(&f);
+                    }
+                }
+            } else {
+                s.ann
+                    .var_names
+                    .entry(f)
+                    .or_default()
+                    .insert(slot.to_string(), name);
+                // a provisional name for the same slot is settled
+                if let Some(m) = s.ann.suggested_vars.get_mut(&f) {
+                    m.remove(slot);
+                    if m.is_empty() {
+                        s.ann.suggested_vars.remove(&f);
+                    }
+                }
+            }
+            s.save()?;
+            Ok(json!({"ok": true}))
+        })
+    }
+
     pub fn comment(&self, at: &str, comment: &str) -> Result<Value> {
         let a = addr(at)?;
         self.write(|s| {
@@ -548,9 +591,69 @@ impl Service {
                     links.insert(id, json!(h(g.addr)));
                 }
             }
+            // names the user or a model gave to the things the output mentions
+            let mut names = serde_json::Map::new();
+            let mut put = |id: &str, a: u64| {
+                if let Some((n, prov)) = s.name_ex(a) {
+                    names.insert(
+                        id.to_string(),
+                        json!({"addr": h(a), "name": n, "prov": prov}),
+                    );
+                }
+            };
+            for (id, a) in links
+                .iter()
+                .filter_map(|(k, v)| Some((k, addr(v.as_str()?).ok()?)))
+            {
+                put(id, a);
+            }
+            let mut by_label: Option<BTreeMap<String, u64>> = None;
+            for w in &words {
+                if let Some(a) = w
+                    .strip_prefix("g_")
+                    .and_then(|x| u64::from_str_radix(x, 16).ok())
+                {
+                    put(w, a);
+                } else if !links.contains_key(*w)
+                    && !w.starts_with("loc_")
+                    && !w.starts_with('v')
+                    && !w.starts_with("tmp")
+                {
+                    let map = by_label.get_or_insert_with(|| {
+                        s.prog
+                            .labels
+                            .iter()
+                            .map(|(a, l)| (decompile::c_ident(l), *a))
+                            .collect()
+                    });
+                    if let Some(a) = map.get(*w) {
+                        put(w, *a);
+                    }
+                }
+            }
+            // variables kept in stack slots: user names, then provisional ones
+            let mut vars = serde_json::Map::new();
+            for d in &fs {
+                for (v, slot) in &d.slots {
+                    let user = s.ann.var_names.get(&f.addr).and_then(|m| m.get(slot));
+                    let sug = s.ann.suggested_vars.get(&f.addr).and_then(|m| m.get(slot));
+                    let mut o = json!({"slot": slot});
+                    if let Some(n) = user {
+                        o["name"] = json!(n);
+                        o["prov"] = json!(false);
+                    } else if let Some(g) = sug {
+                        o["name"] = json!(g.name);
+                        o["prov"] = json!(true);
+                        o["reason"] = json!(g.reason);
+                    }
+                    vars.insert(v.clone(), o);
+                }
+            }
             Ok(json!({
                 "addr": h(f.addr),
                 "name": s.func_name(f),
+                "names": names,
+                "vars": vars,
                 "c": c,
                 "gotos": c.matches("goto ").count(),
                 // machine address each line was made from (null: none)
@@ -664,15 +767,11 @@ impl Service {
                         s.ann.suggested_vars.remove(&f);
                     }
                     if accept {
-                        // accepted variable names become comments until stack variables are modelled
-                        let note = format!("{slot} = {}", v.name);
-                        let c = s.ann.comments.entry(f).or_default();
-                        if !c.contains(&note) {
-                            if !c.is_empty() {
-                                c.push_str("; ");
-                            }
-                            c.push_str(&note);
-                        }
+                        s.ann
+                            .var_names
+                            .entry(f)
+                            .or_default()
+                            .insert(slot.to_string(), v.name);
                     }
                 }
                 None => {

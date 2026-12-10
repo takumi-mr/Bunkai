@@ -38,6 +38,8 @@ interface State {
   showToast(msg: string, ms?: number): void;
   ask(title: string, value?: string, hint?: string): Promise<string | null>;
   renameAt(): Promise<void>;
+  /** name the variable kept in a stack slot of the current function */
+  renameVar(slot: string, current: string): Promise<void>;
   commentAt(): Promise<void>;
   gotoPrompt(): Promise<void>;
   setBusy(msg: string | null): void;
@@ -132,6 +134,14 @@ export const useStore = create<State>((set, get) => ({
     const v = await get().ask(`Rename ${target}`, current, "empty = restore default name");
     if (v === null) return;
     try { await api.rename(target, v); } catch (e) { get().showToast((e as Error).message); return; }
+    await get().refresh();
+  },
+  async renameVar(slot, current) {
+    const { func } = get();
+    if (!func) return;
+    const v = await get().ask(`Name the variable at ${slot}`, current, "empty = restore default name");
+    if (v === null) return;
+    try { await api.renameVar(func.addr, slot, v); } catch (e) { get().showToast((e as Error).message); return; }
     await get().refresh();
   },
   async commentAt() {

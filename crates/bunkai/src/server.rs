@@ -68,6 +68,7 @@ pub async fn run(
         .route("/hex", get(|State(s): State<St>, Query(q): Query<HexQ>| async move { reply(s.hex(&q.addr, q.len)) }))
         .route("/resolve", get(|State(s): State<St>, Query(q): Query<ResolveQ>| async move { reply(s.resolve(&q.q)) }))
         .route("/rename", post(|State(s): State<St>, Json(r): Json<RenameReq>| async move { reply(s.rename(&r.addr, &r.name)) }))
+        .route("/rename_var", post(|State(s): State<St>, Json(r): Json<RenameVarReq>| async move { reply(s.rename_var(&r.addr, &r.slot, &r.name)) }))
         .route(
             "/decompile/{addr}",
             get(|State(s): State<St>, Path(a): Path<String>| async move {
@@ -165,6 +166,12 @@ struct SuggestionReq {
 #[derive(Deserialize)]
 struct RenameReq {
     addr: String,
+    name: String,
+}
+#[derive(Deserialize)]
+struct RenameVarReq {
+    addr: String,
+    slot: String,
     name: String,
 }
 #[derive(Deserialize)]

@@ -120,6 +120,9 @@ struct S<'a> {
     min_loc: Option<u32>,
     /// source location of each deferred value
     dloc: HashMap<String, u32>,
+    /// SSA value -> stack slot it was stored to (through phis)
+    slot_of: HashMap<String, String>,
+    slots: Vec<(String, String)>,
 }
 
 pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
@@ -230,6 +233,8 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
         self_arity: arity(f),
         min_loc: None,
         dloc: HashMap::new(),
+        slot_of: slot_classes(f),
+        slots: vec![],
     };
     let mut body = if f.blocks.is_empty() {
         vec![]
@@ -288,21 +293,110 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
         .rposition(|(n, _)| used.contains(&s.params[n]))
         .map_or(0, |i| i + 1)
         .min(s.self_arity.max(1));
+    // parameters that were kept in a slot (`mov [rbp-0x14], edi`)
+    let mut slots = std::mem::take(&mut s.slots);
+    for (n, _) in &f.params[..nparams] {
+        if let Some(k) = s.slot_of.get(n) {
+            slots.push((s.params[n].clone(), k.clone()));
+        }
+    }
+    let params: Vec<(String, Ty)> = f.params[..nparams]
+        .iter()
+        .map(|(n, t)| (s.params[n].clone(), t.clone()))
+        .collect();
     Function {
         name: ast_name(&f.name),
         ret: if s.void_ret { Ty::Void } else { f.ret.clone() },
-        params: f.params[..nparams]
-            .iter()
-            .map(|(n, t)| (s.params[n].clone(), t.clone()))
-            .collect(),
+        params: params.clone(),
         locals: s
             .var_ty
             .iter()
             .filter(|(n, _)| used.contains(n))
             .cloned()
             .collect(),
+        slots: slots
+            .into_iter()
+            .filter(|(v, _)| used.contains(v) || params.iter().any(|(p, _)| p == v))
+            .collect(),
         body,
     }
+}
+
+/// Which stack slot each SSA value belongs to: the slot of the `dbg.value`s that mention it,
+/// shared across phis (a loop variable and everything merged into it is one variable).
+fn slot_classes(f: &ir::Func) -> HashMap<String, String> {
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    let mut id: HashMap<String, usize> = HashMap::new();
+    let mut parent: Vec<usize> = vec![];
+    fn node(n: &str, id: &mut HashMap<String, usize>, parent: &mut Vec<usize>) -> usize {
+        if let Some(x) = id.get(n) {
+            return *x;
+        }
+        let x = parent.len();
+        parent.push(x);
+        id.insert(n.to_string(), x);
+        x
+    }
+    let mut votes: Vec<(usize, &str)> = vec![];
+    for i in f.blocks.iter().flat_map(|b| &b.insts) {
+        match &i.op {
+            Op::Phi { incoming } => {
+                let Some(d) = i.dest.as_deref() else { continue };
+                let a = node(d, &mut id, &mut parent);
+                for (v, _) in incoming {
+                    if let Value::Local(n) = v {
+                        let b = node(n, &mut id, &mut parent);
+                        let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
+                        parent[rb] = ra;
+                    }
+                }
+            }
+            Op::Cast {
+                v: Value::Local(n), ..
+            }
+            | Op::Copy(Value::Local(n)) => {
+                // a width change is still the same variable
+                if let Some(d) = i.dest.as_deref() {
+                    let (a, b) = (node(d, &mut id, &mut parent), node(n, &mut id, &mut parent));
+                    let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
+                    parent[rb] = ra;
+                }
+            }
+            Op::Dbg {
+                var,
+                v: Value::Local(n),
+            } => {
+                let x = node(n, &mut id, &mut parent);
+                votes.push((x, var));
+            }
+            _ => {}
+        }
+    }
+    let mut tally: HashMap<usize, HashMap<&str, usize>> = HashMap::new();
+    for (x, var) in votes {
+        let r = find(&mut parent, x);
+        *tally.entry(r).or_default().entry(var).or_default() += 1;
+    }
+    let best: HashMap<usize, &str> = tally
+        .into_iter()
+        .filter_map(|(r, t)| {
+            t.into_iter()
+                .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(a.0)))
+                .map(|(k, _)| (r, k))
+        })
+        .collect();
+    id.into_iter()
+        .filter_map(|(n, x)| {
+            let r = find(&mut parent, x);
+            best.get(&r).map(|k| (n.to_string(), k.to_string()))
+        })
+        .collect()
 }
 
 fn ast_name(n: &str) -> String {
@@ -759,6 +853,9 @@ impl<'a> S<'a> {
         self.vars.insert(n.to_string(), v.clone());
         let ty = self.local_ty.get(n).cloned().unwrap_or(Ty::Int(64));
         self.var_ty.push((v.clone(), ty));
+        if let Some(k) = self.slot_of.get(n) {
+            self.slots.push((v.clone(), k.clone()));
+        }
         v
     }
 
@@ -885,7 +982,9 @@ impl<'a> S<'a> {
             }
             Op::Call { callee, args } => self.call(callee, args),
             Op::Copy(v) => self.val(v),
-            Op::Phi { .. } | Op::Store { .. } | Op::Other(_) => Expr::Raw("?".into()),
+            Op::Phi { .. } | Op::Dbg { .. } | Op::Store { .. } | Op::Other(_) => {
+                Expr::Raw("?".into())
+            }
         }
     }
 
@@ -933,7 +1032,7 @@ impl<'a> S<'a> {
         for inst in &f.blocks[b].insts {
             self.min_loc = inst.loc;
             match &inst.op {
-                Op::Phi { .. } => {}
+                Op::Phi { .. } | Op::Dbg { .. } => {}
                 Op::Other(t) if t.trim_start().starts_with("alloca [") && inst.dest.is_some() => {
                     // the stack frame: a local byte array
                     let d = inst.dest.clone().unwrap();

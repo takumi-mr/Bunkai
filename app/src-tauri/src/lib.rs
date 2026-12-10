@@ -76,6 +76,10 @@ fn rename(svc: Svc<'_>, addr: String, name: String) -> R {
     svc.rename(&addr, &name)
 }
 #[tauri::command]
+fn rename_var(svc: Svc<'_>, addr: String, slot: String, name: String) -> R {
+    svc.rename_var(&addr, &slot, &name)
+}
+#[tauri::command]
 fn suggestions(svc: Svc<'_>) -> R {
     svc.suggestions()
 }
@@ -133,6 +137,7 @@ pub fn run() {
             hex,
             resolve,
             rename,
+            rename_var,
             comment,
             suggestions,
             resolve_suggestion,

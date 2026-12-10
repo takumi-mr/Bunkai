@@ -175,10 +175,14 @@ struct Lifter<'a> {
     base: u64,
     cur: Option<u64>,
     used: std::collections::BTreeSet<u64>,
+    /// stack slots written so far (`rbp-0x14`): metadata index and width of the first store
+    slot_vars: BTreeMap<String, (usize, u32)>,
 }
 
 /// first metadata id of the per-address `DILocation`s
 const LOC0: u64 = 100;
+/// first metadata id of the per-slot `DILocalVariable`s (each followed by its type)
+const VAR0: u64 = 2_000_000_000;
 
 fn ty(bits: u32) -> String {
     format!("i{bits}")
@@ -316,6 +320,44 @@ impl Lifter<'_> {
     }
 
     // ---- memory
+    /// `rbp-0x14` style name of the stack slot a memory operand addresses (same spelling as the
+    /// naming module), when it is one the frame model resolves.
+    fn slot_key(&self, m: &Mem) -> Option<String> {
+        if !self.locs || m.seg.is_some() || m.index.is_some() {
+            return None;
+        }
+        let b = m.base?;
+        let known = match b.id {
+            RSP => self.st.rsp.is_some(),
+            RBP => self.st.rbp.is_some(),
+            _ => false,
+        };
+        known.then(|| {
+            let r = GPRS[b.id];
+            if m.disp < 0 {
+                format!("{r}-0x{:x}", -m.disp)
+            } else {
+                format!("{r}+0x{:x}", m.disp)
+            }
+        })
+    }
+    /// Say that `v` is what the slot holds now: a debug value LLVM carries through mem2reg,
+    /// which is how the decompiler learns which variable an SSA value is.
+    fn slot_value(&mut self, key: &str, bits: u32, v: &str) {
+        if bits == 0 || bits > 64 {
+            return;
+        }
+        let n = self.slot_vars.len();
+        let id = self.slot_vars.entry(key.to_string()).or_insert((n, bits)).0;
+        self.decls
+            .entry("dbg.value".into())
+            .or_insert_with(|| "declare void @llvm.dbg.value(metadata, metadata, metadata)".into());
+        self.emit(format!(
+            "call void @llvm.dbg.value(metadata {} {v}, metadata !{}, metadata !DIExpression())",
+            ty(bits),
+            VAR0 + 2 * id as u64
+        ));
+    }
     fn stack_ptr(&mut self, off: i64) -> String {
         let idx = off - self.frame_low;
         self.calc(format!("getelementptr inbounds i8, ptr %frame, i64 {idx}"))
@@ -404,8 +446,12 @@ impl Lifter<'_> {
         match op {
             Operand::Reg(r) => self.write_reg(*r, v),
             Operand::Mem(m) => {
+                let slot = self.slot_key(m);
                 let p = self.address(m, i)?;
                 self.emit(format!("store {} {v}, ptr {p}, align 1", ty(bits)));
+                if let Some(k) = slot {
+                    self.slot_value(&k, bits, v);
+                }
             }
             Operand::Imm(_) => return None,
         }
@@ -1152,6 +1198,7 @@ pub fn lift_with(prog: &Program, f: &Function, locs: bool) -> Result<Lifted, Str
         base: f.blocks.iter().map(|b| b.start).min().unwrap_or(f.addr),
         cur: None,
         used: Default::default(),
+        slot_vars: BTreeMap::new(),
     };
     let fname = lf.func_ref(f.addr);
     let mut head = String::new();
@@ -1264,6 +1311,19 @@ pub fn lift_with(prog: &Program, f: &Function, locs: bool) -> Result<Lifted, Str
              !4 = !DISubroutineType(types: !5)\n\
              !5 = !{}\n",
         );
+        for (k, (id, bits)) in &lf.slot_vars {
+            let m = VAR0 + 2 * *id as u64;
+            let _ = writeln!(
+                ir,
+                "!{m} = !DILocalVariable(name: \"{k}\", scope: !1, file: !3, line: 1, type: !{})",
+                m + 1
+            );
+            let _ = writeln!(
+                ir,
+                "!{} = !DIBasicType(name: \"i{bits}\", size: {bits}, encoding: DW_ATE_signed)",
+                m + 1
+            );
+        }
         for d in &lf.used {
             let _ = writeln!(
                 ir,

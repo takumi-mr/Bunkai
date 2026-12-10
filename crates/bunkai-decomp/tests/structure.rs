@@ -145,3 +145,48 @@ d:
     assert!(out.contains("switch (x)"), "{out}");
     assert!(out.contains("return 0x14"), "{out}");
 }
+
+#[test]
+fn stack_slot_variables() {
+    use bunkai_decomp::decompile;
+    let fs = decompile(
+        r#"
+define i64 @f(i64 %arg_rdi) !dbg !3 {
+entry:
+  %t = trunc i64 %arg_rdi to i32
+  call void @llvm.dbg.value(metadata i32 %t, metadata !2000000000, metadata !DIExpression()), !dbg !9
+  br label %h
+h:
+  %i = phi i32 [ 0, %entry ], [ %n, %body ]
+  call void @llvm.dbg.value(metadata i32 %i, metadata !2000000002, metadata !DIExpression()), !dbg !9
+  %c = icmp slt i32 %i, %t
+  br i1 %c, label %body, label %done
+body:
+  %n = add i32 %i, 1
+  call void @llvm.dbg.value(metadata i32 %n, metadata !2000000002, metadata !DIExpression()), !dbg !9
+  br label %h
+done:
+  %r = zext i32 %i to i64
+  ret i64 %r
+}
+!2000000000 = !DILocalVariable(name: "rbp-0x14", scope: !3, type: !2000000001)
+!2000000002 = !DILocalVariable(name: "rbp-0x4", scope: !3, type: !2000000003)
+"#,
+        &Options::default(),
+    )
+    .unwrap();
+    let f = &fs[0];
+    let name = |slot: &str| f.slots.iter().find(|s| s.1 == slot).map(|s| s.0.clone());
+    // the parameter was stored to rbp-0x14; the loop counter (phi + its update) is rbp-0x4
+    assert_eq!(
+        name("rbp-0x14").as_deref(),
+        Some("rdi"),
+        "{:?}\n{}",
+        f.slots,
+        f.to_c()
+    );
+    let i = name("rbp-0x4").expect("loop counter has a slot");
+    assert!(f.to_c().contains(&format!("{i} = {i} + 1")), "{}", f.to_c());
+    // debug values print nothing
+    assert!(!f.to_c().contains("dbg"), "{}", f.to_c());
+}

@@ -9,7 +9,9 @@ const TYPES = new Set(["void", "char", "bool", "int8_t", "int16_t", "int32_t", "
 const TOKEN = /(\/\*.*?\*\/)|("(?:[^"\\]|\\.)*")|(\b0x[0-9a-fA-F]+\b|\b\d+\b)|([A-Za-z_]\w*)/g;
 
 /** One line of pseudo-C as coloured spans; identifiers that are functions of the binary are links. */
-function Line({ text, links, go }: { text: string; links: Record<string, string>; go: (a: string) => void }) {
+function Line({ text, d, go, rename }: { text: string; d: Decompiled; go: (a: string) => void; rename: (slot: string, current: string) => void }) {
+  const { links, names, vars } = d;
+  const label = (n: { name: string; prov: boolean }) => n.name + (n.prov ? "?" : "");
   const out: React.ReactNode[] = [];
   let last = 0;
   let k = 0;
@@ -22,7 +24,16 @@ function Line({ text, links, go }: { text: string; links: Record<string, string>
     else if (num) out.push(<span key={k++} className="num">{tok}</span>);
     else if (id && KEYWORDS.has(id)) out.push(<span key={k++} className="c-kw">{tok}</span>);
     else if (id && TYPES.has(id)) out.push(<span key={k++} className="c-ty">{tok}</span>);
-    else if (id && links[id]) out.push(<span key={k++} className="tok name" onClick={() => go(links[id])}>{tok}</span>);
+    else if (id && vars[id]) {
+      const v = vars[id];
+      out.push(
+        <span key={k++} className={"c-var" + (v.prov ? " prov" : "")} title={`${v.slot}${v.reason ? " — " + v.reason : ""}  (double-click to name)`}
+          onDoubleClick={() => rename(v.slot, v.name ?? "")}>{v.name ? label({ name: v.name, prov: !!v.prov }) : tok}</span>,
+      );
+    } else if (id && (links[id] || names[id])) {
+      const n = names[id];
+      out.push(<span key={k++} className={"tok name" + (n?.prov ? " prov" : "")} onClick={() => go(links[id] ?? n.addr)}>{n ? label(n) : tok}</span>);
+    }
     else if (id && /^(loc_|bb_)/.test(id)) out.push(<span key={k++} className="c-lbl">{tok}</span>);
     else out.push(tok);
     last = i + tok.length;
@@ -32,7 +43,7 @@ function Line({ text, links, go }: { text: string; links: Record<string, string>
 }
 
 export function DecompileView() {
-  const { func, rev, cur, go, select, showToast } = useStore();
+  const { func, rev, cur, go, select, showToast, renameVar } = useStore();
   const [d, setD] = useState<Decompiled | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -91,7 +102,7 @@ export function DecompileView() {
               <div key={i} ref={i === firstIdx ? first : undefined}
                 className={"cl" + (on ? " sel" : "") + (a ? " mapped" : "")} title={a ? "select " + a + " in the listing" : undefined}
                 onClick={() => a && select(a)}>
-                <span className="ln">{i + 1}</span><span className="la">{a ? a.replace(/^0x/, "") : ""}</span><span><Line text={l} links={d.links} go={x => go(x)} /></span>
+                <span className="ln">{i + 1}</span><span className="la">{a ? a.replace(/^0x/, "") : ""}</span><span><Line text={l} d={d} go={x => go(x)} rename={renameVar} /></span>
               </div>
             );
           })}

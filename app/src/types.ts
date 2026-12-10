@@ -49,6 +49,10 @@ export interface Decompiled {
   gotos: number;
   /** identifiers in `c` that are functions of the binary -> address */
   links: Record<string, string>;
+  /** names given to the functions / data the output mentions (user names, or provisional AI names) */
+  names: Record<string, { addr: string; name: string; prov: boolean }>;
+  /** variables that lived in a stack slot: C name -> slot, and the name given to it, if any */
+  vars: Record<string, { slot: string; name?: string; prov?: boolean; reason?: string }>;
   /** per line of `c`: the machine address it was made from (null: none) */
   lines: (string | null)[];
 }
