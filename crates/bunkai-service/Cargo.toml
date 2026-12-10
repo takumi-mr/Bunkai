@@ -5,10 +5,10 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-bunkai-core = { version = "0.1.0", path = "../bunkai-core" }
-bunkai-decomp = { version = "0.1.0", path = "../bunkai-decomp" }
-bunkai-lang = { version = "0.1.0", path = "../bunkai-lang" }
-bunkai-llvm = { version = "0.1.0", path = "../bunkai-llvm" }
+bunkai-core = { version = "0.1.0", path = "../bunkai-core" } # x-release-please-version
+bunkai-decomp = { version = "0.1.0", path = "../bunkai-decomp" } # x-release-please-version
+bunkai-lang = { version = "0.1.0", path = "../bunkai-lang" } # x-release-please-version
+bunkai-llvm = { version = "0.1.0", path = "../bunkai-llvm" } # x-release-please-version
 regex = "1.13.2"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

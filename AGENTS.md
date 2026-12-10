@@ -15,6 +15,7 @@ Bunkai は Rust 製の解析エンジンと React + TypeScript 製の GUI（Taur
 - [TODO.md](TODO.md)：タスク一覧とロードマップ
 - [.github/workflows/ci.yml](.github/workflows/ci.yml)：PR と `main` で実行する format・lint・test（Linux x86_64 のみ）
 - [.github/workflows/release.yml](.github/workflows/release.yml)：タグ（`v*`）で実行する各 OS のテストと release ビルド、必要なシステムパッケージ
+- [.github/workflows/release-please.yml](.github/workflows/release-please.yml)：リリース PR の作成と、マージ後のタグ付け・release ビルド（設定は [release-please-config.json](release-please-config.json)）
 
 ## 運用ルール
 
@@ -37,6 +38,7 @@ Bunkai は Rust 製の解析エンジンと React + TypeScript 製の GUI（Taur
 - すべての変更はブランチを切って PR 経由で行い、`main` には直接 push しない。
 - push 前にリモートに更新が入っている場合は、`main` の最新変更を取り込んでから push する。
 - リリース管理に `release-please` を使用するため、コミットメッセージ（および PR タイトル）は Conventional Commits 形式（`<type>(<scope>): <summary>`、破壊的変更がある場合は `<type>(<scope>)!: <summary>`）にする。
+- バージョン番号は release-please が更新するので手で変えない。内部クレートの依存を追加するときは、行末に `# x-release-please-version` を付け、そのファイルや新しいクレートを `release-please-config.json` の `extra-files` に追加する。
   - `<type>`：`feat` / `fix` / `docs` / `refactor` / `test` / `ci` / `chore` など
   - `<scope>`：変更対象のクレート名（`bunkai-core` / `bunkai-service` / `bunkai-debug` / `bunkai-mcp` / `bunkai-ai` / `bunkai-llvm` / `bunkai-decomp` / `bunkai-lang` / `bunkai` / `bunkai-app`）またはフロントエンド（`app`）のいずれかを指定する（リポジトリ横断の `docs` / `ci` 等を除く）
 

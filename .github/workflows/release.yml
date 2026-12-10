@@ -3,6 +3,13 @@ name: Release build
 on:
   push:
     tags: ["v*"]
+  # called by release-please.yml: tags it creates with GITHUB_TOKEN do not trigger `push`
+  workflow_call:
+    inputs:
+      ref:
+        description: tag to build
+        type: string
+        required: true
   # to try the release build without a tag
   workflow_dispatch:
 
@@ -28,6 +35,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
