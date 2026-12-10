@@ -46,7 +46,8 @@ pub trait LoaderPlugin: Send + Sync {
     fn info(&self) -> PluginInfo;
     /// Cheap check of the header / magic bytes.
     fn probe(&self, data: &[u8]) -> bool;
-    /// Parse `data`. The registry fills in `Binary::data` and normalises symbols afterwards.
+    /// Parse `data`. The registry fills in `Binary::data` (unless the loader made its own
+    /// image) and normalises symbols afterwards.
     fn load(&self, path: &str, data: &[u8]) -> Result<Binary, LoadError>;
 }
 
@@ -126,6 +127,7 @@ pub fn decode_linear(
                     flow: Flow::Halt,
                     target: None,
                     mem_ref: None,
+                    targets: vec![],
                 });
                 off += step;
             }
@@ -318,7 +320,9 @@ impl PluginRegistry {
             loader.load(path, &data)?
         };
         bin.info.file_size = data.len() as u64;
-        bin.data = data;
+        if bin.data.is_empty() {
+            bin.data = data;
+        }
         bin.symbols.sort_by_key(|s| s.addr);
         bin.symbols
             .dedup_by(|a, b| a.addr == b.addr && a.name == b.name);

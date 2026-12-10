@@ -1,7 +1,7 @@
 :root {
   --bg: #1b1d23; --bg2: #22252d; --bg3: #2b2f39; --line: #363b47; --fg: #d7dae0; --dim: #8a909c;
   --acc: #5ea4ff; --addr: #8fa1b3; --mn: #e5c07b; --num: #d19a66; --name: #61afef; --str: #98c379;
-  --cmt: #7f8c98; --sel: #2f3d55; --green: #4caf50; --red: #e06c75; --blue: #5ea4ff; --ucm: #c678dd;
+  --cmt: #7f8c98; --sel: #2f3d55; --green: #4caf50; --red: #e06c75; --blue: #5ea4ff; --yellow: #d7a94b; --ucm: #c678dd;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
   color-scheme: dark;
 }
@@ -42,6 +42,7 @@ main { display: grid; min-height: 0; }
 .lrow .ad { color: var(--addr); width: 15ch; flex: none; }
 .lrow .by { color: #5c6370; width: 22ch; flex: none; overflow: hidden; }
 .lrow .mn { color: var(--mn); width: 9ch; flex: none; }
+.listing.jvm .mn { width: 16ch; }
 .lrow .op { flex: none; min-width: 30ch; }
 .cm { color: var(--cmt); padding-left: 2ch; }
 .uc { color: var(--ucm); padding-left: 2ch; }

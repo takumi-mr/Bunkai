@@ -390,6 +390,8 @@ export interface components {
         };
         Block: {
             end: string;
+            /** @description where an exception raised in the block continues */
+            handlers: string[];
             insns: components["schemas"]["Insn"][];
             start: string;
             succs: string[];

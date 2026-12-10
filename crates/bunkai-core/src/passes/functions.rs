@@ -221,6 +221,9 @@ fn explore(p: &Program, dec: &dyn CodeDecoder, start: u64, known: &HashSet<u64>)
     let mut leaders: BTreeSet<u64> = BTreeSet::from([start]);
     let mut calls: BTreeSet<u64> = BTreeSet::new();
     let mut work = vec![start];
+    // handlers whose protected range turned out to be part of this function
+    let mut handled: HashSet<usize> = HashSet::new();
+    let first_handler = bin.handlers.partition_point(|h| h.start < start);
 
     while let Some(mut a) = work.pop() {
         loop {
@@ -238,6 +241,19 @@ fn explore(p: &Program, dec: &dyn CodeDecoder, start: u64, known: &HashSet<u64>)
             let Some(i) = dec.decode(bin, code, a) else {
                 break;
             };
+            for (k, h) in bin.handlers.iter().enumerate().skip(first_handler) {
+                if h.start > a {
+                    break;
+                }
+                if a < h.end && handled.insert(k) {
+                    leaders.extend([h.start, h.end, h.target]);
+                    work.push(h.target);
+                }
+            }
+            for &t in &i.targets {
+                leaders.insert(t);
+                work.push(t);
+            }
             let mut flow = i.flow;
             let target = i.target;
             let mut next = i.end();
@@ -325,6 +341,7 @@ fn explore(p: &Program, dec: &dyn CodeDecoder, start: u64, known: &HashSet<u64>)
                 end: addr,
                 insns: vec![],
                 succs: vec![],
+                handlers: vec![],
             });
         }
         let b = cur.as_mut().unwrap();
@@ -343,7 +360,7 @@ fn explore(p: &Program, dec: &dyn CodeDecoder, start: u64, known: &HashSet<u64>)
     for b in &mut blocks {
         let last = b.insns.last().unwrap();
         let (flow, target) = eff.get(&last.addr).copied().unwrap_or((Flow::Seq, None));
-        let mut succs = vec![];
+        let mut succs = last.targets.clone();
         match flow {
             Flow::Jump => succs.extend(target),
             Flow::CondJump => {
@@ -356,6 +373,15 @@ fn explore(p: &Program, dec: &dyn CodeDecoder, start: u64, known: &HashSet<u64>)
         succs.retain(|s| starts.contains(s));
         succs.dedup();
         b.succs = succs;
+        let mut handlers: Vec<u64> = handled
+            .iter()
+            .map(|&k| &bin.handlers[k])
+            .filter(|h| h.start <= b.start && b.start < h.end && starts.contains(&h.target))
+            .map(|h| h.target)
+            .collect();
+        handlers.sort_unstable();
+        handlers.dedup();
+        b.handlers = handlers;
     }
     let size = blocks.iter().map(|b| b.end - b.start).sum();
     let name = p

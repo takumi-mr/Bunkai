@@ -20,6 +20,14 @@ impl AnalysisPass for XrefsPass {
         let mut xs = Vec::new();
         for f in p.functions.values() {
             for i in f.insns() {
+                for &t in &i.targets {
+                    xs.push(Xref {
+                        from: i.addr,
+                        to: t,
+                        kind: XrefKind::Jump,
+                        func: Some(f.addr),
+                    });
+                }
                 if let Some(t) = i.target {
                     let kind = if matches!(i.flow, Flow::Call) {
                         XrefKind::Call

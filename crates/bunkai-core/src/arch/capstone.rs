@@ -96,7 +96,7 @@ pub fn capstone_for(arch: Arch, endian: Endian) -> Result<Capstone, String> {
             .mode(riscv::ArchMode::RiscV64)
             .extra_mode([riscv::ArchExtraMode::RiscVC].into_iter())
             .build(),
-        Arch::Unknown => return Err("unknown architecture".into()),
+        Arch::Jvm | Arch::Unknown => return Err("unknown architecture".into()),
     };
     let mut cs = r.map_err(|e| e.to_string())?;
     cs.set_detail(true).map_err(|e| e.to_string())?;
@@ -149,6 +149,7 @@ impl<S: Semantics> CsEngine<S> {
             flow: Flow::Seq,
             target: None,
             mem_ref: None,
+            targets: vec![],
         };
         self.classify(&mut insn, &groups);
         Some(insn)

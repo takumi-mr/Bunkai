@@ -30,7 +30,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "open",
         title: "Open binary",
-        desc: "Load and auto-analyze a file (ELF, PE, Mach-O, or raw code with raw_arch).",
+        desc: "Load and auto-analyze a file (ELF, PE, Mach-O, Java class / JAR, or raw code with raw_arch).",
         params: &[
             ("path", "string", "file path", true),
             (

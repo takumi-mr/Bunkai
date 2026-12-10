@@ -3,8 +3,8 @@
 Ghidra / IDA のようなバイナリ解析プラットフォームです。Rust 製の解析エンジンに、React 製の GUI を組み合わせています。GUI は Tauri のデスクトップアプリとしても、ブラウザ版としても使えます。
 
 - **動作環境**: Windows / macOS / Linux（x86_64・ARM64）。ブラウザ以外の依存はありません。
-- **読み込める形式**: ELF、PE (EXE/DLL)、Mach-O（Fat/Universal を含む）、ヘッダの無い Raw バイナリ（ファームウェア・シェルコード）
-- **対応アーキテクチャ**: x86, x86-64, ARM, Thumb（ARM/Thumb の混在に対応）, AArch64, MIPS32/64（遅延スロットに対応）, PowerPC 32/64, RISC-V 32/64（圧縮命令 C 拡張を含む）
+- **読み込める形式**: ELF、PE (EXE/DLL)、Mach-O（Fat/Universal を含む）、Java の class / JAR（逆アセンブルまで。デコンパイルは未対応）、ヘッダの無い Raw バイナリ（ファームウェア・シェルコード）
+- **対応アーキテクチャ**: x86, x86-64, ARM, Thumb（ARM/Thumb の混在に対応）, AArch64, MIPS32/64（遅延スロットに対応）, PowerPC 32/64, RISC-V 32/64（圧縮命令 C 拡張を含む）, JVM バイトコード
 
 ![listing](docs/screenshot-listing.png)
 
@@ -204,7 +204,7 @@ app/                   フロントエンド（bun + Vite + React + TypeScript +
   src/graph/           グラフのレイアウト（Sugiyama 方式の簡易版）とパン/ズーム
   src-tauri/           デスクトップアプリ（Tauri 2）。API を `bunkai:` スキームで提供する
 tools/openapi/         API の定義から TypeScript の型を作る
-samples/               テスト用バイナリ（build.sh で再生成：gcc / clang / lld / llvm-dlltool が必要）
+samples/               テスト用バイナリ（build.sh で再生成：gcc / clang / lld / llvm-dlltool と JDK が必要）
 ```
 
 React の UI は 1 つのコードで、デスクトップ版とブラウザ版の両方に対応しています。どちらも同じ HTTP API（`bunkai-api`）を呼びます（デスクトップ版はポートを開かず、プロセス内で処理します）。内部設計や拡張手順の詳細は [docs/architecture.md](docs/architecture.md) を参照してください。

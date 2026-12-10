@@ -854,11 +854,19 @@
           "start",
           "end",
           "succs",
+          "handlers",
           "insns"
         ],
         "properties": {
           "end": {
             "type": "string"
+          },
+          "handlers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "where an exception raised in the block continues"
           },
           "insns": {
             "type": "array",

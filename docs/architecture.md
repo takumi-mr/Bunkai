@@ -8,10 +8,18 @@ UI・HTTP や、LLVM などの巨大な外部依存を持たない純粋な解�
 
 - **主なモジュール**
   - `plugin.rs`：`LoaderPlugin` / `ArchPlugin` / `CodeDecoder` / `AnalysisPass` トレイトと `PluginRegistry`
-  - `loader.rs` / `loaders/`：形式非依存の `Binary` モデルと、各形式（`elf` / `pe` / `macho`）および Raw バイナリの読み込み
+  - `loader.rs` / `loaders/`：形式非依存の `Binary` モデルと、各形式（`elf` / `pe` / `macho` / `java`）および Raw バイナリの読み込み
   - `disasm.rs` / `arch/`：命令モデル（`Insn`、制御フロー `Flow`）。`capstone.rs`（`CsEngine` / `CsDecoder`）を共通デコーダとし、各アーキテクチャは命令の意味づけ（`Semantics`：call / ret / jump / halt 判定、`mem_ref`）を実装
   - `passes/`：解析パス実装（`labels` → `functions`（rayon 並列）→ `thunks` → `xrefs`）
   - `analysis.rs` / `strings.rs`：解析結果 `Program`（関数、xref、ラベル、成果物）と文字列抽出
+- **Java（class / JAR）**
+  - アドレス空間が無いので、`loaders/java.rs` がイメージを組み立てます：全メソッドのバイトコード（`.text`）、文字列定数（`.strings`）、参照されるフィールド（`.fields`）・クラス（`.classes`）・外部のメンバ（`.imports`）の 4 バイトのスロット。`Binary::data` はファイルそのものではなくこのイメージです（ローダが `data` を設定した場合、レジストリは上書きしません）。
+  - 参照先はネイティブと同じくイメージ上のアドレスで表すので、xref・名前変更・GUI の移動はそのまま動きます。定数プールの解決とメソッドの範囲は `Binary::jvm`（`arch/jvm.rs` の `JvmImage`）がデコーダに渡します。
+  - メソッド名は `パッケージ.クラス.メソッド` で、オーバーロードがあるときだけ引数の型を付けます。
+  - `CAFEBABE` は Mach-O の Fat バイナリと同じなので、続く 4 バイト（スライス数かクラスのバージョンか）で区別します。
+  - 解析対象は信頼できない入力です。壊れたファイルで panic させず、JAR の展開量には上限を設けます。
+- **分岐先が複数ある命令と例外**
+  - `switch` の分岐先は `Insn::targets`、例外ハンドラは形式に依存しない `Binary::handlers` に持ちます。例外の辺は通常の後続（`BasicBlock::succs`）と分けて `BasicBlock::handlers` に入れます。
 - **WASM プラグインを見据えた境界設計**
   - 各プラグイン trait は将来 WIT に写して WASM コンポーネント化する前提です。参照や `Arc` ではなく、バイト列・命令配列・アドレスの組など単純なデータで受け渡しし、1 命令ごとではなくブロック単位などでまとめて呼び出します。
 - **宣言的パイプライン**

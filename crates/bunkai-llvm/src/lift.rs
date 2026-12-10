@@ -1407,6 +1407,9 @@ pub fn lift_with(prog: &Program, f: &Function, locs: bool) -> Result<Lifted, Str
 
 /// Like [`lift_with`], for a function that takes its arguments the way `abi` says.
 pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<Lifted, String> {
+    if prog.bin.info.arch == Arch::Jvm {
+        return Err("decompiling Java bytecode is not supported yet".into());
+    }
     if prog.bin.info.arch != Arch::X86_64 {
         return integer::lift(prog, f, locs, abi);
     }

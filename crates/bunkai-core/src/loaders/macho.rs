@@ -18,10 +18,11 @@ impl LoaderPlugin for MachOLoader {
     fn probe(&self, data: &[u8]) -> bool {
         let Some(m) = data.get(..4) else { return false };
         let m = u32::from_be_bytes([m[0], m[1], m[2], m[3]]);
+        // class files share the magic of universal binaries
         matches!(
             m,
             0xfeedface | 0xfeedfacf | 0xcefaedfe | 0xcffaedfe | 0xcafebabe | 0xbebafeca
-        )
+        ) && !super::java::is_class(data)
     }
     fn load(&self, path: &str, data: &[u8]) -> Result<Binary, LoadError> {
         match mach::Mach::parse(data)? {

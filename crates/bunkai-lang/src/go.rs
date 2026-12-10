@@ -739,6 +739,8 @@ mod tests {
                 libraries: vec![],
             },
             arm_modes: vec![],
+            handlers: vec![],
+            jvm: None,
             sections: vec![
                 Section {
                     name: ".text".into(),

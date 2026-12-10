@@ -16,6 +16,9 @@ pub struct BasicBlock {
     pub end: u64,
     pub insns: Vec<Insn>,
     pub succs: Vec<u64>,
+    /// where an exception raised in this block continues
+    #[serde(default)]
+    pub handlers: Vec<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,6 +69,8 @@ pub struct Program {
     pub labels: HashMap<u64, String>,
     pub strings: Vec<StringEntry>,
     string_at: HashMap<u64, usize>,
+    /// exception handler address -> indices into `bin.handlers`
+    catches: HashMap<u64, Vec<usize>>,
     /// instruction address -> owning function
     insn_owner: BTreeMap<u64, u64>,
     arch: Arc<dyn ArchPlugin>,
@@ -191,6 +196,10 @@ impl Program {
             .enumerate()
             .map(|(i, s)| (s.addr, i))
             .collect();
+        let mut catches: HashMap<u64, Vec<usize>> = HashMap::new();
+        for (k, h) in bin.handlers.iter().enumerate() {
+            catches.entry(h.target).or_default().push(k);
+        }
         Ok(Program {
             bin,
             functions: BTreeMap::new(),
@@ -199,6 +208,7 @@ impl Program {
             labels: HashMap::new(),
             strings,
             string_at,
+            catches,
             insn_owner: BTreeMap::new(),
             arch,
             artifacts: Artifacts::default(),
@@ -270,7 +280,17 @@ impl Program {
         i: &Insn,
         name_of: &dyn Fn(u64) -> Option<String>,
     ) -> Option<String> {
-        let mut parts = vec![];
+        let mut parts: Vec<String> = self
+            .catches
+            .get(&i.addr)
+            .into_iter()
+            .flatten()
+            .map(|&k| {
+                let h = &self.bin.handlers[k];
+                let class = h.catch.as_deref().unwrap_or("any");
+                format!("catch {class} from 0x{:x} to 0x{:x}", h.start, h.end)
+            })
+            .collect();
         if let Some(t) = i.target
             && let Some(n) = name_of(t)
         {

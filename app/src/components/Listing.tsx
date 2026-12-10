@@ -12,6 +12,8 @@ type Row = { kind: "header" } | { kind: "label"; addr: string; text: string; xre
 export function Listing() {
   const { t } = useTranslation();
   const { func, cur, select, go } = useStore();
+  // JVM mnemonics (`invokeinterface`) need a wider column
+  const jvm = useStore(s => s.info?.arch === "jvm");
   const scroller = useRef<HTMLDivElement>(null);
 
   const rows = useMemo((): Row[] => {
@@ -44,7 +46,7 @@ export function Listing() {
   if (!func) return <div className="empty">{t("common.openToStart")}</div>;
 
   return (
-    <div className="view listing" ref={scroller}>
+    <div className={"view listing" + (jvm ? " jvm" : "")} ref={scroller}>
       <div style={{ height: v.getTotalSize(), position: "relative" }}>
         {v.getVirtualItems().map(it => {
           const r = rows[it.index];

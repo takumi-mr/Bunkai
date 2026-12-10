@@ -121,6 +121,8 @@ pub struct Block {
     pub start: String,
     pub end: String,
     pub succs: Vec<String>,
+    /// where an exception raised in the block continues
+    pub handlers: Vec<String>,
     pub insns: Vec<Insn>,
 }
 
