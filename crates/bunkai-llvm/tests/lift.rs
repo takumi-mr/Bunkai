@@ -318,3 +318,89 @@ fn go_calls_return_in_several_registers_and_panics_end_the_block() {
     assert!((Abi::go().never_returns)("runtime.panicIndex"));
     assert!(!(Abi::go().never_returns)("runtime.printstring"));
 }
+
+/// `sub rsp, 0x38`, stores 5 and 6 above the shadow space, 1..4 in rcx rdx r8 r9, then `call`.
+fn six_arguments(call: &[u8], rest: &[u8]) -> Program {
+    let mut code = vec![
+        0x48, 0x83, 0xec, 0x38, // sub rsp, 0x38
+        0xc7, 0x44, 0x24, 0x28, 6, 0, 0, 0, // mov dword [rsp+0x28], 6
+        0x48, 0xc7, 0x44, 0x24, 0x20, 5, 0, 0, 0, // mov qword [rsp+0x20], 5
+        0x41, 0xb9, 4, 0, 0, 0, // mov r9d, 4
+        0x41, 0xb8, 3, 0, 0, 0, // mov r8d, 3
+        0xba, 2, 0, 0, 0, // mov edx, 2
+        0xb9, 1, 0, 0, 0, // mov ecx, 1
+    ];
+    code.extend_from_slice(call);
+    code.extend_from_slice(rest);
+    raw(&code)
+}
+
+fn win64_ir(p: &Program, addr: u64) -> String {
+    let abi = bunkai_llvm::Abi::win64();
+    bunkai_llvm::lift_abi(p, &p.functions[&addr], false, &abi)
+        .unwrap()
+        .ir
+}
+
+/// The arguments of the first call in optimized IR.
+fn call_args(ir: &str) -> String {
+    let opt = bunkai_llvm::optimize(ir).unwrap();
+    let call = opt.lines().find(|l| l.contains("call i64")).unwrap();
+    call[call.find('(').unwrap()..=call.rfind(')').unwrap()].replace("noundef ", "")
+}
+
+#[test]
+fn win64_passes_further_arguments_above_the_shadow_space() {
+    let p = six_arguments(
+        &[0xe8, 5, 0, 0, 0], // call 0x1035
+        &[
+            0x48, 0x83, 0xc4, 0x38, 0xc3, // add rsp, 0x38; ret
+            0x89, 0x4c, 0x24, 0x08, // mov [rsp+8], ecx (home space)
+            0x8b, 0x44, 0x24, 0x28, // mov eax, [rsp+0x28]
+            0x03, 0x44, 0x24, 0x30, // add eax, [rsp+0x30]
+            0xc3,
+        ],
+    );
+    let callee = win64_ir(&p, 0x1035);
+    assert!(
+        callee.contains("i64 %arg_r9, i64 %arg_a5, i64 %arg_a6)"),
+        "{callee}"
+    );
+    let caller = win64_ir(&p, 0x1000);
+    // the caller reads nothing above its own frame: no stack parameters
+    assert!(caller.contains("i64 %arg_r9) {"), "{caller}");
+    if llvm() {
+        assert_eq!(
+            call_args(&caller),
+            "(i64 1, i64 2, i64 3, i64 4, i64 5, i64 6)"
+        );
+        let callee = bunkai_llvm::optimize(&callee).unwrap();
+        assert!(callee.contains("%arg_a5"), "{callee}");
+        assert!(!callee.contains("alloca"), "{callee}");
+    }
+}
+
+#[test]
+fn win64_guesses_the_stack_arguments_of_an_indirect_call() {
+    if !llvm() {
+        return;
+    }
+    // call qword ptr [rip+0x100], as an import is called
+    let call = [0xff, 0x15, 0, 1, 0, 0];
+    // add rsp, 0x38; ret
+    let p = six_arguments(&call, &[0x48, 0x83, 0xc4, 0x38, 0xc3]);
+    assert_eq!(
+        call_args(&win64_ir(&p, 0x1000)),
+        "(i64 1, i64 2, i64 3, i64 4, i64 5, i64 6)"
+    );
+    // a slot that is read back is a local variable, not an argument:
+    // mov eax, [rsp+0x20]; add rsp, 0x38; ret
+    let p = six_arguments(
+        &call,
+        &[0x8b, 0x44, 0x24, 0x20, 0x48, 0x83, 0xc4, 0x38, 0xc3],
+    );
+    assert_eq!(
+        call_args(&win64_ir(&p, 0x1000)),
+        "(i64 1, i64 2, i64 3, i64 4)"
+    );
+}

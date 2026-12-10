@@ -2,6 +2,7 @@
 //! The lifter models a function as `i64 f(i64 %arg_<reg>, ...)` over exactly these registers.
 
 use crate::operand::GPRS;
+use bunkai_core::Format;
 
 #[derive(Debug, Clone)]
 pub struct Abi {
@@ -14,6 +15,9 @@ pub struct Abi {
     pub results: Vec<usize>,
     /// callees that never return, by name (beyond what the analysis finds by itself)
     pub never_returns: fn(&str) -> bool,
+    /// where the arguments that do not fit in registers start, as an offset from `rsp` at the call
+    /// (`None`: stack arguments are not modelled)
+    pub stack_args: Option<i64>,
 }
 
 fn none(_: &str) -> bool {
@@ -52,6 +56,15 @@ fn regs(names: &[&str]) -> Vec<usize> {
 }
 
 impl Abi {
+    /// The convention of the platform a file format belongs to: Microsoft x64 for PE, System V
+    /// elsewhere.
+    pub fn of(format: Format) -> Abi {
+        match format {
+            Format::Pe => Self::win64(),
+            _ => Self::sysv(),
+        }
+    }
+
     /// System V AMD64 (Linux, BSD, macOS): rdi rsi rdx rcx r8 r9.
     pub fn sysv() -> Abi {
         Abi {
@@ -60,10 +73,12 @@ impl Abi {
             clobbered: regs(&["rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "rax"]),
             results: vec![],
             never_returns: none,
+            stack_args: None,
         }
     }
 
-    /// Microsoft x64 (Windows): rcx rdx r8 r9; rsi and rdi are preserved.
+    /// Microsoft x64 (Windows): rcx rdx r8 r9, then the stack above the 32 bytes of shadow space
+    /// the caller reserves for the callee; rsi and rdi are preserved.
     pub fn win64() -> Abi {
         Abi {
             name: "win64",
@@ -71,6 +86,7 @@ impl Abi {
             clobbered: regs(&["rcx", "rdx", "r8", "r9", "r10", "r11", "rax"]),
             results: vec![],
             never_returns: none,
+            stack_args: Some(0x20),
         }
     }
 
@@ -84,6 +100,7 @@ impl Abi {
             ]),
             results: regs(&["rbx", "rcx", "rdi", "rsi", "r8", "r9", "r10", "r11"]),
             never_returns: go_never_returns,
+            stack_args: None,
         }
     }
 
