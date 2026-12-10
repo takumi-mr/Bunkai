@@ -1,24 +1,24 @@
 [package]
 name = "bunkai"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 
 [dependencies]
 anyhow = "1.0.105"
 axum = "0.8.9"
 clap = { version = "4.6.10", features = ["derive"] }
-bunkai-core = { version = "0.1.0", path = "../bunkai-core" }
+bunkai-core = { version = "0.1.0", path = "../bunkai-core" } # x-release-please-version
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tokio = { version = "1.54.1", features = ["full"] }
-bunkai-service = { version = "0.1.0", path = "../bunkai-service" }
+bunkai-service = { version = "0.1.0", path = "../bunkai-service" } # x-release-please-version
 rust-embed = { version = "8.14.0", features = ["mime-guess"] }
 mime_guess = "2.0.5"
-bunkai-mcp = { version = "0.1.0", path = "../bunkai-mcp" }
-bunkai-ai = { version = "0.1.0", path = "../bunkai-ai" }
-bunkai-decomp = { version = "0.1.0", path = "../bunkai-decomp" }
-bunkai-lang = { version = "0.1.0", path = "../bunkai-lang" }
-bunkai-llvm = { version = "0.1.0", path = "../bunkai-llvm" }
+bunkai-mcp = { version = "0.1.0", path = "../bunkai-mcp" } # x-release-please-version
+bunkai-ai = { version = "0.1.0", path = "../bunkai-ai" } # x-release-please-version
+bunkai-decomp = { version = "0.1.0", path = "../bunkai-decomp" } # x-release-please-version
+bunkai-lang = { version = "0.1.0", path = "../bunkai-lang" } # x-release-please-version
+bunkai-llvm = { version = "0.1.0", path = "../bunkai-llvm" } # x-release-please-version
 
 [features]
 # run LLVM's optimizer in process (needs LLVM 18 development files)

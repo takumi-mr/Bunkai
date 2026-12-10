@@ -8,5 +8,5 @@ description = "Rebuild structured code (an AST printed as pseudo-C) from the con
 [dependencies]
 
 [dev-dependencies]
-bunkai-core = { version = "0.1.0", path = "../bunkai-core" }
-bunkai-llvm = { version = "0.1.0", path = "../bunkai-llvm" }
+bunkai-core = { version = "0.1.0", path = "../bunkai-core" } # x-release-please-version
+bunkai-llvm = { version = "0.1.0", path = "../bunkai-llvm" } # x-release-please-version
