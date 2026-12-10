@@ -323,6 +323,7 @@ dependencies = [
  "axum",
  "bunkai-ai",
  "bunkai-core",
+ "bunkai-decomp",
  "bunkai-llvm",
  "bunkai-mcp",
  "bunkai-service",
@@ -379,6 +380,14 @@ dependencies = [
  "serde",
  "serde_json",
  "serialport",
+]
+
+[[package]]
+name = "bunkai-decomp"
+version = "0.1.0"
+dependencies = [
+ "bunkai-core",
+ "bunkai-llvm",
 ]
 
 [[package]]

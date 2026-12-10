@@ -1,0 +1,1257 @@
+//! Structuring: from the CFG of one IR function to an AST.
+//!
+//! Control flow is rebuilt by walking from the entry and following the
+//! dominator / post-dominator structure:
+//!
+//! - a conditional branch becomes `if`; its two arms end at the branch's
+//!   immediate post-dominator (the merge point), where code continues;
+//! - a block that is the target of a back edge starts a loop; edges back to
+//!   the header are `continue`, the edge to the loop's primary exit is `break`;
+//! - `switch` becomes `switch` with the same merge rule;
+//! - anything else (jumps into the middle of a region, second loop exits,
+//!   a block reached twice) is a `goto` with a label, so every function
+//!   comes out, however irregular.
+//!
+//! SSA values become expressions: a value used once is substituted into its
+//! user, the rest become variables. Loads and calls are only moved while no
+//! store or call is crossed, so evaluation order is kept. Phi nodes become
+//! assignments on the incoming edges (as parallel copies).
+
+use crate::ast::*;
+use crate::cfg::Cfg;
+use crate::ir::{self, Inst, Op, Term, Value};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+#[derive(Default, Clone, Debug)]
+pub struct Options {
+    /// global name -> the string it holds (shown as a literal)
+    pub strings: HashMap<String, String>,
+    /// number of arguments of functions defined elsewhere (the lifter passes six)
+    pub arity: HashMap<String, usize>,
+}
+
+/// How many leading parameters a function really uses.
+pub fn arity(f: &ir::Func) -> usize {
+    let mut used: HashSet<&str> = HashSet::new();
+    for b in &f.blocks {
+        for i in &b.insts {
+            // a recursive call handing its own parameter on in the same slot is no use of it
+            let skip = match &i.op {
+                Op::Call { callee: Value::Global(g), args } if *g == f.name => args
+                    .iter()
+                    .enumerate()
+                    .filter(|(k, a)| matches!(a, Value::Local(n) if f.params.get(*k).is_some_and(|p| p.0 == *n)))
+                    .map(|(k, _)| k + 1)
+                    .collect::<Vec<_>>(),
+                _ => vec![],
+            };
+            for (k, v) in i.op.values().into_iter().enumerate() {
+                if skip.contains(&k) {
+                    continue;
+                }
+                if let Value::Local(n) = v {
+                    used.insert(n);
+                }
+            }
+        }
+        match &b.term {
+            Term::CondBr(Value::Local(n), ..)
+            | Term::Ret(Some(Value::Local(n)))
+            | Term::Switch {
+                v: Value::Local(n), ..
+            } => {
+                used.insert(n);
+            }
+            _ => {}
+        }
+    }
+    f.params
+        .iter()
+        .rposition(|(n, _)| used.contains(n.as_str()))
+        .map_or(0, |i| i + 1)
+}
+
+struct LoopCtx {
+    header: usize,
+    exit: Option<usize>,
+    body: Vec<bool>,
+    /// inside a `switch` of this loop: `break` would leave the switch
+    switch_depth: usize,
+}
+
+#[derive(PartialEq, Clone, Copy, Debug)]
+enum Go {
+    Fall,
+    Continue,
+    Break,
+    Goto,
+    Inline,
+}
+
+struct Phi {
+    dest: String,
+    inc: Vec<(Value, usize)>,
+}
+
+struct S<'a> {
+    f: &'a ir::Func,
+    o: &'a Options,
+    cfg: Cfg,
+    index: HashMap<String, usize>,
+    uses: HashMap<String, Vec<usize>>,
+    local_ty: HashMap<String, Ty>,
+    phis: Vec<Vec<Phi>>,
+    void_ret: bool,
+    params: HashMap<String, String>,
+    vars: HashMap<String, String>,
+    var_ty: Vec<(String, Ty)>,
+    next_var: usize,
+    next_tmp: usize,
+    /// values not materialised yet (used once, expression held until its user)
+    deferred: HashMap<String, Expr>,
+    /// deferred values that read memory or call, in definition order
+    pending: Vec<String>,
+    emitted: Vec<bool>,
+    need_label: BTreeSet<usize>,
+    open: Vec<LoopCtx>,
+    stops: Vec<usize>,
+    self_arity: usize,
+}
+
+pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
+    let index: HashMap<String, usize> = f
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.label.clone(), i))
+        .collect();
+    let target = |l: &String| index.get(l).copied();
+    let succs: Vec<Vec<usize>> = f
+        .blocks
+        .iter()
+        .map(|b| {
+            let mut v: Vec<usize> = match &b.term {
+                Term::Br(t) => target(t).into_iter().collect(),
+                Term::CondBr(_, t, e) => target(t).into_iter().chain(target(e)).collect(),
+                Term::Switch { default, cases, .. } => cases
+                    .iter()
+                    .filter_map(|c| target(&c.1))
+                    .chain(target(default))
+                    .collect(),
+                _ => vec![],
+            };
+            let mut seen = HashSet::new();
+            v.retain(|x| seen.insert(*x));
+            v
+        })
+        .collect();
+    let cfg = Cfg::new(&succs);
+
+    let mut uses: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut local_ty = HashMap::new();
+    let mut phis: Vec<Vec<Phi>> = vec![];
+    for (bi, b) in f.blocks.iter().enumerate() {
+        let mut ps = vec![];
+        for i in &b.insts {
+            if let Some(d) = &i.dest {
+                local_ty.insert(d.clone(), i.ty.clone());
+            }
+            if let Op::Phi { incoming } = &i.op {
+                let inc: Vec<(Value, usize)> = incoming
+                    .iter()
+                    .filter_map(|(v, l)| index.get(l).map(|p| (v.clone(), *p)))
+                    .collect();
+                for (v, p) in &inc {
+                    if let Value::Local(n) = v {
+                        uses.entry(n.clone()).or_default().push(*p);
+                    }
+                }
+                ps.push(Phi {
+                    dest: i.dest.clone().unwrap_or_default(),
+                    inc,
+                });
+            } else {
+                for v in i.op.values() {
+                    if let Value::Local(n) = v {
+                        uses.entry(n.clone()).or_default().push(bi);
+                    }
+                }
+            }
+        }
+        match &b.term {
+            Term::CondBr(Value::Local(n), ..)
+            | Term::Ret(Some(Value::Local(n)))
+            | Term::Switch {
+                v: Value::Local(n), ..
+            } => uses.entry(n.clone()).or_default().push(bi),
+            _ => {}
+        }
+        phis.push(ps);
+    }
+    let void_ret = f.blocks.iter().all(|b| match &b.term {
+        Term::Ret(Some(v)) => *v == Value::Undef,
+        _ => true,
+    });
+
+    let mut params = HashMap::new();
+    let mut taken = HashSet::new();
+    for (n, _) in &f.params {
+        let mut c = n.strip_prefix("arg_").unwrap_or(n).to_string();
+        while !taken.insert(c.clone()) {
+            c.push('_');
+        }
+        params.insert(n.clone(), c);
+    }
+
+    let mut s = S {
+        f,
+        o,
+        cfg,
+        index,
+        uses,
+        local_ty,
+        phis,
+        void_ret,
+        params,
+        vars: HashMap::new(),
+        var_ty: vec![],
+        next_var: 0,
+        next_tmp: 0,
+        deferred: HashMap::new(),
+        pending: vec![],
+        emitted: vec![false; f.blocks.len()],
+        need_label: BTreeSet::new(),
+        open: vec![],
+        stops: vec![],
+        self_arity: arity(f),
+    };
+    let mut body = if f.blocks.is_empty() {
+        vec![]
+    } else {
+        s.seq(0, false)
+    };
+    // blocks that gotos lead to but nothing fell into
+    loop {
+        let missing: Vec<usize> = s
+            .need_label
+            .iter()
+            .copied()
+            .filter(|b| !s.emitted[*b])
+            .collect();
+        if missing.is_empty() {
+            break;
+        }
+        for b in missing {
+            if !s.emitted[b] {
+                body.extend(s.seq(b, false));
+            }
+        }
+    }
+    let mut body = opt(body);
+    remove_dead(&mut body);
+    // labels nobody jumps to
+    let mut targets: HashSet<String> = HashSet::new();
+    for st in &body {
+        st.walk(&mut |x| {
+            if let Stmt::Goto(l) = x {
+                targets.insert(l.clone());
+            }
+        });
+    }
+    prune_labels(&mut body, &targets);
+
+    // variables that are really used
+    let mut used: HashSet<String> = HashSet::new();
+    for st in &body {
+        st.walk(&mut |x| {
+            if let Stmt::Assign(v, _) = x {
+                used.insert(v.clone());
+            }
+            x.each_expr_shallow(&mut |e| {
+                e.walk(&mut |y| {
+                    if let Expr::Var(v) = y {
+                        used.insert(v.clone());
+                    }
+                })
+            });
+        });
+    }
+    let nparams = f
+        .params
+        .iter()
+        .rposition(|(n, _)| used.contains(&s.params[n]))
+        .map_or(0, |i| i + 1)
+        .min(s.self_arity.max(1));
+    Function {
+        name: ast_name(&f.name),
+        ret: if s.void_ret { Ty::Void } else { f.ret.clone() },
+        params: f.params[..nparams]
+            .iter()
+            .map(|(n, t)| (s.params[n].clone(), t.clone()))
+            .collect(),
+        locals: s
+            .var_ty
+            .iter()
+            .filter(|(n, _)| used.contains(n))
+            .cloned()
+            .collect(),
+        body,
+    }
+}
+
+fn ast_name(n: &str) -> String {
+    n.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------- statement-level cleanups
+
+fn terminates(b: &[Stmt]) -> bool {
+    b.last().is_some_and(Stmt::is_terminator)
+}
+
+pub fn negate(e: Expr) -> Expr {
+    match e {
+        Expr::Bin(op, a, b) if op.negated().is_some() => Expr::Bin(op.negated().unwrap(), a, b),
+        Expr::Un(UnOp::LNot, x) => *x,
+        Expr::Bool(b) => Expr::Bool(!b),
+        e => Expr::Un(UnOp::LNot, Box::new(e)),
+    }
+}
+
+fn strip_tail_continue(b: &mut Vec<Stmt>) {
+    match b.last_mut() {
+        Some(Stmt::Continue) => {
+            b.pop();
+        }
+        Some(Stmt::If { then, els, .. }) => {
+            strip_tail_continue(then);
+            strip_tail_continue(els);
+        }
+        _ => {}
+    }
+}
+
+/// `continue` that targets the enclosing loop (nested loops own theirs).
+fn has_continue(b: &[Stmt]) -> bool {
+    b.iter().any(|s| match s {
+        Stmt::Continue => true,
+        Stmt::If { then, els, .. } => has_continue(then) || has_continue(els),
+        Stmt::Switch { cases, .. } => cases.iter().any(|c| has_continue(&c.body)),
+        _ => false,
+    })
+}
+
+fn opt(body: Vec<Stmt>) -> Vec<Stmt> {
+    let mut out = vec![];
+    for s in body {
+        match s {
+            Stmt::If { cond, then, els } => {
+                let (mut cond, mut then, mut els) = (cond, opt(then), opt(els));
+                if (then.is_empty() && !els.is_empty())
+                    || (terminates(&els) && !terminates(&then) && !then.is_empty())
+                {
+                    std::mem::swap(&mut then, &mut els);
+                    cond = negate(cond);
+                }
+                if then.is_empty() && els.is_empty() {
+                    if cond.has_effect() {
+                        out.push(Stmt::Expr(cond));
+                    }
+                } else if terminates(&then) && !els.is_empty() {
+                    out.push(Stmt::If {
+                        cond,
+                        then,
+                        els: vec![],
+                    });
+                    out.extend(els);
+                } else {
+                    out.push(Stmt::If { cond, then, els });
+                }
+            }
+            Stmt::Loop(mut b) => {
+                strip_tail_continue(&mut b);
+                let mut b = opt(b);
+                // while (c) { ... }: the test comes first
+                if let Some(Stmt::If { then, els, .. }) = b.first()
+                    && els.is_empty()
+                    && *then == [Stmt::Break]
+                {
+                    let Stmt::If { cond, .. } = b.remove(0) else {
+                        unreachable!()
+                    };
+                    out.push(Stmt::While {
+                        cond: negate(cond),
+                        body: b,
+                    });
+                    continue;
+                }
+                // do { ... } while (c): the test comes last and nothing continues early
+                if let Some(Stmt::If { then, els, .. }) = b.last()
+                    && els.is_empty()
+                    && *then == [Stmt::Break]
+                    && !has_continue(&b[..b.len() - 1])
+                {
+                    let Some(Stmt::If { cond, .. }) = b.pop() else {
+                        unreachable!()
+                    };
+                    out.push(Stmt::DoWhile {
+                        body: b,
+                        cond: negate(cond),
+                    });
+                    continue;
+                }
+                out.push(Stmt::Loop(b));
+            }
+            Stmt::Switch { value, cases } => out.push(Stmt::Switch {
+                value,
+                cases: cases
+                    .into_iter()
+                    .map(|c| Case {
+                        body: opt(c.body),
+                        ..c
+                    })
+                    .collect(),
+            }),
+            s => out.push(s),
+        }
+    }
+    out
+}
+
+/// Drop assignments to variables nobody reads (left over from phi copies).
+fn remove_dead(body: &mut Vec<Stmt>) {
+    loop {
+        let mut read: HashSet<String> = HashSet::new();
+        for st in body.iter() {
+            st.walk(&mut |x| {
+                x.each_expr_shallow(&mut |e| {
+                    e.walk(&mut |y| {
+                        if let Expr::Var(v) = y {
+                            read.insert(v.clone());
+                        }
+                    })
+                })
+            });
+        }
+        let mut changed = false;
+        drop_assigns(body, &read, &mut changed);
+        if !changed {
+            return;
+        }
+    }
+}
+
+fn drop_assigns(b: &mut Vec<Stmt>, read: &HashSet<String>, changed: &mut bool) {
+    let old = std::mem::take(b);
+    for s in old {
+        match s {
+            Stmt::Assign(v, e) if !read.contains(&v) => {
+                *changed = true;
+                if e.has_effect() {
+                    b.push(Stmt::Expr(e));
+                }
+            }
+            Stmt::If {
+                cond,
+                mut then,
+                mut els,
+            } => {
+                drop_assigns(&mut then, read, changed);
+                drop_assigns(&mut els, read, changed);
+                b.push(Stmt::If { cond, then, els });
+            }
+            Stmt::While { cond, mut body } => {
+                drop_assigns(&mut body, read, changed);
+                b.push(Stmt::While { cond, body });
+            }
+            Stmt::DoWhile { mut body, cond } => {
+                drop_assigns(&mut body, read, changed);
+                b.push(Stmt::DoWhile { body, cond });
+            }
+            Stmt::Loop(mut body) => {
+                drop_assigns(&mut body, read, changed);
+                b.push(Stmt::Loop(body));
+            }
+            Stmt::Switch { value, mut cases } => {
+                for c in cases.iter_mut() {
+                    drop_assigns(&mut c.body, read, changed);
+                }
+                b.push(Stmt::Switch { value, cases });
+            }
+            s => b.push(s),
+        }
+    }
+}
+
+fn prune_labels(b: &mut Vec<Stmt>, used: &HashSet<String>) {
+    b.retain(|s| !matches!(s, Stmt::Label(l) if !used.contains(l)));
+    for s in b.iter_mut() {
+        match s {
+            Stmt::If { then, els, .. } => {
+                prune_labels(then, used);
+                prune_labels(els, used);
+            }
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Loop(body) => {
+                prune_labels(body, used)
+            }
+            Stmt::Switch { cases, .. } => cases
+                .iter_mut()
+                .for_each(|c| prune_labels(&mut c.body, used)),
+            _ => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------- expressions
+
+fn as_unsigned(e: Expr, bits: u32) -> Expr {
+    match e {
+        Expr::Int(v) if v >= 0 => Expr::Int(v),
+        Expr::Int(v) => Expr::Int(v & ((1i128 << bits.min(100)) - 1)),
+        Expr::Cast {
+            signed: false,
+            ty: Ty::Int(b),
+            e,
+        } if b == bits => Expr::Cast {
+            ty: Ty::Int(b),
+            signed: false,
+            e,
+        },
+        e => Expr::Cast {
+            ty: Ty::Int(bits),
+            signed: false,
+            e: Box::new(e),
+        },
+    }
+}
+
+fn bin(op: &str, ty: &Ty, a: Expr, b: Expr) -> Expr {
+    use BinOp as B;
+    let bits = ty.bits();
+    let boolean = *ty == Ty::Bool;
+    match op {
+        "add" => match b {
+            Expr::Int(v) if v < 0 => Expr::bin(B::Sub, a, Expr::Int(-v)),
+            b => Expr::bin(B::Add, a, b),
+        },
+        "sub" if a == Expr::Int(0) => Expr::Un(UnOp::Neg, Box::new(b)),
+        "sub" => Expr::bin(B::Sub, a, b),
+        "mul" => Expr::bin(B::Mul, a, b),
+        "sdiv" => Expr::bin(B::SDiv, a, b),
+        "srem" => Expr::bin(B::SRem, a, b),
+        "udiv" => Expr::bin(B::UDiv, as_unsigned(a, bits), as_unsigned(b, bits)),
+        "urem" => Expr::bin(B::URem, as_unsigned(a, bits), as_unsigned(b, bits)),
+        "shl" => Expr::bin(B::Shl, a, b),
+        "ashr" => Expr::bin(B::AShr, a, b),
+        "lshr" => Expr::bin(B::LShr, as_unsigned(a, bits), b),
+        "and" if boolean => Expr::bin(B::LAnd, a, b),
+        "and" => match b {
+            // register zero-extension: `(x + 0xffffffff) & 0xffffffff` is `(uint32_t)(x - 1)`
+            Expr::Int(m @ (0xff | 0xffff | 0xffff_ffff)) if bits > m.count_ones() => {
+                let w = m.count_ones();
+                let a = match a {
+                    Expr::Bin(B::Add, x, c) if matches!(*c, Expr::Int(k) if k > m - 0x10000 && k <= m) =>
+                    {
+                        let Expr::Int(k) = *c else { unreachable!() };
+                        Expr::bin(B::Sub, *x, Expr::Int(m + 1 - k))
+                    }
+                    a => a,
+                };
+                Expr::Cast {
+                    ty: Ty::Int(w),
+                    signed: false,
+                    e: Box::new(a),
+                }
+            }
+            b => Expr::bin(B::And, a, b),
+        },
+        "or" if boolean => Expr::bin(B::LOr, a, b),
+        "or" => Expr::bin(B::Or, a, b),
+        "xor" if boolean && b == Expr::Bool(true) => negate(a),
+        "xor" if b == Expr::Int(-1) => Expr::Un(UnOp::Not, Box::new(a)),
+        "xor" => Expr::bin(B::Xor, a, b),
+        _ => Expr::Raw(op.to_string()),
+    }
+}
+
+fn icmp(pred: &str, ty: &Ty, a: Expr, b: Expr) -> Expr {
+    use BinOp as B;
+    let bits = ty.bits();
+    let op = match pred {
+        "eq" => B::Eq,
+        "ne" => B::Ne,
+        "slt" => B::SLt,
+        "sle" => B::SLe,
+        "sgt" => B::SGt,
+        "sge" => B::SGe,
+        "ult" => B::ULt,
+        "ule" => B::ULe,
+        "ugt" => B::UGt,
+        "uge" => B::UGe,
+        _ => return Expr::Raw(format!("icmp {pred}")),
+    };
+    if *ty == Ty::Bool {
+        match (op, &b) {
+            (B::Eq, Expr::Bool(true)) | (B::Ne, Expr::Bool(false)) => return a,
+            (B::Eq, Expr::Bool(false)) | (B::Ne, Expr::Bool(true)) => return negate(a),
+            _ => {}
+        }
+    }
+    if matches!(op, B::ULt | B::ULe | B::UGt | B::UGe) {
+        return Expr::bin(op, as_unsigned(a, bits), as_unsigned(b, bits));
+    }
+    Expr::bin(op, a, b)
+}
+
+fn cast(op: &str, from: &Ty, to: &Ty, e: Expr) -> Expr {
+    match op {
+        "zext" if *from == Ty::Bool => e,
+        "zext" => Expr::Cast {
+            ty: to.clone(),
+            signed: false,
+            e: Box::new(e),
+        },
+        "sext" => Expr::Cast {
+            ty: to.clone(),
+            signed: true,
+            e: Box::new(e),
+        },
+        "trunc" if *to == Ty::Bool => Expr::bin(BinOp::And, e, Expr::Int(1)),
+        "trunc" => Expr::Cast {
+            ty: to.clone(),
+            signed: to.bits() >= 32,
+            e: Box::new(e),
+        },
+        _ => e,
+    }
+}
+
+/// printf-like functions: (name, index of the format, argument indices to drop, plain name)
+const PRINTF: &[(&str, usize, &[usize], &str)] = &[
+    ("printf", 0, &[], "printf"),
+    ("__printf_chk", 1, &[0], "printf"),
+    ("fprintf", 1, &[], "fprintf"),
+    ("__fprintf_chk", 2, &[1], "fprintf"),
+    ("dprintf", 1, &[], "dprintf"),
+    ("sprintf", 1, &[], "sprintf"),
+    ("__sprintf_chk", 3, &[1, 2], "sprintf"),
+    ("snprintf", 2, &[], "snprintf"),
+    ("__snprintf_chk", 4, &[2, 3], "snprintf"),
+];
+
+fn known_arity(n: &str) -> Option<usize> {
+    Some(match n {
+        "abort"
+        | "__errno_location"
+        | "rand"
+        | "getpid"
+        | "getuid"
+        | "geteuid"
+        | "fork"
+        | "__stack_chk_fail"
+        | "__cxa_finalize_dummy" => 0,
+        "puts" | "putchar" | "strlen" | "malloc" | "free" | "exit" | "_exit" | "atoi" | "atol"
+        | "fclose" | "getenv" | "sleep" | "usleep" | "close" | "abs" | "srand" | "time"
+        | "toupper" | "tolower" | "isdigit" | "isalpha" | "fflush" => 1,
+        "strcmp" | "strcpy" | "strcat" | "strchr" | "strrchr" | "strstr" | "fopen" | "fputs"
+        | "calloc" | "realloc" | "open" | "strcasecmp" | "access" => 2,
+        "strncmp" | "strncpy" | "memcpy" | "memmove" | "memset" | "memcmp" | "read" | "write"
+        | "fgets" | "strncat" | "lseek" => 3,
+        "fread" | "fwrite" | "qsort" | "bsearch_dummy" => 4,
+        _ => return None,
+    })
+}
+
+fn count_conversions(fmt: &str) -> usize {
+    let b = fmt.as_bytes();
+    let (mut n, mut i) = (0, 0);
+    while i < b.len() {
+        if b[i] == b'%' {
+            if b.get(i + 1) == Some(&b'%') {
+                i += 2;
+                continue;
+            }
+            n += 1;
+            // `*` widths take an argument of their own
+            let mut j = i + 1;
+            while j < b.len() && !b[j].is_ascii_alphabetic() {
+                n += (b[j] == b'*') as usize;
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+    n
+}
+
+fn intrinsic(n: &str, args: &mut Vec<Expr>) -> String {
+    let rest = &n["llvm.".len()..];
+    let (base, width) = rest.rsplit_once(".i").map_or((rest, ""), |(b, w)| (b, w));
+    match base {
+        "bswap" => format!("__builtin_bswap{width}"),
+        "fshl" | "fshr" if args.len() == 3 && args[0] == args[1] => {
+            args.remove(1);
+            format!(
+                "__builtin_rotate{}{width}",
+                if base == "fshl" { "left" } else { "right" }
+            )
+        }
+        _ => rest.replace('.', "_"),
+    }
+}
+
+impl<'a> S<'a> {
+    fn idx(&self, l: &str) -> usize {
+        self.index.get(l).copied().unwrap_or(0)
+    }
+
+    fn label(&self, b: usize) -> String {
+        self.f.blocks[b].label.clone()
+    }
+
+    fn var(&mut self, n: &str) -> String {
+        if let Some(v) = self.params.get(n).or_else(|| self.vars.get(n)) {
+            return v.clone();
+        }
+        self.next_var += 1;
+        let v = format!("v{}", self.next_var);
+        self.vars.insert(n.to_string(), v.clone());
+        let ty = self.local_ty.get(n).cloned().unwrap_or(Ty::Int(64));
+        self.var_ty.push((v.clone(), ty));
+        v
+    }
+
+    fn tmp(&mut self, like: &str) -> String {
+        self.next_tmp += 1;
+        let v = format!("tmp{}", self.next_tmp);
+        let ty = self
+            .var_ty
+            .iter()
+            .find(|(n, _)| n == like)
+            .map_or(Ty::Int(64), |x| x.1.clone());
+        self.var_ty.push((v.clone(), ty));
+        v
+    }
+
+    fn val(&mut self, v: &Value) -> Expr {
+        match v {
+            Value::Local(n) => {
+                if let Some(e) = self.deferred.remove(n) {
+                    self.pending.retain(|p| p != n);
+                    return e;
+                }
+                Expr::Var(self.var(n))
+            }
+            Value::Int(i) => Expr::Int(*i),
+            Value::Bool(b) => Expr::Bool(*b),
+            Value::Global(g) => self
+                .o
+                .strings
+                .get(g)
+                .map_or_else(|| Expr::Global(g.clone()), |s| Expr::Str(s.clone())),
+            Value::GlobalOff(g, o) => Expr::PtrAdd(
+                Box::new(Expr::Global(g.clone())),
+                Box::new(Expr::Int(*o as i128)),
+            ),
+            Value::Undef => Expr::Undef,
+            Value::Null => Expr::Int(0),
+            Value::Raw(s) => Expr::Raw(s.clone()),
+        }
+    }
+
+    fn call(&mut self, callee: &Value, args: &[Value]) -> Expr {
+        let mut a: Vec<Expr> = args.iter().map(|v| self.val(v)).collect();
+        let Value::Global(name) = callee else {
+            let c = self.val(callee);
+            while a.last() == Some(&Expr::Undef) {
+                a.pop();
+            }
+            return Expr::Call {
+                callee: Box::new(c),
+                args: a,
+            };
+        };
+        let mut name = name.clone();
+        if name.starts_with("llvm.") {
+            name = intrinsic(&name, &mut a);
+        } else if let Some(&(_, fmt, drop, plain)) = PRINTF.iter().find(|p| p.0 == name) {
+            if let Some(Expr::Str(s)) = a.get(fmt) {
+                let n = fmt + 1 + count_conversions(s);
+                a.truncate(n);
+            } else {
+                while a.last() == Some(&Expr::Undef) {
+                    a.pop();
+                }
+            }
+            for &d in drop.iter().rev() {
+                if d < a.len() {
+                    a.remove(d);
+                }
+            }
+            name = plain.to_string();
+        } else if name == self.f.name {
+            a.truncate(self.self_arity);
+        } else if let Some(n) = known_arity(&name).or_else(|| self.o.arity.get(&name).copied()) {
+            a.truncate(n);
+        } else {
+            while a.last() == Some(&Expr::Undef) {
+                a.pop();
+            }
+        }
+        Expr::Call {
+            callee: Box::new(Expr::Global(ast_name(&name))),
+            args: a,
+        }
+    }
+
+    fn build(&mut self, i: &Inst) -> Expr {
+        match &i.op {
+            Op::Bin { op, a, b } => {
+                let (a, b) = (self.val(a), self.val(b));
+                bin(op, &i.ty, a, b)
+            }
+            Op::Icmp { pred, a, b } => {
+                let (a, b) = (self.val(a), self.val(b));
+                icmp(pred, &i.opty, a, b)
+            }
+            Op::Cast { op, v } => {
+                let e = self.val(v);
+                cast(op, &i.opty, &i.ty, e)
+            }
+            Op::Select { c, a, b } => {
+                let (c, a, b) = (self.val(c), self.val(a), self.val(b));
+                Expr::Cond(Box::new(c), Box::new(a), Box::new(b))
+            }
+            Op::Load { ptr } => Expr::Deref {
+                ty: i.ty.clone(),
+                ptr: Box::new(self.val(ptr)),
+            },
+            Op::Gep { ptr, idx } => {
+                let p = self.val(ptr);
+                let size = (i.opty.bits() / 8).max(1) as i128;
+                idx.iter().fold(p, |p, ix| {
+                    let o = self.val(ix);
+                    let o = if size == 1 {
+                        o
+                    } else {
+                        Expr::bin(BinOp::Mul, o, Expr::Int(size))
+                    };
+                    Expr::PtrAdd(Box::new(p), Box::new(o))
+                })
+            }
+            Op::Call { callee, args } => self.call(callee, args),
+            Op::Copy(v) => self.val(v),
+            Op::Phi { .. } | Op::Store { .. } | Op::Other(_) => Expr::Raw("?".into()),
+        }
+    }
+
+    /// Materialise every pending (memory-reading) value, in order.
+    fn flush(&mut self, out: &mut Vec<Stmt>) {
+        for n in std::mem::take(&mut self.pending) {
+            if let Some(e) = self.deferred.remove(&n) {
+                let v = self.var(&n);
+                out.push(Stmt::Assign(v, e));
+            }
+        }
+    }
+
+    /// Two operands that both depend on evaluation order (one of them calling)
+    /// must be fixed in order first: C leaves argument evaluation unspecified.
+    fn order_operands(&mut self, i: &Inst, out: &mut Vec<Stmt>) {
+        let live: Vec<&String> =
+            i.op.values()
+                .into_iter()
+                .filter_map(|v| {
+                    if let Value::Local(n) = v {
+                        Some(n)
+                    } else {
+                        None
+                    }
+                })
+                .filter(|n| self.pending.contains(n))
+                .collect();
+        if live.len() >= 2
+            && live
+                .iter()
+                .any(|n| self.deferred.get(*n).is_some_and(Expr::has_call))
+        {
+            self.flush(out);
+        }
+    }
+
+    fn emit_block(&mut self, b: usize) -> Vec<Stmt> {
+        let f = self.f;
+        let mut out = vec![];
+        self.flush(&mut out);
+        for inst in &f.blocks[b].insts {
+            match &inst.op {
+                Op::Phi { .. } => {}
+                Op::Other(t) if t.trim_start().starts_with("alloca [") && inst.dest.is_some() => {
+                    // the stack frame: a local byte array
+                    let d = inst.dest.clone().unwrap();
+                    let n: String = t.trim_start()["alloca [".len()..]
+                        .chars()
+                        .take_while(char::is_ascii_digit)
+                        .collect();
+                    let mut name = ast_name(&d);
+                    while self.var_ty.iter().any(|v| v.0 == name)
+                        || self.params.values().any(|p| *p == name)
+                    {
+                        name.push('_');
+                    }
+                    self.vars.insert(d, name.clone());
+                    self.var_ty
+                        .push((name, Ty::Other(format!("uint8_t [{n}]"))));
+                }
+                Op::Other(t) => out.push(Stmt::Comment(t.clone())),
+                Op::Store { val, ptr } => {
+                    self.order_operands(inst, &mut out);
+                    let v = self.val(val);
+                    let p = self.val(ptr);
+                    self.flush(&mut out);
+                    out.push(Stmt::Store {
+                        ty: inst.opty.clone(),
+                        ptr: p,
+                        val: v,
+                    });
+                }
+                op => {
+                    self.order_operands(inst, &mut out);
+                    let e = self.build(inst);
+                    let is_call = matches!(op, Op::Call { .. });
+                    if is_call {
+                        self.flush(&mut out); // earlier loads / calls happen before this call
+                    }
+                    let Some(d) = &inst.dest else {
+                        out.push(Stmt::Expr(e));
+                        continue;
+                    };
+                    let users = self.uses.get(d).cloned().unwrap_or_default();
+                    match users.len() {
+                        0 => {
+                            if is_call {
+                                out.push(Stmt::Expr(e));
+                            }
+                        }
+                        1 if !e.has_effect() => {
+                            self.deferred.insert(d.clone(), e);
+                        }
+                        1 if users[0] == b => {
+                            self.pending.push(d.clone());
+                            self.deferred.insert(d.clone(), e);
+                        }
+                        _ => {
+                            let v = self.var(d);
+                            out.push(Stmt::Assign(v, e));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Phi assignments for the edge `from -> to`, as a sequence that keeps parallel-copy meaning.
+    fn edge(&mut self, from: usize, to: usize) -> Vec<Stmt> {
+        let mut copies: Vec<(String, Expr)> = vec![];
+        let n = self.phis[to].len();
+        for k in 0..n {
+            let (dest, inc) = {
+                let p = &self.phis[to][k];
+                (
+                    p.dest.clone(),
+                    p.inc
+                        .iter()
+                        .find(|(_, pred)| *pred == from)
+                        .map(|x| x.0.clone()),
+                )
+            };
+            let Some(v) = inc else { continue };
+            if v == Value::Undef {
+                continue;
+            }
+            let e = self.val(&v);
+            let d = self.var(&dest);
+            if e != Expr::Var(d.clone()) {
+                copies.push((d, e));
+            }
+        }
+        let mut out = vec![];
+        while !copies.is_empty() {
+            let ready = (0..copies.len()).find(|&i| {
+                !copies
+                    .iter()
+                    .enumerate()
+                    .any(|(j, (_, e))| j != i && e.reads(&copies[i].0))
+            });
+            match ready {
+                Some(i) => {
+                    let (d, e) = copies.remove(i);
+                    out.push(Stmt::Assign(d, e));
+                }
+                None => {
+                    // a cycle (swap): save one destination first
+                    let d = copies[0].0.clone();
+                    let t = self.tmp(&d);
+                    out.push(Stmt::Assign(t.clone(), Expr::Var(d.clone())));
+                    for (_, e) in copies.iter_mut() {
+                        e.walk_mut(&mut |x| {
+                            if matches!(x, Expr::Var(v) if *v == d) {
+                                *x = Expr::Var(t.clone());
+                            }
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    // ---- control flow
+
+    fn classify(&self, t: usize) -> Go {
+        if self.stops.last() == Some(&t) {
+            return Go::Fall;
+        }
+        if let Some(l) = self.open.last() {
+            if t == l.header {
+                return Go::Continue;
+            }
+            if Some(t) == l.exit {
+                return if l.switch_depth > 0 {
+                    Go::Goto
+                } else {
+                    Go::Break
+                };
+            }
+            if !l.body[t] {
+                return Go::Goto;
+            }
+        }
+        if self.emitted[t] {
+            Go::Goto
+        } else {
+            Go::Inline
+        }
+    }
+
+    /// Where the two arms of a branch in `b` meet again, if inside the current region.
+    fn merge_of(&self, b: usize) -> Option<usize> {
+        let m = self.cfg.ipdom[b]?;
+        if let Some(l) = self.open.last() {
+            if !l.body[m] {
+                return None;
+            }
+            if m == l.header {
+                return Some(m);
+            }
+        }
+        (!self.emitted[m]).then_some(m)
+    }
+
+    /// A block that only returns (after its phis): repeating it beats a goto.
+    fn tiny_exit(&mut self, b: usize) -> Option<Stmt> {
+        let blk = &self.f.blocks[b];
+        if blk.insts.iter().any(|i| !matches!(i.op, Op::Phi { .. })) {
+            return None;
+        }
+        match &blk.term {
+            Term::Unreachable => Some(Stmt::Unreachable),
+            Term::Ret(None) => Some(Stmt::Return(None)),
+            Term::Ret(Some(v)) => {
+                let own = matches!(v, Value::Local(n) if blk.insts.iter().any(|i| i.dest.as_deref() == Some(n)));
+                if !(own || !matches!(v, Value::Local(_))) {
+                    return None;
+                }
+                let e = if self.void_ret {
+                    None
+                } else {
+                    Some(self.val(v))
+                };
+                Some(Stmt::Return(e))
+            }
+            _ => None,
+        }
+    }
+
+    fn push_stop(&mut self, m: Option<usize>) -> bool {
+        match m {
+            Some(m) if self.stops.last() != Some(&m) => {
+                self.stops.push(m);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Statements from `start` until control leaves the current region.
+    fn seq(&mut self, start: usize, force: bool) -> Vec<Stmt> {
+        let f = self.f;
+        let mut out = vec![];
+        let mut cur = start;
+        let mut forced = force;
+        loop {
+            if !forced {
+                match self.classify(cur) {
+                    Go::Fall => return out,
+                    Go::Continue => {
+                        out.push(Stmt::Continue);
+                        return out;
+                    }
+                    Go::Break => {
+                        out.push(Stmt::Break);
+                        return out;
+                    }
+                    Go::Goto => {
+                        if let Some(r) = self.tiny_exit(cur) {
+                            out.push(r);
+                            return out;
+                        }
+                        self.need_label.insert(cur);
+                        out.push(Stmt::Goto(self.label(cur)));
+                        return out;
+                    }
+                    Go::Inline => {}
+                }
+                if self.cfg.loops.contains_key(&cur) && !self.open.iter().any(|l| l.header == cur) {
+                    out.push(Stmt::Label(self.label(cur)));
+                    let (st, next) = self.emit_loop(cur);
+                    out.push(st);
+                    match next {
+                        Some(n) => {
+                            cur = n;
+                            continue;
+                        }
+                        None => return out,
+                    }
+                }
+                out.push(Stmt::Label(self.label(cur)));
+            }
+            forced = false;
+            self.emitted[cur] = true;
+            let stmts = self.emit_block(cur);
+            out.extend(stmts);
+            match &f.blocks[cur].term {
+                Term::Ret(v) => {
+                    let e = v.as_ref().map(|v| self.val(v));
+                    out.push(Stmt::Return(if self.void_ret { None } else { e }));
+                    return out;
+                }
+                Term::Unreachable => {
+                    out.push(Stmt::Unreachable);
+                    return out;
+                }
+                Term::Br(t) => {
+                    let t = self.idx(t);
+                    out.extend(self.edge(cur, t));
+                    cur = t;
+                }
+                Term::CondBr(c, t, e) => {
+                    let cond = self.val(c);
+                    let (t, e) = (self.idx(t), self.idx(e));
+                    let merge = self.merge_of(cur);
+                    // both edges are evaluated before either arm, while this block's pending values are known
+                    let (ct, ce) = (self.edge(cur, t), self.edge(cur, e));
+                    let pushed = self.push_stop(merge);
+                    let mut then = ct;
+                    then.extend(self.seq(t, false));
+                    let mut els = ce;
+                    els.extend(self.seq(e, false));
+                    if pushed {
+                        self.stops.pop();
+                    }
+                    out.push(Stmt::If { cond, then, els });
+                    match merge {
+                        Some(m) => cur = m,
+                        None => return out,
+                    }
+                }
+                Term::Switch { v, default, cases } => {
+                    let value = self.val(v);
+                    let merge = self.merge_of(cur);
+                    let mut groups: Vec<(usize, Vec<i128>, bool)> = vec![];
+                    for (n, l) in cases {
+                        let t = self.idx(l);
+                        match groups.iter_mut().find(|g| g.0 == t) {
+                            Some(g) => g.1.push(*n),
+                            None => groups.push((t, vec![*n], false)),
+                        }
+                    }
+                    let d = self.idx(default);
+                    match groups.iter_mut().find(|g| g.0 == d) {
+                        Some(g) => g.2 = true,
+                        None => groups.push((d, vec![], true)),
+                    }
+                    let copies: Vec<Vec<Stmt>> =
+                        groups.iter().map(|g| self.edge(cur, g.0)).collect();
+                    let pushed = self.push_stop(merge);
+                    if let Some(l) = self.open.last_mut() {
+                        l.switch_depth += 1;
+                    }
+                    let mut out_cases = vec![];
+                    for ((t, values, default), mut body) in groups.into_iter().zip(copies) {
+                        body.extend(self.seq(t, false));
+                        out_cases.push(Case {
+                            values,
+                            default,
+                            body,
+                        });
+                    }
+                    if let Some(l) = self.open.last_mut() {
+                        l.switch_depth -= 1;
+                    }
+                    if pushed {
+                        self.stops.pop();
+                    }
+                    out.push(Stmt::Switch {
+                        value,
+                        cases: out_cases,
+                    });
+                    match merge {
+                        Some(m) => cur = m,
+                        None => return out,
+                    }
+                }
+            }
+        }
+    }
+
+    fn emit_loop(&mut self, h: usize) -> (Stmt, Option<usize>) {
+        let body = self.cfg.loops[&h].clone();
+        let mut exits: Vec<usize> = vec![];
+        for b in 0..self.cfg.n {
+            if body[b] {
+                for &s in &self.cfg.succs[b] {
+                    if !body[s] && !exits.contains(&s) {
+                        exits.push(s);
+                    }
+                }
+            }
+        }
+        // the primary exit is the one the header leaves through; other exits become gotos
+        let exit = self.cfg.succs[h]
+            .iter()
+            .copied()
+            .find(|s| exits.contains(s))
+            .or_else(|| exits.iter().copied().min_by_key(|&e| self.cfg.rpo_idx[e]));
+        self.open.push(LoopCtx {
+            header: h,
+            exit,
+            body,
+            switch_depth: 0,
+        });
+        let saved = std::mem::take(&mut self.stops);
+        let stmts = self.seq(h, true);
+        self.stops = saved;
+        self.open.pop();
+        (Stmt::Loop(stmts), exit)
+    }
+}

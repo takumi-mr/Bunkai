@@ -104,12 +104,36 @@ claude mcp add bunkai -- /path/to/bunkai mcp --allow-hw --journal bunkai-journal
 
 ### デコンパイラ（LLVM IR へのリフト）
 
-x86-64 の関数を LLVM IR に変換し、LLVM の最適化で式にまとめます（制御構造の復元と疑似 C の出力はこれから）。
+x86-64 の関数を LLVM IR に変換し、LLVM の最適化で式にまとめます（制御構造の復元と疑似 C は `bunkai decompile`）。
 
 ```sh
 bunkai lift samples/hello_x64.elf main            # 最適化した IR
 bunkai lift samples/hello_x64.elf main --raw-ir   # 変換しただけの IR
 bunkai lift --all /usr/bin/python3                # 全関数を変換し、変換できなかった命令を集計
+```
+
+### デコンパイル
+
+最適化した IR から if / while / switch を復元し、疑似 C を出力します。構造にできない箇所は `goto` とラベルで残します。
+
+```sh
+bunkai decompile samples/hello_x64.elf fib          # 疑似 C
+bunkai decompile samples/hello_x64.elf main --ast   # AST（デバッグ用）
+bunkai decompile --all /bin/ls                      # 全関数：失敗数・未定義変数・goto の数
+```
+
+```c
+int64_t fib(int64_t rdi) {
+    int64_t v1, v2;
+
+    if ((int32_t)rdi > 1) {
+        v2 = fib((uint32_t)(rdi - 1));
+        v1 = v2 + fib((uint32_t)(rdi - 2));
+    } else {
+        v1 = rdi;
+    }
+    return (uint32_t)v1;
+}
 ```
 
 最適化には LLVM 18 を使います。`cargo build --features llvm` でプロセス内に組み込むか（`llvm-18-dev` が必要）、PATH に `opt` があればそれを呼びます。変換だけなら LLVM は要りません。
@@ -141,6 +165,7 @@ crates/
   bunkai-mcp/          MCP サーバ（AI エージェント向けのツール）
   bunkai-ai/           Claude API のクライアントと、仮の名前付け（bunkai label）
   bunkai-llvm/         LLVM IR へのリフト（x86-64）と、LLVM による最適化（デコンパイラの前段）
+  bunkai-decomp/       最適化後の IR から AST（構造化）と疑似 C を作る（LLVM にも解析エンジンにも依存しない）
   bunkai/              CLI + ブラウザ版の HTTP サーバ (axum)。app/dist を埋め込む
 app/                   フロントエンド（bun + Vite + React + TypeScript + zustand）
   src/api.ts           通信層：Tauri では invoke、ブラウザでは fetch を使う

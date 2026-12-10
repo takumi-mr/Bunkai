@@ -1,0 +1,626 @@
+//! The AST of the decompiled code and its printer (pseudo-C).
+
+use std::fmt::Write;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ty {
+    Void,
+    Bool,
+    Int(u32),
+    Ptr,
+    Other(String),
+}
+
+impl Ty {
+    pub fn parse(s: &str) -> Ty {
+        match s.trim() {
+            "void" => Ty::Void,
+            "i1" => Ty::Bool,
+            "ptr" => Ty::Ptr,
+            t if t.len() > 1
+                && t.starts_with('i')
+                && t[1..].bytes().all(|c| c.is_ascii_digit()) =>
+            {
+                Ty::Int(t[1..].parse().unwrap_or(64))
+            }
+            t => Ty::Other(t.to_string()),
+        }
+    }
+    pub fn bits(&self) -> u32 {
+        match self {
+            Ty::Bool => 1,
+            Ty::Int(b) => *b,
+            _ => 64,
+        }
+    }
+    /// C spelling.
+    pub fn c(&self, signed: bool) -> String {
+        match self {
+            Ty::Void => "void".into(),
+            Ty::Bool => "bool".into(),
+            Ty::Ptr => "void *".into(),
+            Ty::Other(s) => s.clone(),
+            Ty::Int(128) => {
+                if signed {
+                    "__int128".into()
+                } else {
+                    "unsigned __int128".into()
+                }
+            }
+            Ty::Int(b) => format!("{}int{b}_t", if signed { "" } else { "u" }),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    SDiv,
+    UDiv,
+    SRem,
+    URem,
+    And,
+    Or,
+    Xor,
+    Shl,
+    LShr,
+    AShr,
+    Eq,
+    Ne,
+    SLt,
+    SLe,
+    SGt,
+    SGe,
+    ULt,
+    ULe,
+    UGt,
+    UGe,
+    LAnd,
+    LOr,
+}
+
+impl BinOp {
+    pub fn sym(self) -> &'static str {
+        use BinOp::*;
+        match self {
+            Add => "+",
+            Sub => "-",
+            Mul => "*",
+            SDiv | UDiv => "/",
+            SRem | URem => "%",
+            And => "&",
+            Or => "|",
+            Xor => "^",
+            Shl => "<<",
+            LShr | AShr => ">>",
+            Eq => "==",
+            Ne => "!=",
+            SLt | ULt => "<",
+            SLe | ULe => "<=",
+            SGt | UGt => ">",
+            SGe | UGe => ">=",
+            LAnd => "&&",
+            LOr => "||",
+        }
+    }
+    fn prec(self) -> u8 {
+        use BinOp::*;
+        match self {
+            Mul | SDiv | UDiv | SRem | URem => 13,
+            Add | Sub => 12,
+            Shl | LShr | AShr => 11,
+            SLt | SLe | SGt | SGe | ULt | ULe | UGt | UGe => 10,
+            Eq | Ne => 9,
+            And => 8,
+            Xor => 7,
+            Or => 6,
+            LAnd => 5,
+            LOr => 4,
+        }
+    }
+    /// The comparison with the opposite result.
+    pub fn negated(self) -> Option<BinOp> {
+        use BinOp::*;
+        Some(match self {
+            Eq => Ne,
+            Ne => Eq,
+            SLt => SGe,
+            SGe => SLt,
+            SLe => SGt,
+            SGt => SLe,
+            ULt => UGe,
+            UGe => ULt,
+            ULe => UGt,
+            UGt => ULe,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnOp {
+    Neg,
+    Not,
+    LNot,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Expr {
+    Var(String),
+    Int(i128),
+    Bool(bool),
+    Global(String),
+    Str(String),
+    Undef,
+    Raw(String),
+    Un(UnOp, Box<Expr>),
+    Bin(BinOp, Box<Expr>, Box<Expr>),
+    Cast {
+        ty: Ty,
+        signed: bool,
+        e: Box<Expr>,
+    },
+    Deref {
+        ty: Ty,
+        ptr: Box<Expr>,
+    },
+    /// pointer plus a byte offset
+    PtrAdd(Box<Expr>, Box<Expr>),
+    Call {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+    },
+    Cond(Box<Expr>, Box<Expr>, Box<Expr>),
+}
+
+impl Expr {
+    pub fn bin(op: BinOp, a: Expr, b: Expr) -> Expr {
+        Expr::Bin(op, Box::new(a), Box::new(b))
+    }
+    /// Visit this expression and every sub-expression.
+    pub fn walk(&self, f: &mut dyn FnMut(&Expr)) {
+        f(self);
+        match self {
+            Expr::Un(_, a) | Expr::Cast { e: a, .. } | Expr::Deref { ptr: a, .. } => a.walk(f),
+            Expr::Bin(_, a, b) | Expr::PtrAdd(a, b) => {
+                a.walk(f);
+                b.walk(f);
+            }
+            Expr::Call { callee, args } => {
+                callee.walk(f);
+                args.iter().for_each(|a| a.walk(f));
+            }
+            Expr::Cond(a, b, c) => {
+                a.walk(f);
+                b.walk(f);
+                c.walk(f);
+            }
+            _ => {}
+        }
+    }
+    pub fn walk_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        f(self);
+        match self {
+            Expr::Un(_, a) | Expr::Cast { e: a, .. } | Expr::Deref { ptr: a, .. } => a.walk_mut(f),
+            Expr::Bin(_, a, b) | Expr::PtrAdd(a, b) => {
+                a.walk_mut(f);
+                b.walk_mut(f);
+            }
+            Expr::Call { callee, args } => {
+                callee.walk_mut(f);
+                args.iter_mut().for_each(|a| a.walk_mut(f));
+            }
+            Expr::Cond(a, b, c) => {
+                a.walk_mut(f);
+                b.walk_mut(f);
+                c.walk_mut(f);
+            }
+            _ => {}
+        }
+    }
+    pub fn reads(&self, var: &str) -> bool {
+        let mut r = false;
+        self.walk(&mut |e| r |= matches!(e, Expr::Var(v) if v == var));
+        r
+    }
+    /// Reads memory or calls something: its value depends on when it is evaluated.
+    pub fn has_effect(&self) -> bool {
+        let mut r = false;
+        self.walk(&mut |e| r |= matches!(e, Expr::Deref { .. } | Expr::Call { .. }));
+        r
+    }
+    pub fn has_call(&self) -> bool {
+        let mut r = false;
+        self.walk(&mut |e| r |= matches!(e, Expr::Call { .. }));
+        r
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Case {
+    pub values: Vec<i128>,
+    pub default: bool,
+    pub body: Vec<Stmt>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stmt {
+    Assign(String, Expr),
+    Store {
+        ty: Ty,
+        ptr: Expr,
+        val: Expr,
+    },
+    Expr(Expr),
+    If {
+        cond: Expr,
+        then: Vec<Stmt>,
+        els: Vec<Stmt>,
+    },
+    While {
+        cond: Expr,
+        body: Vec<Stmt>,
+    },
+    DoWhile {
+        body: Vec<Stmt>,
+        cond: Expr,
+    },
+    /// `while (1)`
+    Loop(Vec<Stmt>),
+    Switch {
+        value: Expr,
+        cases: Vec<Case>,
+    },
+    Break,
+    Continue,
+    Return(Option<Expr>),
+    Goto(String),
+    Label(String),
+    Unreachable,
+    Comment(String),
+}
+
+impl Stmt {
+    /// Control never continues past this statement.
+    pub fn is_terminator(&self) -> bool {
+        matches!(
+            self,
+            Stmt::Return(_) | Stmt::Break | Stmt::Continue | Stmt::Goto(_) | Stmt::Unreachable
+        )
+    }
+    /// The expressions of this statement itself (not of nested statements).
+    pub fn each_expr_shallow(&self, f: &mut dyn FnMut(&Expr)) {
+        match self {
+            Stmt::Assign(_, e) | Stmt::Expr(e) => f(e),
+            Stmt::Store { ptr, val, .. } => {
+                f(ptr);
+                f(val);
+            }
+            Stmt::If { cond, .. } | Stmt::While { cond, .. } | Stmt::DoWhile { cond, .. } => {
+                f(cond)
+            }
+            Stmt::Switch { value, .. } => f(value),
+            Stmt::Return(Some(e)) => f(e),
+            _ => {}
+        }
+    }
+    /// Visit every expression directly contained in this statement and its children.
+    pub fn each_expr(&self, f: &mut dyn FnMut(&Expr)) {
+        match self {
+            Stmt::Assign(_, e) | Stmt::Expr(e) => f(e),
+            Stmt::Store { ptr, val, .. } => {
+                f(ptr);
+                f(val);
+            }
+            Stmt::If { cond, then, els } => {
+                f(cond);
+                then.iter().chain(els).for_each(|s| s.each_expr(f));
+            }
+            Stmt::While { cond, body } | Stmt::DoWhile { body, cond } => {
+                f(cond);
+                body.iter().for_each(|s| s.each_expr(f));
+            }
+            Stmt::Loop(b) => b.iter().for_each(|s| s.each_expr(f)),
+            Stmt::Switch { value, cases } => {
+                f(value);
+                cases
+                    .iter()
+                    .flat_map(|c| &c.body)
+                    .for_each(|s| s.each_expr(f));
+            }
+            Stmt::Return(Some(e)) => f(e),
+            _ => {}
+        }
+    }
+    /// Visit this statement and all nested ones.
+    pub fn walk(&self, f: &mut dyn FnMut(&Stmt)) {
+        f(self);
+        match self {
+            Stmt::If { then, els, .. } => then.iter().chain(els).for_each(|s| s.walk(f)),
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Loop(body) => {
+                body.iter().for_each(|s| s.walk(f))
+            }
+            Stmt::Switch { cases, .. } => {
+                cases.iter().flat_map(|c| &c.body).for_each(|s| s.walk(f))
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Function {
+    pub name: String,
+    pub ret: Ty,
+    pub params: Vec<(String, Ty)>,
+    pub locals: Vec<(String, Ty)>,
+    pub body: Vec<Stmt>,
+}
+
+// ---------------------------------------------------------------- printing
+
+fn prec(e: &Expr) -> u8 {
+    match e {
+        Expr::Var(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Undef | Expr::Raw(_) => 20,
+        Expr::Int(v) => {
+            if *v < 0 {
+                14
+            } else {
+                20
+            }
+        }
+        Expr::Call { .. } => 16,
+        Expr::Global(_) | Expr::Un(..) | Expr::Cast { .. } | Expr::Deref { .. } => 14,
+        Expr::Bin(op, ..) => op.prec(),
+        Expr::PtrAdd(..) => 12,
+        Expr::Cond(..) => 3,
+    }
+}
+
+fn int(v: i128) -> String {
+    let pos = |v: i128| {
+        if v < 10 {
+            v.to_string()
+        } else {
+            format!("{v:#x}")
+        }
+    };
+    if v < 0 {
+        format!("-{}", pos(-v))
+    } else {
+        pos(v)
+    }
+}
+
+fn escape(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\t' => o.push_str("\\t"),
+            '\r' => o.push_str("\\r"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                let _ = write!(o, "\\x{:02x}", c as u32);
+            }
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+/// C name of a block label (`bb_11da` is shown as `loc_11da`, like the listing).
+pub fn label_name(l: &str) -> String {
+    match l.strip_prefix("bb_") {
+        Some(r) => format!("loc_{r}"),
+        None => l
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect(),
+    }
+}
+
+pub fn expr(e: &Expr, min: u8) -> String {
+    let s = match e {
+        Expr::Var(v) => v.clone(),
+        Expr::Int(v) => int(*v),
+        Expr::Bool(b) => b.to_string(),
+        Expr::Global(g) => format!("&{g}"),
+        Expr::Str(s) => escape(s),
+        Expr::Undef => "/*undef*/0".into(),
+        Expr::Raw(r) => format!("/*{r}*/0"),
+        Expr::Un(op, a) => {
+            let o = match op {
+                UnOp::Neg => "-",
+                UnOp::Not => "~",
+                UnOp::LNot => "!",
+            };
+            format!("{o}{}", expr(a, 14))
+        }
+        Expr::Bin(op, a, b) => {
+            let p = op.prec();
+            format!("{} {} {}", expr(a, p), op.sym(), expr(b, p + 1))
+        }
+        Expr::Cast { ty, signed, e } => format!("({}){}", ty.c(*signed), expr(e, 14)),
+        Expr::Deref { ty, ptr } => format!("*({} *){}", ty.c(ty.bits() > 8), expr(ptr, 14)),
+        Expr::PtrAdd(p, o) => format!("(char *){} + {}", expr(p, 14), expr(o, 13)),
+        Expr::Call { callee, args } => {
+            let a: Vec<String> = args.iter().map(|a| expr(a, 4)).collect();
+            let c = match &**callee {
+                Expr::Global(g) => g.clone(),
+                other => format!("((int64_t (*)()){})", expr(other, 14)),
+            };
+            format!("{c}({})", a.join(", "))
+        }
+        Expr::Cond(c, a, b) => format!("{} ? {} : {}", expr(c, 4), expr(a, 4), expr(b, 3)),
+    };
+    if prec(e) < min { format!("({s})") } else { s }
+}
+
+fn pad(out: &mut String, ind: usize) {
+    for _ in 0..ind {
+        out.push_str("    ");
+    }
+}
+
+fn block(out: &mut String, body: &[Stmt], ind: usize) {
+    for (i, s) in body.iter().enumerate() {
+        stmt(out, s, ind, i + 1 == body.len());
+    }
+}
+
+fn stmt(out: &mut String, s: &Stmt, ind: usize, last: bool) {
+    let line = |out: &mut String, t: String| {
+        pad(out, ind);
+        out.push_str(&t);
+        out.push('\n');
+    };
+    match s {
+        Stmt::Assign(v, e) => line(out, format!("{v} = {};", expr(e, 0))),
+        Stmt::Store { ty, ptr, val } => line(
+            out,
+            format!(
+                "{} = {};",
+                expr(
+                    &Expr::Deref {
+                        ty: ty.clone(),
+                        ptr: Box::new(ptr.clone())
+                    },
+                    0
+                ),
+                expr(val, 0)
+            ),
+        ),
+        Stmt::Expr(e) => line(out, format!("{};", expr(e, 0))),
+        Stmt::Break => line(out, "break;".into()),
+        Stmt::Continue => line(out, "continue;".into()),
+        Stmt::Return(None) => line(out, "return;".into()),
+        Stmt::Return(Some(e)) => line(out, format!("return {};", expr(e, 0))),
+        Stmt::Goto(l) => line(out, format!("goto {};", label_name(l))),
+        Stmt::Label(l) => {
+            pad(out, ind.saturating_sub(1));
+            let _ = writeln!(out, "{}:{}", label_name(l), if last { ";" } else { "" });
+        }
+        Stmt::Unreachable => line(out, "__builtin_unreachable();".into()),
+        Stmt::Comment(c) => line(out, format!("/* {c} */")),
+        Stmt::If { cond, then, els } => {
+            pad(out, ind);
+            print_if(out, cond, then, els, ind);
+        }
+        Stmt::While { cond, body } => {
+            line(out, format!("while ({}) {{", expr(cond, 0)));
+            block(out, body, ind + 1);
+            line(out, "}".into());
+        }
+        Stmt::Loop(body) => {
+            line(out, "while (1) {".into());
+            block(out, body, ind + 1);
+            line(out, "}".into());
+        }
+        Stmt::DoWhile { body, cond } => {
+            line(out, "do {".into());
+            block(out, body, ind + 1);
+            line(out, format!("}} while ({});", expr(cond, 0)));
+        }
+        Stmt::Switch { value, cases } => {
+            line(out, format!("switch ({}) {{", expr(value, 0)));
+            for c in cases {
+                for v in &c.values {
+                    pad(out, ind);
+                    let _ = writeln!(out, "case {}:", int(*v));
+                }
+                if c.default {
+                    pad(out, ind);
+                    out.push_str("default:\n");
+                }
+                block(out, &c.body, ind + 1);
+                if !c.body.last().is_some_and(Stmt::is_terminator) {
+                    pad(out, ind + 1);
+                    out.push_str("break;\n");
+                }
+            }
+            line(out, "}".into());
+        }
+    }
+}
+
+fn print_if(out: &mut String, cond: &Expr, then: &[Stmt], els: &[Stmt], ind: usize) {
+    let _ = writeln!(out, "if ({}) {{", expr(cond, 0));
+    block(out, then, ind + 1);
+    pad(out, ind);
+    match els {
+        [] => out.push_str("}\n"),
+        [Stmt::If { cond, then, els }] => {
+            out.push_str("} else ");
+            print_if(out, cond, then, els, ind);
+        }
+        _ => {
+            out.push_str("} else {\n");
+            block(out, els, ind + 1);
+            pad(out, ind);
+            out.push_str("}\n");
+        }
+    }
+}
+
+impl Function {
+    /// Pseudo-C of the whole function.
+    pub fn to_c(&self) -> String {
+        let mut o = String::new();
+        let params: Vec<String> = self
+            .params
+            .iter()
+            .map(|(n, t)| format!("{} {n}", t.c(true).trim_end_matches(' ')))
+            .collect();
+        let _ = writeln!(
+            o,
+            "{} {}({}) {{",
+            self.ret.c(true),
+            self.name,
+            if params.is_empty() {
+                "void".to_string()
+            } else {
+                params.join(", ")
+            }
+        );
+        // declarations, grouped by type
+        let mut groups: Vec<(String, Vec<&str>)> = vec![];
+        for (n, t) in &self.locals {
+            let ty = t.c(true);
+            match groups.iter_mut().find(|g| g.0 == ty) {
+                Some(g) => g.1.push(n),
+                None => groups.push((ty, vec![n])),
+            }
+        }
+        for (ty, names) in groups.iter().filter(|g| g.0.contains(" [")) {
+            for n in names {
+                let (base, dim) = ty.split_once(" [").unwrap();
+                let _ = writeln!(o, "    {base} {n}[{dim};");
+            }
+        }
+        groups.retain(|g| !g.0.contains(" ["));
+        for (ty, names) in &groups {
+            if ty.ends_with('*') {
+                let _ = writeln!(o, "    {ty}*{};", names.join(", *"));
+            } else {
+                let _ = writeln!(o, "    {ty} {};", names.join(", "));
+            }
+        }
+        if !self.locals.is_empty() {
+            o.push('\n');
+        }
+        block(&mut o, &self.body, 1);
+        o.push_str("}\n");
+        o
+    }
+}

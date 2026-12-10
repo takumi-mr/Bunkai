@@ -14,7 +14,7 @@ pub mod opt;
 use bunkai_core::{AnalysisPass, PluginInfo, PluginKind, PluginRegistry, Program};
 use std::collections::BTreeMap;
 
-pub use lift::{Lifted, lift};
+pub use lift::{Lifted, ident, lift};
 pub use opt::optimize;
 
 /// Artifact `ir.llvm` / `ir.llvm.opt`: IR text per function address.

@@ -1,0 +1,711 @@
+//! Parser for the textual LLVM IR that Bunkai's lifter and LLVM's scalar
+//! optimizer produce (a subset: integer and pointer values, no vectors, no
+//! aggregates, no exceptions).
+
+use crate::ast::Ty;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value {
+    Local(String),
+    Int(i128),
+    Bool(bool),
+    Global(String),
+    GlobalOff(String, i64),
+    Undef,
+    Null,
+    Raw(String),
+}
+
+#[derive(Debug, Clone)]
+pub enum Op {
+    Bin {
+        op: String,
+        a: Value,
+        b: Value,
+    },
+    Icmp {
+        pred: String,
+        a: Value,
+        b: Value,
+    },
+    /// zext / sext / trunc / ptrtoint / inttoptr / bitcast
+    Cast {
+        op: String,
+        v: Value,
+    },
+    Select {
+        c: Value,
+        a: Value,
+        b: Value,
+    },
+    Load {
+        ptr: Value,
+    },
+    Store {
+        val: Value,
+        ptr: Value,
+    },
+    Gep {
+        ptr: Value,
+        idx: Vec<Value>,
+    },
+    Call {
+        callee: Value,
+        args: Vec<Value>,
+    },
+    Phi {
+        incoming: Vec<(Value, String)>,
+    },
+    Copy(Value),
+    Other(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct Inst {
+    pub dest: Option<String>,
+    /// type of the result (loaded type for `load`, return type for `call`)
+    pub ty: Ty,
+    /// type of the operands (source type for casts, stored type for `store`, element type for `getelementptr`)
+    pub opty: Ty,
+    pub op: Op,
+}
+
+#[derive(Debug, Clone)]
+pub enum Term {
+    Br(String),
+    CondBr(Value, String, String),
+    Switch {
+        v: Value,
+        default: String,
+        cases: Vec<(i128, String)>,
+    },
+    Ret(Option<Value>),
+    Unreachable,
+}
+
+#[derive(Debug, Clone)]
+pub struct Block {
+    pub label: String,
+    pub insts: Vec<Inst>,
+    pub term: Term,
+}
+
+#[derive(Debug, Clone)]
+pub struct Func {
+    pub name: String,
+    pub ret: Ty,
+    pub params: Vec<(String, Ty)>,
+    pub blocks: Vec<Block>,
+}
+
+impl Func {
+    /// Names of the functions this one calls directly (not itself), in first-use order.
+    pub fn callees(&self) -> Vec<String> {
+        let mut v: Vec<String> = vec![];
+        for i in self.blocks.iter().flat_map(|b| &b.insts) {
+            if let Op::Call {
+                callee: Value::Global(g),
+                ..
+            } = &i.op
+                && *g != self.name
+                && !g.starts_with("llvm.")
+                && !g.starts_with("__bunkai")
+                && !v.contains(g)
+            {
+                v.push(g.clone());
+            }
+        }
+        v
+    }
+}
+
+impl Op {
+    /// Every value an operation reads (phi incoming values included).
+    pub fn values(&self) -> Vec<&Value> {
+        match self {
+            Op::Bin { a, b, .. } | Op::Icmp { a, b, .. } => vec![a, b],
+            Op::Cast { v, .. } | Op::Copy(v) => vec![v],
+            Op::Select { c, a, b } => vec![c, a, b],
+            Op::Load { ptr } => vec![ptr],
+            Op::Store { val, ptr } => vec![val, ptr],
+            Op::Gep { ptr, idx } => std::iter::once(ptr).chain(idx).collect(),
+            Op::Call { callee, args } => std::iter::once(callee).chain(args).collect(),
+            Op::Phi { incoming } => incoming.iter().map(|(v, _)| v).collect(),
+            Op::Other(_) => vec![],
+        }
+    }
+}
+
+// ---------------------------------------------------------------- lexing helpers
+
+/// The line without its `; comment` (quotes respected).
+fn strip_comment(l: &str) -> &str {
+    let mut q = false;
+    for (i, c) in l.char_indices() {
+        match c {
+            '"' => q = !q,
+            ';' if !q => return &l[..i],
+            _ => {}
+        }
+    }
+    l
+}
+
+/// Split at top-level `sep` (outside (), [], {} and quotes).
+fn split_top(s: &str, sep: char) -> Vec<&str> {
+    let mut out = vec![];
+    let (mut depth, mut q, mut start) = (0i32, false, 0);
+    for (i, c) in s.char_indices() {
+        match c {
+            '"' => q = !q,
+            '(' | '[' | '{' if !q => depth += 1,
+            ')' | ']' | '}' if !q => depth -= 1,
+            c if c == sep && depth == 0 && !q => {
+                out.push(s[start..i].trim());
+                start = i + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    let last = s[start..].trim();
+    if !last.is_empty() || !out.is_empty() {
+        out.push(last);
+    }
+    out
+}
+
+fn split_word(s: &str) -> (&str, &str) {
+    let s = s.trim_start();
+    match s.find(char::is_whitespace) {
+        Some(i) => (&s[..i], s[i..].trim_start()),
+        None => (s, ""),
+    }
+}
+
+fn unquote(s: &str) -> String {
+    let s = s.trim();
+    s.strip_prefix('"')
+        .and_then(|x| x.strip_suffix('"'))
+        .unwrap_or(s)
+        .to_string()
+}
+
+const FLAGS: &[&str] = &[
+    "nuw", "nsw", "exact", "inbounds", "disjoint", "samesign", "nneg", "fast", "nnan", "ninf",
+    "nsz", "arcp", "contract", "afn", "reassoc", "volatile", "atomic", "nusw",
+];
+
+fn strip_flags(mut s: &str) -> &str {
+    loop {
+        let (w, r) = split_word(s);
+        if FLAGS.contains(&w) { s = r } else { return s }
+    }
+}
+
+fn parse_value(s: &str) -> Value {
+    let s = s.trim();
+    if let Some(r) = s.strip_prefix('%') {
+        return Value::Local(unquote(r));
+    }
+    if let Some(r) = s.strip_prefix('@') {
+        return Value::Global(unquote(r));
+    }
+    match s {
+        "true" => return Value::Bool(true),
+        "false" => return Value::Bool(false),
+        "undef" | "poison" => return Value::Undef,
+        "null" | "zeroinitializer" => return Value::Null,
+        _ => {}
+    }
+    if let Ok(v) = s.parse::<i128>() {
+        return Value::Int(v);
+    }
+    // constant expressions on globals
+    for pre in ["ptrtoint", "inttoptr", "bitcast", "addrspacecast"] {
+        if let Some(r) = s.strip_prefix(pre)
+            && let Some(inner) = r.trim().strip_prefix('(').and_then(|x| x.strip_suffix(')'))
+        {
+            let l = inner.rsplit_once(" to ").map_or(inner, |x| x.0);
+            return parse_value(split_word(l).1);
+        }
+    }
+    if s.starts_with("getelementptr")
+        && let (Some(a), Some(b)) = (s.find('('), s.rfind(')'))
+    {
+        let parts = split_top(&s[a + 1..b], ',');
+        if parts.len() == 3
+            && let (Value::Global(g), Value::Int(o)) = (
+                parse_value(split_word(parts[1]).1),
+                parse_value(split_word(parts[2]).1),
+            )
+        {
+            return Value::GlobalOff(g, o as i64);
+        }
+    }
+    Value::Raw(s.to_string())
+}
+
+/// `i32 %x` -> (i32, %x)
+fn typed(s: &str) -> (Ty, Value) {
+    let (t, v) = split_word(s);
+    (Ty::parse(t), parse_value(v))
+}
+
+fn label(s: &str) -> String {
+    let s = s.trim();
+    let s = s.strip_prefix("label").map_or(s, str::trim);
+    unquote(s.strip_prefix('%').unwrap_or(s))
+}
+
+// ---------------------------------------------------------------- parsing
+
+enum Item {
+    Inst(Inst),
+    Term(Term),
+}
+
+fn parse_define(l: &str) -> Result<Func, String> {
+    let at = l.find('@').ok_or("define without a name")?;
+    let ret = Ty::parse(
+        l[..at]
+            .split_whitespace()
+            .last()
+            .filter(|w| *w != "define")
+            .unwrap_or("void"),
+    );
+    let rest = &l[at + 1..];
+    let (name, rest) = if let Some(q) = rest.strip_prefix('"') {
+        let e = q.find('"').ok_or("unterminated function name")?;
+        (q[..e].to_string(), &q[e + 1..])
+    } else {
+        let e = rest.find('(').ok_or("define without parameters")?;
+        (rest[..e].to_string(), &rest[e..])
+    };
+    let open = rest.find('(').ok_or("define without parameters")?;
+    let mut depth = 0;
+    let mut close = None;
+    for (i, c) in rest[open..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(open + i);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let close = close.ok_or("unbalanced parameter list")?;
+    let mut params = vec![];
+    for p in split_top(&rest[open + 1..close], ',') {
+        if p.is_empty() || p == "..." {
+            continue;
+        }
+        let ty = Ty::parse(split_word(p).0);
+        let n = p
+            .split_whitespace()
+            .rev()
+            .find(|w| w.starts_with('%'))
+            .map(|w| unquote(&w[1..]))
+            .unwrap_or_else(|| format!("p{}", params.len()));
+        params.push((n, ty));
+    }
+    Ok(Func {
+        name,
+        ret,
+        params,
+        blocks: vec![],
+    })
+}
+
+pub fn parse_module(src: &str) -> Result<Vec<Func>, String> {
+    let mut funcs = vec![];
+    let mut cur: Option<Func> = None;
+    let mut block: Option<(String, Vec<Inst>)> = None;
+    let mut lines = src.lines();
+    while let Some(raw) = lines.next() {
+        let line = strip_comment(raw).trim().to_string();
+        if line.is_empty() {
+            continue;
+        }
+        let Some(f) = cur.as_mut() else {
+            if line.starts_with("define ") {
+                cur = Some(parse_define(&line)?);
+            }
+            continue;
+        };
+        if line == "}" {
+            if let Some((l, insts)) = block.take() {
+                f.blocks.push(Block {
+                    label: l,
+                    insts,
+                    term: Term::Unreachable,
+                });
+            }
+            funcs.push(cur.take().unwrap());
+            continue;
+        }
+        if line.ends_with(':') && !line.starts_with('%') {
+            if let Some((l, insts)) = block.take() {
+                f.blocks.push(Block {
+                    label: l,
+                    insts,
+                    term: Term::Unreachable,
+                });
+            }
+            block = Some((unquote(&line[..line.len() - 1]), vec![]));
+            continue;
+        }
+        let mut line = line;
+        if line.starts_with("switch ") && line.ends_with('[') {
+            for n in lines.by_ref() {
+                let n = strip_comment(n).trim();
+                line.push(' ');
+                line.push_str(n);
+                if n.ends_with(']') {
+                    break;
+                }
+            }
+        }
+        let blk = block.get_or_insert_with(|| ("entry".to_string(), vec![]));
+        match parse_line(&line).map_err(|e| format!("{e}: `{line}`"))? {
+            Item::Inst(i) => blk.1.push(i),
+            Item::Term(t) => {
+                let (l, insts) = block.take().unwrap();
+                f.blocks.push(Block {
+                    label: l,
+                    insts,
+                    term: t,
+                });
+            }
+        }
+    }
+    Ok(funcs)
+}
+
+fn inst(dest: Option<String>, ty: Ty, opty: Ty, op: Op) -> Result<Item, String> {
+    Ok(Item::Inst(Inst { dest, ty, opty, op }))
+}
+
+fn parse_line(line: &str) -> Result<Item, String> {
+    // metadata (`, !prof !3`) is irrelevant
+    let line = line.find(", !").map_or(line, |i| &line[..i]);
+    let (dest, body) = match line.strip_prefix('%') {
+        Some(_) => {
+            let i = line.find(" = ").ok_or("expected `=`")?;
+            (Some(unquote(&line[1..i])), line[i + 3..].trim())
+        }
+        None => (None, line),
+    };
+    let (opc, rest) = split_word(body);
+    match opc {
+        "ret" => {
+            let (t, v) = split_word(rest);
+            return Ok(Item::Term(Term::Ret(
+                (t != "void" && !v.is_empty()).then(|| parse_value(v)),
+            )));
+        }
+        "unreachable" => return Ok(Item::Term(Term::Unreachable)),
+        "br" => {
+            let parts = split_top(rest, ',');
+            return Ok(Item::Term(match parts.as_slice() {
+                [l] => Term::Br(label(l)),
+                [c, t, f] => Term::CondBr(typed(c).1, label(t), label(f)),
+                _ => return Err("bad br".into()),
+            }));
+        }
+        "switch" => {
+            let open = rest.find('[').ok_or("switch without cases")?;
+            let head = split_top(&rest[..open], ',');
+            let [v, d] = head.as_slice() else {
+                return Err("bad switch".into());
+            };
+            let toks: Vec<&str> = rest[open + 1..]
+                .trim_end_matches(']')
+                .split_whitespace()
+                .collect();
+            let mut cases = vec![];
+            for ch in toks.chunks(4) {
+                if let [_, v, _, l] = ch {
+                    let v = v.trim_end_matches(',');
+                    let n = match v {
+                        "true" => 1,
+                        "false" => 0,
+                        v => v.parse::<i128>().map_err(|_| "bad case value")?,
+                    };
+                    cases.push((n, label(l)));
+                }
+            }
+            return Ok(Item::Term(Term::Switch {
+                v: typed(v).1,
+                default: label(d),
+                cases,
+            }));
+        }
+        _ => {}
+    }
+    let rest = strip_flags(rest);
+    match opc {
+        "add" | "sub" | "mul" | "and" | "or" | "xor" | "shl" | "lshr" | "ashr" | "sdiv"
+        | "udiv" | "srem" | "urem" => {
+            let (t, r) = split_word(rest);
+            let p = split_top(r, ',');
+            let [a, b] = p.as_slice() else {
+                return Err("bad binary operation".into());
+            };
+            let ty = Ty::parse(t);
+            inst(
+                dest,
+                ty.clone(),
+                ty,
+                Op::Bin {
+                    op: opc.into(),
+                    a: parse_value(a),
+                    b: parse_value(b),
+                },
+            )
+        }
+        "icmp" => {
+            let (pred, r) = split_word(rest);
+            let (t, r) = split_word(r);
+            let p = split_top(r, ',');
+            let [a, b] = p.as_slice() else {
+                return Err("bad icmp".into());
+            };
+            inst(
+                dest,
+                Ty::Bool,
+                Ty::parse(t),
+                Op::Icmp {
+                    pred: pred.into(),
+                    a: parse_value(a),
+                    b: parse_value(b),
+                },
+            )
+        }
+        "zext" | "sext" | "trunc" | "ptrtoint" | "inttoptr" | "bitcast" | "addrspacecast" => {
+            let (l, to) = rest.rsplit_once(" to ").ok_or("cast without `to`")?;
+            let (from, v) = typed(l);
+            inst(dest, Ty::parse(to), from, Op::Cast { op: opc.into(), v })
+        }
+        "select" => {
+            let p = split_top(rest, ',');
+            let [c, a, b] = p.as_slice() else {
+                return Err("bad select".into());
+            };
+            let (ty, a) = typed(a);
+            inst(
+                dest,
+                ty.clone(),
+                ty,
+                Op::Select {
+                    c: typed(c).1,
+                    a,
+                    b: typed(b).1,
+                },
+            )
+        }
+        "freeze" => {
+            let (ty, v) = typed(rest);
+            inst(dest, ty.clone(), ty, Op::Copy(v))
+        }
+        "load" => {
+            let p = split_top(rest, ',');
+            let ty = Ty::parse(p.first().copied().unwrap_or("i64"));
+            let ptr = typed(p.get(1).ok_or("bad load")?).1;
+            inst(dest, ty.clone(), ty, Op::Load { ptr })
+        }
+        "store" => {
+            let p = split_top(rest, ',');
+            let [v, ptr, ..] = p.as_slice() else {
+                return Err("bad store".into());
+            };
+            let (ty, val) = typed(v);
+            inst(
+                None,
+                Ty::Void,
+                ty,
+                Op::Store {
+                    val,
+                    ptr: typed(ptr).1,
+                },
+            )
+        }
+        "getelementptr" => {
+            let p = split_top(rest, ',');
+            if p.len() < 2 {
+                return Err("bad getelementptr".into());
+            }
+            inst(
+                dest,
+                Ty::Ptr,
+                Ty::parse(p[0]),
+                Op::Gep {
+                    ptr: typed(p[1]).1,
+                    idx: p[2..].iter().map(|x| typed(x).1).collect(),
+                },
+            )
+        }
+        "phi" => {
+            let (t, r) = split_word(rest);
+            let mut incoming = vec![];
+            for g in split_top(r, ',') {
+                let inner = g.trim().trim_start_matches('[').trim_end_matches(']');
+                let p = split_top(inner, ',');
+                let [v, l] = p.as_slice() else {
+                    return Err("bad phi".into());
+                };
+                incoming.push((parse_value(v), label(l)));
+            }
+            inst(dest, Ty::parse(t), Ty::parse(t), Op::Phi { incoming })
+        }
+        "call" | "tail" | "musttail" | "notail" => parse_call(dest, body),
+        _ => inst(
+            dest,
+            Ty::Other("?".into()),
+            Ty::Other("?".into()),
+            Op::Other(body.to_string()),
+        ),
+    }
+}
+
+fn is_type_word(w: &str) -> bool {
+    w == "void"
+        || w == "ptr"
+        || (w.len() > 1 && w.starts_with('i') && w[1..].bytes().all(|c| c.is_ascii_digit()))
+}
+
+const ARG_ATTRS: &[&str] = &[
+    "noundef",
+    "signext",
+    "zeroext",
+    "inreg",
+    "nonnull",
+    "nocapture",
+    "readonly",
+    "writeonly",
+    "noalias",
+    "returned",
+    "readnone",
+    "nofree",
+];
+
+fn parse_call(dest: Option<String>, body: &str) -> Result<Item, String> {
+    let open = body.find('(').ok_or("call without arguments")?;
+    // the callee is the last word before the argument list; its constant-expression
+    // forms (`bitcast (...)`) are not produced by the lifter
+    let prefix = &body[..open];
+    let (head, callee) = prefix
+        .trim_end()
+        .rsplit_once(char::is_whitespace)
+        .ok_or("call without callee")?;
+    let ret = head
+        .split_whitespace()
+        .find(|w| is_type_word(w))
+        .ok_or("call without return type")?;
+    let mut depth = 0;
+    let mut close = body.len();
+    for (i, c) in body[open..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = open + i;
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut args = vec![];
+    for a in split_top(&body[open + 1..close], ',') {
+        if a.is_empty() {
+            continue;
+        }
+        let mut rest = split_word(a).1;
+        loop {
+            let (w, r) = split_word(rest);
+            if ARG_ATTRS.contains(&w) {
+                rest = r;
+            } else if w == "align" {
+                rest = split_word(r).1;
+            } else if w.starts_with("dereferenceable(") {
+                rest = r;
+            } else {
+                break;
+            }
+        }
+        args.push(parse_value(rest));
+    }
+    let ty = Ty::parse(ret);
+    inst(
+        if ty == Ty::Void { None } else { dest },
+        ty.clone(),
+        ty,
+        Op::Call {
+            callee: parse_value(callee),
+            args,
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_lifter_output() {
+        let m = parse_module(
+            r#"
+@"s_x" = external global i8 ; 0x2004
+declare i64 @"puts"(i64, i64)
+define i64 @"main"(i64 %arg_rdi, i64 %arg_rsi) local_unnamed_addr {
+entry:
+  %t4 = trunc i64 %arg_rdi to i32
+  %t13 = icmp slt i32 %t4, 2
+  br i1 %t13, label %bb_120a, label %bb_11c5
+
+bb_11c5:                                          ; preds = %entry
+  %t93 = call i64 @puts(i64 ptrtoint (ptr @s_x to i64), i64 %arg_rsi)
+  %x = add nuw nsw i64 %t93, 1
+  %v = load i8, ptr %p, align 1
+  store i32 5, ptr %p, align 4
+  switch i32 %t4, label %bb_120a [
+    i32 1, label %bb_11c5
+    i32 2, label %bb_11c5
+  ]
+
+bb_120a:
+  %r = phi i64 [ 1, %entry ], [ %x, %bb_11c5 ]
+  ret i64 %r
+}
+"#,
+        )
+        .unwrap();
+        let f = &m[0];
+        assert_eq!(
+            (f.name.as_str(), f.params.len(), f.blocks.len()),
+            ("main", 2, 3)
+        );
+        let b = &f.blocks[1];
+        let Op::Call { callee, args } = &b.insts[0].op else {
+            panic!()
+        };
+        assert_eq!(callee, &Value::Global("puts".into()));
+        assert_eq!(args[0], Value::Global("s_x".into()));
+        assert!(
+            matches!(b.insts[2].op, Op::Load { .. }) && matches!(b.insts[3].op, Op::Store { .. })
+        );
+        let Term::Switch { cases, default, .. } = &b.term else {
+            panic!()
+        };
+        assert_eq!((cases.len(), default.as_str()), (2, "bb_120a"));
+        let Op::Phi { incoming } = &f.blocks[2].insts[0].op else {
+            panic!()
+        };
+        assert_eq!(incoming[1], (Value::Local("x".into()), "bb_11c5".into()));
+    }
+}

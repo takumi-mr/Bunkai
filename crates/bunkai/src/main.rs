@@ -77,6 +77,18 @@ enum Cmd {
         #[arg(long)]
         all: bool,
     },
+    /// Decompile a function to pseudo-C (lift, optimize, structure; x86-64)
+    Decompile {
+        file: String,
+        /// function name or address (default: entry point)
+        target: Option<String>,
+        /// print the AST instead of C
+        #[arg(long)]
+        ast: bool,
+        /// decompile every function and report how many needed gotos
+        #[arg(long)]
+        all: bool,
+    },
     /// Ask Claude for provisional names of functions, variables and globals
     ///
     /// Walks the call graph bottom-up and stores suggestions (with confidence)
@@ -267,6 +279,102 @@ fn main() -> Result<()> {
                     "{}",
                     bunkai_llvm::optimize(&l.ir).map_err(anyhow::Error::msg)?
                 );
+            }
+        }
+        Cmd::Decompile {
+            file,
+            target,
+            ast,
+            all,
+        } => {
+            let p = analyze_file(&file, &opts)?;
+            if all {
+                let (mut ok, mut failed, mut with_goto, mut lines, mut broken) = (0, 0, 0, 0, 0);
+                for f in p.functions.values().filter(|f| f.thunk_of.is_none()) {
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let l = bunkai_llvm::lift(&p, f).map_err(|e| e.to_string())?;
+                        let t = bunkai_llvm::optimize(&l.ir)?;
+                        let o = bunkai_decomp::Options::default();
+                        bunkai_decomp::decompile(&t, &o)
+                    }));
+                    match r {
+                        Ok(Ok(fs)) => {
+                            ok += 1;
+                            let c: String = fs.iter().map(|d| d.to_c()).collect();
+                            lines += c.lines().count();
+                            with_goto += c.contains("goto ") as usize;
+                            if fs
+                                .iter()
+                                .any(|d| !bunkai_decomp::undefined_vars(d).is_empty())
+                            {
+                                broken += 1;
+                                eprintln!(
+                                    "{} @ 0x{:x}: reads an undefined variable",
+                                    f.name, f.addr
+                                );
+                            }
+                        }
+                        Ok(Err(e)) => {
+                            failed += 1;
+                            eprintln!(
+                                "{} @ 0x{:x}: {}",
+                                f.name,
+                                f.addr,
+                                e.lines().next().unwrap_or("")
+                            );
+                        }
+                        Err(_) => {
+                            failed += 1;
+                            eprintln!("{} @ 0x{:x}: panic", f.name, f.addr);
+                        }
+                    }
+                }
+                println!(
+                    "{ok} functions decompiled, {failed} failed; {broken} read undefined variables; {with_goto} still use goto; {lines} lines of C"
+                );
+                return Ok(());
+            }
+            let addr = match target {
+                Some(t) => resolve(&p, &t).ok_or_else(|| anyhow!("cannot resolve {t}"))?,
+                None => p.bin.info.entry,
+            };
+            let f = p
+                .function_containing(addr)
+                .ok_or_else(|| anyhow!("no function at 0x{addr:x}"))?;
+            let mut o = bunkai_decomp::Options::default();
+            for s in &p.strings {
+                let n = match p.labels.get(&s.addr) {
+                    Some(l) => bunkai_llvm::ident(l),
+                    None => format!("g_{:x}", s.addr),
+                };
+                o.strings.insert(n, s.value.clone());
+            }
+            let ir = |g: &bunkai_core::Function| -> Result<String, anyhow::Error> {
+                let l = bunkai_llvm::lift(&p, g).map_err(anyhow::Error::msg)?;
+                bunkai_llvm::optimize(&l.ir).map_err(anyhow::Error::msg)
+            };
+            let text = ir(f)?;
+            let module = bunkai_decomp::ir::parse_module(&text).map_err(anyhow::Error::msg)?;
+            // how many arguments each callee really takes, from its own optimized IR
+            for callee in module.iter().flat_map(|m| m.callees()) {
+                if let Some(g) = p
+                    .functions
+                    .values()
+                    .find(|g| g.thunk_of.is_none() && bunkai_llvm::ident(&g.name) == callee)
+                    && let Ok(t) = ir(g)
+                    && let Ok(ms) = bunkai_decomp::ir::parse_module(&t)
+                    && let Some(m) = ms.iter().find(|m| m.name == callee)
+                {
+                    o.arity.insert(callee.clone(), bunkai_decomp::arity(m));
+                }
+            }
+            for m in &module {
+                let d = bunkai_decomp::decompile_func(m, &o);
+                if ast {
+                    println!("{d:#?}");
+                } else {
+                    print!("{}", d.to_c());
+                }
             }
         }
         Cmd::Plugins => {

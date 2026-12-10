@@ -23,7 +23,8 @@ const CLOBBERED: [usize; 9] = [1, 2, 6, 7, 8, 9, 10, 11, 0];
 const ABOVE: i64 = 64;
 
 /// A name usable as a quoted LLVM identifier.
-fn ident(s: &str) -> String {
+/// A name as it appears inside `@"..."`.
+pub fn ident(s: &str) -> String {
     s.chars()
         .map(|c| {
             if c == '"' || c == '\\' || c.is_control() {

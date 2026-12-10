@@ -1,0 +1,12 @@
+[package]
+name = "bunkai-decomp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rebuild structured code (an AST printed as pseudo-C) from the control flow graph of lifted LLVM IR"
+
+[dependencies]
+
+[dev-dependencies]
+bunkai-core = { version = "0.1.0", path = "../bunkai-core" }
+bunkai-llvm = { version = "0.1.0", path = "../bunkai-llvm" }

@@ -28,6 +28,7 @@ crates/bunkai-service/   UI 向け API。Session、アノテーション、JSON 
 crates/bunkai-debug/     デバッグ接続。transport.rs（TCP / シリアル）、gdb.rs（GDB RSP クライアント）、uart.rs（コンソール）、target.rs（DebugTarget trait）
 crates/bunkai-mcp/       MCP サーバ。lib.rs が JSON-RPC、tools.rs がツールの定義（TOOLS 表）と処理
 crates/bunkai-ai/        Claude API のクライアント（claude.rs、生の HTTP）と、仮の名前付け（lib.rs の label）
+crates/bunkai-decomp/    IR テキスト → AST → 疑似 C。ir.rs（IR パーサ）、cfg.rs（支配木・後支配木・ループ）、structure.rs（構造化と式の復元）、ast.rs（AST と出力）
 crates/bunkai-llvm/      LLVM IR へのリフト。operand.rs（Intel 構文のオペランド）、lift.rs（x86-64 → テキストの IR）、opt.rs（最適化：feature `llvm` なら inkwell、なければ `opt` コマンド）
 crates/bunkai/           CLI（clap）と、ブラウザ版の HTTP サーバ（axum）。app/dist を rust-embed で埋め込む
 app/                     フロントエンド（React + TS + zustand + @tanstack/react-virtual）
@@ -98,6 +99,13 @@ UI から呼ぶ機能は、次の 4 か所を必ずそろえて変更します�
 - feature `llvm` でビルドするには LLVM 18 の開発ファイル（Ubuntu では `llvm-18-dev libpolly-18-dev`）と `LLVM_SYS_181_PREFIX=/usr/lib/llvm-18` が必要です。
 - 命令を追加したら `bunkai lift --all <大きいバイナリ>` で、IR が LLVM の検証を通ること（failed が 0）と、変換できない命令の割合を確認します。
 - 変換できない命令は `@__bunkai_unlifted(アドレス)` の呼び出しとして残し、関数全体を失敗させません。
+
+### 構造化（bunkai-decomp）
+
+- 入力は IR のテキストだけです。LLVM・`bunkai-core` に依存させません（テストのためだけに dev-dependencies で使います）。
+- どんな CFG でも必ず出力します。構造にできない辺は `goto` とラベルにします（関数を失敗させない）。
+- 式の畳み込みでは、load と call の評価順を保ちます（store・call をまたいで動かさない）。順序の変更は `tests/structure.rs` の `store_order_kept` を通すこと。
+- 変更したら `bunkai decompile --all <大きいバイナリ>` で、failed と「未定義変数を読む関数」が 0 であることと、goto を使う関数の割合が悪化していないことを確認します。
 
 ### デバッグ接続
 
