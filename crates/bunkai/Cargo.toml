@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 anyhow = "1.0.105"
 axum = "0.8.9"
+bunkai-api = { version = "0.1.0", path = "../bunkai-api" } # x-release-please-version
 clap = { version = "4.6.10", features = ["derive"] }
 bunkai-core = { version = "0.1.0", path = "../bunkai-core" } # x-release-please-version
 serde = { version = "1.0.230", features = ["derive"] }

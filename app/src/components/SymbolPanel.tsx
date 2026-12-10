@@ -19,7 +19,7 @@ export function SymbolPanel() {
     const m = (...s: string[]) => !q || s.some(x => x.toLowerCase().includes(q));
     switch (ltab) {
       case "functions": {
-        const list = funcs.filter(f => m(f.name, f.addr));
+        const list = funcs.map(f => ({ ...f, name: f.name ?? f.addr })).filter(f => m(f.name, f.addr));
         const k = sort.key as "addr" | "name" | "size" | "xrefs";
         list.sort((a, b) => {
           const x = k === "addr" ? big(a.addr) : a[k], y = k === "addr" ? big(b.addr) : b[k];

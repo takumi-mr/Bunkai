@@ -1,0 +1,12 @@
+{
+  "name": "bunkai-openapi",
+  "private": true,
+  "scripts": {
+    "generate": "openapi-typescript ../../app/openapi.json -o ../../app/src/schema.d.ts",
+    "check": "openapi-typescript ../../app/openapi.json -o ../../app/src/schema.d.ts --check"
+  },
+  "devDependencies": {
+    "openapi-typescript": "7.13.0",
+    "typescript": "~5.9.3"
+  }
+}

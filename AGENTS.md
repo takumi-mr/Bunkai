@@ -28,6 +28,7 @@ Bunkai は Rust 製の解析エンジンと React + TypeScript 製の GUI（Taur
 ### ビルドと検証
 
 - 変更後は `task fmt` と `task check`（format 確認・lint・test）を通す。
+- API を変えたら `task api` で `app/openapi.json` と型を作り直す。
 - **Rust**：edition 2024。clippy は警告ゼロ。
 - **フロントエンド**（`app/`）：TypeScript strict。UI を変更した場合は `task serve -- <binary>` で動作確認する。
 - **回帰確認**
@@ -42,7 +43,7 @@ Bunkai は Rust 製の解析エンジンと React + TypeScript 製の GUI（Taur
 - リリース管理に `release-please` を使用するため、コミットメッセージ（および PR タイトル）は Conventional Commits 形式（`<type>(<scope>): <summary>`、破壊的変更がある場合は `<type>(<scope>)!: <summary>`）にする。
 - バージョン番号は release-please が更新するので手で変えない。内部クレートの依存を追加するときは、行末に `# x-release-please-version` を付け、そのファイルや新しいクレートを `release-please-config.json` の `extra-files` に追加する。
   - `<type>`：`feat` / `fix` / `docs` / `refactor` / `test` / `ci` / `chore` など
-  - `<scope>`：変更対象のクレート名（`bunkai-core` / `bunkai-service` / `bunkai-debug` / `bunkai-mcp` / `bunkai-ai` / `bunkai-llvm` / `bunkai-decomp` / `bunkai-lang` / `bunkai` / `bunkai-app`）またはフロントエンド（`app`）のいずれかを指定する（リポジトリ横断の `docs` / `ci` 等を除く）
+  - `<scope>`：変更対象のクレート名（`bunkai-core` / `bunkai-service` / `bunkai-api` / `bunkai-debug` / `bunkai-mcp` / `bunkai-ai` / `bunkai-llvm` / `bunkai-decomp` / `bunkai-lang` / `bunkai` / `bunkai-app`）またはフロントエンド（`app`）のいずれかを指定する（リポジトリ横断の `docs` / `ci` 等を除く）
 
 ### コーディング・ドキュメント規約
 

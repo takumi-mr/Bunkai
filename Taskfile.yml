@@ -49,6 +49,33 @@ tasks:
     cmds:
       - bun run dev
 
+  # --- API ---
+
+  api:
+    desc: Regenerate app/openapi.json and the UI types from it (after changing the API)
+    deps: [api:install]
+    cmds:
+      - cargo run -q -p bunkai-api --example openapi
+      - cd tools/openapi && bun run generate
+
+  # app/openapi.json itself is checked against the Rust code by `task test`
+  api:check:
+    desc: Check that the UI types match app/openapi.json
+    deps: [api:install]
+    cmds:
+      - cd tools/openapi && bun run check
+
+  api:install:
+    internal: true
+    run: once
+    dir: tools/openapi
+    sources: [package.json, bun.lock]
+    status:
+      - test -d node_modules
+    cmds:
+      # apart from app/: the generator needs the TypeScript 5 compiler API
+      - bun install --frozen-lockfile >&2
+
   # --- run and build ---
 
   build:
@@ -98,9 +125,10 @@ tasks:
       - cargo fmt --all --check
 
   lint:
-    desc: oxlint, UI type check and clippy (warnings are errors)
+    desc: Generated types, oxlint, UI type check and clippy (warnings are errors)
     deps: [ui]
     cmds:
+      - task: api:check
       - cd app && bun run lint
       - cargo clippy --workspace --all-targets -- -D warnings
 

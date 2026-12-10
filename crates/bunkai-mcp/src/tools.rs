@@ -586,8 +586,10 @@ impl Args<'_> {
     }
 }
 
-fn svc<T>(r: bunkai_service::Result<T>) -> Result<T, String> {
-    r.map_err(|e| e.message)
+/// The service answers with typed values; the tools format them as JSON.
+fn svc<T: serde::Serialize>(r: bunkai_service::Result<T>) -> Result<Value, String> {
+    let v = r.map_err(|e| e.message)?;
+    serde_json::to_value(v).map_err(|e| e.to_string())
 }
 
 fn s_of(v: &Value, k: &str) -> String {
@@ -618,9 +620,13 @@ impl Server {
     /// `name+0xoff` for a static address, if inside a known function.
     fn symbolize(&self, st: u64) -> Option<String> {
         let r = self.service.resolve(&format!("0x{st:x}")).ok()?;
-        let f = hexnum(r.get("func")?.as_str()?);
-        let fj = self.service.function(&format!("0x{f:x}")).ok()?;
-        let name = s_of(&fj, "name");
+        let f = hexnum(&r.func?);
+        let name = self
+            .service
+            .function(&format!("0x{f:x}"))
+            .ok()?
+            .name
+            .unwrap_or_default();
         Some(if st == f {
             name
         } else {
@@ -1307,7 +1313,7 @@ fn attach(
     child: Option<std::process::Child>,
     output: Arc<Mutex<String>>,
 ) -> Result<String, String> {
-    let entry = s.service.info().ok().map(|i| hexnum(&s_of(&i, "entry")));
+    let entry = s.service.info().ok().map(|i| hexnum(&i.entry));
     let bias = bias
         .or_else(|| entry.and_then(|e| target.load_bias(e)))
         .unwrap_or(0);

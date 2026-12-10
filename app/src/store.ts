@@ -130,7 +130,7 @@ export const useStore = create<State>((set, get) => ({
     let target = cur;
     if (ins?.t) target = ins.t;
     else if (func && func.addr !== cur && !func.blocks.some(b => b.start === cur)) target = func.addr;
-    const current = target === func?.addr ? func.name : ins?.t === target ? ins.tn ?? "" : "";
+    const current = target === func?.addr ? func.name ?? "" : ins?.t === target ? ins.tn ?? "" : "";
     const v = await get().ask(`Rename ${target}`, current, "empty = restore default name");
     if (v === null) return;
     try { await api.rename(target, v); } catch (e) { get().showToast((e as Error).message); return; }

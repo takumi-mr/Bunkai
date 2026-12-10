@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use std::sync::OnceLock;
 
 /// A name proposed by a model or an agent; shown as provisional until accepted.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, utoipa::ToSchema)]
 pub struct Suggestion {
     pub name: String,
     /// 0.0 - 1.0, as estimated by the model

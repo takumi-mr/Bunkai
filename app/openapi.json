@@ -1,0 +1,2061 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Bunkai API",
+    "description": "The HTTP API the UI talks to, and its OpenAPI description",
+    "license": {
+      "name": "Apache-2.0",
+      "identifier": "Apache-2.0"
+    },
+    "version": "1"
+  },
+  "paths": {
+    "/api/callgraph/{addr}": {
+      "get": {
+        "operationId": "callgraph",
+        "parameters": [
+          {
+            "name": "addr",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CallGraph"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/comment": {
+      "post": {
+        "operationId": "comment",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ack"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/data_model": {
+      "post": {
+        "summary": "How decompiled integer types are spelled: auto, fixed, lp64, llp64, ilp32, ip16l32.",
+        "operationId": "setDataModel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChoiceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ack"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/decompile/{addr}": {
+      "get": {
+        "operationId": "decompile",
+        "parameters": [
+          {
+            "name": "addr",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Decompiled"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/function/{addr}": {
+      "get": {
+        "operationId": "function",
+        "parameters": [
+          {
+            "name": "addr",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Func"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/functions": {
+      "get": {
+        "operationId": "functions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FuncSummary"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/hex": {
+      "get": {
+        "operationId": "hex",
+        "parameters": [
+          {
+            "name": "addr",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "len",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HexDump"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/info": {
+      "get": {
+        "operationId": "info",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Info"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/lang": {
+      "post": {
+        "summary": "Source language profile: auto, or an id from `Decompiled.langs`.",
+        "operationId": "setLang",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChoiceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ack"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/open_path": {
+      "post": {
+        "summary": "Desktop only: analyse a file (or project) on disk.",
+        "operationId": "openPath",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenPathRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Opened"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/project": {
+      "get": {
+        "summary": "The annotations (names, comments) of the open file, as a download.",
+        "operationId": "exportAnnotations",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "importAnnotations",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ack"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/project_load": {
+      "post": {
+        "summary": "Desktop only: read annotations from a file.",
+        "operationId": "loadAnnotations",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PathRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ack"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/project_save": {
+      "post": {
+        "summary": "Desktop only: write the annotations to a file.",
+        "operationId": "saveAnnotations",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PathRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ack"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/rename": {
+      "post": {
+        "operationId": "rename",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ack"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/rename_var": {
+      "post": {
+        "operationId": "renameVar",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameVarRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ack"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/resolve": {
+      "get": {
+        "operationId": "resolve",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "address or name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Resolved"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/startup_file": {
+      "get": {
+        "summary": "Desktop only: the file given on the command line (`bunkai-app <file>`).",
+        "operationId": "startupFile",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StartupFile"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/strings": {
+      "get": {
+        "operationId": "strings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/StringEntry"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/suggestion": {
+      "post": {
+        "operationId": "resolveSuggestion",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SuggestionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ack"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/suggestions": {
+      "get": {
+        "operationId": "suggestions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Suggestions"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/symbols": {
+      "get": {
+        "operationId": "symbols",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Symbols"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/upload": {
+      "post": {
+        "summary": "Analyse the file sent as the request body.",
+        "operationId": "upload",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "arch",
+            "in": "query",
+            "description": "architecture of a headerless file",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "base",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "big_endian",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Opened"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/xrefs/{addr}": {
+      "get": {
+        "operationId": "xrefs",
+        "parameters": [
+          {
+            "name": "addr",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Xrefs"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Ack": {
+        "type": "object",
+        "description": "A change was applied.",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "Block": {
+        "type": "object",
+        "required": [
+          "start",
+          "end",
+          "succs",
+          "insns"
+        ],
+        "properties": {
+          "end": {
+            "type": "string"
+          },
+          "insns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Insn"
+            }
+          },
+          "start": {
+            "type": "string"
+          },
+          "succs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "CallGraph": {
+        "type": "object",
+        "required": [
+          "root",
+          "nodes",
+          "edges"
+        ],
+        "properties": {
+          "edges": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": false,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "(caller, callee)"
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GraphNode"
+            }
+          },
+          "root": {
+            "type": "string"
+          }
+        }
+      },
+      "ChoiceRequest": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "CommentRequest": {
+        "type": "object",
+        "required": [
+          "addr",
+          "comment"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string"
+          },
+          "comment": {
+            "type": "string",
+            "description": "empty deletes the comment"
+          }
+        }
+      },
+      "Counts": {
+        "type": "object",
+        "required": [
+          "functions",
+          "imports",
+          "exports",
+          "symbols",
+          "strings"
+        ],
+        "properties": {
+          "exports": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "functions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "imports": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "strings": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "symbols": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "Decompiled": {
+        "type": "object",
+        "required": [
+          "addr",
+          "name",
+          "c",
+          "gotos",
+          "links",
+          "names",
+          "vars",
+          "types",
+          "detected",
+          "lang",
+          "lang_used",
+          "lang_detected",
+          "langs",
+          "lines"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string"
+          },
+          "c": {
+            "type": "string",
+            "description": "pseudo-C"
+          },
+          "detected": {
+            "type": "string",
+            "description": "what auto detects"
+          },
+          "gotos": {
+            "type": "integer",
+            "description": "number of `goto` the structuring could not avoid",
+            "minimum": 0
+          },
+          "lang": {
+            "type": "string",
+            "description": "language profile chosen: auto or an id"
+          },
+          "lang_detected": {
+            "$ref": "#/components/schemas/Detected"
+          },
+          "lang_used": {
+            "type": "string",
+            "description": "the one in force"
+          },
+          "langs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LangChoice"
+            }
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "description": "per line of `c`: the machine address it was made from (null: none)"
+          },
+          "links": {
+            "type": "object",
+            "description": "identifiers in `c` that are functions of the binary -> address",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "names": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/NameRef"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "types": {
+            "type": "string",
+            "description": "type spelling in force: auto, fixed, or a data model name"
+          },
+          "vars": {
+            "type": "object",
+            "description": "C variable name -> stack slot",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/VarRef"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Detected": {
+        "type": "object",
+        "required": [
+          "id",
+          "score"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "score": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "ErrorBody": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        }
+      },
+      "Export": {
+        "type": "object",
+        "required": [
+          "name",
+          "addr"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "Func": {
+        "type": "object",
+        "required": [
+          "addr",
+          "name",
+          "size",
+          "thunk",
+          "prov",
+          "vars",
+          "comment",
+          "blocks",
+          "callers",
+          "callees"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string"
+          },
+          "blocks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Block"
+            }
+          },
+          "callees": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NamedAddr"
+            }
+          },
+          "callers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NamedAddr"
+            }
+          },
+          "comment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prov": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Suggestion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "thunk": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "vars": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VarSuggestion"
+            }
+          }
+        }
+      },
+      "FuncSummary": {
+        "type": "object",
+        "required": [
+          "addr",
+          "name",
+          "size",
+          "blocks",
+          "insns",
+          "thunk",
+          "prov",
+          "xrefs"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string"
+          },
+          "blocks": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "insns": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prov": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Suggestion",
+                "description": "set when the name is provisional"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "thunk": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "xrefs": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "GraphNode": {
+        "type": "object",
+        "required": [
+          "addr",
+          "name"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "HexDump": {
+        "type": "object",
+        "required": [
+          "addr",
+          "section",
+          "sec_start",
+          "sec_end",
+          "bytes",
+          "func",
+          "name",
+          "string"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "string"
+          },
+          "func": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sec_end": {
+            "type": "string"
+          },
+          "sec_start": {
+            "type": "string"
+          },
+          "section": {
+            "type": "string"
+          },
+          "string": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "Import": {
+        "type": "object",
+        "required": [
+          "name",
+          "library",
+          "slot",
+          "stub",
+          "thunk"
+        ],
+        "properties": {
+          "library": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slot": {
+            "type": "string"
+          },
+          "stub": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "thunk": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "Info": {
+        "type": "object",
+        "required": [
+          "path",
+          "format",
+          "arch",
+          "bits",
+          "endian",
+          "entry",
+          "base",
+          "file_size",
+          "libraries",
+          "persistent",
+          "counts",
+          "sections"
+        ],
+        "properties": {
+          "arch": {
+            "type": "string"
+          },
+          "base": {
+            "type": "string"
+          },
+          "bits": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "counts": {
+            "$ref": "#/components/schemas/Counts"
+          },
+          "endian": {
+            "type": "string"
+          },
+          "entry": {
+            "type": "string"
+          },
+          "file_size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "format": {
+            "type": "string"
+          },
+          "libraries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "path": {
+            "type": "string"
+          },
+          "persistent": {
+            "type": "boolean",
+            "description": "annotations are saved to disk"
+          },
+          "sections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Section"
+            }
+          }
+        }
+      },
+      "Insn": {
+        "type": "object",
+        "required": [
+          "a",
+          "b",
+          "m",
+          "o",
+          "f",
+          "t",
+          "tn",
+          "tp",
+          "vn",
+          "lbl",
+          "ac",
+          "c",
+          "x"
+        ],
+        "properties": {
+          "a": {
+            "type": "string",
+            "description": "address"
+          },
+          "ac": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "comment generated by the analysis"
+          },
+          "b": {
+            "type": "string",
+            "description": "bytes, in hex"
+          },
+          "c": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "user comment"
+          },
+          "f": {
+            "type": "string",
+            "description": "control flow kind"
+          },
+          "lbl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "user label on this instruction"
+          },
+          "m": {
+            "type": "string",
+            "description": "mnemonic"
+          },
+          "o": {
+            "type": "string",
+            "description": "operands"
+          },
+          "t": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "branch / call target"
+          },
+          "tn": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "name of the target"
+          },
+          "tp": {
+            "type": "boolean",
+            "description": "the target name is provisional"
+          },
+          "vn": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "provisional variable names of stack slots used here, e.g. `rbp-0x14=count?`"
+          },
+          "x": {
+            "type": "integer",
+            "description": "number of references to this address",
+            "minimum": 0
+          }
+        }
+      },
+      "LangChoice": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "NameRef": {
+        "type": "object",
+        "description": "A name given to a function or data item the pseudo-C mentions.",
+        "required": [
+          "addr",
+          "name",
+          "prov"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "prov": {
+            "type": "boolean"
+          }
+        }
+      },
+      "NamedAddr": {
+        "type": "object",
+        "required": [
+          "addr",
+          "name"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "NamedSuggestion": {
+        "type": "object",
+        "required": [
+          "addr",
+          "current",
+          "active",
+          "suggestion"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "description": "the provisional name is the one being shown"
+          },
+          "addr": {
+            "type": "string"
+          },
+          "current": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "suggestion": {
+            "$ref": "#/components/schemas/Suggestion"
+          }
+        }
+      },
+      "OpenPathRequest": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "raw": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RawOptions"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "Opened": {
+        "type": "object",
+        "required": [
+          "functions",
+          "path"
+        ],
+        "properties": {
+          "functions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "PathRequest": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "RawOptions": {
+        "type": "object",
+        "description": "Options for files without a recognised header.",
+        "properties": {
+          "arch": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "architecture name (x86, x86_64, arm, thumb, arm64, mips, mips64, ppc, ppc64, riscv32, riscv64)"
+          },
+          "base": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "big_endian": {
+            "type": "boolean"
+          }
+        }
+      },
+      "RefKind": {
+        "type": "string",
+        "enum": [
+          "call",
+          "jump",
+          "data"
+        ]
+      },
+      "RenameRequest": {
+        "type": "object",
+        "required": [
+          "addr",
+          "name"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "description": "empty restores the default name"
+          }
+        }
+      },
+      "RenameVarRequest": {
+        "type": "object",
+        "required": [
+          "addr",
+          "slot",
+          "name"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slot": {
+            "type": "string",
+            "description": "stack slot, e.g. `rbp-0x14`"
+          }
+        }
+      },
+      "Resolved": {
+        "type": "object",
+        "required": [
+          "addr",
+          "func",
+          "mapped"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string"
+          },
+          "func": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mapped": {
+            "type": "boolean"
+          }
+        }
+      },
+      "Section": {
+        "type": "object",
+        "required": [
+          "name",
+          "addr",
+          "size",
+          "offset",
+          "file_size",
+          "perm"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string"
+          },
+          "file_size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "offset": {
+            "type": "string"
+          },
+          "perm": {
+            "type": "string",
+            "description": "e.g. `r-x`"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "SlotSuggestion": {
+        "type": "object",
+        "required": [
+          "func",
+          "slot",
+          "suggestion"
+        ],
+        "properties": {
+          "func": {
+            "type": "string"
+          },
+          "slot": {
+            "type": "string"
+          },
+          "suggestion": {
+            "$ref": "#/components/schemas/Suggestion"
+          }
+        }
+      },
+      "StartupFile": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "StringEntry": {
+        "type": "object",
+        "required": [
+          "addr",
+          "enc",
+          "value",
+          "section",
+          "xrefs"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string"
+          },
+          "enc": {
+            "type": "string",
+            "description": "encoding"
+          },
+          "section": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          },
+          "xrefs": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "Suggestion": {
+        "type": "object",
+        "description": "A name proposed by a model or an agent; shown as provisional until accepted.",
+        "required": [
+          "name",
+          "confidence"
+        ],
+        "properties": {
+          "confidence": {
+            "type": "number",
+            "format": "float",
+            "description": "0.0 - 1.0, as estimated by the model"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string",
+            "description": "who proposed it, e.g. `claude-opus-5-5` or `agent`"
+          }
+        }
+      },
+      "SuggestionRequest": {
+        "type": "object",
+        "required": [
+          "addr",
+          "accept"
+        ],
+        "properties": {
+          "accept": {
+            "type": "boolean",
+            "description": "true makes it a user name, false drops it"
+          },
+          "addr": {
+            "type": "string"
+          },
+          "slot": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "set for a stack variable"
+          }
+        }
+      },
+      "Suggestions": {
+        "type": "object",
+        "required": [
+          "names",
+          "vars"
+        ],
+        "properties": {
+          "names": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NamedSuggestion"
+            }
+          },
+          "vars": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SlotSuggestion"
+            }
+          }
+        }
+      },
+      "Symbol": {
+        "type": "object",
+        "required": [
+          "name",
+          "addr",
+          "size",
+          "kind"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "Symbols": {
+        "type": "object",
+        "required": [
+          "imports",
+          "exports",
+          "symbols"
+        ],
+        "properties": {
+          "exports": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Export"
+            }
+          },
+          "imports": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Import"
+            }
+          },
+          "symbols": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Symbol"
+            }
+          }
+        }
+      },
+      "VarRef": {
+        "type": "object",
+        "description": "A variable that lived in a stack slot, and the name given to it, if any.",
+        "required": [
+          "slot"
+        ],
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prov": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "slot": {
+            "type": "string"
+          }
+        }
+      },
+      "VarSuggestion": {
+        "type": "object",
+        "required": [
+          "slot",
+          "name",
+          "confidence",
+          "reason"
+        ],
+        "properties": {
+          "confidence": {
+            "type": "number",
+            "format": "float"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "slot": {
+            "type": "string"
+          }
+        }
+      },
+      "Xref": {
+        "type": "object",
+        "required": [
+          "from",
+          "kind",
+          "func",
+          "func_name",
+          "text"
+        ],
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "func": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "func_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/RefKind"
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "Xrefs": {
+        "type": "object",
+        "required": [
+          "addr",
+          "name",
+          "xrefs"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "xrefs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Xref"
+            }
+          }
+        }
+      }
+    }
+  }
+}

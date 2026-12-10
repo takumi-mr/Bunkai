@@ -74,6 +74,11 @@ fn namer(req: &Value) -> Value {
     reply(a)
 }
 
+/// Responses are compared in the JSON form the UI receives.
+fn json<T: serde::Serialize>(r: bunkai_service::Result<T>) -> serde_json::Value {
+    serde_json::to_value(r.unwrap()).unwrap()
+}
+
 fn sample() -> Service {
     let svc = Service::new();
     let data = std::fs::read(concat!(
@@ -134,7 +139,7 @@ fn labels_bottom_up_with_hidden_symbols() {
     assert_eq!(req["system"][1]["cache_control"]["type"], "ephemeral");
 
     // stored as provisional suggestions, variables included
-    let sugs = svc.suggestions().unwrap().to_string();
+    let sugs = json(svc.suggestions()).to_string();
     assert!(
         sugs.contains("\"fib\"") && sugs.contains("\"argc\""),
         "{sugs}"

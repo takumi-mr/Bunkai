@@ -19,6 +19,11 @@ fn add(p: &mut Project, file: &Path, role: Role, of: Option<&str>) -> Result<Str
         .map_err(|e| e.message)
 }
 
+/// Responses are compared in the JSON form the UI receives.
+fn json<T: serde::Serialize>(r: bunkai_service::Result<T>) -> serde_json::Value {
+    serde_json::to_value(r.unwrap()).unwrap()
+}
+
 #[test]
 fn files_are_registered_and_reloaded() {
     let work = workdir("register");
@@ -80,7 +85,7 @@ fn opening_a_project_keeps_annotations_inside_it() {
     let svc = Service::new();
     svc.open_path(dir.to_str().unwrap(), &RawOptions::default())
         .unwrap();
-    assert_eq!(svc.function("0x1189").unwrap()["comment"], "old");
+    assert_eq!(json(svc.function("0x1189"))["comment"], "old");
     svc.rename("0x1189", "renamed").unwrap();
 
     let saved = std::fs::read_to_string(dir.join("files/app.elf/annotations.json")).unwrap();
