@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-  bunkai_app_lib::run();
+    bunkai_app_lib::run();
 }

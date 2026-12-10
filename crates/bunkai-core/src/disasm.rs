@@ -24,7 +24,10 @@ impl Flow {
         !matches!(self, Flow::Seq | Flow::Call | Flow::IndirectCall)
     }
     pub fn falls_through(self) -> bool {
-        matches!(self, Flow::Seq | Flow::Call | Flow::IndirectCall | Flow::CondJump)
+        matches!(
+            self,
+            Flow::Seq | Flow::Call | Flow::IndirectCall | Flow::CondJump
+        )
     }
 }
 
@@ -69,7 +72,7 @@ fn hex_or_dec(s: &str) -> Option<i128> {
 
 impl Disassembler {
     pub fn new(arch: Arch, endian: Endian) -> Result<Self, String> {
-        use capstone::{arch::*, Endian as CE};
+        use capstone::{Endian as CE, arch::*};
         let e = match endian {
             Endian::Little => CE::Little,
             Endian::Big => CE::Big,
@@ -77,13 +80,37 @@ impl Disassembler {
         let r = match arch {
             Arch::X86 => Capstone::new().x86().mode(x86::ArchMode::Mode32).build(),
             Arch::X86_64 => Capstone::new().x86().mode(x86::ArchMode::Mode64).build(),
-            Arch::Arm => Capstone::new().arm().mode(arm::ArchMode::Arm).endian(e).build(),
-            Arch::Thumb => Capstone::new().arm().mode(arm::ArchMode::Thumb).endian(e).build(),
+            Arch::Arm => Capstone::new()
+                .arm()
+                .mode(arm::ArchMode::Arm)
+                .endian(e)
+                .build(),
+            Arch::Thumb => Capstone::new()
+                .arm()
+                .mode(arm::ArchMode::Thumb)
+                .endian(e)
+                .build(),
             Arch::Arm64 => Capstone::new().arm64().mode(arm64::ArchMode::Arm).build(),
-            Arch::Mips => Capstone::new().mips().mode(mips::ArchMode::Mips32).endian(e).build(),
-            Arch::Mips64 => Capstone::new().mips().mode(mips::ArchMode::Mips64).endian(e).build(),
-            Arch::Ppc => Capstone::new().ppc().mode(ppc::ArchMode::Mode32).endian(CE::Big).build(),
-            Arch::Ppc64 => Capstone::new().ppc().mode(ppc::ArchMode::Mode64).endian(e).build(),
+            Arch::Mips => Capstone::new()
+                .mips()
+                .mode(mips::ArchMode::Mips32)
+                .endian(e)
+                .build(),
+            Arch::Mips64 => Capstone::new()
+                .mips()
+                .mode(mips::ArchMode::Mips64)
+                .endian(e)
+                .build(),
+            Arch::Ppc => Capstone::new()
+                .ppc()
+                .mode(ppc::ArchMode::Mode32)
+                .endian(CE::Big)
+                .build(),
+            Arch::Ppc64 => Capstone::new()
+                .ppc()
+                .mode(ppc::ArchMode::Mode64)
+                .endian(e)
+                .build(),
             Arch::RiscV32 => Capstone::new()
                 .riscv()
                 .mode(riscv::ArchMode::RiscV32)
@@ -159,7 +186,11 @@ impl Disassembler {
                         size: step as u32,
                         bytes: code[off..off + step].to_vec(),
                         mnemonic: ".byte".into(),
-                        op_str: code[off..off + step].iter().map(|b| format!("0x{b:02x}")).collect::<Vec<_>>().join(", "),
+                        op_str: code[off..off + step]
+                            .iter()
+                            .map(|b| format!("0x{b:02x}"))
+                            .collect::<Vec<_>>()
+                            .join(", "),
                         flow: Flow::Halt,
                         target: None,
                         mem_ref: None,
@@ -193,11 +224,15 @@ impl Disassembler {
         } else {
             (
                 has(InsnGroupType::CS_GRP_CALL) || self.mnemonic_is_call(m, op),
-                has(InsnGroupType::CS_GRP_RET) || has(InsnGroupType::CS_GRP_IRET) || self.mnemonic_is_ret(m, op),
+                has(InsnGroupType::CS_GRP_RET)
+                    || has(InsnGroupType::CS_GRP_IRET)
+                    || self.mnemonic_is_ret(m, op),
                 has(InsnGroupType::CS_GRP_JUMP)
                     || has(InsnGroupType::CS_GRP_BRANCH_RELATIVE)
                     || self.mnemonic_is_jump(m)
-                    || (matches!(self.arch, Arch::Arm | Arch::Thumb) && (m.starts_with("ldr") || m == "mov") && op.starts_with("pc")),
+                    || (matches!(self.arch, Arch::Arm | Arch::Thumb)
+                        && (m.starts_with("ldr") || m == "mov")
+                        && op.starts_with("pc")),
             )
         };
         let register_branch = riscv && matches!(m, "jalr" | "jr" | "c.jr" | "c.jalr");
@@ -218,7 +253,11 @@ impl Disassembler {
         i.flow = if is_ret {
             Flow::Ret
         } else if is_call {
-            if target.is_some() { Flow::Call } else { Flow::IndirectCall }
+            if target.is_some() {
+                Flow::Call
+            } else {
+                Flow::IndirectCall
+            }
         } else if is_jump {
             match (target.is_some(), self.is_unconditional(m, op)) {
                 (true, true) => Flow::Jump,
@@ -250,7 +289,8 @@ impl Disassembler {
             Arch::Mips | Arch::Mips64 => matches!(m, "jal" | "jalr" | "bal" | "jalx"),
             Arch::Ppc | Arch::Ppc64 => matches!(m, "bl" | "bctrl" | "bla"),
             Arch::RiscV32 | Arch::RiscV64 => {
-                matches!(m, "call" | "c.jal" | "c.jalr") || (matches!(m, "jal" | "jalr") && (op.starts_with("ra") || !op.contains(',')))
+                matches!(m, "call" | "c.jal" | "c.jalr")
+                    || (matches!(m, "jal" | "jalr") && (op.starts_with("ra") || !op.contains(',')))
             }
             Arch::Unknown => false,
         }
@@ -259,11 +299,19 @@ impl Disassembler {
     fn mnemonic_is_ret(&self, m: &str, op: &str) -> bool {
         match self.arch {
             Arch::X86 | Arch::X86_64 => m.starts_with("ret") || m == "iretq" || m == "iretd",
-            Arch::Arm | Arch::Thumb => (m == "bx" && op == "lr") || (m.starts_with("pop") && op.contains("pc")) || (m.starts_with("ldm") && op.contains("pc")),
+            Arch::Arm | Arch::Thumb => {
+                (m == "bx" && op == "lr")
+                    || (m.starts_with("pop") && op.contains("pc"))
+                    || (m.starts_with("ldm") && op.contains("pc"))
+            }
             Arch::Arm64 => m == "ret" || m == "retaa" || m == "retab" || m == "eret",
             Arch::Mips | Arch::Mips64 => m == "jr" && op == "$ra",
             Arch::Ppc | Arch::Ppc64 => m == "blr",
-            Arch::RiscV32 | Arch::RiscV64 => m == "ret" || (matches!(m, "c.jr" | "jr") && op == "ra") || (m == "jalr" && op.starts_with("zero, ra")),
+            Arch::RiscV32 | Arch::RiscV64 => {
+                m == "ret"
+                    || (matches!(m, "c.jr" | "jr") && op == "ra")
+                    || (m == "jalr" && op.starts_with("zero, ra"))
+            }
             Arch::Unknown => false,
         }
     }
@@ -272,8 +320,18 @@ impl Disassembler {
         match self.arch {
             Arch::X86 | Arch::X86_64 => m.starts_with('j') || m.starts_with("loop"),
             Arch::Arm | Arch::Thumb => false,
-            Arch::Arm64 => m == "b" || m.starts_with("b.") || matches!(m, "cbz" | "cbnz" | "tbz" | "tbnz" | "br"),
-            Arch::RiscV32 | Arch::RiscV64 => m.starts_with('b') || matches!(m, "j" | "jr" | "jal" | "jalr" | "c.j" | "c.jr" | "c.beqz" | "c.bnez"),
+            Arch::Arm64 => {
+                m == "b"
+                    || m.starts_with("b.")
+                    || matches!(m, "cbz" | "cbnz" | "tbz" | "tbnz" | "br")
+            }
+            Arch::RiscV32 | Arch::RiscV64 => {
+                m.starts_with('b')
+                    || matches!(
+                        m,
+                        "j" | "jr" | "jal" | "jalr" | "c.j" | "c.jr" | "c.beqz" | "c.bnez"
+                    )
+            }
             _ => false,
         }
     }
@@ -281,11 +339,17 @@ impl Disassembler {
     fn is_unconditional(&self, m: &str, op: &str) -> bool {
         match self.arch {
             Arch::X86 | Arch::X86_64 => m == "jmp" || m == "ljmp",
-            Arch::Arm | Arch::Thumb => matches!(m, "b" | "b.w" | "bx") || (m.starts_with("ldr") && op.starts_with("pc")) || (m == "mov" && op.starts_with("pc")),
+            Arch::Arm | Arch::Thumb => {
+                matches!(m, "b" | "b.w" | "bx")
+                    || (m.starts_with("ldr") && op.starts_with("pc"))
+                    || (m == "mov" && op.starts_with("pc"))
+            }
             Arch::Arm64 => matches!(m, "b" | "br" | "braa" | "brab"),
             Arch::Mips | Arch::Mips64 => matches!(m, "j" | "jr" | "b"),
             Arch::Ppc | Arch::Ppc64 => matches!(m, "b" | "ba" | "bctr"),
-            Arch::RiscV32 | Arch::RiscV64 => matches!(m, "j" | "jr" | "jal" | "jalr" | "c.j" | "c.jr"),
+            Arch::RiscV32 | Arch::RiscV64 => {
+                matches!(m, "j" | "jr" | "jal" | "jalr" | "c.j" | "c.jr")
+            }
             Arch::Unknown => true,
         }
     }
@@ -295,7 +359,9 @@ impl Disassembler {
             Arch::X86 | Arch::X86_64 => matches!(m, "hlt" | "ud2" | "int3"),
             Arch::Arm64 => matches!(m, "brk" | "udf"),
             Arch::Arm | Arch::Thumb => matches!(m, "udf" | "bkpt"),
-            Arch::RiscV32 | Arch::RiscV64 => matches!(m, "unimp" | "c.unimp" | "ebreak" | "c.ebreak"),
+            Arch::RiscV32 | Arch::RiscV64 => {
+                matches!(m, "unimp" | "c.unimp" | "ebreak" | "c.ebreak")
+            }
             _ => false,
         }
     }
@@ -341,8 +407,16 @@ impl Disassembler {
             Arch::Arm | Arch::Thumb => {
                 // ldr rX, [pc, #imm]  => literal pool
                 if i.mnemonic.starts_with("ldr") && op.contains("[pc") {
-                    let imm = op.split('#').nth(1).and_then(|s| hex_or_dec(s.trim_end_matches(']'))).unwrap_or(0);
-                    let pc = if self.arch == Arch::Thumb { (i.addr + 4) & !3 } else { i.addr + 8 };
+                    let imm = op
+                        .split('#')
+                        .nth(1)
+                        .and_then(|s| hex_or_dec(s.trim_end_matches(']')))
+                        .unwrap_or(0);
+                    let pc = if self.arch == Arch::Thumb {
+                        (i.addr + 4) & !3
+                    } else {
+                        i.addr + 8
+                    };
                     return Some((pc as i128 + imm) as u64);
                 }
                 if i.mnemonic == "adr" {

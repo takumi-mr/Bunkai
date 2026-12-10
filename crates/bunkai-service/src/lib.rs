@@ -4,7 +4,7 @@
 
 use bunkai_core::{Arch, Binary, Function, LoadOptions, Program, XrefKind};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
@@ -28,13 +28,22 @@ pub struct Error {
 
 impl Error {
     fn bad(m: impl Into<String>) -> Error {
-        Error { kind: ErrorKind::BadRequest, message: m.into() }
+        Error {
+            kind: ErrorKind::BadRequest,
+            message: m.into(),
+        }
     }
     fn not_found(m: impl Into<String>) -> Error {
-        Error { kind: ErrorKind::NotFound, message: m.into() }
+        Error {
+            kind: ErrorKind::NotFound,
+            message: m.into(),
+        }
     }
     fn internal(m: impl Into<String>) -> Error {
-        Error { kind: ErrorKind::Internal, message: m.into() }
+        Error {
+            kind: ErrorKind::Internal,
+            message: m.into(),
+        }
     }
 }
 
@@ -77,8 +86,13 @@ impl RawOptions {
             None => None,
         };
         let base = self.base.as_deref().unwrap_or("0");
-        let raw_base = parse_addr(base).ok_or_else(|| Error::bad(format!("bad base address {base}")))?;
-        Ok(LoadOptions { raw_arch, raw_base, raw_big_endian: self.big_endian })
+        let raw_base =
+            parse_addr(base).ok_or_else(|| Error::bad(format!("bad base address {base}")))?;
+        Ok(LoadOptions {
+            raw_arch,
+            raw_base,
+            raw_big_endian: self.big_endian,
+        })
     }
 }
 
@@ -131,16 +145,25 @@ impl Session {
     }
 
     pub fn name_of(&self, a: u64) -> Option<String> {
-        self.ann.names.get(&a).cloned().or_else(|| self.prog.labels.get(&a).cloned())
+        self.ann
+            .names
+            .get(&a)
+            .cloned()
+            .or_else(|| self.prog.labels.get(&a).cloned())
     }
 
     fn func_name(&self, f: &Function) -> String {
-        self.ann.names.get(&f.addr).cloned().unwrap_or_else(|| f.name.clone())
+        self.ann
+            .names
+            .get(&f.addr)
+            .cloned()
+            .unwrap_or_else(|| f.name.clone())
     }
 
     fn save(&self) -> Result<()> {
         if let Some(p) = &self.sidecar {
-            std::fs::write(p, serde_json::to_string_pretty(&self.ann).unwrap()).map_err(|e| Error::internal(e.to_string()))?;
+            std::fs::write(p, serde_json::to_string_pretty(&self.ann).unwrap())
+                .map_err(|e| Error::internal(e.to_string()))?;
         }
         Ok(())
     }
@@ -164,13 +187,21 @@ impl Service {
     }
 
     fn read<T>(&self, f: impl FnOnce(&Session) -> Result<T>) -> Result<T> {
-        let g = self.inner.read().map_err(|_| Error::internal("lock poisoned"))?;
-        f(g.as_ref().ok_or_else(|| Error::not_found("no file loaded"))?)
+        let g = self
+            .inner
+            .read()
+            .map_err(|_| Error::internal("lock poisoned"))?;
+        f(g.as_ref()
+            .ok_or_else(|| Error::not_found("no file loaded"))?)
     }
 
     fn write<T>(&self, f: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
-        let mut g = self.inner.write().map_err(|_| Error::internal("lock poisoned"))?;
-        f(g.as_mut().ok_or_else(|| Error::not_found("no file loaded"))?)
+        let mut g = self
+            .inner
+            .write()
+            .map_err(|_| Error::internal("lock poisoned"))?;
+        f(g.as_mut()
+            .ok_or_else(|| Error::not_found("no file loaded"))?)
     }
 
     pub fn set_program(&self, prog: Program, sidecar: Option<PathBuf>) -> Value {
@@ -319,7 +350,10 @@ impl Service {
                 .into_iter()
                 .flatten()
                 .map(|x| {
-                    let insn = x.func.and_then(|f| s.prog.functions.get(&f)).and_then(|f| f.insns().find(|i| i.addr == x.from));
+                    let insn = x
+                        .func
+                        .and_then(|f| s.prog.functions.get(&f))
+                        .and_then(|f| f.insns().find(|i| i.addr == x.from));
                     json!({
                         "from": h(x.from), "kind": x.kind,
                         "func": x.func.map(h), "func_name": x.func.and_then(|f| s.name_of(f)),
@@ -357,8 +391,20 @@ impl Service {
                 .iter()
                 .find(|(_, n)| n.as_str() == t)
                 .map(|(a, _)| *a)
-                .or_else(|| s.prog.functions.values().find(|f| f.name == t).map(|f| f.addr))
-                .or_else(|| s.prog.labels.iter().find(|(_, n)| n.as_str() == t).map(|(a, _)| *a))
+                .or_else(|| {
+                    s.prog
+                        .functions
+                        .values()
+                        .find(|f| f.name == t)
+                        .map(|f| f.addr)
+                })
+                .or_else(|| {
+                    s.prog
+                        .labels
+                        .iter()
+                        .find(|(_, n)| n.as_str() == t)
+                        .map(|(a, _)| *a)
+                })
                 .or_else(|| parse_addr(t))
                 .ok_or_else(|| Error::not_found(format!("cannot resolve '{t}'")))?;
             Ok(json!({
@@ -456,8 +502,13 @@ mod tests {
     fn raw_roundtrip() {
         let svc = Service::new();
         assert!(svc.info().is_err());
-        let raw = RawOptions { arch: Some("x86_64".into()), base: Some("0x1000".into()), big_endian: false };
-        svc.open_bytes("t.bin", vec![0xe8, 0x01, 0, 0, 0, 0xc3, 0xc3], &raw).unwrap();
+        let raw = RawOptions {
+            arch: Some("x86_64".into()),
+            base: Some("0x1000".into()),
+            big_endian: false,
+        };
+        svc.open_bytes("t.bin", vec![0xe8, 0x01, 0, 0, 0, 0xc3, 0xc3], &raw)
+            .unwrap();
         assert_eq!(svc.functions().unwrap().as_array().unwrap().len(), 2);
         svc.rename("0x1006", "helper").unwrap();
         let f = svc.function("0x1000").unwrap();

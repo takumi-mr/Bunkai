@@ -4,8 +4,8 @@
 use crate::disasm::{Disassembler, Flow, Insn};
 use crate::loader::{Arch, Binary, SymbolKind};
 use crate::strings::{self, StringEntry};
-use serde::{Deserialize, Serialize};
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const MAX_INSNS_PER_FUNC: usize = 50_000;
@@ -77,7 +77,11 @@ impl Decoders {
         match &self.alt {
             Some(alt) => {
                 let thumb = bin.is_thumb_at(addr);
-                if (self.main.arch() == Arch::Thumb) == thumb { &self.main } else { alt }
+                if (self.main.arch() == Arch::Thumb) == thumb {
+                    &self.main
+                } else {
+                    alt
+                }
             }
             None => &self.main,
         }
@@ -101,7 +105,11 @@ impl Program {
     pub fn analyze(bin: Binary) -> Result<Program, String> {
         let dis = Decoders::new(&bin)?;
         let strings = strings::extract(&bin, 4);
-        let string_at = strings.iter().enumerate().map(|(i, s)| (s.addr, i)).collect();
+        let string_at = strings
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.addr, i))
+            .collect();
         let mut p = Program {
             bin,
             functions: BTreeMap::new(),
@@ -130,10 +138,14 @@ impl Program {
             if let Some(stub) = i.stub {
                 self.labels.insert(stub, format!("{}@plt", i.name));
             }
-            self.labels.entry(i.slot).or_insert_with(|| format!("__imp_{}", i.name));
+            self.labels
+                .entry(i.slot)
+                .or_insert_with(|| format!("__imp_{}", i.name));
         }
         for s in &self.strings {
-            self.labels.entry(s.addr).or_insert_with(|| format!("s_{}", sanitize(&s.value)));
+            self.labels
+                .entry(s.addr)
+                .or_insert_with(|| format!("s_{}", sanitize(&s.value)));
         }
     }
 
@@ -159,8 +171,14 @@ impl Program {
             }
         }
         // Stub sections: each indirect jump ends one stub
-        for sec in bin.sections.iter().filter(|s| s.exec && is_stub_section(&s.name)) {
-            let Some(code) = bin.bytes_at(sec.addr) else { continue };
+        for sec in bin
+            .sections
+            .iter()
+            .filter(|s| s.exec && is_stub_section(&s.name))
+        {
+            let Some(code) = bin.bytes_at(sec.addr) else {
+                continue;
+            };
             let code = &code[..(sec.size as usize).min(code.len())];
             let mut start = sec.addr;
             let mut first: Option<String> = None;
@@ -174,7 +192,11 @@ impl Program {
                 }
                 if matches!(i.flow, Flow::IndirectJump | Flow::Jump | Flow::Halt) {
                     // skip alignment padding chunks
-                    if !first.as_deref().map(|m| m.starts_with("nop") || m == "int3" || m == ".byte").unwrap_or(true) {
+                    if !first
+                        .as_deref()
+                        .map(|m| m.starts_with("nop") || m == "int3" || m == ".byte")
+                        .unwrap_or(true)
+                    {
                         seeds.insert(start);
                     }
                     start = i.end();
@@ -183,14 +205,19 @@ impl Program {
             }
         }
         // Pointer tables (constructors / destructors)
-        for sec in bin.sections.iter().filter(|s| is_ptr_table_section(&s.name)) {
+        for sec in bin
+            .sections
+            .iter()
+            .filter(|s| is_ptr_table_section(&s.name))
+        {
             let n = (bin.info.bits / 8) as u64;
             let mut a = sec.addr;
             while a + n <= sec.addr + sec.file_size {
                 if let Some(v) = bin.read_ptr(a)
-                    && bin.is_exec(v) {
-                        seeds.insert(v);
-                    }
+                    && bin.is_exec(v)
+                {
+                    seeds.insert(v);
+                }
                 a += n;
             }
         }
@@ -205,7 +232,10 @@ impl Program {
             let known_ref = &known;
             let results: Vec<Function> = frontier
                 .par_iter()
-                .map_init(|| Decoders::new(&this.bin).expect("decoder"), |d, &f| this.explore(d, f, known_ref))
+                .map_init(
+                    || Decoders::new(&this.bin).expect("decoder"),
+                    |d, &f| this.explore(d, f, known_ref),
+                )
                 .collect();
             let mut next = Vec::new();
             for func in results {
@@ -235,8 +265,14 @@ impl Program {
         if pats.is_empty() {
             return;
         }
-        for sec in bin.sections.iter().filter(|s| s.exec && !is_stub_section(&s.name)) {
-            let Some(code) = bin.bytes_at(sec.addr) else { continue };
+        for sec in bin
+            .sections
+            .iter()
+            .filter(|s| s.exec && !is_stub_section(&s.name))
+        {
+            let Some(code) = bin.bytes_at(sec.addr) else {
+                continue;
+            };
             let code = &code[..(sec.size as usize).min(code.len())];
             let mut off = 0usize;
             while off < code.len() {
@@ -289,7 +325,11 @@ impl Program {
                 } else {
                     insns.insert(i.addr, i);
                 }
-                if matches!(flow, Flow::Jump) && target.map(|t| t != start && known.contains(&t)).unwrap_or(false) {
+                if matches!(flow, Flow::Jump)
+                    && target
+                        .map(|t| t != start && known.contains(&t))
+                        .unwrap_or(false)
+                {
                     // tail call to known function
                     calls.insert(target.unwrap());
                     flow = Flow::Ret;
@@ -305,7 +345,11 @@ impl Program {
                             calls.insert(t);
                         }
                         // noreturn heuristic: call to known non-returning import
-                        if target.and_then(|t| self.labels.get(&t)).map(|n| is_noreturn(n)).unwrap_or(false) {
+                        if target
+                            .and_then(|t| self.labels.get(&t))
+                            .map(|n| is_noreturn(n))
+                            .unwrap_or(false)
+                        {
                             eff.insert(last_addr, (Flow::Halt, target));
                             leaders.insert(next);
                             break;
@@ -341,17 +385,28 @@ impl Program {
         let mut prev_end: Option<u64> = None;
         let mut prev_ends_block = false;
         for (addr, i) in insns {
-            let new_block = cur.is_none() || leaders.contains(&addr) || prev_ends_block || prev_end != Some(addr);
+            let new_block = cur.is_none()
+                || leaders.contains(&addr)
+                || prev_ends_block
+                || prev_end != Some(addr);
             if new_block {
                 if let Some(b) = cur.take() {
                     blocks.push(b);
                 }
-                cur = Some(BasicBlock { start: addr, end: addr, insns: vec![], succs: vec![] });
+                cur = Some(BasicBlock {
+                    start: addr,
+                    end: addr,
+                    insns: vec![],
+                    succs: vec![],
+                });
             }
             let b = cur.as_mut().unwrap();
             b.end = i.end();
             prev_end = Some(i.end());
-            prev_ends_block = eff.get(&addr).map(|(f, _)| f.ends_block() || *f == Flow::Halt).unwrap_or(false);
+            prev_ends_block = eff
+                .get(&addr)
+                .map(|(f, _)| f.ends_block() || *f == Flow::Halt)
+                .unwrap_or(false);
             b.insns.push(i);
         }
         if let Some(b) = cur.take() {
@@ -376,8 +431,19 @@ impl Program {
             b.succs = succs;
         }
         let size = blocks.iter().map(|b| b.end - b.start).sum();
-        let name = self.labels.get(&start).cloned().unwrap_or_else(|| format!("sub_{start:x}"));
-        Function { addr: start, name, size, blocks, calls: calls.into_iter().collect(), thunk_of: None }
+        let name = self
+            .labels
+            .get(&start)
+            .cloned()
+            .unwrap_or_else(|| format!("sub_{start:x}"));
+        Function {
+            addr: start,
+            name,
+            size,
+            blocks,
+            calls: calls.into_iter().collect(),
+            thunk_of: None,
+        }
     }
 
     /// Resolve the data address referenced by an instruction, incl. ARM64 adrp+ldr/add pairs.
@@ -387,9 +453,10 @@ impl Program {
             let mut pages: HashMap<String, u64> = HashMap::new();
             for i in &b.insns {
                 if let Some(r) = i.mem_ref
-                    && i.mnemonic != "adrp" {
-                        out.push((i.addr, r));
-                    }
+                    && i.mnemonic != "adrp"
+                {
+                    out.push((i.addr, r));
+                }
                 if matches!(self.bin.info.arch, Arch::RiscV32 | Arch::RiscV64) {
                     let ops: Vec<&str> = i.op_str.split(',').map(|s| s.trim()).collect();
                     match i.mnemonic.as_str() {
@@ -400,16 +467,27 @@ impl Program {
                             }
                         }
                         "addi" | "c.addi" if ops.len() == 3 => {
-                            if let (Some(page), Some(off)) = (pages.get(ops[1]).copied(), parse_simm(ops[2])) {
+                            if let (Some(page), Some(off)) =
+                                (pages.get(ops[1]).copied(), parse_simm(ops[2]))
+                            {
                                 out.push((i.addr, (page as i64 + off) as u64));
                             }
                         }
-                        m if (m.starts_with('l') || m.starts_with('s') || m.starts_with("c.l") || m.starts_with("c.s") || m.starts_with("fl") || m.starts_with("fs")) && ops.len() == 2 => {
+                        m if (m.starts_with('l')
+                            || m.starts_with('s')
+                            || m.starts_with("c.l")
+                            || m.starts_with("c.s")
+                            || m.starts_with("fl")
+                            || m.starts_with("fs"))
+                            && ops.len() == 2 =>
+                        {
                             // ld rd, off(base)
                             if let Some((off, base)) = ops[1].trim_end_matches(')').split_once('(')
-                                && let (Some(page), Some(off)) = (pages.get(base).copied(), parse_simm(off)) {
-                                    out.push((i.addr, (page as i64 + off) as u64));
-                                }
+                                && let (Some(page), Some(off)) =
+                                    (pages.get(base).copied(), parse_simm(off))
+                            {
+                                out.push((i.addr, (page as i64 + off) as u64));
+                            }
                         }
                         _ => {}
                     }
@@ -432,26 +510,46 @@ impl Program {
                             }
                             pages.insert(ops[0].to_string(), v);
                         }
-                    } else if m == "add" && (ops.len() == 2 || ops.len() == 3) && ops.iter().skip(1).any(|o| *o == "pc") && !ops[1..].iter().any(|o| o.starts_with('#')) {
+                    } else if m == "add"
+                        && (ops.len() == 2 || ops.len() == 3)
+                        && ops.iter().skip(1).any(|o| *o == "pc")
+                        && !ops[1..].iter().any(|o| o.starts_with('#'))
+                    {
                         // add rX, pc  (PIC: rX = literal + pc)
                         if let Some(v) = pages.get(ops[0]).copied() {
                             let r = (v + pc) & 0xffff_ffff;
                             out.push((i.addr, r));
                             pages.insert(ops[0].to_string(), r);
                         }
-                    } else if (m == "add" || m == "sub") && ops.len() >= 3 && ops[2].starts_with('#') {
-                        let base = if ops[1] == "pc" { Some(pc) } else { pages.get(ops[1]).copied() };
+                    } else if (m == "add" || m == "sub")
+                        && ops.len() >= 3
+                        && ops[2].starts_with('#')
+                    {
+                        let base = if ops[1] == "pc" {
+                            Some(pc)
+                        } else {
+                            pages.get(ops[1]).copied()
+                        };
                         let imm = parse_imm(ops[2]).unwrap_or(0) as u32;
                         let rot = ops.get(3).and_then(|r| parse_imm(r)).unwrap_or(0) as u32;
                         let v = imm.rotate_right(rot) as u64;
                         if let Some(b) = base {
-                            let r = if m == "add" { b.wrapping_add(v) } else { b.wrapping_sub(v) } & 0xffff_ffff;
+                            let r = if m == "add" {
+                                b.wrapping_add(v)
+                            } else {
+                                b.wrapping_sub(v)
+                            } & 0xffff_ffff;
                             pages.insert(ops[0].to_string(), r);
                         }
                     } else if m.starts_with("ldr") && ops.len() >= 2 && !i.op_str.contains("[pc") {
                         let base = ops[1].trim_start_matches('[').trim_end_matches(']');
                         if let Some(b) = pages.get(base).copied() {
-                            let off = ops.get(2).and_then(|o| parse_simm(o.trim_end_matches('!').trim_end_matches(']'))).unwrap_or(0);
+                            let off = ops
+                                .get(2)
+                                .and_then(|o| {
+                                    parse_simm(o.trim_end_matches('!').trim_end_matches(']'))
+                                })
+                                .unwrap_or(0);
                             out.push((i.addr, (b as i64 + off) as u64));
                         }
                     }
@@ -464,13 +562,21 @@ impl Program {
                         }
                     } else if i.mnemonic == "add" && ops.len() == 3 {
                         if let Some(page) = pages.get(ops[1])
-                            && let Some(off) = parse_imm(ops[2]) {
-                                out.push((i.addr, page + off));
-                            }
-                    } else if (i.mnemonic.starts_with("ldr") || i.mnemonic.starts_with("str")) && ops.len() >= 2 {
+                            && let Some(off) = parse_imm(ops[2])
+                        {
+                            out.push((i.addr, page + off));
+                        }
+                    } else if (i.mnemonic.starts_with("ldr") || i.mnemonic.starts_with("str"))
+                        && ops.len() >= 2
+                    {
                         let base = ops[1].trim_start_matches('[').trim_end_matches(']');
                         if let Some(page) = pages.get(base) {
-                            let off = ops.get(2).and_then(|o| parse_imm(o.trim_end_matches(']').trim_end_matches('!'))).unwrap_or(0);
+                            let off = ops
+                                .get(2)
+                                .and_then(|o| {
+                                    parse_imm(o.trim_end_matches(']').trim_end_matches('!'))
+                                })
+                                .unwrap_or(0);
                             out.push((i.addr, page + off));
                         }
                     }
@@ -481,14 +587,21 @@ impl Program {
     }
 
     fn resolve_thunks(&mut self) {
-        let slots: HashMap<u64, String> = self.bin.imports.iter().map(|i| (i.slot, i.name.clone())).collect();
+        let slots: HashMap<u64, String> = self
+            .bin
+            .imports
+            .iter()
+            .map(|i| (i.slot, i.name.clone()))
+            .collect();
         let mut renames = vec![];
         for (addr, f) in &self.functions {
             if f.insn_count() > 6 {
                 continue;
             }
             let last = f.insns().last();
-            let ends_indirect = last.map(|i| matches!(i.flow, Flow::IndirectJump)).unwrap_or(false);
+            let ends_indirect = last
+                .map(|i| matches!(i.flow, Flow::IndirectJump))
+                .unwrap_or(false);
             if !ends_indirect {
                 continue;
             }
@@ -517,13 +630,27 @@ impl Program {
         for f in self.functions.values() {
             for i in f.insns() {
                 if let Some(t) = i.target {
-                    let kind = if matches!(i.flow, Flow::Call) { XrefKind::Call } else { XrefKind::Jump };
-                    xs.push(Xref { from: i.addr, to: t, kind, func: Some(f.addr) });
+                    let kind = if matches!(i.flow, Flow::Call) {
+                        XrefKind::Call
+                    } else {
+                        XrefKind::Jump
+                    };
+                    xs.push(Xref {
+                        from: i.addr,
+                        to: t,
+                        kind,
+                        func: Some(f.addr),
+                    });
                 }
             }
             for (from, to) in self.refs_in_function(f) {
                 if self.bin.is_mapped(to) {
-                    xs.push(Xref { from, to, kind: XrefKind::Data, func: Some(f.addr) });
+                    xs.push(Xref {
+                        from,
+                        to,
+                        kind: XrefKind::Data,
+                        func: Some(f.addr),
+                    });
                 }
             }
         }
@@ -558,13 +685,27 @@ impl Program {
     }
 
     /// Like [`auto_comment`], with a custom name resolver (e.g. user renames).
-    pub fn auto_comment_with(&self, i: &Insn, name_of: &dyn Fn(u64) -> Option<String>) -> Option<String> {
+    pub fn auto_comment_with(
+        &self,
+        i: &Insn,
+        name_of: &dyn Fn(u64) -> Option<String>,
+    ) -> Option<String> {
         let mut parts = vec![];
         if let Some(t) = i.target
-            && let Some(n) = name_of(t) {
-                parts.push(n);
-            }
-        let refs: Vec<u64> = self.xrefs_from.get(&i.addr).map(|v| v.iter().filter(|x| x.kind == XrefKind::Data).map(|x| x.to).collect()).unwrap_or_default();
+            && let Some(n) = name_of(t)
+        {
+            parts.push(n);
+        }
+        let refs: Vec<u64> = self
+            .xrefs_from
+            .get(&i.addr)
+            .map(|v| {
+                v.iter()
+                    .filter(|x| x.kind == XrefKind::Data)
+                    .map(|x| x.to)
+                    .collect()
+            })
+            .unwrap_or_default();
         for r in refs {
             if let Some(s) = self.string_at(r) {
                 parts.push(format!("{:?}", truncate(&s.value, 60)));
@@ -574,7 +715,11 @@ impl Program {
                 parts.push(format!("0x{r:x}"));
             }
         }
-        if parts.is_empty() { None } else { Some(parts.join(", ")) }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(", "))
+        }
     }
 }
 
@@ -593,7 +738,11 @@ fn parse_simm(s: &str) -> Option<i64> {
         Some(r) => (true, r),
         None => (false, s),
     };
-    let v = if s.is_empty() { 0 } else { parse_imm(s)? as i64 };
+    let v = if s.is_empty() {
+        0
+    } else {
+        parse_imm(s)? as i64
+    };
     Some(if neg { -v } else { v })
 }
 
@@ -606,23 +755,44 @@ fn is_padding(i: &Insn) -> bool {
 }
 
 fn is_stub_section(n: &str) -> bool {
-    matches!(n, ".plt" | ".plt.sec" | ".plt.got" | ".iplt") || n.ends_with("__stubs") || n.ends_with("__auth_stubs")
+    matches!(n, ".plt" | ".plt.sec" | ".plt.got" | ".iplt")
+        || n.ends_with("__stubs")
+        || n.ends_with("__auth_stubs")
 }
 
 fn is_ptr_table_section(n: &str) -> bool {
-    matches!(n, ".init_array" | ".fini_array" | ".ctors" | ".dtors") || n.ends_with("__mod_init_func") || n.ends_with("__init_offsets")
+    matches!(n, ".init_array" | ".fini_array" | ".ctors" | ".dtors")
+        || n.ends_with("__mod_init_func")
+        || n.ends_with("__init_offsets")
 }
 
 fn is_noreturn(name: &str) -> bool {
     let n = name.trim_start_matches('_').split('@').next().unwrap_or("");
     matches!(
         n,
-        "exit" | "abort" | "Exit" | "assert_fail" | "stack_chk_fail" | "libc_start_main" | "ExitProcess" | "err" | "errx" | "longjmp" | "cxa_throw" | "terminate"
-    ) || n.starts_with("_ZSt20__throw") || n.starts_with("ZSt20__throw") || n.starts_with("ZSt9terminate")
+        "exit"
+            | "abort"
+            | "Exit"
+            | "assert_fail"
+            | "stack_chk_fail"
+            | "libc_start_main"
+            | "ExitProcess"
+            | "err"
+            | "errx"
+            | "longjmp"
+            | "cxa_throw"
+            | "terminate"
+    ) || n.starts_with("_ZSt20__throw")
+        || n.starts_with("ZSt20__throw")
+        || n.starts_with("ZSt9terminate")
 }
 
 fn sanitize(s: &str) -> String {
-    let t: String = s.chars().take(24).map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    let t: String = s
+        .chars()
+        .take(24)
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
     t
 }
 

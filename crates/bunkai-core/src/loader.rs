@@ -1,7 +1,7 @@
 //! Binary loader: parses ELF / PE / Mach-O (incl. fat) / raw images into a
 //! format-independent [`Binary`] model.
 
-use goblin::{elf, mach, pe, Object};
+use goblin::{Object, elf, mach, pe};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -183,7 +183,13 @@ impl Binary {
 
     pub fn load(path: &str, data: Vec<u8>, opts: &LoadOptions) -> Result<Binary, LoadError> {
         if let Some(arch) = opts.raw_arch {
-            return Ok(load_raw(path, data, arch, opts.raw_base, opts.raw_big_endian));
+            return Ok(load_raw(
+                path,
+                data,
+                arch,
+                opts.raw_base,
+                opts.raw_big_endian,
+            ));
         }
         let obj = Object::parse(&data)?;
         let mut bin = match obj {
@@ -196,13 +202,15 @@ impl Binary {
                 for (i, a) in fat.iter_arches().enumerate() {
                     let Ok(a) = a else { continue };
                     if let Ok(mach::SingleArch::MachO(m)) = fat.get(i) {
-                        let better = chosen.is_none() || m.is_64 && !chosen.as_ref().unwrap().1.is_64;
+                        let better =
+                            chosen.is_none() || m.is_64 && !chosen.as_ref().unwrap().1.is_64;
                         if better {
                             chosen = Some((a.offset as u64, m));
                         }
                     }
                 }
-                let (off, m) = chosen.ok_or_else(|| LoadError("fat binary has no Mach-O slice".into()))?;
+                let (off, m) =
+                    chosen.ok_or_else(|| LoadError("fat binary has no Mach-O slice".into()))?;
                 let mut b = load_macho(path, &m);
                 for s in &mut b.sections {
                     if s.file_size > 0 {
@@ -211,12 +219,17 @@ impl Binary {
                 }
                 b
             }
-            _ => return Err(LoadError("unsupported file format (try --raw <arch>)".into())),
+            _ => {
+                return Err(LoadError(
+                    "unsupported file format (try --raw <arch>)".into(),
+                ));
+            }
         };
         bin.info.file_size = data.len() as u64;
         bin.data = data;
         bin.symbols.sort_by_key(|s| s.addr);
-        bin.symbols.dedup_by(|a, b| a.addr == b.addr && a.name == b.name);
+        bin.symbols
+            .dedup_by(|a, b| a.addr == b.addr && a.name == b.name);
         Ok(bin)
     }
 
@@ -261,7 +274,11 @@ impl Binary {
         }
         let mut v: u64 = 0;
         for i in 0..n {
-            let byte = if self.info.endian == Endian::Little { b[n - 1 - i] } else { b[i] };
+            let byte = if self.info.endian == Endian::Little {
+                b[n - 1 - i]
+            } else {
+                b[i]
+            };
             v = (v << 8) | byte as u64;
         }
         Some(v)
@@ -334,7 +351,11 @@ fn empty(path: &str, format: Format, arch: Arch, endian: Endian, bits: u32, entr
 fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
     use elf::header::*;
     use elf::section_header::*;
-    let endian = if e.little_endian { Endian::Little } else { Endian::Big };
+    let endian = if e.little_endian {
+        Endian::Little
+    } else {
+        Endian::Big
+    };
     let arch = match e.header.e_machine {
         EM_386 => Arch::X86,
         EM_X86_64 => Arch::X86_64,
@@ -350,7 +371,11 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
     };
     let bits = if e.is_64 { 64 } else { 32 };
     // ARM: odd entry point means Thumb code
-    let (arch, entry) = if arch == Arch::Arm && e.entry & 1 == 1 { (Arch::Thumb, e.entry & !1) } else { (arch, e.entry) };
+    let (arch, entry) = if arch == Arch::Arm && e.entry & 1 == 1 {
+        (Arch::Thumb, e.entry & !1)
+    } else {
+        (arch, e.entry)
+    };
     let mut b = empty(path, Format::Elf, arch, endian, bits, entry);
     b.info.libraries = e.libraries.iter().map(|s| s.to_string()).collect();
     // ET_REL objects have all sections at address 0; lay them out sequentially.
@@ -361,7 +386,13 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
         if sh.sh_flags & SHF_ALLOC as u64 == 0 && !relocatable {
             continue;
         }
-        if sh.sh_type == SHT_NULL || (relocatable && (sh.sh_type == SHT_RELA || sh.sh_type == SHT_REL || sh.sh_type == SHT_SYMTAB || sh.sh_type == SHT_STRTAB)) {
+        if sh.sh_type == SHT_NULL
+            || (relocatable
+                && (sh.sh_type == SHT_RELA
+                    || sh.sh_type == SHT_REL
+                    || sh.sh_type == SHT_SYMTAB
+                    || sh.sh_type == SHT_STRTAB))
+        {
             continue;
         }
         let name = e.shdr_strtab.get_at(sh.sh_name).unwrap_or("").to_string();
@@ -380,7 +411,12 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
             addr,
             size: sh.sh_size,
             file_offset: sh.sh_offset,
-            file_size: if nobits { 0 } else { sh.sh_size.min(data.len() as u64 - sh.sh_offset.min(data.len() as u64)) },
+            file_size: if nobits {
+                0
+            } else {
+                sh.sh_size
+                    .min(data.len() as u64 - sh.sh_offset.min(data.len() as u64))
+            },
             read: true,
             write: sh.sh_flags & SHF_WRITE as u64 != 0,
             exec: sh.sh_flags & SHF_EXECINSTR as u64 != 0,
@@ -389,7 +425,12 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
     // Stripped of section headers: fall back to PT_LOAD segments.
     if b.sections.is_empty() {
         use elf::program_header::*;
-        for (i, ph) in e.program_headers.iter().filter(|p| p.p_type == PT_LOAD).enumerate() {
+        for (i, ph) in e
+            .program_headers
+            .iter()
+            .filter(|p| p.p_type == PT_LOAD)
+            .enumerate()
+        {
             b.sections.push(Section {
                 name: format!("LOAD{i}"),
                 addr: ph.p_vaddr,
@@ -402,7 +443,14 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
             });
         }
     }
-    b.info.base = b.sections.iter().filter(|s| s.addr != 0).map(|s| s.addr).min().unwrap_or(0) & !0xfff;
+    b.info.base = b
+        .sections
+        .iter()
+        .filter(|s| s.addr != 0)
+        .map(|s| s.addr)
+        .min()
+        .unwrap_or(0)
+        & !0xfff;
 
     // In relocatable objects, symbol values are section-relative.
     let shndx_addr = |idx: usize| -> Option<u64> {
@@ -411,7 +459,10 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
         }
         let sh = e.section_headers.get(idx)?;
         let name = e.shdr_strtab.get_at(sh.sh_name)?;
-        b.sections.iter().find(|s| s.name == name && s.file_offset == sh.sh_offset).map(|s| s.addr)
+        b.sections
+            .iter()
+            .find(|s| s.name == name && s.file_offset == sh.sh_offset)
+            .map(|s| s.addr)
     };
 
     let modes = std::cell::RefCell::new(Vec::<(u64, bool)>::new());
@@ -421,9 +472,16 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
                 continue;
             }
             let name = strtab.get_at(s.st_name).unwrap_or("");
-            if matches!(arch, Arch::Arm | Arch::Thumb) && (name == "$a" || name.starts_with("$a.") || name == "$t" || name.starts_with("$t.")) {
+            if matches!(arch, Arch::Arm | Arch::Thumb)
+                && (name == "$a"
+                    || name.starts_with("$a.")
+                    || name == "$t"
+                    || name.starts_with("$t."))
+            {
                 if let Some(base) = shndx_addr(s.st_shndx) {
-                    modes.borrow_mut().push((base + s.st_value, name.starts_with("$t")));
+                    modes
+                        .borrow_mut()
+                        .push((base + s.st_value, name.starts_with("$t")));
                 }
                 continue;
             }
@@ -436,14 +494,21 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
                 elf::sym::STT_SECTION | elf::sym::STT_FILE => continue,
                 _ => SymbolKind::Other,
             };
-            let Some(base) = shndx_addr(s.st_shndx) else { continue };
+            let Some(base) = shndx_addr(s.st_shndx) else {
+                continue;
+            };
             let mut addr = base + s.st_value;
             // ARM: odd address == Thumb function
             if matches!(arch, Arch::Arm | Arch::Thumb) && kind == SymbolKind::Function {
                 modes.borrow_mut().push((addr & !1, addr & 1 == 1));
                 addr &= !1;
             }
-            out.push(Symbol { name: name.to_string(), addr, size: s.st_size, kind });
+            out.push(Symbol {
+                name: name.to_string(),
+                addr,
+                size: s.st_size,
+                kind,
+            });
         }
     };
     let mut syms = Vec::new();
@@ -452,20 +517,36 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
     // exported = defined, non-local dynamic function symbols
     let mut seen = std::collections::HashSet::new();
     for d in e.dynsyms.iter() {
-        if d.st_shndx == 0 || d.st_bind() == elf::sym::STB_LOCAL || !matches!(d.st_type(), elf::sym::STT_FUNC | elf::sym::STT_GNU_IFUNC) {
+        if d.st_shndx == 0
+            || d.st_bind() == elf::sym::STB_LOCAL
+            || !matches!(d.st_type(), elf::sym::STT_FUNC | elf::sym::STT_GNU_IFUNC)
+        {
             continue;
         }
-        let Some(name) = e.dynstrtab.get_at(d.st_name).filter(|n| !n.is_empty()) else { continue };
-        let addr = if matches!(arch, Arch::Arm | Arch::Thumb) { d.st_value & !1 } else { d.st_value };
+        let Some(name) = e.dynstrtab.get_at(d.st_name).filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        let addr = if matches!(arch, Arch::Arm | Arch::Thumb) {
+            d.st_value & !1
+        } else {
+            d.st_value
+        };
         if seen.insert((addr, name)) {
-            b.exports.push(Export { name: name.to_string(), addr });
+            b.exports.push(Export {
+                name: name.to_string(),
+                addr,
+            });
         }
     }
     b.symbols = syms;
     let mut modes = modes.into_inner();
     if matches!(arch, Arch::Arm | Arch::Thumb) {
         // PLT stubs are always ARM code; the code after them returns to the default mode
-        for s in b.sections.iter().filter(|s| s.name.starts_with(".plt") || s.name == ".iplt") {
+        for s in b
+            .sections
+            .iter()
+            .filter(|s| s.name.starts_with(".plt") || s.name == ".iplt")
+        {
             if !modes.iter().any(|(a, _)| s.contains(*a)) {
                 modes.push((s.addr, false));
                 modes.push((s.addr + s.size, arch == Arch::Thumb));
@@ -486,7 +567,9 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
         _ => (None, 0),
     };
     for (i, r) in e.pltrelocs.iter().enumerate() {
-        let Some(sym) = e.dynsyms.get(r.r_sym) else { continue };
+        let Some(sym) = e.dynsyms.get(r.r_sym) else {
+            continue;
+        };
         let name = e.dynstrtab.get_at(sym.st_name).unwrap_or("").to_string();
         if name.is_empty() {
             continue;
@@ -500,7 +583,9 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
     }
     // Other undefined dynamic symbols (GOT-only references, data imports)
     for r in e.dynrelas.iter().chain(e.dynrels.iter()) {
-        let Some(sym) = e.dynsyms.get(r.r_sym) else { continue };
+        let Some(sym) = e.dynsyms.get(r.r_sym) else {
+            continue;
+        };
         if sym.st_shndx != 0 || r.r_sym == 0 {
             continue;
         }
@@ -508,16 +593,38 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
         if name.is_empty() || b.imports.iter().any(|i| i.name == name) {
             continue;
         }
-        b.imports.push(Import { name, library: String::new(), slot: r.r_offset, stub: None });
+        b.imports.push(Import {
+            name,
+            library: String::new(),
+            slot: r.r_offset,
+            stub: None,
+        });
     }
     // Relocatable objects: call targets are resolved through relocations
     if relocatable {
         for (shidx, rs) in &e.shdr_relocs {
-            let Some(target_sh) = e.section_headers.get(*shidx).and_then(|sh| e.section_headers.get(sh.sh_info as usize)) else { continue };
-            let Some(tname) = e.shdr_strtab.get_at(target_sh.sh_name) else { continue };
-            let Some(tsec) = b.sections.iter().find(|s| s.name == tname && s.file_offset == target_sh.sh_offset).cloned() else { continue };
+            let Some(target_sh) = e
+                .section_headers
+                .get(*shidx)
+                .and_then(|sh| e.section_headers.get(sh.sh_info as usize))
+            else {
+                continue;
+            };
+            let Some(tname) = e.shdr_strtab.get_at(target_sh.sh_name) else {
+                continue;
+            };
+            let Some(tsec) = b
+                .sections
+                .iter()
+                .find(|s| s.name == tname && s.file_offset == target_sh.sh_offset)
+                .cloned()
+            else {
+                continue;
+            };
             for r in rs.iter() {
-                let Some(sym) = e.syms.get(r.r_sym) else { continue };
+                let Some(sym) = e.syms.get(r.r_sym) else {
+                    continue;
+                };
                 if sym.st_shndx != 0 {
                     continue;
                 }
@@ -525,7 +632,12 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
                 if name.is_empty() {
                     continue;
                 }
-                b.imports.push(Import { name, library: "(reloc)".into(), slot: tsec.addr + r.r_offset, stub: None });
+                b.imports.push(Import {
+                    name,
+                    library: "(reloc)".into(),
+                    slot: tsec.addr + r.r_offset,
+                    stub: None,
+                });
             }
         }
     }
@@ -549,12 +661,23 @@ fn load_pe(path: &str, p: &pe::PE) -> Binary {
     };
     let base = p.image_base;
     let bits = if p.is_64 { 64 } else { 32 };
-    let mut b = empty(path, Format::Pe, arch, Endian::Little, bits, base + p.entry as u64);
+    let mut b = empty(
+        path,
+        Format::Pe,
+        arch,
+        Endian::Little,
+        bits,
+        base + p.entry as u64,
+    );
     b.info.base = base;
     b.info.libraries = p.libraries.iter().map(|s| s.to_string()).collect();
     for s in &p.sections {
         let name = s.name().unwrap_or("?").to_string();
-        let vsize = if s.virtual_size == 0 { s.size_of_raw_data } else { s.virtual_size } as u64;
+        let vsize = if s.virtual_size == 0 {
+            s.size_of_raw_data
+        } else {
+            s.virtual_size
+        } as u64;
         b.sections.push(Section {
             name,
             addr: base + s.virtual_address as u64,
@@ -573,10 +696,21 @@ fn load_pe(path: &str, p: &pe::PE) -> Binary {
             let iat = dll.import_directory_entry.import_address_table_rva as u64;
             for (k, ent) in dll.import_lookup_table.iter().flatten().enumerate() {
                 let name = match ent {
-                    pe::import::SyntheticImportLookupTableEntry::OrdinalNumber(o) => format!("{}_ord{}", dll.name.trim_end_matches(".dll").trim_end_matches(".DLL"), o),
-                    pe::import::SyntheticImportLookupTableEntry::HintNameTableRVA((_, h)) => h.name.to_string(),
+                    pe::import::SyntheticImportLookupTableEntry::OrdinalNumber(o) => format!(
+                        "{}_ord{}",
+                        dll.name.trim_end_matches(".dll").trim_end_matches(".DLL"),
+                        o
+                    ),
+                    pe::import::SyntheticImportLookupTableEntry::HintNameTableRVA((_, h)) => {
+                        h.name.to_string()
+                    }
                 };
-                b.imports.push(Import { name, library: dll.name.to_string(), slot: base + iat + k as u64 * ptr, stub: None });
+                b.imports.push(Import {
+                    name,
+                    library: dll.name.to_string(),
+                    slot: base + iat + k as u64 * ptr,
+                    stub: None,
+                });
             }
         }
     }
@@ -584,13 +718,29 @@ fn load_pe(path: &str, p: &pe::PE) -> Binary {
         if ex.reexport.is_some() {
             continue;
         }
-        let name = ex.name.map(|s| s.to_string()).unwrap_or_else(|| format!("export_{:x}", ex.rva));
+        let name = ex
+            .name
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("export_{:x}", ex.rva));
         let addr = base + ex.rva as u64;
-        b.exports.push(Export { name: name.clone(), addr });
-        b.symbols.push(Symbol { name, addr, size: 0, kind: SymbolKind::Function });
+        b.exports.push(Export {
+            name: name.clone(),
+            addr,
+        });
+        b.symbols.push(Symbol {
+            name,
+            addr,
+            size: 0,
+            kind: SymbolKind::Function,
+        });
     }
     if p.entry != 0 {
-        b.symbols.push(Symbol { name: "entry".into(), addr: base + p.entry as u64, size: 0, kind: SymbolKind::Function });
+        b.symbols.push(Symbol {
+            name: "entry".into(),
+            addr: base + p.entry as u64,
+            size: 0,
+            kind: SymbolKind::Function,
+        });
     }
     b
 }
@@ -608,10 +758,19 @@ fn load_macho(path: &str, m: &mach::MachO) -> Binary {
         CPU_TYPE_POWERPC64 => Arch::Ppc64,
         _ => Arch::Unknown,
     };
-    let endian = if m.little_endian { Endian::Little } else { Endian::Big };
+    let endian = if m.little_endian {
+        Endian::Little
+    } else {
+        Endian::Big
+    };
     let bits = if m.is_64 { 64 } else { 32 };
     let mut b = empty(path, Format::MachO, arch, endian, bits, m.entry);
-    b.info.libraries = m.libs.iter().filter(|l| **l != "self").map(|s| s.to_string()).collect();
+    b.info.libraries = m
+        .libs
+        .iter()
+        .filter(|l| **l != "self")
+        .map(|s| s.to_string())
+        .collect();
     for seg in &m.segments {
         let segname = seg.name().unwrap_or("?").to_string();
         if segname == "__PAGEZERO" {
@@ -648,22 +807,39 @@ fn load_macho(path: &str, m: &mach::MachO) -> Binary {
             name: name.to_string(),
             addr,
             size: 0,
-            kind: if exec { SymbolKind::Function } else { SymbolKind::Object },
+            kind: if exec {
+                SymbolKind::Function
+            } else {
+                SymbolKind::Object
+            },
         });
     }
     if let Ok(imps) = m.imports() {
         for i in imps {
-            b.imports.push(Import { name: i.name.to_string(), library: i.dylib.to_string(), slot: i.address, stub: None });
+            b.imports.push(Import {
+                name: i.name.to_string(),
+                library: i.dylib.to_string(),
+                slot: i.address,
+                stub: None,
+            });
         }
     }
     if let Ok(exps) = m.exports() {
         for e in exps {
-            b.exports.push(Export { name: e.name.clone(), addr: b.info.base + e.offset });
+            b.exports.push(Export {
+                name: e.name.clone(),
+                addr: b.info.base + e.offset,
+            });
         }
     }
     // __stubs: each stub jumps through a lazy/non-lazy pointer; resolve them in analysis.
     if m.entry != 0 {
-        b.symbols.push(Symbol { name: "entry".into(), addr: m.entry, size: 0, kind: SymbolKind::Function });
+        b.symbols.push(Symbol {
+            name: "entry".into(),
+            addr: m.entry,
+            size: 0,
+            kind: SymbolKind::Function,
+        });
     }
     b
 }

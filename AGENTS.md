@@ -1,0 +1,110 @@
+# AGENTS.md
+
+AI エージェント（および人間の開発者）向けの作業ガイドです。概要とユーザー向けの使い方は README.md を参照してください。
+
+## プロジェクト概要
+
+Bunkai は Ghidra / IDA 風のバイナリ解析プラットフォームです。
+
+- 解析エンジン：Rust（goblin でファイル形式を読み、capstone で逆アセンブル）
+- GUI：React + TypeScript（bun + Vite）
+- 動作形態：Tauri 2 のデスクトップアプリと、`bunkai serve` によるブラウザ版の 2 つ
+- 対象：ELF / PE / Mach-O / Raw、x86 / x86-64 / ARM / Thumb / AArch64 / MIPS / PowerPC / RISC-V
+
+## リポジトリ構成
+
+```
+crates/bunkai-core/      解析エンジン（UI に依存しない）
+  src/loader.rs          ファイル形式 → Binary（セクション、シンボル、インポート、エクスポート）
+  src/disasm.rs          Capstone のラッパー。命令の制御フロー分類 (Flow) と分岐先・メモリ参照の計算
+  src/analysis.rs        関数の発見（rayon で並列化）、基本ブロック / CFG、xref、サンクの解決
+  src/strings.rs         文字列の抽出
+  tests/raw.rs           Raw バイト列を使ったテスト
+crates/bunkai-service/   UI 向け API。Session、アノテーション、JSON 応答
+crates/bunkai/           CLI（clap）と、ブラウザ版の HTTP サーバ（axum）。app/dist を rust-embed で埋め込む
+app/                     フロントエンド（React + TS + zustand + @tanstack/react-virtual）
+  src/api.ts             通信層。Tauri では invoke、ブラウザでは fetch('/api/...')
+  src/store.ts           アプリの状態、ナビゲーション履歴、名前変更 / コメント
+  src/components/        各パネル
+  src/graph/             グラフのレイアウトとパン / ズーム
+  src-tauri/             Tauri のシェル。コマンドは bunkai-service を呼ぶだけ
+samples/                 テスト用バイナリと、それを再生成する build.sh
+```
+
+## よく使うコマンド
+
+```sh
+# Rust
+cargo build                          # ワークスペース全体（app/src-tauri を含む）
+cargo test --workspace
+cargo clippy --workspace
+cargo run -p bunkai -- info samples/hello_x64.elf
+cargo run -p bunkai -- disasm samples/hello_arm64.elf main
+cargo run -p bunkai -- serve samples/hello_x64.elf     # http://127.0.0.1:8765
+
+# フロントエンド（app/ で実行）
+bun install
+bun run build        # tsc -b による型チェック + vite build → app/dist
+bun run dev          # Vite（:5173）。/api は :8765 に転送される
+bun run tauri dev    # デスクトップアプリ（開発）
+bun run tauri build  # インストーラの作成
+```
+
+- `bunkai` クレートは `app/dist` をコンパイル時に埋め込みます。UI を変更したら、`bun run build` を実行してから `cargo build -p bunkai` を実行してください。`app/dist` が無くてもコンパイルは通りますが、UI は表示されません。
+- Tauri の Rust 側（`app/src-tauri`）も、ビルド時に `app/dist` が存在している必要があります。
+- Linux で Tauri をビルドするには `libwebkit2gtk-4.1-dev` `libsoup-3.0-dev` `libjavascriptcoregtk-4.1-dev` `librsvg2-dev` `libayatana-appindicator3-dev` `libxdo-dev` が必要です。
+- capstone は C のソースをビルドするため、C コンパイラが必要です。
+
+## 変更時の決まりごと
+
+### API を追加・変更するとき
+
+UI から呼ぶ機能は、次の 4 か所を必ずそろえて変更します。どこか 1 か所でも抜けると、片方の動作形態でだけ壊れます。
+
+1. `crates/bunkai-service/src/lib.rs`：`Service` のメソッドとして実装し、`Result<serde_json::Value>` を返す
+2. `crates/bunkai/src/server.rs`：HTTP のルートを追加
+3. `app/src-tauri/src/lib.rs`：`#[tauri::command]` を追加し、`generate_handler!` に登録
+4. `app/src/api.ts`：`call(cmd, args, { path, method, body })` を追加。Tauri のコマンド名・引数名と HTTP のパスを一致させる
+
+重い処理（ファイルの解析など）は、Tauri では `spawn_blocking`、axum では `tokio::task::spawn_blocking` で実行します。
+
+### アドレスの扱い
+
+- API の JSON では、アドレスを常に `"0x..."` 形式の 16 進文字列で返します。JavaScript の number は 2^53 を超える 64 ビットのアドレスを正確に表せないためです。
+- フロントエンドでアドレスを比較・計算するときは `BigInt` を使います（`app/src/util.ts` の `big` と `hex`）。
+
+### 解析エンジン
+
+- 新しいアーキテクチャへの対応は、まず `disasm.rs` の `Disassembler::new` と、分類関数（`mnemonic_is_call` / `_ret` / `_jump`、`is_unconditional`、`is_halt`）に追加します。
+- Capstone の出力形式はアーキテクチャによって違います。たとえば RISC-V の分岐先は PC からの相対値、ARM の即値には `#` が付きます。追加したら必ず実際のバイナリで確認してください。
+- `adrp+add`（ARM64）や `auipc+addi`（RISC-V）のような、複数の命令でアドレスを組み立てる処理は、`analysis.rs` の `refs_in_function` に追加します。
+- ARM と Thumb の判定は、ELF のマッピングシンボル（`$a` / `$t`）を元にした `Binary::is_thumb_at` で行います。
+- 解析の挙動を変えたら、`samples/` のすべてのバイナリで `bunkai funcs` / `disasm` を実行し、関数の数や名前が悪化していないことを確認してください。
+
+### フロントエンド
+
+- UI は 1 つのコードで Tauri とブラウザの両方に対応しています。分岐が必要な場合は `isTauri` を使います（例：ファイルダイアログ、プロジェクトの保存）。
+- 行数の多い一覧（関数一覧、リスティング）は `@tanstack/react-virtual` で表示している行だけを描画します。全行を DOM に出さないでください。
+- グローバルな状態は `store.ts`（zustand）に置きます。アノテーションを変更したら `refresh()` を呼んで `rev` を進め、関連するビューに再取得させます。
+
+### コードスタイル
+
+- Rust：edition 2024、`cargo fmt`、`cargo clippy` の警告をなくす
+- TypeScript：strict。`bun run build`（`tsc -b` を含む）が通ること
+- コメントとドキュメントは、既存のファイルに合わせる（コード中は英語、README / AGENTS.md は日本語）
+
+## テスト
+
+- `cargo test --workspace`：コアのテスト（`tests/raw.rs`）とサービスのテスト（`bunkai-service` 内の `raw_roundtrip`）
+- UI の変更は、`bunkai serve samples/hello_x64.elf` を起動してブラウザで確認します。Playwright で操作確認してもかまいません。
+- テスト用バイナリは `samples/build.sh` で再生成できます。gcc、clang、lld、llvm-dlltool が必要です。
+
+## CI
+
+`.github/workflows/ci.yml` で、Linux（x86_64 / ARM64）、Windows、macOS（ARM64 / x86_64）向けに、テスト、CLI のビルド、Tauri のインストーラ作成を行います。
+
+## してはいけないこと
+
+- `app/dist`、`app/node_modules`、`target/`、`*.bunkai.json`（ユーザーのアノテーション）をコミットしない
+- 解析エンジン（`bunkai-core`）に UI や HTTP への依存を入れない
+- 確認していない対応状況（OS、アーキテクチャ、ファイル形式）を README に書かない

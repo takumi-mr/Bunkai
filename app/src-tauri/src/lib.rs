@@ -9,12 +9,15 @@ use tauri::State;
 type Svc<'a> = State<'a, Arc<Service>>;
 type R = Result<Value, Error>;
 
-fn blocking<F: FnOnce() -> R + Send + 'static>(f: F) -> impl std::future::Future<Output = R> {
-    async move {
-        tauri::async_runtime::spawn_blocking(f)
-            .await
-            .unwrap_or_else(|e| Err(Error { kind: bunkai_service::ErrorKind::Internal, message: e.to_string() }))
-    }
+async fn blocking<F: FnOnce() -> R + Send + 'static>(f: F) -> R {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .unwrap_or_else(|e| {
+            Err(Error {
+                kind: bunkai_service::ErrorKind::Internal,
+                message: e.to_string(),
+            })
+        })
 }
 
 #[tauri::command]
@@ -74,16 +77,22 @@ fn comment(svc: Svc<'_>, addr: String, comment: String) -> R {
 #[tauri::command]
 fn project_save(svc: Svc<'_>, path: String) -> R {
     let v = svc.project_export()?;
-    std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap())
-        .map_err(|e| Error { kind: bunkai_service::ErrorKind::Internal, message: e.to_string() })?;
+    std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap()).map_err(|e| Error {
+        kind: bunkai_service::ErrorKind::Internal,
+        message: e.to_string(),
+    })?;
     Ok(serde_json::json!({ "ok": true }))
 }
 #[tauri::command]
 fn project_load(svc: Svc<'_>, path: String) -> R {
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| Error { kind: bunkai_service::ErrorKind::NotFound, message: e.to_string() })?;
-    let v: Value = serde_json::from_str(&text)
-        .map_err(|e| Error { kind: bunkai_service::ErrorKind::BadRequest, message: e.to_string() })?;
+    let text = std::fs::read_to_string(&path).map_err(|e| Error {
+        kind: bunkai_service::ErrorKind::NotFound,
+        message: e.to_string(),
+    })?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| Error {
+        kind: bunkai_service::ErrorKind::BadRequest,
+        message: e.to_string(),
+    })?;
     svc.project_import(v)
 }
 /// File passed on the command line (`bunkai-app <file>`), opened at startup.
@@ -98,8 +107,22 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Arc::new(Service::new()))
         .invoke_handler(tauri::generate_handler![
-            open_path, open_bytes, info, functions, function, symbols, strings, xrefs, callgraph, hex, resolve,
-            rename, comment, project_save, project_load, startup_file
+            open_path,
+            open_bytes,
+            info,
+            functions,
+            function,
+            symbols,
+            strings,
+            xrefs,
+            callgraph,
+            hex,
+            resolve,
+            rename,
+            comment,
+            project_save,
+            project_load,
+            startup_file
         ])
         .run(tauri::generate_context!())
         .expect("error while running Bunkai");

@@ -3,12 +3,12 @@
 
 use anyhow::Result;
 use axum::{
+    Json, Router,
     body::Bytes,
     extract::{DefaultBodyLimit, Path, Query, State},
-    http::{header, StatusCode, Uri},
+    http::{StatusCode, Uri, header},
     response::{IntoResponse, Response},
     routing::{get, post},
-    Json, Router,
 };
 use bunkai_service::{ErrorKind, RawOptions, Service};
 use rust_embed::Embed;
@@ -37,14 +37,24 @@ fn reply(r: bunkai_service::Result<Value>) -> Response {
     }
 }
 
-pub async fn run(file: Option<String>, raw: RawOptions, host: String, port: u16, open: bool) -> Result<()> {
+pub async fn run(
+    file: Option<String>,
+    raw: RawOptions,
+    host: String,
+    port: u16,
+    open: bool,
+) -> Result<()> {
     let svc: St = Arc::new(Service::new());
     if let Some(f) = file {
         eprintln!("[*] analyzing {f} ...");
         let t = std::time::Instant::now();
         let s = svc.clone();
         let summary = tokio::task::spawn_blocking(move || s.open_path(&f, &raw)).await??;
-        eprintln!("[*] {} functions ({:.2?})", summary["functions"], t.elapsed());
+        eprintln!(
+            "[*] {} functions ({:.2?})",
+            summary["functions"],
+            t.elapsed()
+        );
     }
 
     let api = Router::new()
@@ -95,8 +105,17 @@ async fn static_file(uri: Uri) -> Response {
     let path = if path.is_empty() { "index.html" } else { path };
     match Assets::get(path).or_else(|| Assets::get("index.html")) {
         Some(f) => {
-            let mime = mime_guess::from_path(if Assets::get(path).is_some() { path } else { "index.html" }).first_or_octet_stream();
-            ([(header::CONTENT_TYPE, mime.as_ref().to_string())], f.data.into_owned()).into_response()
+            let mime = mime_guess::from_path(if Assets::get(path).is_some() {
+                path
+            } else {
+                "index.html"
+            })
+            .first_or_octet_stream();
+            (
+                [(header::CONTENT_TYPE, mime.as_ref().to_string())],
+                f.data.into_owned(),
+            )
+                .into_response()
         }
         None => (StatusCode::NOT_FOUND, "UI not built").into_response(),
     }
@@ -104,7 +123,9 @@ async fn static_file(uri: Uri) -> Response {
 
 fn open_browser(url: &str) {
     let r = if cfg!(target_os = "windows") {
-        std::process::Command::new("cmd").args(["/C", "start", "", url]).spawn()
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn()
     } else if cfg!(target_os = "macos") {
         std::process::Command::new("open").arg(url).spawn()
     } else {
@@ -145,9 +166,16 @@ struct UploadQ {
 async fn upload(State(s): State<St>, Query(q): Query<UploadQ>, body: Bytes) -> Response {
     let name = q.name.unwrap_or_else(|| "upload.bin".into());
     let data = body.to_vec();
-    let raw = RawOptions { arch: q.arch, base: q.base, big_endian: q.big_endian.as_deref() == Some("true") };
+    let raw = RawOptions {
+        arch: q.arch,
+        base: q.base,
+        big_endian: q.big_endian.as_deref() == Some("true"),
+    };
     match tokio::task::spawn_blocking(move || s.open_bytes(&name, data, &raw)).await {
         Ok(r) => reply(r),
-        Err(e) => reply(Err(bunkai_service::Error { kind: ErrorKind::Internal, message: e.to_string() })),
+        Err(e) => reply(Err(bunkai_service::Error {
+            kind: ErrorKind::Internal,
+            message: e.to_string(),
+        })),
     }
 }

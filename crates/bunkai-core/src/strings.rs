@@ -24,7 +24,9 @@ pub fn extract(bin: &Binary, min_len: usize) -> Vec<StringEntry> {
         }
         let start = sec.file_offset as usize;
         let end = (sec.file_offset + sec.file_size).min(bin.data.len() as u64) as usize;
-        let Some(d) = bin.data.get(start..end) else { continue };
+        let Some(d) = bin.data.get(start..end) else {
+            continue;
+        };
 
         // ASCII / UTF-8-ish
         let mut i = 0;

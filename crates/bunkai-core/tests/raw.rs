@@ -1,7 +1,11 @@
 use bunkai_core::{Arch, Binary, Flow, LoadOptions, Program};
 
 fn raw(arch: Arch, base: u64, code: &[u8]) -> Program {
-    let opts = LoadOptions { raw_arch: Some(arch), raw_base: base, raw_big_endian: false };
+    let opts = LoadOptions {
+        raw_arch: Some(arch),
+        raw_base: base,
+        raw_big_endian: false,
+    };
     Program::analyze(Binary::load("test", code.to_vec(), &opts).unwrap()).unwrap()
 }
 
@@ -23,7 +27,10 @@ fn x86_64_cfg_and_calls() {
 #[test]
 fn arm64_branch_and_ret() {
     // cbz x0, +8 ; bl +8 ; ret ; ret
-    let code = [0x40, 0x00, 0x00, 0xb4, 0x02, 0x00, 0x00, 0x94, 0xc0, 0x03, 0x5f, 0xd6, 0xc0, 0x03, 0x5f, 0xd6];
+    let code = [
+        0x40, 0x00, 0x00, 0xb4, 0x02, 0x00, 0x00, 0x94, 0xc0, 0x03, 0x5f, 0xd6, 0xc0, 0x03, 0x5f,
+        0xd6,
+    ];
     let p = raw(Arch::Arm64, 0x4000, &code);
     let f = &p.functions[&0x4000];
     let last = f.blocks.iter().flat_map(|b| &b.insns).last().unwrap();

@@ -1,11 +1,15 @@
 mod server;
 
-use anyhow::{anyhow, Result};
-use clap::{Parser, Subcommand};
+use anyhow::{Result, anyhow};
 use bunkai_core::{LoadOptions, Program};
+use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "bunkai", version, about = "Multi-platform binary analysis toolkit")]
+#[command(
+    name = "bunkai",
+    version,
+    about = "Multi-platform binary analysis toolkit"
+)]
 struct Cli {
     /// Load the file as raw code for this architecture
     /// (x86, x86_64, arm, thumb, arm64, mips, mips64, ppc, ppc64, riscv32, riscv64)
@@ -59,7 +63,7 @@ enum Cmd {
     },
 }
 
-use bunkai_service::{parse_addr, RawOptions};
+use bunkai_service::{RawOptions, parse_addr};
 
 fn analyze_file(path: &str, opts: &LoadOptions) -> Result<Program> {
     bunkai_service::analyze_file(path, opts).map_err(|e| anyhow!(e))
@@ -82,7 +86,11 @@ fn main() -> Result<()> {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
     let cli = Cli::parse();
-    let raw = RawOptions { arch: cli.raw.clone(), base: Some(cli.base.clone()), big_endian: cli.big_endian };
+    let raw = RawOptions {
+        arch: cli.raw.clone(),
+        base: Some(cli.base.clone()),
+        big_endian: cli.big_endian,
+    };
     let opts = raw.to_load_options()?;
     match cli.cmd {
         Cmd::Info { file } => {
@@ -90,15 +98,27 @@ fn main() -> Result<()> {
             let i = &p.bin.info;
             println!("File:      {}", i.path);
             println!("Format:    {:?}", i.format);
-            println!("Arch:      {} ({}-bit, {:?} endian)", i.arch, i.bits, i.endian);
+            println!(
+                "Arch:      {} ({}-bit, {:?} endian)",
+                i.arch, i.bits, i.endian
+            );
             println!("Entry:     0x{:x}", i.entry);
             println!("Base:      0x{:x}", i.base);
             println!("Functions: {}", p.functions.len());
-            println!("Imports:   {}   Exports: {}   Symbols: {}   Strings: {}", p.bin.imports.len(), p.bin.exports.len(), p.bin.symbols.len(), p.strings.len());
+            println!(
+                "Imports:   {}   Exports: {}   Symbols: {}   Strings: {}",
+                p.bin.imports.len(),
+                p.bin.exports.len(),
+                p.bin.symbols.len(),
+                p.strings.len()
+            );
             if !i.libraries.is_empty() {
                 println!("Libraries: {}", i.libraries.join(", "));
             }
-            println!("\n{:<28} {:>18} {:>10} {:>10}  perm", "section", "address", "size", "offset");
+            println!(
+                "\n{:<28} {:>18} {:>10} {:>10}  perm",
+                "section", "address", "size", "offset"
+            );
             for s in &p.bin.sections {
                 println!(
                     "{:<28} {:>#18x} {:>#10x} {:>#10x}  {}{}{}",
@@ -114,9 +134,19 @@ fn main() -> Result<()> {
         }
         Cmd::Funcs { file } => {
             let p = analyze_file(&file, &opts)?;
-            println!("{:>18} {:>8} {:>6} {:>6}  name", "address", "size", "blocks", "insns");
+            println!(
+                "{:>18} {:>8} {:>6} {:>6}  name",
+                "address", "size", "blocks", "insns"
+            );
             for f in p.functions.values() {
-                println!("{:>#18x} {:>8} {:>6} {:>6}  {}", f.addr, f.size, f.blocks.len(), f.insn_count(), f.name);
+                println!(
+                    "{:>#18x} {:>8} {:>6} {:>6}  {}",
+                    f.addr,
+                    f.size,
+                    f.blocks.len(),
+                    f.insn_count(),
+                    f.name
+                );
             }
         }
         Cmd::Disasm { file, target } => {
@@ -125,21 +155,52 @@ fn main() -> Result<()> {
                 Some(t) => resolve(&p, &t).ok_or_else(|| anyhow!("cannot resolve {t}"))?,
                 None => p.bin.info.entry,
             };
-            let f = p.function_containing(addr).ok_or_else(|| anyhow!("no function at 0x{addr:x}"))?;
-            println!("; ===== function {} @ 0x{:x}  ({} blocks) =====", f.name, f.addr, f.blocks.len());
+            let f = p
+                .function_containing(addr)
+                .ok_or_else(|| anyhow!("no function at 0x{addr:x}"))?;
+            println!(
+                "; ===== function {} @ 0x{:x}  ({} blocks) =====",
+                f.name,
+                f.addr,
+                f.blocks.len()
+            );
             for b in &f.blocks {
-                println!("\n  loc_{:x}:{}", b.start, if b.succs.is_empty() { String::new() } else { format!("    ; -> {}", b.succs.iter().map(|s| format!("loc_{s:x}")).collect::<Vec<_>>().join(", ")) });
+                println!(
+                    "\n  loc_{:x}:{}",
+                    b.start,
+                    if b.succs.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            "    ; -> {}",
+                            b.succs
+                                .iter()
+                                .map(|s| format!("loc_{s:x}"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    }
+                );
                 for i in &b.insns {
                     let bytes: String = i.bytes.iter().map(|b| format!("{b:02x}")).collect();
-                    let c = p.auto_comment(i).map(|c| format!("  ; {c}")).unwrap_or_default();
-                    println!("    {:>#12x}  {:<20} {:<8} {}{}", i.addr, bytes, i.mnemonic, i.op_str, c);
+                    let c = p
+                        .auto_comment(i)
+                        .map(|c| format!("  ; {c}"))
+                        .unwrap_or_default();
+                    println!(
+                        "    {:>#12x}  {:<20} {:<8} {}{}",
+                        i.addr, bytes, i.mnemonic, i.op_str, c
+                    );
                 }
             }
         }
         Cmd::Strings { file, min_len } => {
             let p = analyze_file(&file, &opts)?;
             for s in p.strings.iter().filter(|s| s.value.len() >= min_len) {
-                println!("{:>#14x}  {:<8} {:<16} {:?}", s.addr, s.encoding, s.section, s.value);
+                println!(
+                    "{:>#14x}  {:<8} {:<16} {:?}",
+                    s.addr, s.encoding, s.section, s.value
+                );
             }
         }
         Cmd::Imports { file } => {
@@ -157,7 +218,11 @@ fn main() -> Result<()> {
             let p = analyze_file(&file, &opts)?;
             let addr = resolve(&p, &target).ok_or_else(|| anyhow!("cannot resolve {target}"))?;
             for x in p.xrefs_to.get(&addr).into_iter().flatten() {
-                let fname = x.func.and_then(|f| p.functions.get(&f)).map(|f| f.name.as_str()).unwrap_or("?");
+                let fname = x
+                    .func
+                    .and_then(|f| p.functions.get(&f))
+                    .map(|f| f.name.as_str())
+                    .unwrap_or("?");
                 println!("{:>#14x}  {:<5?}  in {}", x.from, x.kind, fname);
             }
         }
@@ -174,7 +239,12 @@ fn main() -> Result<()> {
             });
             println!("{}", serde_json::to_string_pretty(&v)?);
         }
-        Cmd::Serve { file, port, host, open } => {
+        Cmd::Serve {
+            file,
+            port,
+            host,
+            open,
+        } => {
             let rt = tokio::runtime::Runtime::new()?;
             rt.block_on(server::run(file, raw, host, port, open))?;
         }
