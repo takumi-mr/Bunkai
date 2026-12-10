@@ -12,7 +12,7 @@ mod go;
 pub mod rust;
 mod v0;
 
-use bunkai_core::{Format, Program};
+use bunkai_core::Program;
 use bunkai_decomp::ast;
 use bunkai_llvm::Abi;
 
@@ -89,11 +89,7 @@ pub trait Lang: Sync {
 
 /// The convention of the platform: Microsoft x64 on Windows, System V elsewhere.
 pub fn default_abi(p: &Program) -> Abi {
-    if p.bin.info.format == Format::Pe {
-        Abi::win64()
-    } else {
-        Abi::sysv()
-    }
+    Abi::of(p.bin.info.format)
 }
 
 static LANGS: [&dyn Lang; 3] = [&c::C, &rust::Rust, &go::Go];

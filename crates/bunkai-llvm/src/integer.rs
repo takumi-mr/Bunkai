@@ -542,7 +542,7 @@ impl Lifter<'_> {
                     self.unlifted(i);
                     return false;
                 };
-                self.call(callee);
+                self.call(callee, None, false);
                 track_call(stack, regs);
                 if self.prog.bin.info.arch == Arch::Arm64 {
                     self.unknown_nzcv(i.addr);
@@ -633,6 +633,7 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
             clobbered: regs.clobbered.iter().map(|&r| usize::from(r)).collect(),
             results: vec![],
             never_returns: abi.never_returns,
+            stack_args: None,
         },
         registers: Some(regs),
         blocks: f.blocks.iter().map(|b| b.start).collect(),
@@ -651,6 +652,9 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
         cur: None,
         used: Default::default(),
         slot_vars: Default::default(),
+        read_slots: Default::default(),
+        outgoing: Default::default(),
+        stack_params: Default::default(),
     };
     let word = lf.word();
     let params = regs
