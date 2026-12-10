@@ -119,7 +119,10 @@ LLVM は WASM プラグインの中では動かせないため、ネイティブ
 - [ ] 🟡 AArch64 / RISC-V のリフトを拡張する（ビットフィールド、浮動小数点・SIMD、アトミック命令、スタック引数、Go のレジスタ ABI）
 - [x] 🟡 `DataModel`：`int` / `long` / ポインタ / `wchar_t` の幅と `char` の符号を持ち、フォーマット・アーキテクチャから自動判定（64 ビット Windows は LLP64、他の 64 ビットは LP64、32 ビットは ILP32。`char` は ARM Linux・PowerPC・RISC-V で unsigned）。表記は `TypeStyle`（`fixed` = `int32_t` / `native` = `int`・`long`）で切り替え、画面のセレクタと CLI `--types` で上書き（サイドカーに保存）
 - [x] 🟢 インポート関数のプロトタイプの適用（`proto.rs`: 引数の数・戻り値/引数の型を `DataModel` で解決、`main(int argc, char **argv)`、`argv[i]` の添字化、ポインタ宣言 `char *v`）
-- [ ] 🟢 型の推定の続き（構造体、符号は `jl`/`jb`・`movsx`/`movzx` から、プロトタイプ DB の拡充、Windows API）
+- [x] 🟢 型の推定の続き：構造体の復元（同じポインタの 2 か所以上の固定オフセットを `p->field_8` にする。`structs.rs`）、符号の推定（符号付き／なしの比較・除算・右シフト、`movsx`/`movzx`）、プロトタイプ表の拡充（POSIX、Windows の CRT・API、UCRT の `_o_` 接頭辞）、IAT / GOT 経由の呼び出しへの名前付け
+- [ ] 🟢 構造体を関数をまたいで共有する（呼び出し先の引数・戻り値の型を伝える。今は関数ごとに `struct s1` から番号を振る）
+- [ ] 🟢 構造体の名前・フィールド名と型をユーザーが編集できるようにする
+- [ ] 🟢 フィールドの型（`strdup` の戻り値を入れるフィールドは `char *` など）、構造体の配列、固定長配列の復元
 - [ ] 🟢 データモデルの判定材料を増やす（`.comment` のコンパイラ、PE のリンカ版、ELF の OS ABI。MinGW や Cygwin、`-mabi=ilp32` の x32 などの例外）
 - [ ] 🟢 ライブラリ関数のプロトタイプ DB
 

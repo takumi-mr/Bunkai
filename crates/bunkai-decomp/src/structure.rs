@@ -172,6 +172,8 @@ struct S<'a> {
     slot_of: HashMap<String, String>,
     /// C types learned from library prototypes, per SSA value
     hints: HashMap<String, Ty>,
+    /// loaded value -> is it extended as a signed number (see `signedness`)
+    load_signs: HashMap<String, bool>,
     model: DataModel,
     slots: Vec<(String, String)>,
 }
@@ -301,7 +303,18 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
     let model = o.model.unwrap_or(DataModel::LP64);
     let mut cl = classes(f);
     let slot_of = slot_classes(f, &mut cl);
-    let hints = type_hints(f, &mut cl, &model);
+    let mut hints = type_hints(f, &mut cl, &model);
+    let (unsigned, load_signs) = signedness(f, &mut cl);
+    let of_params = f.params.iter().map(|(n, t)| (n, t));
+    let insts = f.blocks.iter().flat_map(|b| &b.insts);
+    let of_insts = insts.filter_map(|i| Some((i.dest.as_ref()?, &i.ty)));
+    for (n, t) in of_params.chain(of_insts) {
+        if let Ty::Int(bits) = *t
+            && unsigned.contains(n)
+        {
+            hints.entry(n.clone()).or_insert(Ty::UInt(bits));
+        }
+    }
     let mut s = S {
         f,
         o,
@@ -336,6 +349,7 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
         folded,
         slot_of,
         hints,
+        load_signs,
         model,
         slots: vec![],
     };
@@ -423,6 +437,7 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
             .filter(|(v, _)| used.contains(v) || params.iter().any(|(p, _)| p == v))
             .collect(),
         body,
+        structs: vec![],
     };
     retype(&mut func, &s.model);
     func
@@ -522,11 +537,71 @@ fn slot_classes(f: &ir::Func, c: &mut Classes) -> HashMap<String, String> {
         .collect()
 }
 
+/// Whether an operation reads its `k`-th operand as signed (`Some(true)`) or unsigned.
+fn sign_of(op: &Op, k: usize) -> Option<bool> {
+    match op {
+        Op::Icmp { pred, .. } if pred.starts_with('s') => Some(true),
+        Op::Icmp { pred, .. } if pred.starts_with('u') => Some(false),
+        Op::Bin { op, .. } => match op.as_str() {
+            "sdiv" | "srem" => Some(true),
+            "udiv" | "urem" => Some(false),
+            "ashr" if k == 0 => Some(true),
+            "lshr" if k == 0 => Some(false),
+            _ => None,
+        },
+        Op::Cast { op, .. } if op == "sext" => Some(true),
+        _ => None,
+    }
+}
+
+/// What the code says about signs: the variables (classes) it only ever treats as unsigned,
+/// and how each value loaded from memory is extended (`movsx` / `movzx`).
+fn signedness(f: &ir::Func, c: &mut Classes) -> (HashSet<String>, HashMap<String, bool>) {
+    let width: HashMap<&str, u32> = f
+        .blocks
+        .iter()
+        .flat_map(|b| &b.insts)
+        .filter(|i| matches!(i.op, Op::Load { .. }))
+        .filter_map(|i| Some((i.dest.as_deref()?, i.ty.bits())))
+        .collect();
+    // class -> (seen as signed, seen as unsigned)
+    let mut seen: HashMap<usize, (bool, bool)> = HashMap::new();
+    let mut loads: HashMap<String, bool> = HashMap::new();
+    for i in f.blocks.iter().flat_map(|b| &b.insts) {
+        for (k, v) in i.op.values().into_iter().enumerate() {
+            let Value::Local(n) = v else { continue };
+            let sign = sign_of(&i.op, k);
+            // `movzx` says unsigned for a byte or a word; every 32-bit move zero-extends
+            let zero_extended = matches!(&i.op, Op::Cast { op, .. } if op == "zext");
+            if let Some(&bits) = width.get(n.as_str())
+                && let Some(s) = sign.or((zero_extended && bits < 32).then_some(false))
+            {
+                *loads.entry(n.clone()).or_insert(s) |= s;
+            }
+            let Some(s) = sign else { continue };
+            let x = c.node(n);
+            let e = seen.entry(c.find(x)).or_default();
+            if s {
+                e.0 = true;
+            } else {
+                e.1 = true;
+            }
+        }
+    }
+    let names: Vec<(String, usize)> = c.id.iter().map(|(n, x)| (n.clone(), *x)).collect();
+    let unsigned = names
+        .into_iter()
+        .filter(|(_, x)| seen.get(&c.find(*x)) == Some(&(false, true)))
+        .map(|(n, _)| n)
+        .collect();
+    (unsigned, loads)
+}
+
 /// How specific a type is as evidence about a variable: `char *` beats `void *` beats `size_t`.
 fn rank(t: &Ty) -> u8 {
     match t {
         Ty::Other(s) if s.ends_with('*') => 3,
-        Ty::Ptr => 2,
+        t if proto::is_pointer(t) => 2,
         _ => 1,
     }
 }
@@ -864,6 +939,13 @@ fn as_unsigned(e: Expr, bits: u32) -> Expr {
             signed: false,
             ty: Ty::Int(b),
             e,
+        } if b == bits => Expr::Cast {
+            ty: Ty::Int(b),
+            signed: false,
+            e,
+        },
+        Expr::Cast {
+            ty: Ty::Int(b), e, ..
         } if b == bits => Expr::Cast {
             ty: Ty::Int(b),
             signed: false,
@@ -1229,6 +1311,11 @@ impl<'a> S<'a> {
             }
             Op::Load { ptr } => Expr::Deref {
                 ty: i.ty.clone(),
+                signed: i
+                    .dest
+                    .as_ref()
+                    .and_then(|d| self.load_signs.get(d).copied())
+                    .unwrap_or(i.ty.bits() > 8),
                 ptr: Box::new(self.val(ptr)),
             },
             Op::Gep { ptr, idx } => {
@@ -1723,12 +1810,20 @@ fn retype(f: &mut Function, model: &DataModel) {
         e => e.clone(),
     };
     let rewrite = |e: &Expr| -> Option<Expr> {
-        if let Expr::Cast { ty, e: inner, .. } = e
-            && ty_of(inner).as_ref() == Some(ty)
+        if let Expr::Cast {
+            ty,
+            signed,
+            e: inner,
+        } = e
+            && ty_of(inner).is_some_and(|t| match (&t, ty) {
+                (Ty::Int(a), Ty::Int(b)) => a == b && *signed,
+                (Ty::UInt(a), Ty::Int(b)) => a == b && !*signed,
+                (t, ty) => t == ty,
+            })
         {
             return Some((**inner).clone());
         }
-        let Expr::Deref { ty, ptr } = e else {
+        let Expr::Deref { ty, ptr, .. } = e else {
             return None;
         };
         let Expr::Bin(BinOp::Add, a, b) = &**ptr else {
@@ -1770,5 +1865,38 @@ fn retype(f: &mut Function, model: &DataModel) {
         for st in &mut f.body {
             st.each_expr_mut(&mut |e| e.walk_mut(&mut fix));
         }
+    }
+    // what is left adds bytes to a pointer: say so in elements, as C reads `p + 1`
+    let wide = |e: &Expr| {
+        let t = ty_of(e)?;
+        proto::pointee_size(&t, model)
+            .filter(|n| *n > 1)
+            .map(i128::from)
+    };
+    let bytes = |e: &mut Box<Expr>| {
+        **e = Expr::Cast {
+            ty: Ty::Other("char *".into()),
+            signed: true,
+            e: e.clone(),
+        }
+    };
+    let mut scale = |e: &mut Expr| {
+        let Expr::Bin(BinOp::Add | BinOp::Sub, a, b) = e else {
+            return;
+        };
+        match (wide(a), wide(b), &mut **b) {
+            (Some(n), None, Expr::Int(k)) if *k % n == 0 => *k /= n,
+            (Some(_), other, _) => {
+                bytes(a);
+                if other.is_some() {
+                    bytes(b);
+                }
+            }
+            (None, Some(_), _) => bytes(b),
+            _ => {}
+        }
+    };
+    for st in &mut f.body {
+        st.each_expr_mut(&mut |e| e.walk_mut(&mut scale));
     }
 }
