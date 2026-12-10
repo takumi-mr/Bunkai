@@ -27,6 +27,7 @@ crates/bunkai-core/      解析エンジン（UI に依存しない）
 crates/bunkai-service/   UI 向け API。Session、アノテーション、JSON 応答
 crates/bunkai-debug/     デバッグ接続。transport.rs（TCP / シリアル）、gdb.rs（GDB RSP クライアント）、uart.rs（コンソール）、target.rs（DebugTarget trait）
 crates/bunkai-mcp/       MCP サーバ。lib.rs が JSON-RPC、tools.rs がツールの定義（TOOLS 表）と処理
+crates/bunkai-ai/        Claude API のクライアント（claude.rs、生の HTTP）と、仮の名前付け（lib.rs の label）
 crates/bunkai/           CLI（clap）と、ブラウザ版の HTTP サーバ（axum）。app/dist を rust-embed で埋め込む
 app/                     フロントエンド（React + TS + zustand + @tanstack/react-virtual）
   src/api.ts             通信層。Tauri では invoke、ブラウザでは fetch('/api/...')
@@ -82,6 +83,13 @@ UI から呼ぶ機能は、次の 4 か所を必ずそろえて変更します�
 - 返す内容は LLM が読みやすい短いテキストにします（JSON をそのまま返さない、件数の多い一覧は `filter` / `limit` を付ける）。
 - 実機やプロセスに触れるツールは `hw: true` にします（`--allow-hw` のときだけ公開）。書き込み・リセット・消去を伴うものは `destructive: true` にし、説明文にも「人間に確認する」旨を書きます。
 - 静的解析のツールはファイル上のアドレス、デバッグのツールは実行時のアドレスを扱います。シンボル名からの変換ではロードバイアスを足します。
+
+### AI による仮の名前（suggestion）
+
+- AI が推測した名前は `Annotations.suggested`（関数・データ）と `suggested_vars`（関数ごとのスタックスロット / 引数レジスタ）に、確信度・根拠・出どころつきで保存します。`rename` とは別物で、シンボルや人が付けた名前を上書きしません（`Session::name_ex` の優先順位：人の名前 > 仮の名前（自動の名前のときだけ）> 解析の名前）。
+- 推測の材料は `bunkai-service/src/naming.rs` の `naming_context` にまとめています。CLI の `bunkai label` と MCP の `naming_context` は同じものを使います。材料を変えたら `bunkai label --eval` で精度を比べてください。
+- `hide`（評価用）では、シンボル由来の名前を `sub_` / `data_` に置き換え、インポートと文字列だけを残します。
+- Claude API の呼び出しは `bunkai-ai/src/claude.rs` だけで行います。テストは実際の API を呼ばず、`tests/mock.rs` のモックサーバを使います。API キーをコードやテストに書かないでください。
 
 ### デバッグ接続
 

@@ -62,6 +62,41 @@ enum Cmd {
         #[arg(long)]
         journal: Option<std::path::PathBuf>,
     },
+    /// Ask Claude for provisional names of functions, variables and globals
+    ///
+    /// Walks the call graph bottom-up and stores suggestions (with confidence)
+    /// in the project file next to the binary; the GUI shows them as `name?`
+    /// until accepted. Needs `ant auth login` or ANTHROPIC_API_KEY.
+    Label {
+        file: String,
+        /// functions to name at most
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        /// suggestions below this confidence are shown but not stored
+        #[arg(long, default_value_t = 0.3)]
+        min_confidence: f32,
+        /// model reasoning effort: low, medium, high, xhigh, max
+        #[arg(long, default_value = "medium")]
+        effort: String,
+        #[arg(long, default_value = bunkai_ai::DEFAULT_MODEL)]
+        model: String,
+        /// also re-name functions that already have a (non-user) name
+        #[arg(long)]
+        all: bool,
+        /// do not write the project file
+        #[arg(long)]
+        dry_run: bool,
+        /// evaluate on an unstripped binary: hide symbols from the model and
+        /// score the guesses against them (implies --dry-run)
+        #[arg(long)]
+        eval: bool,
+        /// disable server-side model fallbacks (for gateways that reject them)
+        #[arg(long)]
+        no_fallbacks: bool,
+        /// print results as JSON lines
+        #[arg(long)]
+        json: bool,
+    },
     /// Start the GUI (web UI on localhost)
     Serve {
         /// file to open (optional: files can also be dropped into the UI)
@@ -118,6 +153,30 @@ fn main() -> Result<()> {
             }
             bunkai_mcp::serve_stdio(svc, bunkai_mcp::Options { allow_hw, journal })?;
         }
+        Cmd::Label {
+            file,
+            limit,
+            min_confidence,
+            effort,
+            model,
+            all,
+            dry_run,
+            eval,
+            no_fallbacks,
+            json,
+        } => label(
+            &file,
+            &raw,
+            limit,
+            min_confidence,
+            effort,
+            model,
+            all,
+            dry_run || eval,
+            eval,
+            no_fallbacks,
+            json,
+        )?,
         Cmd::Plugins => {
             let reg = bunkai_core::PluginRegistry::global();
             println!("{:<8} {:<10} DESCRIPTION", "KIND", "NAME");
@@ -296,6 +355,112 @@ fn main() -> Result<()> {
         } => {
             let rt = tokio::runtime::Runtime::new()?;
             rt.block_on(server::run(file, raw, host, port, open))?;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn label(
+    file: &str,
+    raw: &RawOptions,
+    limit: usize,
+    min_confidence: f32,
+    effort: String,
+    model: String,
+    all: bool,
+    dry_run: bool,
+    eval: bool,
+    no_fallbacks: bool,
+    json: bool,
+) -> Result<()> {
+    let mut ai = bunkai_ai::Claude::from_env()?;
+    ai.model = model;
+    ai.effort = effort;
+    ai.fallbacks = !no_fallbacks;
+    let svc = bunkai_service::Service::new();
+    if dry_run {
+        let prog = bunkai_service::analyze_file(file, &raw.to_load_options()?)
+            .map_err(|e| anyhow::anyhow!(e.message))?;
+        svc.set_program(prog, None);
+    } else {
+        svc.open_path(file, raw)
+            .map_err(|e| anyhow::anyhow!(e.message))?;
+    }
+    let opts = bunkai_ai::Options {
+        limit,
+        min_confidence,
+        hide_symbols: eval,
+        all,
+    };
+    let (mut exact, mut overlap, mut scored) = (0, 0.0, 0);
+    let (res, usage) = bunkai_ai::label(&svc, &ai, &opts, |r| {
+        if json {
+            println!("{}", serde_json::to_string(r).unwrap());
+            return;
+        }
+        if let Some(e) = &r.error {
+            println!("{:>10}  {:<24} error: {e}", r.addr, r.before);
+            return;
+        }
+        let mark = if r.stored { ' ' } else { '-' };
+        print!(
+            "{:>10}  {:<24} -> {mark}{:<28} {:.2}",
+            r.addr, r.before, r.name, r.confidence
+        );
+        if eval {
+            let (ex, j) = bunkai_ai::score(&r.name, &r.symbol);
+            print!(
+                "  [{} {:.2} vs {}]",
+                if ex { "exact" } else { "" },
+                j,
+                r.symbol
+            );
+        }
+        println!("  {}", r.reason);
+        if !r.variables.is_empty() {
+            let v: Vec<String> = r
+                .variables
+                .iter()
+                .map(|(s, n, c)| format!("{s}={n} ({c:.1})"))
+                .collect();
+            println!("{:>12}vars: {}", "", v.join(", "));
+        }
+    })?;
+    if eval {
+        for r in res
+            .iter()
+            .filter(|r| r.error.is_none() && !r.symbol.starts_with("sub_"))
+        {
+            let (ex, j) = bunkai_ai::score(&r.name, &r.symbol);
+            exact += ex as usize;
+            overlap += j;
+            scored += 1;
+        }
+    }
+    if !json {
+        let stored = res.iter().filter(|r| r.stored).count();
+        let errors = res.iter().filter(|r| r.error.is_some()).count();
+        eprintln!(
+            "\n{} functions, {stored} names stored{}{}, {errors} errors; {} requests, {} input / {} output tokens ({} cached)",
+            res.len(),
+            if dry_run { " (dry run: not saved)" } else { "" },
+            if min_confidence > 0.0 {
+                format!(" (min confidence {min_confidence})")
+            } else {
+                String::new()
+            },
+            usage.calls,
+            usage.input,
+            usage.output,
+            usage.cache_read
+        );
+        if eval && scored > 0 {
+            eprintln!(
+                "eval: {exact}/{scored} exact ({:.0}%), mean token overlap {:.2}",
+                100.0 * exact as f64 / scored as f64,
+                overlap / scored as f32
+            );
         }
     }
     Ok(())

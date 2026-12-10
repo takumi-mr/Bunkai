@@ -3,7 +3,7 @@ import type { Func, Insn } from "./types";
 /** Name shown for a branch/call target: symbol, user label, or loc_xxx inside the function. */
 export function targetName(ins: Insn, f: Func | null): string | null {
   if (!ins.t) return null;
-  if (ins.tn) return ins.tn;
+  if (ins.tn) return ins.tp ? ins.tn + "?" : ins.tn;
   const b = f?.blocks.find(b => b.start === ins.t);
   if (b) return b.insns[0].lbl || "loc_" + ins.t.slice(2);
   return null;
@@ -13,7 +13,8 @@ export function targetName(ins: Insn, f: Func | null): string | null {
 export function displayComment(ins: Insn, f: Func | null): string {
   let ac = ins.ac || "";
   const tn = targetName(ins, f);
-  if (tn && ac.startsWith(tn)) ac = ac.slice(tn.length).replace(/^,\s*/, "");
+  if (tn && ac.startsWith(tn.replace(/\?$/, ""))) ac = ac.slice(tn.replace(/\?$/, "").length).replace(/^,\s*/, "");
+  if (ins.vn) ac = ac ? `${ac}  ${ins.vn}` : ins.vn;
   return ac;
 }
 

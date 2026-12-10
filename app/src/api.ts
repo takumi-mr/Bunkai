@@ -1,5 +1,5 @@
 // One API, two transports: Tauri IPC in the desktop app, HTTP in browser mode.
-import type { CallGraph, Func, FuncSummary, HexDump, Info, RawOptions, Resolved, StringEntry, Symbols, Xrefs } from "./types";
+import type { Suggestions, CallGraph, Func, FuncSummary, HexDump, Info, RawOptions, Resolved, StringEntry, Symbols, Xrefs } from "./types";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -36,6 +36,10 @@ export const api = {
   hex: (addr: string, len = 2048) => call<HexDump>("hex", { addr, len }, { path: `/hex?addr=${q(addr)}&len=${len}` }),
   resolve: (s: string) => call<Resolved>("resolve", { q: s }, { path: `/resolve?q=${q(s)}` }),
   rename: (addr: string, name: string) => call("rename", { addr, name }, { path: "/rename", method: "POST", body: { addr, name } }),
+  suggestions: () => call<Suggestions>("suggestions"),
+  /** accept (becomes a user name / comment) or reject a provisional AI name; `slot` for a variable */
+  resolveSuggestion: (addr: string, accept: boolean, slot?: string) =>
+    call("resolve_suggestion", { addr, slot: slot ?? null, accept }, { path: "/suggestion", method: "POST", body: { addr, slot: slot ?? null, accept } }),
   comment: (addr: string, comment: string) => call("comment", { addr, comment }, { path: "/comment", method: "POST", body: { addr, comment } }),
 
   /** desktop: analyse a file on disk */

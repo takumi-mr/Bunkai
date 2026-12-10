@@ -71,6 +71,14 @@ fn rename(svc: Svc<'_>, addr: String, name: String) -> R {
     svc.rename(&addr, &name)
 }
 #[tauri::command]
+fn suggestions(svc: Svc<'_>) -> R {
+    svc.suggestions()
+}
+#[tauri::command]
+fn resolve_suggestion(svc: Svc<'_>, addr: String, slot: Option<String>, accept: bool) -> R {
+    svc.resolve_suggestion(&addr, slot.as_deref(), accept)
+}
+#[tauri::command]
 fn comment(svc: Svc<'_>, addr: String, comment: String) -> R {
     svc.comment(&addr, &comment)
 }
@@ -120,6 +128,8 @@ pub fn run() {
             resolve,
             rename,
             comment,
+            suggestions,
+            resolve_suggestion,
             project_save,
             project_load,
             startup_file

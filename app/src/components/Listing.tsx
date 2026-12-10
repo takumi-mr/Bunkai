@@ -52,7 +52,7 @@ export function Listing() {
             return (
               <div key={it.key} className={"lrow fhdr" + (cur === func.addr ? " sel" : "")} style={style} onClick={() => select(func.addr)}>
                 <div>; ================ FUNCTION ================</div>
-                <div>; <span className="fn">{func.name}</span>  @ {func.addr}   size={func.size}   blocks={func.blocks.length}{func.thunk ? `   thunk → ${func.thunk}` : ""}</div>
+                <div>; <span className={"fn" + (func.prov ? " prov" : "")}>{func.name}{func.prov ? "?" : ""}</span>  @ {func.addr}   size={func.size}   blocks={func.blocks.length}{func.thunk ? `   thunk → ${func.thunk}` : ""}</div>
                 {func.comment ? <div className="uc">; {func.comment}</div> : null}
                 <div>; callers: {func.callers.length === 0 ? "—" : func.callers.slice(0, 8).map((c, i) => (
                   <span key={c.addr}>{i ? ", " : ""}<span className="tok name" onClick={e => { e.stopPropagation(); go(c.addr); }}>{c.name ?? c.addr}</span></span>

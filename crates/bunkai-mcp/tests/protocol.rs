@@ -115,3 +115,33 @@ fn analysis_tools() {
     let (t, _) = call(&mut s, "journal", json!({}));
     assert!(t.contains("5 calls"), "{t}");
 }
+
+#[test]
+fn naming_tools() {
+    let mut s = server(false);
+    let (t, err) = call(&mut s, "naming_context", json!({ "target": "main" }));
+    assert!(!err, "{t}");
+    assert!(
+        t.contains("Correct password!") && t.contains("bl fib") && t.contains("b.gt B2"),
+        "{t}"
+    );
+    let (q, _) = call(&mut s, "naming_queue", json!({}));
+    assert!(q.contains("every function has a name"), "{q}");
+    let (q, _) = call(&mut s, "naming_queue", json!({ "all": true }));
+    // callees first
+    assert!(q.find(" fib ").unwrap() < q.find(" main ").unwrap(), "{q}");
+    let (_, err) = call(
+        &mut s,
+        "suggest_name",
+        json!({ "target": "fib", "name": "fibonacci number", "confidence": 0.8, "reason": "f(n-1) + f(n-2)" }),
+    );
+    assert!(!err);
+    let (_, err) = call(
+        &mut s,
+        "suggest_name",
+        json!({ "target": "main", "slot": "w0", "name": "argc", "confidence": 0.9 }),
+    );
+    assert!(!err);
+    let (t, _) = call(&mut s, "suggestions", json!({}));
+    assert!(t.contains("fibonacci_number") && t.contains("argc"), "{t}");
+}

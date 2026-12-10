@@ -107,12 +107,44 @@ fn discover(p: &mut Program) {
     // Prologue scan in exec sections when symbols are scarce
     prologue_scan(p, &mut seeds);
 
-    // Breadth-first rounds; each round explores its functions in parallel.
     let mut known: HashSet<u64> = seeds.iter().copied().collect();
-    let mut frontier: Vec<u64> = seeds.into_iter().collect();
+    descend(p, &mut known, seeds.into_iter().collect());
+
+    // Second phase: code nobody calls directly. Function pointers taken with
+    // lea / immediates (main passed to __libc_start_main, callbacks) and
+    // CET landing pads at any alignment, as long as they are not already
+    // inside a discovered function.
+    let covered: HashSet<u64> = p
+        .functions
+        .values()
+        .flat_map(|f| f.blocks.iter().flat_map(|b| b.insns.iter().map(|i| i.addr)))
+        .collect();
+    let mut extra: BTreeSet<u64> = BTreeSet::new();
+    for f in p.functions.values() {
+        for b in &f.blocks {
+            for i in &b.insns {
+                if let Some(r) = i.mem_ref
+                    && i.flow == Flow::Seq
+                    && (i.mnemonic == "lea" || i.mnemonic.starts_with("adr"))
+                    && p.bin.is_exec(r)
+                    && !covered.contains(&r)
+                    && !known.contains(&r)
+                {
+                    extra.insert(r);
+                }
+            }
+        }
+    }
+    landing_pads(p, &covered, &mut extra);
+    extra.retain(|a| known.insert(*a));
+    descend(p, &mut known, extra.into_iter().collect());
+}
+
+/// Breadth-first rounds; each round explores its functions in parallel.
+fn descend(p: &mut Program, known: &mut HashSet<u64>, mut frontier: Vec<u64>) {
     while !frontier.is_empty() {
         let this = &*p;
-        let known_ref = &known;
+        let known_ref = &*known;
         let results: Vec<Function> = frontier
             .par_iter()
             .map_init(|| this.decoder(), |d, &f| explore(this, &**d, f, known_ref))
@@ -127,6 +159,31 @@ fn discover(p: &mut Program) {
             p.add_function(func);
         }
         frontier = next;
+    }
+}
+
+/// x86-64 `endbr64` at any offset outside discovered code.
+fn landing_pads(p: &Program, covered: &HashSet<u64>, out: &mut BTreeSet<u64>) {
+    let bin = &p.bin;
+    if bin.info.arch != crate::Arch::X86_64 {
+        return;
+    }
+    const ENDBR64: [u8; 4] = [0xf3, 0x0f, 0x1e, 0xfa];
+    for sec in bin
+        .sections
+        .iter()
+        .filter(|s| s.exec && !is_stub_section(&s.name))
+    {
+        let Some(code) = bin.bytes_at(sec.addr) else {
+            continue;
+        };
+        let code = &code[..(sec.size as usize).min(code.len())];
+        for (off, w) in code.windows(4).enumerate() {
+            let a = sec.addr + off as u64;
+            if w == ENDBR64 && !covered.contains(&a) {
+                out.insert(a);
+            }
+        }
     }
 }
 

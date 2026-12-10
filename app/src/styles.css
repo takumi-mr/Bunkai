@@ -90,3 +90,9 @@ footer { background: var(--bg2); border-top: 1px solid var(--line); color: var(-
 .spinner { width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--acc); border-radius: 50%; animation: spin 0.8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .empty { color: var(--dim); padding: 40px; text-align: center; }
+
+/* provisional (AI-proposed) names */
+.prov { font-style: italic; opacity: .85; }
+.fhdr .fn.prov { text-decoration: underline dotted; }
+.sugg { border: 1px dashed var(--line); border-radius: 4px; padding: 6px; margin: 6px 0; display: grid; gap: 4px; }
+button.mini { padding: 0 5px; font-size: 11px; }

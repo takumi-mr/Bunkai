@@ -180,6 +180,70 @@ const TOOLS: &[Tool] = &[
         run: comment,
     },
     Tool {
+        name: "naming_queue",
+        title: "Functions to name",
+        desc: "Functions that still have auto-generated names, callees first (bottom-up), so names you give callees inform their callers. Work through it with naming_context + suggest_name.",
+        params: &[
+            ("limit", "integer", "max entries (default 30)", false),
+            (
+                "all",
+                "boolean",
+                "include functions that already have names",
+                false,
+            ),
+        ],
+        hw: false,
+        read_only: true,
+        destructive: false,
+        run: naming_queue,
+    },
+    Tool {
+        name: "naming_context",
+        title: "Naming context",
+        desc: "Compact evidence for naming a function and its variables: code by basic block with resolved calls and strings, loops, callers / callees, globals and stack slots. Names ending in `?` are provisional.",
+        params: &[("target", "string", "function name or address", true)],
+        hw: false,
+        read_only: true,
+        destructive: false,
+        run: naming_context,
+    },
+    Tool {
+        name: "suggest_name",
+        title: "Suggest a name",
+        desc: "Record a provisional name with a confidence (0-1) and a short reason. The human sees it marked as provisional and can accept or reject it. Give `slot` (e.g. rbp-0x14 as listed under Stack slots) to name a local variable of the function at `target`. Prefer this over `rename` for inferred names.",
+        params: &[
+            ("target", "string", "function / data name or address", true),
+            ("name", "string", "snake_case identifier", true),
+            (
+                "confidence",
+                "number",
+                "0.0 - 1.0: 0.9+ only when strings / imports make it unambiguous",
+                true,
+            ),
+            ("reason", "string", "one short sentence of evidence", false),
+            (
+                "slot",
+                "string",
+                "stack slot to name a local variable",
+                false,
+            ),
+        ],
+        hw: false,
+        read_only: false,
+        destructive: false,
+        run: suggest_name,
+    },
+    Tool {
+        name: "suggestions",
+        title: "Provisional names",
+        desc: "All provisional names with confidence and reasons.",
+        params: &[],
+        hw: false,
+        read_only: true,
+        destructive: false,
+        run: suggestions,
+    },
+    Tool {
         name: "plugins",
         title: "Plugins",
         desc: "Registered loaders, architectures and the analysis pass pipeline.",
@@ -720,7 +784,14 @@ fn listing_opts(
                 ann.push(format!("[{l}]"));
             }
             if let Some(ac) = i["ac"].as_str() {
-                ann.push(ac.to_string());
+                ann.push(if i["tp"] == true {
+                    format!("{ac}?")
+                } else {
+                    ac.to_string()
+                });
+            }
+            if let Some(vn) = i["vn"].as_str() {
+                ann.push(vn.to_string());
             }
             if let Some(c) = i["c"].as_str() {
                 ann.push(format!("// {c}"));
@@ -948,6 +1019,90 @@ fn comment(s: &mut Server, a: &Args) -> Result<String, String> {
     let st = s.resolve(a.str("target")?)?;
     svc(s.service.comment(&format!("0x{st:x}"), a.str("text")?))?;
     Ok(format!("comment set at 0x{st:x}"))
+}
+
+fn naming_queue(s: &mut Server, a: &Args) -> Result<String, String> {
+    let q = svc(s
+        .service
+        .naming_queue(a.num("limit", 30) as usize, a.flag("all", false), false))?;
+    let rows = q.as_array().cloned().unwrap_or_default();
+    if rows.is_empty() {
+        return Ok("every function has a name".into());
+    }
+    let mut o = format!("{} functions, callees first\n", rows.len());
+    for r in rows {
+        let prov = r["prov"]
+            .get("name")
+            .and_then(Value::as_str)
+            .map(|n| format!("  (provisional: {n})"))
+            .unwrap_or_default();
+        let _ = writeln!(
+            o,
+            "{:>12}  {:<28} insns {:>4}{prov}",
+            s_of(&r, "addr"),
+            s_of(&r, "name"),
+            s_of(&r, "insns")
+        );
+    }
+    Ok(o)
+}
+
+fn naming_context(s: &mut Server, a: &Args) -> Result<String, String> {
+    let st = s.resolve(a.str("target")?)?;
+    let c = svc(s.service.naming_context(&format!("0x{st:x}"), false))?;
+    Ok(s_of(&c, "context"))
+}
+
+fn suggest_name(s: &mut Server, a: &Args) -> Result<String, String> {
+    let st = s.resolve(a.str("target")?)?;
+    let conf = a.0.get("confidence").and_then(Value::as_f64).unwrap_or(0.5) as f32;
+    let sug = bunkai_service::Suggestion {
+        name: a.str("name")?.to_string(),
+        confidence: conf,
+        reason: a.opt("reason").unwrap_or("").to_string(),
+        source: "agent".into(),
+    };
+    svc(s.service.suggest(&format!("0x{st:x}"), a.opt("slot"), sug))?;
+    Ok(match a.opt("slot") {
+        Some(slot) => format!(
+            "provisional variable name {slot} = {} in function containing 0x{st:x}",
+            a.str("name")?
+        ),
+        None => format!("provisional name 0x{st:x} = {}", a.str("name")?),
+    })
+}
+
+fn suggestions(s: &mut Server, _a: &Args) -> Result<String, String> {
+    let v = svc(s.service.suggestions())?;
+    let mut o = String::new();
+    for r in v["names"].as_array().into_iter().flatten() {
+        let g = &r["suggestion"];
+        let _ = writeln!(
+            o,
+            "{:>12}  {:<28} {:.2}  {}",
+            s_of(r, "addr"),
+            s_of(g, "name"),
+            g["confidence"].as_f64().unwrap_or(0.0),
+            s_of(g, "reason")
+        );
+    }
+    for r in v["vars"].as_array().into_iter().flatten() {
+        let g = &r["suggestion"];
+        let _ = writeln!(
+            o,
+            "{:>12}  {:<10} {:<17} {:.2}  {}",
+            s_of(r, "func"),
+            s_of(r, "slot"),
+            s_of(g, "name"),
+            g["confidence"].as_f64().unwrap_or(0.0),
+            s_of(g, "reason")
+        );
+    }
+    Ok(if o.is_empty() {
+        "no provisional names".into()
+    } else {
+        o
+    })
 }
 
 fn plugins(_s: &mut Server, _a: &Args) -> Result<String, String> {

@@ -18,7 +18,8 @@ Ghidra / IDA のようなバイナリ解析プラットフォームです。Rust
 | 文字列 | ASCII / UTF-16LE。参照元の命令に注釈を表示 |
 | GUI | シンボルツリー（関数・Imports・Exports・Strings・Sections）、リスティング、関数グラフ（CFG）、コールグラフ、Hex ビュー、インスペクタ（xref・呼び出し元/先） |
 | アノテーション | 名前の変更・コメント。`<file>.bunkai.json` に自動保存し、エクスポート/インポートも可能 |
-| CLI | `info` `funcs` `disasm` `strings` `imports` `xrefs` `export` (JSON) `plugins` `mcp` |
+| CLI | `info` `funcs` `disasm` `strings` `imports` `xrefs` `export` (JSON) `plugins` `mcp` `label` |
+| AI による仮ラベル | `bunkai label` が、関数・変数・グローバルの名前を Claude に推測させ、確信度つきの仮の名前（`name?`）として付ける |
 | AI エージェント | `bunkai mcp` で MCP サーバとして動作。静的解析・リネーム/コメント・デバッガ・UART をツールとして提供し、すべての操作を記録 |
 | デバッグ | GDB リモートプロトコル（gdbserver / QEMU / OpenOCD / J-Link / Black Magic Probe）と UART コンソール |
 
@@ -69,6 +70,7 @@ claude mcp add bunkai -- /path/to/bunkai mcp --allow-hw --journal bunkai-journal
 |---|---|
 | `open` `info` `functions` `disasm` `xrefs` `strings` `symbols` `callgraph` `hex` | 静的解析。名前でもアドレスでも指定できる |
 | `rename` `comment` | 解析結果の記録（GUI と共有） |
+| `naming_queue` `naming_context` `suggest_name` `suggestions` | 仮の名前付け。名前のない関数を呼ばれる側から順に並べ、推測に使う材料を渡し、確信度つきの仮の名前として記録する |
 | `debug_launch` `debug_connect` | gdbserver でローカル実行 / GDB スタブに接続（PIE のロードバイアスは自動検出） |
 | `debug_status` `debug_registers` `debug_read_memory` `debug_breakpoint` `debug_continue` `debug_step` | 停止位置をシンボルと逆アセンブルに対応づけて表示。`continue` はタイムアウトで割り込み |
 | `debug_write_memory` `debug_monitor` | 書き込みやリセットを伴う操作（破壊的な操作として MCP の注釈を付けている） |
@@ -100,6 +102,23 @@ claude mcp add bunkai -- /path/to/bunkai mcp --allow-hw --journal bunkai-journal
 | `Esc` / `Alt+←` / `Alt+→` | 戻る / 進む |
 | `↑` `↓` | 行の移動 |
 
+### AI に名前を推測させる（`bunkai label`）
+
+ストリップされたバイナリの `sub_1189` のような関数に、AI（Claude）が推測した仮の名前を付けます。
+
+```sh
+ant auth login        # または ANTHROPIC_API_KEY を設定
+bunkai label firmware.elf                    # 最大 50 関数。結果は firmware.elf.bunkai.json に保存
+bunkai label firmware.elf --limit 200 --min-confidence 0.5 --effort high
+bunkai label --eval samples/hello_x64.elf    # シンボルを隠して推測させ、本物の名前と比べる（保存しない）
+```
+
+- 推測の材料は関数ごとに、基本ブロック単位のコード（呼び出し先・文字列・グローバルを名前に置き換えたもの）、分岐とループの構造、呼び出し元と呼び出し先、スタック変数、参照しているグローバルです。
+- コールグラフを呼ばれる側から順にたどるので、呼び出し先に付けた仮の名前が、呼び出し元を推測する手がかりになります。
+- 結果は確信度（0〜1）と根拠つきの「仮の名前」として保存され、GUI では斜体の `name?` で表示されます。インスペクタの Accept で確定（通常の名前になる）、Reject で破棄します。シンボルや人が付けた名前は上書きしません。
+- モデルは `claude-opus-5-5`（`--model` で変更可）。混雑時にはサーバ側で別モデルにフォールバックします（`--no-fallbacks` で無効）。`ANTHROPIC_BASE_URL` で互換ゲートウェイも使えます。
+- MCP の `naming_context` / `suggest_name` を使えば、Claude Code などのエージェントが同じ仕組みで名前を付けることもできます。
+
 ## 構成
 
 ```
@@ -108,6 +127,7 @@ crates/
   bunkai-service/      UI 向け API（セッション、アノテーション、JSON 応答）
   bunkai-debug/        デバッグ接続（GDB リモートプロトコル、UART、TCP / シリアルの通信路）
   bunkai-mcp/          MCP サーバ（AI エージェント向けのツール）
+  bunkai-ai/           Claude API のクライアントと、仮の名前付け（bunkai label）
   bunkai/              CLI + ブラウザ版の HTTP サーバ (axum)。app/dist を埋め込む
 app/                   フロントエンド（bun + Vite + React + TypeScript + zustand）
   src/api.ts           通信層：Tauri では invoke、ブラウザでは fetch を使う

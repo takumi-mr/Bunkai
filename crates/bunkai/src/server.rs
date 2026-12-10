@@ -68,6 +68,8 @@ pub async fn run(
         .route("/hex", get(|State(s): State<St>, Query(q): Query<HexQ>| async move { reply(s.hex(&q.addr, q.len)) }))
         .route("/resolve", get(|State(s): State<St>, Query(q): Query<ResolveQ>| async move { reply(s.resolve(&q.q)) }))
         .route("/rename", post(|State(s): State<St>, Json(r): Json<RenameReq>| async move { reply(s.rename(&r.addr, &r.name)) }))
+        .route("/suggestions", get(|State(s): State<St>| async move { reply(s.suggestions()) }))
+        .route("/suggestion", post(|State(s): State<St>, Json(r): Json<SuggestionReq>| async move { reply(s.resolve_suggestion(&r.addr, r.slot.as_deref(), r.accept)) }))
         .route("/comment", post(|State(s): State<St>, Json(r): Json<CommentReq>| async move { reply(s.comment(&r.addr, &r.comment)) }))
         .route(
             "/project",
@@ -144,6 +146,12 @@ struct HexQ {
 #[derive(Deserialize)]
 struct ResolveQ {
     q: String,
+}
+#[derive(Deserialize)]
+struct SuggestionReq {
+    addr: String,
+    slot: Option<String>,
+    accept: bool,
 }
 #[derive(Deserialize)]
 struct RenameReq {

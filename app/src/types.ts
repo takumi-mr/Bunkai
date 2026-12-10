@@ -7,15 +7,27 @@ export interface Info {
   counts: { functions: number; imports: number; exports: number; symbols: number; strings: number };
   sections: Section[];
 }
-export interface FuncSummary { addr: Hex; name: string; size: number; blocks: number; insns: number; thunk: string | null; xrefs: number }
+/** a provisional (AI-proposed) name */
+export interface Suggestion { name: string; confidence: number; reason: string; source: string }
+export interface VarSuggestion { slot: string; name: string; confidence: number; reason: string }
+export interface Suggestions {
+  names: { addr: Hex; current: string | null; active: boolean; suggestion: Suggestion }[];
+  vars: { func: Hex; slot: string; suggestion: Suggestion }[];
+}
+export interface FuncSummary { addr: Hex; name: string; size: number; blocks: number; insns: number; thunk: string | null; xrefs: number; prov: Suggestion | null }
 export interface Insn {
   a: Hex; b: string; m: string; o: string; f: string;
   t: Hex | null; tn: string | null; lbl: string | null; ac: string | null; c: string | null; x: number;
+  /** the target name `tn` is provisional */
+  tp?: boolean;
+  /** provisional variable names of stack slots used here, e.g. "rbp-0x14=count?" */
+  vn?: string | null;
 }
 export interface Block { start: Hex; end: Hex; succs: Hex[]; insns: Insn[] }
 export interface NamedAddr { addr: Hex; name: string | null }
 export interface Func {
   addr: Hex; name: string; size: number; thunk: string | null; comment: string | null;
+  prov: Suggestion | null; vars: VarSuggestion[];
   blocks: Block[]; callers: NamedAddr[]; callees: NamedAddr[];
 }
 export interface Import { name: string; library: string; slot: Hex; stub: Hex | null; thunk: Hex | null }

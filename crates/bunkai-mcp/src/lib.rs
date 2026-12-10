@@ -63,6 +63,9 @@ Bunkai is a binary analysis platform (disassembler, CFG, xrefs, strings) with li
 Static analysis: `open` a file (or it is already open, see `info`), then explore with \
 `functions`, `disasm`, `xrefs`, `strings`, `symbols`, `callgraph`, `hex`. Record findings with \
 `rename` and `comment`: they are saved next to the binary and shown to the human in the Bunkai UI. \
+To name a stripped binary, walk `naming_queue` (callees first), read `naming_context` for each \
+function and record `suggest_name` with an honest confidence; names you infer stay provisional \
+until the human accepts them. \
 Addresses are file (static) addresses written as 0x-hex; names of functions, symbols and labels \
 are accepted wherever an address is.
 

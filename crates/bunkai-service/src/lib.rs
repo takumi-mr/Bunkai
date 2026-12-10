@@ -10,6 +10,9 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::RwLock;
 
+pub mod naming;
+pub use naming::Suggestion;
+
 // ------------------------------------------------------------------ errors
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -106,7 +109,7 @@ pub fn analyze_file(path: &str, opts: &LoadOptions) -> Result<Program> {
     analyze_bytes(path, data, opts)
 }
 
-fn h(a: u64) -> String {
+pub(crate) fn h(a: u64) -> String {
     format!("0x{a:x}")
 }
 
@@ -125,6 +128,12 @@ pub struct Annotations {
     pub names: BTreeMap<u64, String>,
     #[serde(default)]
     pub comments: BTreeMap<u64, String>,
+    /// provisional names for functions / global data, proposed by AI
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub suggested: BTreeMap<u64, Suggestion>,
+    /// provisional names for stack slots: function -> slot (`rbp-0x14`) -> name
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub suggested_vars: BTreeMap<u64, BTreeMap<String, Suggestion>>,
 }
 
 pub struct Session {
@@ -145,19 +154,18 @@ impl Session {
     }
 
     pub fn name_of(&self, a: u64) -> Option<String> {
-        self.ann
-            .names
-            .get(&a)
-            .cloned()
-            .or_else(|| self.prog.labels.get(&a).cloned())
+        self.name_ex(a).map(|(n, _)| n)
     }
 
     fn func_name(&self, f: &Function) -> String {
-        self.ann
-            .names
-            .get(&f.addr)
-            .cloned()
-            .unwrap_or_else(|| f.name.clone())
+        self.name_of(f.addr).unwrap_or_else(|| f.name.clone())
+    }
+
+    fn provisional(&self, a: u64) -> Option<&Suggestion> {
+        match self.name_ex(a) {
+            Some((_, true)) => self.ann.suggested.get(&a),
+            _ => None,
+        }
     }
 
     fn save(&self) -> Result<()> {
@@ -255,6 +263,7 @@ impl Service {
                         json!({
                             "addr": h(f.addr), "name": s.func_name(f), "size": f.size, "blocks": f.blocks.len(),
                             "insns": f.insn_count(), "thunk": f.thunk_of,
+                            "prov": s.provisional(f.addr),
                             "xrefs": s.prog.xrefs_to.get(&f.addr).map(|v| v.len()).unwrap_or(0),
                         })
                     })
@@ -281,6 +290,8 @@ impl Service {
                             "m": i.mnemonic, "o": i.op_str, "f": i.flow,
                             "t": i.target.map(h),
                             "tn": i.target.and_then(|t| s.name_of(t)),
+                            "tp": i.target.is_some_and(|t| s.provisional(t).is_some()),
+                            "vn": s.var_notes(f.addr, i),
                             "lbl": if i.addr != f.addr { s.ann.names.get(&i.addr).cloned() } else { None },
                             "ac": s.prog.auto_comment_with(i, &name_of),
                             "c": s.ann.comments.get(&i.addr),
@@ -304,6 +315,8 @@ impl Service {
             let callees: Vec<Value> = f.calls.iter().map(|c| json!({ "addr": h(*c), "name": s.name_of(*c) })).collect();
             Ok(json!({
                 "addr": h(f.addr), "name": s.func_name(f), "size": f.size, "thunk": f.thunk_of,
+                "prov": s.provisional(f.addr),
+                "vars": s.ann.suggested_vars.get(&f.addr).map(|m| m.iter().map(|(k, v)| json!({"slot": k, "name": v.name, "confidence": v.confidence, "reason": v.reason})).collect::<Vec<_>>()).unwrap_or_default(),
                 "comment": s.ann.comments.get(&f.addr),
                 "blocks": blocks, "callers": callers, "callees": callees,
             }))
@@ -474,6 +487,155 @@ impl Service {
                 s.ann.comments.remove(&a);
             } else {
                 s.ann.comments.insert(a, comment.to_string());
+            }
+            s.save()?;
+            Ok(json!({"ok": true}))
+        })
+    }
+
+    // ------------------------------------------------------------ AI naming
+
+    /// Functions that still need a name, callees first (bottom-up).
+    /// `all` also lists named functions (except thunks); `hide` treats symbol names as unknown.
+    pub fn naming_queue(&self, limit: usize, all: bool, hide: bool) -> Result<Value> {
+        self.read(|s| {
+            let q: Vec<Value> = s
+                .naming_order()
+                .into_iter()
+                .filter_map(|a| s.prog.functions.get(&a))
+                .filter(|f| if all { f.thunk_of.is_none() } else { s.needs_name(f, hide) })
+                .take(limit)
+                .map(|f| json!({ "addr": h(f.addr), "name": s.func_name(f), "insns": f.insn_count(), "prov": s.provisional(f.addr) }))
+                .collect();
+            Ok(Value::Array(q))
+        })
+    }
+
+    /// Text context for naming the function at `at` (see [`Session::naming_context`]).
+    pub fn naming_context(&self, at: &str, hide: bool) -> Result<Value> {
+        let a = addr(at)?;
+        self.read(|s| {
+            let f = s
+                .prog
+                .function_containing(a)
+                .ok_or_else(|| Error::not_found(format!("no function at {at}")))?;
+            Ok(json!({
+                "addr": h(f.addr),
+                "name": s.func_name(f),
+                // the analysis name: the real symbol when the binary has symbols
+                "symbol": f.name,
+                "binary": s.binary_summary(),
+                "context": s.naming_context(f, hide),
+            }))
+        })
+    }
+
+    /// Record a provisional name. With `slot` (e.g. `rbp-0x14`) it names a stack
+    /// variable of the function containing `at`; otherwise the function / data at `at`.
+    pub fn suggest(&self, at: &str, slot: Option<&str>, sug: Suggestion) -> Result<Value> {
+        let a = addr(at)?;
+        let name: String = sug
+            .name
+            .trim()
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        if name.is_empty() {
+            return Err(Error::bad("empty name"));
+        }
+        let sug = Suggestion {
+            name,
+            confidence: sug.confidence.clamp(0.0, 1.0),
+            ..sug
+        };
+        self.write(|s| {
+            match slot.map(str::trim).filter(|x| !x.is_empty()) {
+                Some(slot) => {
+                    let f = s
+                        .prog
+                        .function_containing(a)
+                        .map(|f| f.addr)
+                        .ok_or_else(|| Error::not_found(format!("no function at {at}")))?;
+                    s.ann
+                        .suggested_vars
+                        .entry(f)
+                        .or_default()
+                        .insert(slot.to_string(), sug);
+                }
+                None => {
+                    s.ann.suggested.insert(a, sug);
+                }
+            }
+            s.save()?;
+            Ok(json!({"ok": true}))
+        })
+    }
+
+    /// All provisional names (functions / data, then stack variables).
+    pub fn suggestions(&self) -> Result<Value> {
+        self.read(|s| {
+            let named: Vec<Value> = s
+                .ann
+                .suggested
+                .iter()
+                .map(|(a, v)| json!({ "addr": h(*a), "current": s.name_of(*a), "active": s.provisional(*a).is_some(), "suggestion": v }))
+                .collect();
+            let vars: Vec<Value> = s
+                .ann
+                .suggested_vars
+                .iter()
+                .flat_map(|(f, m)| m.iter().map(move |(k, v)| json!({ "func": h(*f), "slot": k, "suggestion": v })))
+                .collect();
+            Ok(json!({ "names": named, "vars": vars }))
+        })
+    }
+
+    /// Turn a provisional name into a user name (`accept`) or drop it.
+    pub fn resolve_suggestion(&self, at: &str, slot: Option<&str>, accept: bool) -> Result<Value> {
+        let a = addr(at)?;
+        self.write(|s| {
+            match slot.filter(|x| !x.is_empty()) {
+                Some(slot) => {
+                    let f = s.prog.function_containing(a).map(|f| f.addr).unwrap_or(a);
+                    let m = s
+                        .ann
+                        .suggested_vars
+                        .get_mut(&f)
+                        .ok_or_else(|| Error::not_found("no variable suggestions"))?;
+                    let v = m
+                        .remove(slot)
+                        .ok_or_else(|| Error::not_found(format!("no suggestion for {slot}")))?;
+                    if m.is_empty() {
+                        s.ann.suggested_vars.remove(&f);
+                    }
+                    if accept {
+                        // accepted variable names become comments until stack variables are modelled
+                        let note = format!("{slot} = {}", v.name);
+                        let c = s.ann.comments.entry(f).or_default();
+                        if !c.contains(&note) {
+                            if !c.is_empty() {
+                                c.push_str("; ");
+                            }
+                            c.push_str(&note);
+                        }
+                    }
+                }
+                None => {
+                    let v = s
+                        .ann
+                        .suggested
+                        .remove(&a)
+                        .ok_or_else(|| Error::not_found(format!("no suggestion at {at}")))?;
+                    if accept {
+                        s.ann.names.insert(a, v.name);
+                    }
+                }
             }
             s.save()?;
             Ok(json!({"ok": true}))

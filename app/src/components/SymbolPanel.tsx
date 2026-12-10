@@ -4,7 +4,7 @@ import { useStore, type LeftTab } from "../store";
 import { big } from "../util";
 
 interface Col { label: string; cls: string; key?: string }
-interface Row { key: string; go: string; cells: string[]; title?: string; current?: boolean; onString?: boolean }
+interface Row { key: string; go: string; cells: string[]; title?: string; current?: boolean; onString?: boolean; prov?: boolean }
 
 const TABS: [LeftTab, string][] = [["functions", "Functions"], ["imports", "Imports"], ["exports", "Exports"], ["strings", "Strings"], ["sections", "Sections"]];
 
@@ -27,7 +27,8 @@ export function SymbolPanel() {
         });
         return {
           cols: [{ label: "Name", cls: "n", key: "name" }, { label: "Address", cls: "a", key: "addr" }, { label: "Size", cls: "d", key: "size" }, { label: "Xr", cls: "d", key: "xrefs" }],
-          rows: list.map(f => ({ key: f.addr, go: f.addr, cells: [(f.thunk ? "⇢ " : "") + f.name, f.addr, String(f.size), String(f.xrefs)], title: f.name, current: func?.addr === f.addr })),
+          rows: list.map(f => ({ key: f.addr, go: f.addr, cells: [(f.thunk ? "⇢ " : "") + f.name + (f.prov ? "?" : ""), f.addr, String(f.size), String(f.xrefs)],
+            title: f.prov ? `${f.name}?  AI suggestion, confidence ${f.prov.confidence.toFixed(2)}: ${f.prov.reason}` : f.name, current: func?.addr === f.addr, prov: !!f.prov })),
         };
       }
       case "imports":
@@ -80,7 +81,7 @@ export function SymbolPanel() {
             return (
               <div key={r.key} className={"vrow" + (r.current ? " cur" : "")} title={r.title}
                 style={{ transform: `translateY(${it.start}px)`, gridTemplateColumns: grid }} onClick={() => open(r)}>
-                {r.cells.map((c, i) => <div key={i} className={cols[i].cls}>{c}</div>)}
+                {r.cells.map((c, i) => <div key={i} className={cols[i].cls + (i === 0 && r.prov ? " prov" : "")}>{c}</div>)}
               </div>
             );
           })}
