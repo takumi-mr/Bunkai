@@ -116,6 +116,10 @@ struct S<'a> {
     open: Vec<LoopCtx>,
     stops: Vec<usize>,
     self_arity: usize,
+    /// lowest source location among the values folded into the statement being built
+    min_loc: Option<u32>,
+    /// source location of each deferred value
+    dloc: HashMap<String, u32>,
 }
 
 pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
@@ -224,6 +228,8 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
         open: vec![],
         stops: vec![],
         self_arity: arity(f),
+        min_loc: None,
+        dloc: HashMap::new(),
     };
     let mut body = if f.blocks.is_empty() {
         vec![]
@@ -349,9 +355,24 @@ fn has_continue(b: &[Stmt]) -> bool {
     })
 }
 
+/// Location markers: only the last of a run counts, and none may end a block.
+fn clean_locs(b: Vec<Stmt>) -> Vec<Stmt> {
+    let mut out: Vec<Stmt> = vec![];
+    for s in b {
+        if matches!(s, Stmt::Loc(_)) && matches!(out.last(), Some(Stmt::Loc(_))) {
+            out.pop();
+        }
+        out.push(s);
+    }
+    while matches!(out.last(), Some(Stmt::Loc(_))) {
+        out.pop();
+    }
+    out
+}
+
 fn opt(body: Vec<Stmt>) -> Vec<Stmt> {
     let mut out = vec![];
-    for s in body {
+    for s in clean_locs(body) {
         match s {
             Stmt::If { cond, then, els } => {
                 let (mut cond, mut then, mut els) = (cond, opt(then), opt(els));
@@ -379,14 +400,19 @@ fn opt(body: Vec<Stmt>) -> Vec<Stmt> {
             Stmt::Loop(mut b) => {
                 strip_tail_continue(&mut b);
                 let mut b = opt(b);
+                // a marker in front of the test belongs to the loop statement
+                let lead = if matches!(b.first(), Some(Stmt::Loc(_))) && b.len() > 1 {
+                    Some(b.remove(0))
+                } else {
+                    None
+                };
+                let is_break_if = |s: Option<&Stmt>| matches!(s, Some(Stmt::If { then, els, .. }) if els.is_empty() && *then == [Stmt::Break]);
                 // while (c) { ... }: the test comes first
-                if let Some(Stmt::If { then, els, .. }) = b.first()
-                    && els.is_empty()
-                    && *then == [Stmt::Break]
-                {
+                if is_break_if(b.first()) {
                     let Stmt::If { cond, .. } = b.remove(0) else {
                         unreachable!()
                     };
+                    out.extend(lead);
                     out.push(Stmt::While {
                         cond: negate(cond),
                         body: b,
@@ -394,19 +420,25 @@ fn opt(body: Vec<Stmt>) -> Vec<Stmt> {
                     continue;
                 }
                 // do { ... } while (c): the test comes last and nothing continues early
-                if let Some(Stmt::If { then, els, .. }) = b.last()
-                    && els.is_empty()
-                    && *then == [Stmt::Break]
-                    && !has_continue(&b[..b.len() - 1])
-                {
+                if is_break_if(b.last()) && !has_continue(&b[..b.len() - 1]) {
                     let Some(Stmt::If { cond, .. }) = b.pop() else {
                         unreachable!()
                     };
+                    let tail = if matches!(b.last(), Some(Stmt::Loc(_))) {
+                        b.pop()
+                    } else {
+                        None
+                    };
+                    out.extend(lead);
                     out.push(Stmt::DoWhile {
                         body: b,
                         cond: negate(cond),
                     });
+                    out.extend(tail);
                     continue;
+                }
+                if let Some(l) = lead {
+                    b.insert(0, l);
                 }
                 out.push(Stmt::Loop(b));
             }
@@ -489,6 +521,7 @@ fn drop_assigns(b: &mut Vec<Stmt>, read: &HashSet<String>, changed: &mut bool) {
             s => b.push(s),
         }
     }
+    *b = clean_locs(std::mem::take(b));
 }
 
 fn prune_labels(b: &mut Vec<Stmt>, used: &HashSet<String>) {
@@ -746,6 +779,9 @@ impl<'a> S<'a> {
             Value::Local(n) => {
                 if let Some(e) = self.deferred.remove(n) {
                     self.pending.retain(|p| p != n);
+                    if let Some(l) = self.dloc.remove(n) {
+                        self.min_loc = Some(self.min_loc.map_or(l, |m| m.min(l)));
+                    }
                     return e;
                 }
                 Expr::Var(self.var(n))
@@ -858,6 +894,9 @@ impl<'a> S<'a> {
         for n in std::mem::take(&mut self.pending) {
             if let Some(e) = self.deferred.remove(&n) {
                 let v = self.var(&n);
+                if let Some(l) = self.dloc.remove(&n) {
+                    out.push(Stmt::Loc(l));
+                }
                 out.push(Stmt::Assign(v, e));
             }
         }
@@ -892,6 +931,7 @@ impl<'a> S<'a> {
         let mut out = vec![];
         self.flush(&mut out);
         for inst in &f.blocks[b].insts {
+            self.min_loc = inst.loc;
             match &inst.op {
                 Op::Phi { .. } => {}
                 Op::Other(t) if t.trim_start().starts_with("alloca [") && inst.dest.is_some() => {
@@ -917,6 +957,7 @@ impl<'a> S<'a> {
                     let v = self.val(val);
                     let p = self.val(ptr);
                     self.flush(&mut out);
+                    self.mark(&mut out);
                     out.push(Stmt::Store {
                         ty: inst.opty.clone(),
                         ptr: p,
@@ -931,6 +972,7 @@ impl<'a> S<'a> {
                         self.flush(&mut out); // earlier loads / calls happen before this call
                     }
                     let Some(d) = &inst.dest else {
+                        self.mark(&mut out);
                         out.push(Stmt::Expr(e));
                         continue;
                     };
@@ -938,18 +980,22 @@ impl<'a> S<'a> {
                     match users.len() {
                         0 => {
                             if is_call {
+                                self.mark(&mut out);
                                 out.push(Stmt::Expr(e));
                             }
                         }
                         1 if !e.has_effect() => {
+                            self.defer_loc(d);
                             self.deferred.insert(d.clone(), e);
                         }
                         1 if users[0] == b => {
                             self.pending.push(d.clone());
+                            self.defer_loc(d);
                             self.deferred.insert(d.clone(), e);
                         }
                         _ => {
                             let v = self.var(d);
+                            self.mark(&mut out);
                             out.push(Stmt::Assign(v, e));
                         }
                     }
@@ -957,6 +1003,19 @@ impl<'a> S<'a> {
             }
         }
         out
+    }
+
+    /// Marker for the statement about to be pushed.
+    fn mark(&self, out: &mut Vec<Stmt>) {
+        if let Some(l) = self.min_loc {
+            out.push(Stmt::Loc(l));
+        }
+    }
+
+    fn defer_loc(&mut self, d: &str) {
+        if let Some(l) = self.min_loc {
+            self.dloc.insert(d.to_string(), l);
+        }
     }
 
     /// Phi assignments for the edge `from -> to`, as a sequence that keeps parallel-copy meaning.
@@ -1139,9 +1198,11 @@ impl<'a> S<'a> {
             self.emitted[cur] = true;
             let stmts = self.emit_block(cur);
             out.extend(stmts);
+            self.min_loc = f.blocks[cur].term_loc;
             match &f.blocks[cur].term {
                 Term::Ret(v) => {
                     let e = v.as_ref().map(|v| self.val(v));
+                    self.mark(&mut out);
                     out.push(Stmt::Return(if self.void_ret { None } else { e }));
                     return out;
                 }
@@ -1150,12 +1211,14 @@ impl<'a> S<'a> {
                     return out;
                 }
                 Term::Br(t) => {
+                    self.mark(&mut out);
                     let t = self.idx(t);
                     out.extend(self.edge(cur, t));
                     cur = t;
                 }
                 Term::CondBr(c, t, e) => {
                     let cond = self.val(c);
+                    self.mark(&mut out);
                     let (t, e) = (self.idx(t), self.idx(e));
                     let merge = self.merge_of(cur);
                     // both edges are evaluated before either arm, while this block's pending values are known
@@ -1176,6 +1239,7 @@ impl<'a> S<'a> {
                 }
                 Term::Switch { v, default, cases } => {
                     let value = self.val(v);
+                    self.mark(&mut out);
                     let merge = self.merge_of(cur);
                     let mut groups: Vec<(usize, Vec<i128>, bool)> = vec![];
                     for (n, l) in cases {

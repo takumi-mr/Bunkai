@@ -280,6 +280,8 @@ pub enum Stmt {
     Label(String),
     Unreachable,
     Comment(String),
+    /// the statements that follow come from this source location (a marker; prints nothing)
+    Loc(u32),
 }
 
 impl Stmt {
@@ -513,6 +515,9 @@ fn stmt(out: &mut String, s: &Stmt, ind: usize, last: bool) {
         }
         Stmt::Unreachable => line(out, "__builtin_unreachable();".into()),
         Stmt::Comment(c) => line(out, format!("/* {c} */")),
+        Stmt::Loc(l) => {
+            let _ = writeln!(out, "{MARK}{l}");
+        }
         Stmt::If { cond, then, els } => {
             pad(out, ind);
             print_if(out, cond, then, els, ind);
@@ -573,9 +578,38 @@ fn print_if(out: &mut String, cond: &Expr, then: &[Stmt], els: &[Stmt], ind: usi
     }
 }
 
+/// Starts the marker lines `Stmt::Loc` leaves in the text before they are resolved.
+const MARK: char = '\u{1}';
+
 impl Function {
     /// Pseudo-C of the whole function.
     pub fn to_c(&self) -> String {
+        self.to_c_mapped().0
+    }
+
+    /// Pseudo-C and, for each line, the source location (`Stmt::Loc`) it came from.
+    pub fn to_c_mapped(&self) -> (String, Vec<Option<u32>>) {
+        let raw = self.print();
+        let (mut text, mut map) = (String::new(), vec![]);
+        let mut pending = None;
+        for l in raw.lines() {
+            if let Some(n) = l.strip_prefix(MARK) {
+                pending = n.parse().ok();
+            } else {
+                text.push_str(l);
+                text.push('\n');
+                // closing braces and declarations belong to no statement
+                map.push(if l.trim() == "}" {
+                    None
+                } else {
+                    pending.take()
+                });
+            }
+        }
+        (text, map)
+    }
+
+    fn print(&self) -> String {
         let mut o = String::new();
         let params: Vec<String> = self
             .params

@@ -49,4 +49,6 @@ export interface Decompiled {
   gotos: number;
   /** identifiers in `c` that are functions of the binary -> address */
   links: Record<string, string>;
+  /** per line of `c`: the machine address it was made from (null: none) */
+  lines: (string | null)[];
 }

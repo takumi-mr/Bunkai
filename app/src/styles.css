@@ -105,3 +105,6 @@ button.mini { padding: 0 5px; font-size: 11px; }
 .decomp .cl { white-space: pre; } .decomp .cl:hover { background: #23262e; }
 .decomp .ln { display: inline-block; width: 4ch; margin-right: 2ch; text-align: right; color: #5c6370; user-select: none; }
 .c-cmt { color: var(--cmt); } .c-str { color: var(--str); } .c-kw { color: var(--ucm); } .c-ty { color: var(--mn); } .c-lbl { color: var(--red); }
+.decomp .cl.sel { background: var(--sel); }
+.decomp .cl.mapped { cursor: pointer; }
+.decomp .la { display: inline-block; width: 8ch; margin-right: 2ch; color: var(--addr); opacity: .75; user-select: none; }

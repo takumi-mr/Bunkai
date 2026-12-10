@@ -529,7 +529,7 @@ impl Service {
                     e.lines().next().unwrap_or("")
                 ))
             })?;
-            let c: String = fs.iter().map(|d| d.to_c()).collect::<Vec<_>>().join("\n");
+            let (c, lines) = decompile::line_addrs(f, &fs);
             // identifiers in the output that are functions of this binary
             let words: BTreeSet<&str> = c
                 .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
@@ -553,6 +553,8 @@ impl Service {
                 "name": s.func_name(f),
                 "c": c,
                 "gotos": c.matches("goto ").count(),
+                // machine address each line was made from (null: none)
+                "lines": lines.iter().map(|a| a.map(h)).collect::<Vec<_>>(),
                 "links": links,
             }))
         })

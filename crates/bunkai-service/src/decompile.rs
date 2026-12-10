@@ -18,7 +18,7 @@ pub fn options(p: &Program, module: &[ir::Func]) -> Options {
             .functions
             .values()
             .find(|g| g.thunk_of.is_none() && bunkai_llvm::ident(&g.name) == callee)
-            && let Ok(t) = optimized(p, g)
+            && let Ok(t) = optimized(p, g, false)
             && let Ok(ms) = ir::parse_module(&t)
             && let Some(m) = ms.iter().find(|m| m.name == callee)
         {
@@ -28,15 +28,15 @@ pub fn options(p: &Program, module: &[ir::Func]) -> Options {
     o
 }
 
-/// The function's IR after LLVM's simplification.
-pub fn optimized(p: &Program, f: &Function) -> Result<String, String> {
-    let l = bunkai_llvm::lift(p, f)?;
+/// The function's IR after LLVM's simplification (`locs`: keep the machine addresses as debug locations).
+pub fn optimized(p: &Program, f: &Function, locs: bool) -> Result<String, String> {
+    let l = bunkai_llvm::lift_with(p, f, locs)?;
     bunkai_llvm::optimize(&l.ir)
 }
 
-/// Decompile the function into AST form.
+/// Decompile the function into AST form (statements carry `Stmt::Loc` markers, see [`line_addrs`]).
 pub fn decompile(p: &Program, f: &Function) -> Result<Vec<ast::Function>, String> {
-    let text = optimized(p, f)?;
+    let text = optimized(p, f, true)?;
     let module = ir::parse_module(&text)?;
     let o = options(p, &module);
     Ok(module
@@ -56,4 +56,20 @@ pub fn c_ident(name: &str) -> String {
             }
         })
         .collect()
+}
+
+/// Pseudo-C of the functions and, for each line of it, the machine address it was made from.
+pub fn line_addrs(f: &Function, fs: &[ast::Function]) -> (String, Vec<Option<u64>>) {
+    let base = f.blocks.iter().map(|b| b.start).min().unwrap_or(f.addr);
+    let (mut text, mut map) = (String::new(), vec![]);
+    for (k, d) in fs.iter().enumerate() {
+        if k > 0 {
+            text.push('\n');
+            map.push(None);
+        }
+        let (t, m) = d.to_c_mapped();
+        text.push_str(&t);
+        map.extend(m.into_iter().map(|l| l.map(|l| base + l as u64 - 1)));
+    }
+    (text, map)
 }

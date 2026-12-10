@@ -114,13 +114,14 @@ bunkai lift --all /usr/bin/python3                # 全関数を変換し、変�
 
 ### デコンパイル
 
-GUI では中央の `Decompile` タブで見られます（関数名をクリックするとその関数へ移動）。LLVM の `opt` が PATH にあるか、feature `llvm` が必要です。
+GUI では中央の `Decompile` タブで見られます。関数名をクリックするとその関数へ移動し、行をクリックすると逆アセンブルの該当アドレスが選ばれます（逆に、逆アセンブルで選んだ命令に対応する行がハイライトされます）。LLVM の `opt` が PATH にあるか、feature `llvm` が必要です。
 
 最適化した IR から if / while / switch を復元し、疑似 C を出力します。構造にできない箇所は `goto` とラベルで残します。
 
 ```sh
 bunkai decompile samples/hello_x64.elf fib          # 疑似 C
 bunkai decompile samples/hello_x64.elf main --ast   # AST（デバッグ用）
+bunkai decompile samples/hello_x64.elf fib --addrs  # 各行の元になった機械語のアドレスを左に表示
 bunkai decompile --all /bin/ls                      # 全関数：失敗数・未定義変数・goto の数
 ```
 

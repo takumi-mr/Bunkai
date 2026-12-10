@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { big } from "../util";
 import { api } from "../api";
 import { useStore } from "../store";
 import type { Decompiled } from "../types";
@@ -31,7 +32,7 @@ function Line({ text, links, go }: { text: string; links: Record<string, string>
 }
 
 export function DecompileView() {
-  const { func, rev, go, showToast } = useStore();
+  const { func, rev, cur, go, select, showToast } = useStore();
   const [d, setD] = useState<Decompiled | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -55,6 +56,21 @@ export function DecompileView() {
 
   const lines = useMemo(() => (d ? d.c.replace(/\n+$/, "").split("\n") : []), [d]);
 
+  // lines made from the instruction selected in the listing: those at the nearest address at or before it
+  const active = useMemo(() => {
+    const on = new Set<number>();
+    if (!d || !cur) return on;
+    const c = big(cur);
+    let best: bigint | null = null;
+    d.lines.forEach(a => { if (a && big(a) <= c && (best === null || big(a) > best)) best = big(a); });
+    if (best !== null) d.lines.forEach((a, i) => { if (a && big(a) === best) on.add(i); });
+    return on;
+  }, [d, cur]);
+
+  const firstIdx = active.size ? Math.min(...active) : -1;
+  const first = useRef<HTMLDivElement>(null);
+  useEffect(() => { first.current?.scrollIntoView({ block: "nearest" }); }, [active, d]);
+
   if (!func) return <div className="empty">Open a binary to start.</div>;
   return (
     <div className="view decomp">
@@ -68,9 +84,17 @@ export function DecompileView() {
       {err && <div className="empty">{err}</div>}
       {d && (
         <pre className="code">
-          {lines.map((l, i) => (
-            <div key={i} className="cl"><span className="ln">{i + 1}</span><span><Line text={l} links={d.links} go={a => go(a)} /></span></div>
-          ))}
+          {lines.map((l, i) => {
+            const a = d.lines[i];
+            const on = active.has(i);
+            return (
+              <div key={i} ref={i === firstIdx ? first : undefined}
+                className={"cl" + (on ? " sel" : "") + (a ? " mapped" : "")} title={a ? "select " + a + " in the listing" : undefined}
+                onClick={() => a && select(a)}>
+                <span className="ln">{i + 1}</span><span className="la">{a ? a.replace(/^0x/, "") : ""}</span><span><Line text={l} links={d.links} go={x => go(x)} /></span>
+              </div>
+            );
+          })}
         </pre>
       )}
     </div>

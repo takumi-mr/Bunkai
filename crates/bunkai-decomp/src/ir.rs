@@ -68,6 +68,8 @@ pub struct Inst {
     /// type of the operands (source type for casts, stored type for `store`, element type for `getelementptr`)
     pub opty: Ty,
     pub op: Op,
+    /// source location: the line of the `!dbg` location (the lifter stores the machine address there)
+    pub loc: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -88,6 +90,7 @@ pub struct Block {
     pub label: String,
     pub insts: Vec<Inst>,
     pub term: Term,
+    pub term_loc: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -324,6 +327,16 @@ pub fn parse_module(src: &str) -> Result<Vec<Func>, String> {
     let mut funcs = vec![];
     let mut cur: Option<Func> = None;
     let mut block: Option<(String, Vec<Inst>)> = None;
+    // `!N = !DILocation(line: L, ...)`
+    let mut locs: std::collections::HashMap<u32, u32> = Default::default();
+    for l in src.lines().filter(|l| l.starts_with('!')) {
+        if let Some((id, rest)) = l[1..].split_once(" = !DILocation(line: ")
+            && let (Ok(id), Some(n)) = (id.parse::<u32>(), rest.split(',').next())
+            && let Ok(n) = n.trim().parse::<u32>()
+        {
+            locs.insert(id, n);
+        }
+    }
     let mut lines = src.lines();
     while let Some(raw) = lines.next() {
         let line = strip_comment(raw).trim().to_string();
@@ -342,6 +355,7 @@ pub fn parse_module(src: &str) -> Result<Vec<Func>, String> {
                     label: l,
                     insts,
                     term: Term::Unreachable,
+                    term_loc: None,
                 });
             }
             funcs.push(cur.take().unwrap());
@@ -353,6 +367,7 @@ pub fn parse_module(src: &str) -> Result<Vec<Func>, String> {
                     label: l,
                     insts,
                     term: Term::Unreachable,
+                    term_loc: None,
                 });
             }
             block = Some((unquote(&line[..line.len() - 1]), vec![]));
@@ -364,20 +379,29 @@ pub fn parse_module(src: &str) -> Result<Vec<Func>, String> {
                 let n = strip_comment(n).trim();
                 line.push(' ');
                 line.push_str(n);
-                if n.ends_with(']') {
+                if n.starts_with(']') {
                     break;
                 }
             }
         }
         let blk = block.get_or_insert_with(|| ("entry".to_string(), vec![]));
+        let loc = line
+            .rfind(", !dbg !")
+            .and_then(|i| line[i + 8..].split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|n| n.parse::<u32>().ok())
+            .and_then(|n| locs.get(&n).copied());
         match parse_line(&line).map_err(|e| format!("{e}: `{line}`"))? {
-            Item::Inst(i) => blk.1.push(i),
+            Item::Inst(mut i) => {
+                i.loc = loc;
+                blk.1.push(i)
+            }
             Item::Term(t) => {
                 let (l, insts) = block.take().unwrap();
                 f.blocks.push(Block {
                     label: l,
                     insts,
                     term: t,
+                    term_loc: loc,
                 });
             }
         }
@@ -386,7 +410,13 @@ pub fn parse_module(src: &str) -> Result<Vec<Func>, String> {
 }
 
 fn inst(dest: Option<String>, ty: Ty, opty: Ty, op: Op) -> Result<Item, String> {
-    Ok(Item::Inst(Inst { dest, ty, opty, op }))
+    Ok(Item::Inst(Inst {
+        dest,
+        ty,
+        opty,
+        op,
+        loc: None,
+    }))
 }
 
 fn parse_line(line: &str) -> Result<Item, String> {

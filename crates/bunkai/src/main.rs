@@ -88,6 +88,9 @@ enum Cmd {
         /// decompile every function and report how many needed gotos
         #[arg(long)]
         all: bool,
+        /// show the machine address each line was made from
+        #[arg(long)]
+        addrs: bool,
     },
     /// Ask Claude for provisional names of functions, variables and globals
     ///
@@ -286,13 +289,14 @@ fn main() -> Result<()> {
             target,
             ast,
             all,
+            addrs,
         } => {
             let p = analyze_file(&file, &opts)?;
             if all {
                 let (mut ok, mut failed, mut with_goto, mut lines, mut broken) = (0, 0, 0, 0, 0);
                 for f in p.functions.values().filter(|f| f.thunk_of.is_none()) {
                     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        let l = bunkai_llvm::lift(&p, f).map_err(|e| e.to_string())?;
+                        let l = bunkai_llvm::lift_with(&p, f, true).map_err(|e| e.to_string())?;
                         let t = bunkai_llvm::optimize(&l.ir)?;
                         let o = bunkai_decomp::Options::default();
                         bunkai_decomp::decompile(&t, &o)
@@ -341,13 +345,23 @@ fn main() -> Result<()> {
             let f = p
                 .function_containing(addr)
                 .ok_or_else(|| anyhow!("no function at 0x{addr:x}"))?;
-            let text = bunkai_service::decompile::optimized(&p, f).map_err(anyhow::Error::msg)?;
+            let text =
+                bunkai_service::decompile::optimized(&p, f, addrs).map_err(anyhow::Error::msg)?;
             let module = bunkai_decomp::ir::parse_module(&text).map_err(anyhow::Error::msg)?;
             let o = bunkai_service::decompile::options(&p, &module);
             for m in &module {
                 let d = bunkai_decomp::decompile_func(m, &o);
                 if ast {
                     println!("{d:#?}");
+                } else if addrs {
+                    let (c, map) = d.to_c_mapped();
+                    let base = f.blocks.iter().map(|b| b.start).min().unwrap_or(f.addr);
+                    for (l, a) in c.lines().zip(map) {
+                        match a {
+                            Some(a) => println!("{:>8x}  {l}", base + a as u64 - 1),
+                            None => println!("          {l}"),
+                        }
+                    }
                 } else {
                     print!("{}", d.to_c());
                 }

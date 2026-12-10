@@ -170,7 +170,15 @@ struct Lifter<'a> {
     unlifted_mn: Vec<String>,
     /// blocks synthesized for conditional tail calls
     extra: String,
+    /// attach `!dbg` locations carrying the machine address (as offset from `base`)
+    locs: bool,
+    base: u64,
+    cur: Option<u64>,
+    used: std::collections::BTreeSet<u64>,
 }
+
+/// first metadata id of the per-address `DILocation`s
+const LOC0: u64 = 100;
 
 fn ty(bits: u32) -> String {
     format!("i{bits}")
@@ -184,6 +192,15 @@ impl Lifter<'_> {
     fn emit(&mut self, s: impl AsRef<str>) {
         self.out.push_str("  ");
         self.out.push_str(s.as_ref());
+        if self.locs
+            && let Some(a) = self.cur
+            && let Some(d) = a
+                .checked_sub(self.base)
+                .filter(|d| *d < u32::MAX as u64 - 2)
+        {
+            self.used.insert(d);
+            let _ = write!(self.out, ", !dbg !{}", LOC0 + d);
+        }
         self.out.push('\n');
     }
     fn calc(&mut self, expr: impl AsRef<str>) -> String {
@@ -562,6 +579,7 @@ impl Lifter<'_> {
 
     /// Lift one instruction. Returns true when it ended the block.
     fn insn(&mut self, i: &Insn, last: bool, fall: Option<u64>, noreturn: bool) -> bool {
+        self.cur = Some(i.addr);
         let parsed = split(&i.op_str)
             .into_iter()
             .map(parse)
@@ -1071,6 +1089,13 @@ pub struct Lifted {
 
 /// Lift a function to an LLVM IR module (text).
 pub fn lift(prog: &Program, f: &Function) -> Result<Lifted, String> {
+    lift_with(prog, f, false)
+}
+
+/// Like [`lift`]; with `locs` every instruction carries a `!dbg` location whose line is the
+/// machine address (offset from the function's lowest block, plus one). LLVM keeps these
+/// through its optimizations, which lets the decompiler tie its output back to the disassembly.
+pub fn lift_with(prog: &Program, f: &Function, locs: bool) -> Result<Lifted, String> {
     if prog.bin.info.arch != Arch::X86_64 {
         return Err(format!(
             "lifting {} is not supported yet (x86-64 only)",
@@ -1123,12 +1148,17 @@ pub fn lift(prog: &Program, f: &Function) -> Result<Lifted, String> {
         unlifted: 0,
         unlifted_mn: vec![],
         extra: String::new(),
+        locs,
+        base: f.blocks.iter().map(|b| b.start).min().unwrap_or(f.addr),
+        cur: None,
+        used: Default::default(),
     };
     let fname = lf.func_ref(f.addr);
     let mut head = String::new();
     let _ = writeln!(
         head,
-        "define i64 {fname}(i64 %arg_rdi, i64 %arg_rsi, i64 %arg_rdx, i64 %arg_rcx, i64 %arg_r8, i64 %arg_r9) {{"
+        "define i64 {fname}(i64 %arg_rdi, i64 %arg_rsi, i64 %arg_rdx, i64 %arg_rcx, i64 %arg_r8, i64 %arg_r9){} {{",
+        if locs { " !dbg !1" } else { "" }
     );
     let _ = writeln!(head, "entry:");
     let _ = writeln!(head, "  %frame = alloca [{} x i8], align 16", lf.frame_size);
@@ -1169,6 +1199,7 @@ pub fn lift(prog: &Program, f: &Function) -> Result<Lifted, String> {
     for (k, b) in f.blocks.iter().enumerate() {
         let _ = writeln!(lf.out, "bb_{:x}:", b.start);
         lf.flags = None;
+        lf.cur = None;
         lf.st = heights.get(&b.start).copied().unwrap_or(Stack {
             rsp: None,
             rbp: None,
@@ -1223,6 +1254,25 @@ pub fn lift(prog: &Program, f: &Function) -> Result<Lifted, String> {
     ir.push_str(&lf.out);
     ir.push_str(&lf.extra);
     ir.push_str("}\n");
+    if locs {
+        ir.push_str(
+            "\n!llvm.dbg.cu = !{!0}\n!llvm.module.flags = !{!2}\n\
+             !0 = distinct !DICompileUnit(language: DW_LANG_C, file: !3, producer: \"bunkai\", isOptimized: true, runtimeVersion: 0, emissionKind: FullDebug)\n\
+             !1 = distinct !DISubprogram(name: \"f\", scope: !3, file: !3, line: 1, type: !4, scopeLine: 1, spFlags: DISPFlagDefinition, unit: !0)\n\
+             !2 = !{i32 2, !\"Debug Info Version\", i32 3}\n\
+             !3 = !DIFile(filename: \"bunkai\", directory: \"/\")\n\
+             !4 = !DISubroutineType(types: !5)\n\
+             !5 = !{}\n",
+        );
+        for d in &lf.used {
+            let _ = writeln!(
+                ir,
+                "!{} = !DILocation(line: {}, column: 1, scope: !1)",
+                LOC0 + d,
+                d + 1
+            );
+        }
+    }
     Ok(Lifted {
         ir,
         unlifted: lf.unlifted,

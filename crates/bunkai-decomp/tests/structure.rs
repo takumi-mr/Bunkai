@@ -121,3 +121,27 @@ d:
     println!("{out}");
     assert!(out.contains("return"), "{out}");
 }
+
+#[test]
+fn switch_with_debug_locations() {
+    // the closing bracket of a switch carries the location: `], !dbg !9`
+    let out = c(r#"
+define i64 @f(i64 %x) !dbg !3 {
+entry:
+  switch i64 %x, label %d [
+    i64 1, label %a
+    i64 2, label %b
+  ], !dbg !9
+a:
+  ret i64 10, !dbg !9
+b:
+  ret i64 20, !dbg !9
+d:
+  ret i64 0, !dbg !9
+}
+!9 = !DILocation(line: 5, column: 1, scope: !3)
+"#);
+    println!("{out}");
+    assert!(out.contains("switch (x)"), "{out}");
+    assert!(out.contains("return 0x14"), "{out}");
+}
