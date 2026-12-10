@@ -1,63 +1,64 @@
-// One API, two transports: Tauri IPC in the desktop app, HTTP in browser mode.
-import type { Decompiled, Suggestions, CallGraph, Func, FuncSummary, HexDump, Info, RawOptions, Resolved, StringEntry, Symbols, Xrefs } from "./types";
+// One typed client for the API in openapi.json. Browser mode reaches it over
+// HTTP; the desktop app over its `bunkai:` URL scheme, answered in process.
+import { convertFileSrc } from "@tauri-apps/api/core";
+import createClient from "openapi-fetch";
+import type { paths } from "./schema";
+import type { CallGraph, RawOptions } from "./types";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-async function call<T>(cmd: string, args: Record<string, unknown> = {}, http?: { path: string; method?: string; body?: unknown }): Promise<T> {
-  if (isTauri) {
-    const { invoke } = await import("@tauri-apps/api/core");
-    try {
-      return await invoke<T>(cmd, args);
-    } catch (e: unknown) {
-      throw new Error(typeof e === "object" && e && "message" in e ? String((e as { message: string }).message) : String(e));
-    }
-  }
-  const h = http ?? { path: "/" + cmd };
-  const r = await fetch("/api" + h.path, {
-    method: h.method ?? "GET",
-    headers: h.body !== undefined && !(h.body instanceof ArrayBuffer) ? { "content-type": "application/json" } : undefined,
-    body: h.body === undefined ? undefined : h.body instanceof ArrayBuffer ? h.body : JSON.stringify(h.body),
-  });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || r.statusText);
-  return j as T;
+// `bunkai://localhost` or `http://bunkai.localhost`, depending on the platform
+const baseUrl = isTauri ? convertFileSrc("", "bunkai").replace(/\/$/, "") : "";
+const client = createClient<paths>({ baseUrl });
+
+/** the response body, or the server's error message as an exception */
+async function body<T>(request: Promise<{ data?: T; error?: unknown; response: Response }>): Promise<T> {
+  const { data, error, response } = await request;
+  if (response.ok) return data as T;
+  const message = typeof error === "object" && error && "error" in error ? String(error.error) : "";
+  throw new Error(message || response.statusText || `HTTP ${response.status}`);
 }
 
-const q = encodeURIComponent;
+const at = (addr: string) => ({ params: { path: { addr } } });
 
 export const api = {
-  info: () => call<Info>("info"),
-  functions: () => call<FuncSummary[]>("functions"),
-  func: (addr: string) => call<Func>("function", { addr }, { path: `/function/${addr}` }),
-  decompile: (addr: string) => call<Decompiled>("decompile", { addr }, { path: `/decompile/${addr}` }),
-  symbols: () => call<Symbols>("symbols"),
-  strings: () => call<StringEntry[]>("strings"),
-  xrefs: (addr: string) => call<Xrefs>("xrefs", { addr }, { path: `/xrefs/${addr}` }),
-  callgraph: (addr: string) => call<CallGraph>("callgraph", { addr }, { path: `/callgraph/${addr}` }),
-  hex: (addr: string, len = 2048) => call<HexDump>("hex", { addr, len }, { path: `/hex?addr=${q(addr)}&len=${len}` }),
-  resolve: (s: string) => call<Resolved>("resolve", { q: s }, { path: `/resolve?q=${q(s)}` }),
-  rename: (addr: string, name: string) => call("rename", { addr, name }, { path: "/rename", method: "POST", body: { addr, name } }),
-  /** how decompiled integer types are spelled: auto, fixed, lp64, llp64, ilp32, ip16l32 */
-  /** source language profile: auto, or an id from `Decompiled.langs` */
-  setLang: (name: string) => call("set_lang", { name }, { path: "/lang", method: "POST", body: { name } }),
-  setDataModel: (name: string) => call("set_data_model", { name }, { path: "/data_model", method: "POST", body: { name } }),
-  renameVar: (addr: string, slot: string, name: string) => call("rename_var", { addr, slot, name }, { path: "/rename_var", method: "POST", body: { addr, slot, name } }),
-  suggestions: () => call<Suggestions>("suggestions"),
+  info: () => body(client.GET("/api/info")),
+  functions: () => body(client.GET("/api/functions")),
+  func: (addr: string) => body(client.GET("/api/function/{addr}", at(addr))),
+  decompile: (addr: string) => body(client.GET("/api/decompile/{addr}", at(addr))),
+  symbols: () => body(client.GET("/api/symbols")),
+  strings: () => body(client.GET("/api/strings")),
+  xrefs: (addr: string) => body(client.GET("/api/xrefs/{addr}", at(addr))),
+  // openapi-fetch widens tuples to arrays, so the schema type is restated
+  callgraph: (addr: string) => body(client.GET("/api/callgraph/{addr}", at(addr))) as Promise<CallGraph>,
+  hex: (addr: string, len = 2048) => body(client.GET("/api/hex", { params: { query: { addr, len } } })),
+  resolve: (q: string) => body(client.GET("/api/resolve", { params: { query: { q } } })),
+  rename: (addr: string, name: string) => body(client.POST("/api/rename", { body: { addr, name } })),
+  setLang: (name: string) => body(client.POST("/api/lang", { body: { name } })),
+  setDataModel: (name: string) => body(client.POST("/api/data_model", { body: { name } })),
+  renameVar: (addr: string, slot: string, name: string) => body(client.POST("/api/rename_var", { body: { addr, slot, name } })),
+  suggestions: () => body(client.GET("/api/suggestions")),
   /** accept (becomes a user name / comment) or reject a provisional AI name; `slot` for a variable */
   resolveSuggestion: (addr: string, accept: boolean, slot?: string) =>
-    call("resolve_suggestion", { addr, slot: slot ?? null, accept }, { path: "/suggestion", method: "POST", body: { addr, slot: slot ?? null, accept } }),
-  comment: (addr: string, comment: string) => call("comment", { addr, comment }, { path: "/comment", method: "POST", body: { addr, comment } }),
+    body(client.POST("/api/suggestion", { body: { addr, slot: slot ?? null, accept } })),
+  comment: (addr: string, comment: string) => body(client.POST("/api/comment", { body: { addr, comment } })),
 
-  /** desktop: analyse a file on disk */
-  openPath: (path: string, raw?: RawOptions) => call<{ functions: number }>("open_path", { path, raw }),
-  /** both: analyse an in-memory file (browser upload / dropped blob) */
-  openFile: async (file: File, raw: RawOptions = {}) => {
-    const buf = await file.arrayBuffer();
-    if (isTauri) return call<{ functions: number }>("open_bytes", { name: file.name, data: Array.from(new Uint8Array(buf)), raw });
-    const p = `/upload?name=${q(file.name)}&arch=${q(raw.arch ?? "")}&base=${q(raw.base ?? "0")}&big_endian=${raw.big_endian ? "true" : "false"}`;
-    return call<{ functions: number }>("upload", {}, { path: p, method: "POST", body: buf });
-  },
-  startupFile: () => (isTauri ? call<string | null>("startup_file") : Promise.resolve(null)),
-  projectSave: (path: string) => call("project_save", { path }),
-  projectLoad: (path: string) => call("project_load", { path }),
+  /** analyse an in-memory file (picked or dropped) */
+  openFile: async (file: File, raw: RawOptions = {}) =>
+    body(client.POST("/api/upload", {
+      params: { query: { name: file.name, arch: raw.arch ?? undefined, base: raw.base ?? undefined, big_endian: raw.big_endian } },
+      // sent as is; the generated type of a binary body is a number array
+      body: (await file.arrayBuffer()) as unknown as number[],
+      bodySerializer: b => b as unknown as ArrayBuffer,
+      headers: { "content-type": "application/octet-stream" },
+    })),
+  /** the annotations of the open file (browser mode downloads them from `exportUrl`) */
+  exportUrl: "/api/project",
+  importAnnotations: (annotations: Record<string, never>) => body(client.POST("/api/project", { body: annotations })),
+
+  // desktop only: these read and write files by path
+  openPath: (path: string, raw?: RawOptions) => body(client.POST("/api/open_path", { body: { path, raw } })),
+  startupFile: async () => (isTauri ? ((await body(client.GET("/api/startup_file"))).path ?? null) : null),
+  projectSave: (path: string) => body(client.POST("/api/project_save", { body: { path } })),
+  projectLoad: (path: string) => body(client.POST("/api/project_load", { body: { path } })),
 };

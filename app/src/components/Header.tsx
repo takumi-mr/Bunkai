@@ -13,7 +13,7 @@ export function Header() {
       const path = await save({ defaultPath: "project.bunkai.json", filters: [{ name: "Bunkai project", extensions: ["json"] }] });
       if (path) { await api.projectSave(path); showToast("project saved"); }
     } else {
-      location.href = "/api/project";
+      location.href = api.exportUrl;
     }
   };
   const importProject = async () => {
@@ -29,8 +29,8 @@ export function Header() {
       inp.onchange = async () => {
         const f = inp.files?.[0];
         if (!f) return;
-        const r = await fetch("/api/project", { method: "POST", headers: { "content-type": "application/json" }, body: await f.text() });
-        if (r.ok) { await refresh(); showToast("project loaded"); } else showToast("import failed");
+        try { await api.importAnnotations(JSON.parse(await f.text())); await refresh(); showToast("project loaded"); }
+        catch { showToast("import failed"); }
       };
       inp.click();
     }

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/bunkai-core", "crates/bunkai-service", "crates/bunkai", "app/src-tauri", "crates/bunkai-debug", "crates/bunkai-mcp", "crates/bunkai-ai", "crates/bunkai-llvm", "crates/bunkai-decomp", "crates/bunkai-lang"]
+members = ["crates/bunkai-core", "crates/bunkai-service", "crates/bunkai", "app/src-tauri", "crates/bunkai-debug", "crates/bunkai-mcp", "crates/bunkai-ai", "crates/bunkai-llvm", "crates/bunkai-decomp", "crates/bunkai-lang", "crates/bunkai-api"]
 
 [workspace.package]
 version = "0.1.0" # x-release-please-version

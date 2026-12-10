@@ -186,23 +186,26 @@ bunkai label --eval samples/hello_x64.elf    # シンボルを隠して推測さ
 ```
 crates/
   bunkai-core/         解析エンジン（ローダ、逆アセンブラ、関数/CFG/xref 解析）
-  bunkai-service/      UI 向け API（セッション、アノテーション、JSON 応答）
+  bunkai-service/      UI 向けの処理（セッション、アノテーション、型付きの応答）
+  bunkai-api/          UI が使う HTTP API とその OpenAPI 定義
   bunkai-debug/        デバッグ接続（GDB リモートプロトコル、UART、TCP / シリアルの通信路）
   bunkai-mcp/          MCP サーバ（AI エージェント向けのツール）
   bunkai-ai/           Claude API のクライアントと、仮の名前付け（bunkai label）
   bunkai-llvm/         LLVM IR へのリフト（x86-64 / AArch64 / RISC-V）と、LLVM による最適化
   bunkai-lang/         言語プロファイル（C / Rust / Go）：検出・呼び出し規約・デマングル・イディオム書き換え
   bunkai-decomp/       最適化後の IR から AST（構造化）と疑似 C を作る（LLVM にも解析エンジンにも依存しない）
-  bunkai/              CLI + ブラウザ版の HTTP サーバ (axum)。app/dist を埋め込む
+  bunkai/              CLI + ブラウザ版のサーバ。app/dist を埋め込む
 app/                   フロントエンド（bun + Vite + React + TypeScript + zustand）
-  src/api.ts           通信層：Tauri では invoke、ブラウザでは fetch を使う
+  openapi.json         API の定義（`task api` で生成）
+  src/api.ts           通信層：定義から作った型を使う HTTP クライアント
   src/components/      シンボル一覧、リスティング、関数グラフ、コールグラフ、Hex、インスペクタ
   src/graph/           グラフのレイアウト（Sugiyama 方式の簡易版）とパン/ズーム
-  src-tauri/           デスクトップアプリ（Tauri 2）。コマンドは bunkai-service を呼ぶだけ
+  src-tauri/           デスクトップアプリ（Tauri 2）。API を `bunkai:` スキームで提供する
+tools/openapi/         API の定義から TypeScript の型を作る
 samples/               テスト用バイナリ（build.sh で再生成：gcc / clang / lld / llvm-dlltool が必要）
 ```
 
-React の UI は 1 つのコードで、デスクトップ版（Tauri IPC）とブラウザ版（HTTP）の両方に対応しています。どちらの経路も `bunkai-service` の同じ関数を呼びます。内部設計や拡張手順の詳細は [docs/architecture.md](docs/architecture.md) を参照してください。
+React の UI は 1 つのコードで、デスクトップ版とブラウザ版の両方に対応しています。どちらも同じ HTTP API（`bunkai-api`）を呼びます（デスクトップ版はポートを開かず、プロセス内で処理します）。内部設計や拡張手順の詳細は [docs/architecture.md](docs/architecture.md) を参照してください。
 
 ## 性能の目安
 

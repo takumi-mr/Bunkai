@@ -9,10 +9,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::RwLock;
+use types::*;
+use utoipa::ToSchema;
 
 pub mod decompile;
 pub mod naming;
 pub mod project;
+pub mod types;
 pub use naming::Suggestion;
 
 // ------------------------------------------------------------------ errors
@@ -75,7 +78,7 @@ pub fn parse_addr(s: &str) -> Option<u64> {
 }
 
 /// Options for files without a recognised header.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct RawOptions {
     /// architecture name (x86, x86_64, arm, thumb, arm64, mips, mips64, ppc, ppc64, riscv32, riscv64)
     pub arch: Option<String>,
@@ -207,8 +210,11 @@ impl Session {
         Ok(())
     }
 
-    fn summary(&self) -> Value {
-        json!({ "functions": self.prog.functions.len(), "path": self.prog.bin.info.path })
+    fn summary(&self) -> Opened {
+        Opened {
+            functions: self.prog.functions.len(),
+            path: self.prog.bin.info.path.clone(),
+        }
     }
 }
 
@@ -243,7 +249,7 @@ impl Service {
             .ok_or_else(|| Error::not_found("no file loaded"))?)
     }
 
-    pub fn set_program(&self, prog: Program, sidecar: Option<PathBuf>) -> Value {
+    pub fn set_program(&self, prog: Program, sidecar: Option<PathBuf>) -> Opened {
         let s = Session::new(prog, sidecar);
         let v = s.summary();
         *self.inner.write().unwrap() = Some(s);
@@ -252,7 +258,7 @@ impl Service {
 
     /// Analyse a file on disk; annotations are persisted next to it.
     /// A project directory (or its manifest) opens the project's main binary.
-    pub fn open_path(&self, path: &str, raw: &RawOptions) -> Result<Value> {
+    pub fn open_path(&self, path: &str, raw: &RawOptions) -> Result<Opened> {
         if project::Project::find(std::path::Path::new(path)).is_some() {
             let p = project::Project::open(std::path::Path::new(path))?;
             return self.open_entry(&p, p.main_entry()?);
@@ -262,14 +268,14 @@ impl Service {
     }
 
     /// Analyse one file of a project; annotations are persisted in the project.
-    pub fn open_entry(&self, p: &project::Project, e: &project::Entry) -> Result<Value> {
+    pub fn open_entry(&self, p: &project::Project, e: &project::Entry) -> Result<Opened> {
         let file = p.file_path(e);
         let prog = analyze_file(&file.to_string_lossy(), &e.raw.to_load_options()?)?;
         Ok(self.set_program(prog, Some(p.annotations_path(e))))
     }
 
     /// Analyse bytes (uploads); annotations live in memory.
-    pub fn open_bytes(&self, name: &str, data: Vec<u8>, raw: &RawOptions) -> Result<Value> {
+    pub fn open_bytes(&self, name: &str, data: Vec<u8>, raw: &RawOptions) -> Result<Opened> {
         let prog = analyze_bytes(name, data, &raw.to_load_options()?)?;
         Ok(self.set_program(prog, None))
     }
@@ -278,74 +284,119 @@ impl Service {
         self.inner.read().map(|g| g.is_some()).unwrap_or(false)
     }
 
-    pub fn info(&self) -> Result<Value> {
+    pub fn info(&self) -> Result<Info> {
         self.read(|s| {
             let p = &s.prog;
             let i = &p.bin.info;
-            Ok(json!({
-                "path": i.path, "format": i.format, "arch": i.arch, "bits": i.bits, "endian": i.endian,
-                "entry": h(i.entry), "base": h(i.base), "file_size": i.file_size, "libraries": i.libraries,
-                "persistent": s.sidecar.is_some(),
-                "counts": { "functions": p.functions.len(), "imports": p.bin.imports.len(), "exports": p.bin.exports.len(),
-                            "symbols": p.bin.symbols.len(), "strings": p.strings.len() },
-                "sections": p.bin.sections.iter().map(|s| json!({
-                    "name": s.name, "addr": h(s.addr), "size": s.size, "offset": h(s.file_offset), "file_size": s.file_size,
-                    "perm": format!("{}{}{}", if s.read {'r'} else {'-'}, if s.write {'w'} else {'-'}, if s.exec {'x'} else {'-'}),
-                })).collect::<Vec<_>>(),
-            }))
-        })
-    }
-
-    pub fn functions(&self) -> Result<Value> {
-        self.read(|s| {
-            let lang = s.display_lang();
-            Ok(Value::Array(
-                s.prog
-                    .functions
-                    .values()
-                    .map(|f| {
-                        json!({
-                            "addr": h(f.addr), "name": s.display_name(f.addr, lang).map(|(n, _)| n), "size": f.size, "blocks": f.blocks.len(),
-                            "insns": f.insn_count(), "thunk": f.thunk_of,
-                            "prov": s.provisional(f.addr),
-                            "xrefs": s.prog.xrefs_to.get(&f.addr).map(|v| v.len()).unwrap_or(0),
-                        })
+            let perm = |x: &bunkai_core::loader::Section| {
+                format!(
+                    "{}{}{}",
+                    if x.read { 'r' } else { '-' },
+                    if x.write { 'w' } else { '-' },
+                    if x.exec { 'x' } else { '-' }
+                )
+            };
+            Ok(Info {
+                path: i.path.clone(),
+                format: i.format,
+                arch: i.arch,
+                bits: i.bits,
+                endian: i.endian,
+                entry: h(i.entry),
+                base: h(i.base),
+                file_size: i.file_size,
+                libraries: i.libraries.clone(),
+                persistent: s.sidecar.is_some(),
+                counts: Counts {
+                    functions: p.functions.len(),
+                    imports: p.bin.imports.len(),
+                    exports: p.bin.exports.len(),
+                    symbols: p.bin.symbols.len(),
+                    strings: p.strings.len(),
+                },
+                sections: p
+                    .bin
+                    .sections
+                    .iter()
+                    .map(|x| Section {
+                        name: x.name.clone(),
+                        addr: h(x.addr),
+                        size: x.size,
+                        offset: h(x.file_offset),
+                        file_size: x.file_size,
+                        perm: perm(x),
                     })
                     .collect(),
-            ))
+            })
         })
     }
 
-    pub fn function(&self, at: &str) -> Result<Value> {
+    pub fn functions(&self) -> Result<Vec<FuncSummary>> {
+        self.read(|s| {
+            let lang = s.display_lang();
+            Ok(s.prog
+                .functions
+                .values()
+                .map(|f| FuncSummary {
+                    addr: h(f.addr),
+                    name: s.display_name(f.addr, lang).map(|(n, _)| n),
+                    size: f.size,
+                    blocks: f.blocks.len(),
+                    insns: f.insn_count(),
+                    thunk: f.thunk_of.clone(),
+                    prov: s.provisional(f.addr).cloned(),
+                    xrefs: s.prog.xrefs_to.get(&f.addr).map(|v| v.len()).unwrap_or(0),
+                })
+                .collect())
+        })
+    }
+
+    pub fn function(&self, at: &str) -> Result<Func> {
         let a = addr(at)?;
         self.read(|s| {
-            let f = s.prog.function_containing(a).ok_or_else(|| Error::not_found(format!("no function at {at}")))?;
+            let f = s
+                .prog
+                .function_containing(a)
+                .ok_or_else(|| Error::not_found(format!("no function at {at}")))?;
             let lang = s.display_lang();
             let name_of = |x: u64| s.display_name(x, lang).map(|(n, _)| n);
-            let blocks: Vec<Value> = f
+            let named = |x: u64| NamedAddr {
+                addr: h(x),
+                name: name_of(x),
+            };
+            let blocks = f
                 .blocks
                 .iter()
-                .map(|b| {
-                    json!({
-                        "start": h(b.start), "end": h(b.end),
-                        "succs": b.succs.iter().map(|x| h(*x)).collect::<Vec<_>>(),
-                        "insns": b.insns.iter().map(|i| json!({
-                            "a": h(i.addr),
-                            "b": i.bytes.iter().map(|x| format!("{x:02x}")).collect::<String>(),
-                            "m": i.mnemonic, "o": i.op_str, "f": i.flow,
-                            "t": i.target.map(h),
-                            "tn": i.target.and_then(name_of),
-                            "tp": i.target.is_some_and(|t| s.provisional(t).is_some()),
-                            "vn": s.var_notes(f.addr, i),
-                            "lbl": if i.addr != f.addr { s.ann.names.get(&i.addr).cloned() } else { None },
-                            "ac": s.prog.auto_comment_with(i, &name_of),
-                            "c": s.ann.comments.get(&i.addr),
-                            "x": s.prog.xrefs_to.get(&i.addr).map(|v| v.len()).unwrap_or(0),
-                        })).collect::<Vec<_>>(),
-                    })
+                .map(|b| Block {
+                    start: h(b.start),
+                    end: h(b.end),
+                    succs: b.succs.iter().map(|x| h(*x)).collect(),
+                    insns: b
+                        .insns
+                        .iter()
+                        .map(|i| Insn {
+                            a: h(i.addr),
+                            b: i.bytes.iter().map(|x| format!("{x:02x}")).collect(),
+                            m: i.mnemonic.clone(),
+                            o: i.op_str.clone(),
+                            f: i.flow,
+                            t: i.target.map(h),
+                            tn: i.target.and_then(name_of),
+                            tp: i.target.is_some_and(|t| s.provisional(t).is_some()),
+                            vn: s.var_notes(f.addr, i),
+                            lbl: if i.addr != f.addr {
+                                s.ann.names.get(&i.addr).cloned()
+                            } else {
+                                None
+                            },
+                            ac: s.prog.auto_comment_with(i, &name_of),
+                            c: s.ann.comments.get(&i.addr).cloned(),
+                            x: s.prog.xrefs_to.get(&i.addr).map(|v| v.len()).unwrap_or(0),
+                        })
+                        .collect(),
                 })
                 .collect();
-            let callers: Vec<Value> = s
+            let callers = s
                 .prog
                 .xrefs_to
                 .get(&f.addr)
@@ -355,53 +406,98 @@ impl Service {
                 .filter_map(|x| x.func)
                 .collect::<BTreeSet<_>>()
                 .into_iter()
-                .map(|c| json!({ "addr": h(c), "name": name_of(c) }))
+                .map(named)
                 .collect();
-            let callees: Vec<Value> = f.calls.iter().map(|c| json!({ "addr": h(*c), "name": name_of(*c) })).collect();
-            Ok(json!({
-                "addr": h(f.addr), "name": name_of(f.addr), "size": f.size, "thunk": f.thunk_of,
-                "prov": s.provisional(f.addr),
-                "vars": s.ann.suggested_vars.get(&f.addr).map(|m| m.iter().map(|(k, v)| json!({"slot": k, "name": v.name, "confidence": v.confidence, "reason": v.reason})).collect::<Vec<_>>()).unwrap_or_default(),
-                "comment": s.ann.comments.get(&f.addr),
-                "blocks": blocks, "callers": callers, "callees": callees,
-            }))
-        })
-    }
-
-    pub fn symbols(&self) -> Result<Value> {
-        self.read(|s| {
-            let b = &s.prog.bin;
-            let thunks: BTreeMap<&str, u64> = s.prog.functions.values().filter_map(|f| f.thunk_of.as_deref().map(|t| (t, f.addr))).collect();
-            Ok(json!({
-                "imports": b.imports.iter().map(|i| json!({
-                    "name": i.name, "library": i.library, "slot": h(i.slot), "stub": i.stub.map(h),
-                    "thunk": thunks.get(i.name.as_str()).map(|a| h(*a)),
-                })).collect::<Vec<_>>(),
-                "exports": b.exports.iter().map(|e| json!({"name": e.name, "addr": h(e.addr)})).collect::<Vec<_>>(),
-                "symbols": b.symbols.iter().map(|x| json!({"name": x.name, "addr": h(x.addr), "size": x.size, "kind": x.kind})).collect::<Vec<_>>(),
-            }))
-        })
-    }
-
-    pub fn strings(&self) -> Result<Value> {
-        self.read(|s| {
-            Ok(Value::Array(
-                s.prog
-                    .strings
-                    .iter()
-                    .map(|x| {
-                        json!({"addr": h(x.addr), "enc": x.encoding, "value": x.value, "section": x.section,
-                               "xrefs": s.prog.xrefs_to.get(&x.addr).map(|v| v.len()).unwrap_or(0)})
+            Ok(Func {
+                addr: h(f.addr),
+                name: name_of(f.addr),
+                size: f.size,
+                thunk: f.thunk_of.clone(),
+                prov: s.provisional(f.addr).cloned(),
+                vars: s
+                    .ann
+                    .suggested_vars
+                    .get(&f.addr)
+                    .into_iter()
+                    .flatten()
+                    .map(|(k, v)| VarSuggestion {
+                        slot: k.clone(),
+                        name: v.name.clone(),
+                        confidence: v.confidence,
+                        reason: v.reason.clone(),
                     })
                     .collect(),
-            ))
+                comment: s.ann.comments.get(&f.addr).cloned(),
+                blocks,
+                callers,
+                callees: f.calls.iter().map(|c| named(*c)).collect(),
+            })
         })
     }
 
-    pub fn xrefs(&self, at: &str) -> Result<Value> {
+    pub fn symbols(&self) -> Result<Symbols> {
+        self.read(|s| {
+            let b = &s.prog.bin;
+            let thunks: BTreeMap<&str, u64> = s
+                .prog
+                .functions
+                .values()
+                .filter_map(|f| f.thunk_of.as_deref().map(|t| (t, f.addr)))
+                .collect();
+            Ok(Symbols {
+                imports: b
+                    .imports
+                    .iter()
+                    .map(|i| Import {
+                        name: i.name.clone(),
+                        library: i.library.clone(),
+                        slot: h(i.slot),
+                        stub: i.stub.map(h),
+                        thunk: thunks.get(i.name.as_str()).map(|a| h(*a)),
+                    })
+                    .collect(),
+                exports: b
+                    .exports
+                    .iter()
+                    .map(|e| Export {
+                        name: e.name.clone(),
+                        addr: h(e.addr),
+                    })
+                    .collect(),
+                symbols: b
+                    .symbols
+                    .iter()
+                    .map(|x| Symbol {
+                        name: x.name.clone(),
+                        addr: h(x.addr),
+                        size: x.size,
+                        kind: x.kind,
+                    })
+                    .collect(),
+            })
+        })
+    }
+
+    pub fn strings(&self) -> Result<Vec<StringEntry>> {
+        self.read(|s| {
+            Ok(s.prog
+                .strings
+                .iter()
+                .map(|x| StringEntry {
+                    addr: h(x.addr),
+                    enc: x.encoding.to_string(),
+                    value: x.value.clone(),
+                    section: x.section.clone(),
+                    xrefs: s.prog.xrefs_to.get(&x.addr).map(|v| v.len()).unwrap_or(0),
+                })
+                .collect())
+        })
+    }
+
+    pub fn xrefs(&self, at: &str) -> Result<Xrefs> {
         let a = addr(at)?;
         self.read(|s| {
-            let v: Vec<Value> = s
+            let xrefs = s
                 .prog
                 .xrefs_to
                 .get(&a)
@@ -412,35 +508,46 @@ impl Service {
                         .func
                         .and_then(|f| s.prog.functions.get(&f))
                         .and_then(|f| f.insns().find(|i| i.addr == x.from));
-                    json!({
-                        "from": h(x.from), "kind": x.kind,
-                        "func": x.func.map(h), "func_name": x.func.and_then(|f| s.name_of(f)),
-                        "text": insn.map(|i| format!("{} {}", i.mnemonic, i.op_str)),
-                    })
+                    Xref {
+                        from: h(x.from),
+                        kind: x.kind.into(),
+                        func: x.func.map(h),
+                        func_name: x.func.and_then(|f| s.name_of(f)),
+                        text: insn.map(|i| format!("{} {}", i.mnemonic, i.op_str)),
+                    }
                 })
                 .collect();
-            Ok(json!({ "addr": h(a), "name": s.name_of(a), "xrefs": v }))
+            Ok(Xrefs {
+                addr: h(a),
+                name: s.name_of(a),
+                xrefs,
+            })
         })
     }
 
-    pub fn hex(&self, at: &str, len: Option<usize>) -> Result<Value> {
+    pub fn hex(&self, at: &str, len: Option<usize>) -> Result<HexDump> {
         let a = addr(at)?;
         self.read(|s| {
             let b = &s.prog.bin;
-            let sec = b.section_at(a).ok_or_else(|| Error::not_found("address not mapped"))?;
+            let sec = b
+                .section_at(a)
+                .ok_or_else(|| Error::not_found("address not mapped"))?;
             let len = len.unwrap_or(1024).min(1 << 16);
             let bytes = b.read(a, len).unwrap_or(&[]);
-            Ok(json!({
-                "addr": h(a), "section": sec.name, "sec_start": h(sec.addr), "sec_end": h(sec.addr + sec.size),
-                "bytes": bytes.iter().map(|x| format!("{x:02x}")).collect::<String>(),
-                "func": s.prog.function_containing(a).map(|f| h(f.addr)),
-                "name": s.name_of(a),
-                "string": s.prog.string_at(a).map(|x| &x.value),
-            }))
+            Ok(HexDump {
+                addr: h(a),
+                section: sec.name.clone(),
+                sec_start: h(sec.addr),
+                sec_end: h(sec.addr + sec.size),
+                bytes: bytes.iter().map(|x| format!("{x:02x}")).collect(),
+                func: s.prog.function_containing(a).map(|f| h(f.addr)),
+                name: s.name_of(a),
+                string: s.prog.string_at(a).map(|x| x.value.clone()),
+            })
         })
     }
 
-    pub fn resolve(&self, q: &str) -> Result<Value> {
+    pub fn resolve(&self, q: &str) -> Result<Resolved> {
         let t = q.trim();
         self.read(|s| {
             let found = s
@@ -470,15 +577,15 @@ impl Service {
                     .map_err(Error::bad)?
                     .ok_or_else(|| Error::not_found(format!("cannot resolve '{t}'")))?,
             };
-            Ok(json!({
-                "addr": h(found),
-                "func": s.prog.function_containing(found).map(|f| h(f.addr)),
-                "mapped": s.prog.bin.is_mapped(found),
-            }))
+            Ok(Resolved {
+                addr: h(found),
+                func: s.prog.function_containing(found).map(|f| h(f.addr)),
+                mapped: s.prog.bin.is_mapped(found),
+            })
         })
     }
 
-    pub fn callgraph(&self, at: &str) -> Result<Value> {
+    pub fn callgraph(&self, at: &str) -> Result<CallGraph> {
         let a = addr(at)?;
         self.read(|s| {
             // two levels of callees and one level of callers
@@ -505,15 +612,21 @@ impl Service {
                     edges.insert((f, a));
                 }
             }
-            Ok(json!({
-                "root": h(a),
-                "nodes": nodes.iter().map(|n| json!({"addr": h(*n), "name": s.name_of(*n).unwrap_or_else(|| h(*n))})).collect::<Vec<_>>(),
-                "edges": edges.iter().map(|(x, y)| json!([h(*x), h(*y)])).collect::<Vec<_>>(),
-            }))
+            Ok(CallGraph {
+                root: h(a),
+                nodes: nodes
+                    .iter()
+                    .map(|n| GraphNode {
+                        addr: h(*n),
+                        name: s.name_of(*n).unwrap_or_else(|| h(*n)),
+                    })
+                    .collect(),
+                edges: edges.iter().map(|(x, y)| [h(*x), h(*y)]).collect(),
+            })
         })
     }
 
-    pub fn rename(&self, at: &str, name: &str) -> Result<Value> {
+    pub fn rename(&self, at: &str, name: &str) -> Result<Ack> {
         let a = addr(at)?;
         let name = name.trim().to_string();
         self.write(|s| {
@@ -526,36 +639,36 @@ impl Service {
                 s.ann.names.insert(a, name);
             }
             s.save()?;
-            Ok(json!({"ok": true}))
+            Ok(Ack { ok: true })
         })
     }
 
     /// Choose the source language the decompiler assumes: `auto` or a profile id (`c`, `rust`, `go`).
-    pub fn set_lang(&self, id: &str) -> Result<Value> {
+    pub fn set_lang(&self, id: &str) -> Result<Ack> {
         let id = id.trim().to_ascii_lowercase();
         self.write(|s| {
             bunkai_lang::select(&s.prog, Some(&id)).map_err(Error::bad)?;
             s.ann.lang = (id != "auto" && !id.is_empty()).then_some(id);
             s.save()?;
-            Ok(json!({"ok": true}))
+            Ok(Ack { ok: true })
         })
     }
 
     /// Choose how decompiled integer types are spelled: `auto`, `fixed` (`int32_t`) or a data
     /// model (`lp64`, `llp64`, `ilp32`, `ip16l32`).
-    pub fn set_data_model(&self, name: &str) -> Result<Value> {
+    pub fn set_data_model(&self, name: &str) -> Result<Ack> {
         let name = name.trim().to_ascii_lowercase();
         self.write(|s| {
             decompile::style_for(&s.prog, Some(&name)).map_err(Error::bad)?;
             s.ann.data_model = (name != "auto" && !name.is_empty()).then_some(name);
             s.save()?;
-            Ok(json!({"ok": true}))
+            Ok(Ack { ok: true })
         })
     }
 
     /// Name (or, with an empty name, restore) the variable kept in stack slot `slot`
     /// (`rbp-0x14`) of the function containing `at`.
-    pub fn rename_var(&self, at: &str, slot: &str, name: &str) -> Result<Value> {
+    pub fn rename_var(&self, at: &str, slot: &str, name: &str) -> Result<Ack> {
         let a = addr(at)?;
         let name = name.trim().to_string();
         if name.chars().any(|c| c.is_whitespace()) {
@@ -589,11 +702,11 @@ impl Service {
                 }
             }
             s.save()?;
-            Ok(json!({"ok": true}))
+            Ok(Ack { ok: true })
         })
     }
 
-    pub fn comment(&self, at: &str, comment: &str) -> Result<Value> {
+    pub fn comment(&self, at: &str, comment: &str) -> Result<Ack> {
         let a = addr(at)?;
         self.write(|s| {
             if comment.trim().is_empty() {
@@ -602,7 +715,7 @@ impl Service {
                 s.ann.comments.insert(a, comment.to_string());
             }
             s.save()?;
-            Ok(json!({"ok": true}))
+            Ok(Ack { ok: true })
         })
     }
 
@@ -625,7 +738,7 @@ impl Service {
     }
 
     /// Pseudo-C of the function containing `at`, with the callees it names (for links in the UI).
-    pub fn decompile(&self, at: &str) -> Result<Value> {
+    pub fn decompile(&self, at: &str) -> Result<Decompiled> {
         let a = addr(at)?;
         self.read(|s| {
             let f = s
@@ -648,12 +761,14 @@ impl Service {
             // identifiers in the output that are functions of this binary
             let words: BTreeSet<&str> = c
                 .split(|ch: char| {
-                    !(ch.is_ascii_alphanumeric() || ch == '_' || (ch == ':' && lang.qualified_symbols()))
+                    !(ch.is_ascii_alphanumeric()
+                        || ch == '_'
+                        || (ch == ':' && lang.qualified_symbols()))
                 })
                 .map(|word| word.trim_matches(':'))
                 .filter(|w| !w.is_empty())
                 .collect();
-            let mut links = serde_json::Map::new();
+            let mut links: BTreeMap<String, String> = BTreeMap::new();
             for g in s.prog.functions.values() {
                 let n = s
                     .prog
@@ -666,23 +781,24 @@ impl Service {
                     None => decompile::c_ident(&n),
                 };
                 if words.contains(id.as_str()) {
-                    links.insert(id, json!(h(g.addr)));
+                    links.insert(id, h(g.addr));
                 }
             }
             // names the user or a model gave to the things the output mentions
-            let mut names = serde_json::Map::new();
+            let mut names: BTreeMap<String, NameRef> = BTreeMap::new();
             let mut put = |id: &str, a: u64| {
                 if let Some((n, prov)) = s.display_name(a, lang) {
                     names.insert(
                         id.to_string(),
-                        json!({"addr": h(a), "name": n, "prov": prov}),
+                        NameRef {
+                            addr: h(a),
+                            name: n,
+                            prov,
+                        },
                     );
                 }
             };
-            for (id, a) in links
-                .iter()
-                .filter_map(|(k, v)| Some((k, addr(v.as_str()?).ok()?)))
-            {
+            for (id, a) in links.iter().filter_map(|(k, v)| Some((k, addr(v).ok()?))) {
                 put(id, a);
             }
             let mut by_label: Option<BTreeMap<String, u64>> = None;
@@ -716,45 +832,57 @@ impl Service {
                 }
             }
             // variables kept in stack slots: user names, then provisional ones
-            let mut vars = serde_json::Map::new();
+            let mut vars: BTreeMap<String, VarRef> = BTreeMap::new();
             for d in &fs {
                 for (v, slot) in &d.slots {
                     let user = s.ann.var_names.get(&f.addr).and_then(|m| m.get(slot));
                     let sug = s.ann.suggested_vars.get(&f.addr).and_then(|m| m.get(slot));
-                    let mut o = json!({"slot": slot});
+                    let mut o = VarRef {
+                        slot: slot.clone(),
+                        name: None,
+                        prov: None,
+                        reason: None,
+                    };
                     if let Some(n) = user {
-                        o["name"] = json!(n);
-                        o["prov"] = json!(false);
+                        o.name = Some(n.clone());
+                        o.prov = Some(false);
                     } else if let Some(g) = sug {
-                        o["name"] = json!(g.name);
-                        o["prov"] = json!(true);
-                        o["reason"] = json!(g.reason);
+                        o.name = Some(g.name.clone());
+                        o.prov = Some(true);
+                        o.reason = Some(g.reason.clone());
                     }
                     vars.insert(v.clone(), o);
                 }
             }
-            Ok(json!({
-                "addr": h(f.addr),
-                "name": s.display_name(f.addr, lang).map(|(n, _)| n),
-                "names": names,
-                "vars": vars,
+            let (detected_lang, score) = bunkai_lang::detect(&s.prog);
+            Ok(Decompiled {
+                addr: h(f.addr),
+                name: s.display_name(f.addr, lang).map(|(n, _)| n),
+                names,
+                vars,
                 // the spelling in force, and what detection would pick
-                "types": s.ann.data_model.clone().unwrap_or_else(|| "auto".into()),
-                "detected": decompile::model_for(&s.prog).name,
+                types: s.ann.data_model.clone().unwrap_or_else(|| "auto".into()),
+                detected: decompile::model_for(&s.prog).name.to_string(),
                 // the language profile in force, what detection would pick, and the choices
-                "lang": s.ann.lang.clone().unwrap_or_else(|| "auto".into()),
-                "lang_used": lang.id(),
-                "lang_detected": {
-                    "id": bunkai_lang::detect(&s.prog).0.id(),
-                    "score": bunkai_lang::detect(&s.prog).1,
+                lang: s.ann.lang.clone().unwrap_or_else(|| "auto".into()),
+                lang_used: lang.id().to_string(),
+                lang_detected: Detected {
+                    id: detected_lang.id().to_string(),
+                    score,
                 },
-                "langs": bunkai_lang::all().iter().map(|l| json!({"id": l.id(), "name": l.name()})).collect::<Vec<_>>(),
-                "c": c,
-                "gotos": c.matches("goto ").count(),
+                langs: bunkai_lang::all()
+                    .iter()
+                    .map(|l| LangChoice {
+                        id: l.id().to_string(),
+                        name: l.name().to_string(),
+                    })
+                    .collect(),
+                gotos: c.matches("goto ").count(),
+                c,
                 // machine address each line was made from (null: none)
-                "lines": lines.iter().map(|a| a.map(h)).collect::<Vec<_>>(),
-                "links": links,
-            }))
+                lines: lines.iter().map(|a| a.map(h)).collect(),
+                links,
+            })
         })
     }
 
@@ -779,7 +907,7 @@ impl Service {
 
     /// Record a provisional name. With `slot` (e.g. `rbp-0x14`) it names a stack
     /// variable of the function containing `at`; otherwise the function / data at `at`.
-    pub fn suggest(&self, at: &str, slot: Option<&str>, sug: Suggestion) -> Result<Value> {
+    pub fn suggest(&self, at: &str, slot: Option<&str>, sug: Suggestion) -> Result<Ack> {
         let a = addr(at)?;
         let name: String = sug
             .name
@@ -820,31 +948,42 @@ impl Service {
                 }
             }
             s.save()?;
-            Ok(json!({"ok": true}))
+            Ok(Ack { ok: true })
         })
     }
 
     /// All provisional names (functions / data, then stack variables).
-    pub fn suggestions(&self) -> Result<Value> {
+    pub fn suggestions(&self) -> Result<Suggestions> {
         self.read(|s| {
-            let named: Vec<Value> = s
+            let names = s
                 .ann
                 .suggested
                 .iter()
-                .map(|(a, v)| json!({ "addr": h(*a), "current": s.name_of(*a), "active": s.provisional(*a).is_some(), "suggestion": v }))
+                .map(|(a, v)| NamedSuggestion {
+                    addr: h(*a),
+                    current: s.name_of(*a),
+                    active: s.provisional(*a).is_some(),
+                    suggestion: v.clone(),
+                })
                 .collect();
-            let vars: Vec<Value> = s
+            let vars = s
                 .ann
                 .suggested_vars
                 .iter()
-                .flat_map(|(f, m)| m.iter().map(move |(k, v)| json!({ "func": h(*f), "slot": k, "suggestion": v })))
+                .flat_map(|(f, m)| {
+                    m.iter().map(move |(k, v)| SlotSuggestion {
+                        func: h(*f),
+                        slot: k.clone(),
+                        suggestion: v.clone(),
+                    })
+                })
                 .collect();
-            Ok(json!({ "names": named, "vars": vars }))
+            Ok(Suggestions { names, vars })
         })
     }
 
     /// Turn a provisional name into a user name (`accept`) or drop it.
-    pub fn resolve_suggestion(&self, at: &str, slot: Option<&str>, accept: bool) -> Result<Value> {
+    pub fn resolve_suggestion(&self, at: &str, slot: Option<&str>, accept: bool) -> Result<Ack> {
         let a = addr(at)?;
         self.write(|s| {
             match slot.filter(|x| !x.is_empty()) {
@@ -881,7 +1020,7 @@ impl Service {
                 }
             }
             s.save()?;
-            Ok(json!({"ok": true}))
+            Ok(Ack { ok: true })
         })
     }
 
@@ -889,12 +1028,12 @@ impl Service {
         self.read(|s| Ok(serde_json::to_value(&s.ann).unwrap()))
     }
 
-    pub fn project_import(&self, v: Value) -> Result<Value> {
+    pub fn project_import(&self, v: Value) -> Result<Ack> {
         let ann: Annotations = serde_json::from_value(v).map_err(|e| Error::bad(e.to_string()))?;
         self.write(|s| {
             s.ann = ann;
             s.save()?;
-            Ok(json!({"ok": true}))
+            Ok(Ack { ok: true })
         })
     }
 }
@@ -902,6 +1041,11 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Responses are compared in the JSON form the UI receives.
+    fn json<T: serde::Serialize>(r: Result<T>) -> serde_json::Value {
+        serde_json::to_value(r.unwrap()).unwrap()
+    }
 
     #[test]
     fn raw_roundtrip() {
@@ -914,11 +1058,11 @@ mod tests {
         };
         svc.open_bytes("t.bin", vec![0xe8, 0x01, 0, 0, 0, 0xc3, 0xc3], &raw)
             .unwrap();
-        assert_eq!(svc.functions().unwrap().as_array().unwrap().len(), 2);
+        assert_eq!(json(svc.functions()).as_array().unwrap().len(), 2);
         svc.rename("0x1006", "helper").unwrap();
-        let f = svc.function("0x1000").unwrap();
+        let f = json(svc.function("0x1000"));
         assert_eq!(f["callees"][0]["name"], "helper");
-        assert_eq!(svc.resolve("helper").unwrap()["addr"], "0x1006");
+        assert_eq!(svc.resolve("helper").unwrap().addr, "0x1006");
     }
 
     #[test]
@@ -947,26 +1091,26 @@ mod tests {
         })
         .unwrap();
 
-        assert_eq!(svc.functions().unwrap()[1]["name"], readable);
-        assert_eq!(svc.function(target).unwrap()["name"], readable);
-        let caller = svc.function("0x1000").unwrap();
+        assert_eq!(json(svc.functions())[1]["name"], readable);
+        assert_eq!(json(svc.function(target))["name"], readable);
+        let caller = json(svc.function("0x1000"));
         let call = &caller["blocks"][0]["insns"][0];
         assert_eq!(call["t"], target);
         assert_eq!(call["tn"], readable);
         assert_eq!(call["ac"], readable);
         assert_eq!(caller["callees"][0]["name"], readable);
-        assert_eq!(svc.resolve(mangled).unwrap()["addr"], target);
-        assert_eq!(svc.resolve(readable).unwrap()["addr"], target);
+        assert_eq!(svc.resolve(mangled).unwrap().addr, target);
+        assert_eq!(svc.resolve(readable).unwrap().addr, target);
 
         svc.set_lang("c").unwrap();
-        assert_eq!(svc.functions().unwrap()[1]["name"], mangled);
+        assert_eq!(json(svc.functions())[1]["name"], mangled);
         assert!(svc.resolve(readable).is_err());
         svc.set_lang("auto").unwrap();
         let user_name = "_ZN3app5named17h0123456789abcdefE";
         svc.rename(target, user_name).unwrap();
-        assert_eq!(svc.functions().unwrap()[1]["name"], user_name);
+        assert_eq!(json(svc.functions())[1]["name"], user_name);
         svc.rename(target, "").unwrap();
-        assert_eq!(svc.functions().unwrap()[1]["name"], readable);
+        assert_eq!(json(svc.functions())[1]["name"], readable);
 
         svc.write(|s| {
             s.prog

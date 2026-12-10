@@ -53,13 +53,18 @@ UI・HTTP や、LLVM などの巨大な外部依存を持たない純粋な解�
 
 ## サービス・API・フロントエンド（`bunkai-service` / `bunkai` / `app`）
 
-単一の React フロントエンドが、Tauri デスクトップ版（IPC）とブラウザ版（HTTP）の両方で動作し、いずれも `bunkai-service` の同一メソッドを呼び出します。
+単一の React フロントエンドが、Tauri デスクトップ版とブラウザ版の両方で、同じ HTTP API（`bunkai-api`）を呼びます。
 
-- **API 追加・変更時の 4 点セット**（1 か所でも欠けると片方の動作形態で壊れます）
-  1. `crates/bunkai-service/src/lib.rs`：`Service` のメソッドを実装し `Result<serde_json::Value>` を返す
-  2. `crates/bunkai/src/server.rs`：axum の HTTP ルートを追加（重い処理は `tokio::task::spawn_blocking`）
-  3. `app/src-tauri/src/lib.rs`：`#[tauri::command]` を追加して `generate_handler!` に登録（重い処理は `spawn_blocking`）
-  4. `app/src/api.ts`：`call(cmd, args, { path, method, body })` を追加し、Tauri のコマンド名・引数名と HTTP パスを一致させる
+- **経路**
+  - ブラウザ版：`bunkai serve` が `bunkai-api` のルータを TCP で公開します。
+  - デスクトップ版：独自の URL スキーム `bunkai:` で受けたリクエストを、プロセス内で同じルータに渡します（`bunkai_api::respond`）。ネットワークのポートは開きません。画面とスキームのオリジンが違うので、CORS ヘッダを付けます。
+  - パスを指定してファイルを読み書きする API（`open_path` など）は、デスクトップ版のルータにだけ登録します。ネットワークから届くサーバに加えてはいけません。
+- **OpenAPI**：定義は Rust のコードから生成します（utoipa）。`app/openapi.json` と、そこから作るフロントエンドの型 `app/src/schema.d.ts` はコミットします。定義が古ければ `task test`、型が古ければ `task lint` が失敗します。
+- **API 追加・変更の手順**
+  1. `crates/bunkai-service`：`Service` のメソッドを実装し、`types.rs` の型を返す
+  2. `crates/bunkai-api/src/lib.rs`：`#[utoipa::path]` を付けたハンドラを書き、`routes` に登録する（重い処理は `blocking`）
+  3. `task api` で定義と型を作り直し、`app/src/api.ts` に呼び出しを足す
+- **型の注意点**：常に出力されるが `null` になりうるフィールドには `#[schema(required)]` を付けます（付けないと省略可能な型になります）。エラーは `{"error": "..."}` で、メッセージは英語です。型の生成ツールは TypeScript 5 の API が必要なため、`app/` とは別の `tools/openapi/` に置いています。
 - **アドレス表現**
   - JSON API ではアドレスを常に `"0x..."` 形式の 16 進文字列で返します（JavaScript の `number` が `2^53` を超える 64 ビットアドレスを正確に扱えないため）。
   - フロントエンドでのアドレス比較・計算には `BigInt`（`app/src/util.ts` の `big` / `hex`）を使います。

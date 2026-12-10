@@ -1,0 +1,111 @@
+use axum::http::{Method, Request, StatusCode};
+use bunkai_api::{Desktop, respond};
+use bunkai_service::Service;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+const SAMPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/hello_x64.elf");
+
+fn request(method: Method, uri: &str, body: Vec<u8>) -> Request<Vec<u8>> {
+    let json = body.first() == Some(&b'{');
+    let mut r = Request::builder().method(method).uri(uri);
+    if json {
+        r = r.header("content-type", "application/json");
+    }
+    r.body(body).unwrap()
+}
+
+async fn call(
+    router: &axum::Router,
+    method: Method,
+    uri: &str,
+    body: Vec<u8>,
+) -> (StatusCode, Value) {
+    let r = respond(router.clone(), request(method, uri, body)).await;
+    assert_eq!(r.headers()["access-control-allow-origin"], "*");
+    (
+        r.status(),
+        serde_json::from_slice(r.body()).unwrap_or(Value::Null),
+    )
+}
+
+#[test]
+fn committed_document_is_current() {
+    let committed = include_str!("../../../app/openapi.json").replace("\r\n", "\n");
+    assert!(
+        committed == bunkai_api::openapi_json(),
+        "app/openapi.json is out of date: run `task api`"
+    );
+}
+
+#[tokio::test]
+async fn upload_then_read() {
+    let router = bunkai_api::router(Arc::new(Service::new()), None);
+    let (status, body) = call(&router, Method::GET, "/api/info", vec![]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"], "no file loaded");
+
+    let data = std::fs::read(SAMPLE).unwrap();
+    let (status, body) = call(&router, Method::POST, "/api/upload?name=a.elf", data).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["path"], "a.elf");
+
+    let rename = json!({"addr": "0x1189", "name": "renamed"});
+    let (status, body) = call(
+        &router,
+        Method::POST,
+        "/api/rename",
+        rename.to_string().into_bytes(),
+    )
+    .await;
+    assert_eq!((status, body), (StatusCode::OK, json!({"ok": true})));
+    let (_, f) = call(&router, Method::GET, "/api/function/0x1189", vec![]).await;
+    assert_eq!(f["name"], "renamed");
+}
+
+#[tokio::test]
+async fn files_are_reachable_by_path_only_on_the_desktop() {
+    let open = || json!({ "path": SAMPLE }).to_string().into_bytes();
+    let browser = bunkai_api::router(Arc::new(Service::new()), None);
+    let (status, _) = call(&browser, Method::POST, "/api/open_path", open()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let desktop = bunkai_api::router(
+        Arc::new(Service::new()),
+        Some(Desktop {
+            startup_file: Some("x".into()),
+        }),
+    );
+    let (status, body) = call(&desktop, Method::POST, "/api/open_path", open()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, body) = call(&desktop, Method::GET, "/api/startup_file", vec![]).await;
+    assert_eq!(body["path"], "x");
+}
+
+#[tokio::test]
+async fn annotations_are_saved_and_loaded_by_path() {
+    let router = bunkai_api::router(Arc::new(Service::new()), Some(Desktop::default()));
+    let data = std::fs::read(SAMPLE).unwrap();
+    call(&router, Method::POST, "/api/upload", data).await;
+    let rename = |name: &str| json!({"addr": "0x1189", "name": name}).to_string();
+    call(&router, Method::POST, "/api/rename", rename("kept").into()).await;
+
+    let file = std::env::temp_dir().join(format!("bunkai-api-{}.json", std::process::id()));
+    let path = || json!({ "path": file }).to_string().into_bytes();
+    let (status, _) = call(&router, Method::POST, "/api/project_save", path()).await;
+    assert_eq!(status, StatusCode::OK);
+    call(&router, Method::POST, "/api/rename", rename("lost").into()).await;
+    let (status, _) = call(&router, Method::POST, "/api/project_load", path()).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, f) = call(&router, Method::GET, "/api/function/0x1189", vec![]).await;
+    assert_eq!(f["name"], "kept");
+    std::fs::remove_file(file).unwrap();
+}
+
+#[tokio::test]
+async fn preflight_is_answered() {
+    let router = bunkai_api::router(Arc::new(Service::new()), None);
+    let r = respond(router, request(Method::OPTIONS, "/api/rename", vec![])).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(r.headers()["access-control-allow-headers"], "content-type");
+}

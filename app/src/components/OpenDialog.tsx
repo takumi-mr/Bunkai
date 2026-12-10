@@ -52,12 +52,12 @@ export function OpenDialog() {
         </div>
         <div className="row2">
           <label>Raw arch</label>
-          <select value={raw.arch} onChange={e => setRaw({ ...raw, arch: e.target.value })}>
+          <select value={raw.arch ?? ""} onChange={e => setRaw({ ...raw, arch: e.target.value })}>
             <option value="">auto-detect (ELF/PE/Mach-O)</option>
             {ARCHES.map(a => <option key={a}>{a}</option>)}
           </select>
           <label>base</label>
-          <input value={raw.base} onChange={e => setRaw({ ...raw, base: e.target.value })} style={{ width: 110 }} />
+          <input value={raw.base ?? ""} onChange={e => setRaw({ ...raw, base: e.target.value })} style={{ width: 110 }} />
           <label><input type="checkbox" checked={raw.big_endian} onChange={e => setRaw({ ...raw, big_endian: e.target.checked })} /> BE</label>
         </div>
         <div className="row2 end">{info && <button onClick={() => setOpenDialog(false)}>Close</button>}</div>
