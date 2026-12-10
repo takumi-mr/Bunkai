@@ -41,6 +41,9 @@ pub struct Insn {
     pub target: Option<u64>,
     /// computed memory / immediate address reference (rip-relative, absolute imm...)
     pub mem_ref: Option<u64>,
+    /// further places control can continue at (switch tables)
+    #[serde(default)]
+    pub targets: Vec<u64>,
 }
 
 impl Insn {

@@ -1,8 +1,9 @@
-//! Built-in architecture plugins (Capstone based).
+//! Built-in architecture plugins (Capstone based, except the JVM).
 
 pub mod arm;
 pub mod arm64;
 pub mod capstone;
+pub mod jvm;
 pub mod mips;
 pub mod ppc;
 pub mod riscv;
@@ -17,6 +18,7 @@ pub(crate) fn register(r: &mut PluginRegistry) {
     r.add_arch(mips::MipsPlugin);
     r.add_arch(ppc::PpcPlugin);
     r.add_arch(riscv::RiscVPlugin);
+    r.add_arch(jvm::JvmPlugin);
 }
 
 /// Parse an unsigned immediate (`#0x10`, `16`).

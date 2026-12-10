@@ -371,6 +371,7 @@ impl Service {
                     start: h(b.start),
                     end: h(b.end),
                     succs: b.succs.iter().map(|x| h(*x)).collect(),
+                    handlers: b.handlers.iter().map(|x| h(*x)).collect(),
                     insns: b
                         .insns
                         .iter()

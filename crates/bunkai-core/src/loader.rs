@@ -11,6 +11,10 @@ pub enum Format {
     Pe,
     MachO,
     Raw,
+    /// a Java class file
+    Class,
+    /// a Java archive
+    Jar,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -27,6 +31,8 @@ pub enum Arch {
     Ppc64,
     RiscV32,
     RiscV64,
+    /// Java bytecode
+    Jvm,
     Unknown,
 }
 
@@ -143,7 +149,22 @@ pub struct Binary {
     pub symbols: Vec<Symbol>,
     pub imports: Vec<Import>,
     pub exports: Vec<Export>,
+    /// the bytes sections point into: the file, or the image a loader built from it
     pub data: Vec<u8>,
+    /// exception handlers, sorted by `start`
+    pub handlers: Vec<Handler>,
+    /// what the JVM decoder needs besides the bytes
+    pub jvm: Option<std::sync::Arc<crate::arch::jvm::JvmImage>>,
+}
+
+/// An exception raised in `start..end` continues at `target`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Handler {
+    pub start: u64,
+    pub end: u64,
+    pub target: u64,
+    /// the caught class; `None` catches everything (`finally`)
+    pub catch: Option<String>,
 }
 
 #[derive(Debug)]

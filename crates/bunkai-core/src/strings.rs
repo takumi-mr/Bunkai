@@ -15,7 +15,30 @@ fn printable(b: u8) -> bool {
     (0x20..0x7f).contains(&b) || b == b'\t' || b == b'\n' || b == b'\r'
 }
 
+/// The string constants of a Java program, which the loader lists in `.strings`.
+fn java_constants(bin: &Binary) -> Vec<StringEntry> {
+    let mut out = Vec::new();
+    for sec in bin.sections.iter().filter(|s| s.name == ".strings") {
+        let mut addr = sec.addr;
+        let all = bin.bytes_at(sec.addr).unwrap_or_default();
+        let all = &all[..all.len().min(sec.size as usize)];
+        for s in all.split_inclusive(|&b| b == 0) {
+            out.push(StringEntry {
+                addr,
+                encoding: "utf8",
+                value: String::from_utf8_lossy(s.strip_suffix(&[0]).unwrap_or(s)).into_owned(),
+                section: sec.name.clone(),
+            });
+            addr += s.len() as u64;
+        }
+    }
+    out
+}
+
 pub fn extract(bin: &Binary, min_len: usize) -> Vec<StringEntry> {
+    if bin.jvm.is_some() {
+        return java_constants(bin);
+    }
     let mut out = Vec::new();
     let raw = bin.info.format == crate::loader::Format::Raw;
     for sec in &bin.sections {

@@ -139,6 +139,17 @@ LLVM は WASM プラグインの中では動かせないため、ネイティブ
 - [ ] 🟢 型・構造体の定義、呼び出し規約、スタック変数
 - [ ] 🟢 バイナリ差分（BinDiff 風）
 
+## Java（JVM バイトコード）
+
+- [x] 🟡 class / JAR の読み込みと逆アセンブル（メソッド一覧、`switch` と例外ハンドラを含む CFG、呼び出し・フィールド・文字列の xref。例外の辺は関数グラフに破線で表示）
+- [ ] 🟡 Java 風のコードへのデコンパイル。LLVM は通さない（ゼロ除算や null 参照の例外、型の情報が失われるため）。スタック操作を式に戻し、`bunkai-decomp` の支配木の解析と AST を共有する（`structure.rs` から制御構造の復元を切り出す）
+- [ ] 🟡 `try` / `catch` / `finally` の復元
+- [ ] 🟢 `invokedynamic`：ラムダの実体（`lambda$..`）への呼び出し / 参照の xref、文字列連結の復元
+- [ ] 🟢 `BootstrapMethods`・`LineNumberTable`・`LocalVariableTable` の読み込み（行番号と変数名の表示）
+- [ ] 🟢 クラス単位の一覧（継承、フィールド、メソッドのシグネチャ）と、GUI のクラスツリー。仮想呼び出しの実装候補の表示
+- [ ] 🟢 Java では使えない表示の整理（言語プロファイルとデータモデルのセレクタ、デコンパイルのタブ）
+- [ ] 🟢 jmod、ネストした JAR（fat JAR）、Android の DEX
+
 ## アプリ / UI
 
 - [x] 🟡 バックエンドとフロントエンドを OpenAPI で結合する（`bunkai-api`、生成した型、デスクトップ版も同じ HTTP API）

@@ -1,6 +1,7 @@
 //! Built-in file format loaders.
 
 pub mod elf;
+pub mod java;
 pub mod macho;
 pub mod pe;
 pub mod raw;
@@ -11,6 +12,8 @@ use crate::plugin::PluginRegistry;
 pub(crate) fn register(r: &mut PluginRegistry) {
     r.add_loader(elf::ElfLoader);
     r.add_loader(pe::PeLoader);
+    r.add_loader(java::ClassLoader);
+    r.add_loader(java::JarLoader);
     r.add_loader(macho::MachOLoader);
 }
 
@@ -40,5 +43,7 @@ pub(crate) fn empty(
         exports: vec![],
         data: vec![],
         arm_modes: vec![],
+        handlers: vec![],
+        jvm: None,
     }
 }

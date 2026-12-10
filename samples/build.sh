@@ -14,3 +14,6 @@ llvm-dlltool -m i386:x86-64 -d u32.def -l u32.lib
 lld-link /entry:start /subsystem:windows /out:hello.exe pe.obj k32.lib u32.lib
 clang -O1 --target=arm64-apple-macos11 -w -c hello_nohdr.c -o hello_macho.o
 ld64.lld -arch arm64 -platform_version macos 11.0 11.0 -undefined dynamic_lookup -o hello_arm64.macho hello_macho.o -e _main
+# Java (needs a JDK)
+javac --release 17 -encoding utf-8 -d java java/Hello.java
+jar --create --file java/hello.jar --main-class Hello -C java Hello.class
