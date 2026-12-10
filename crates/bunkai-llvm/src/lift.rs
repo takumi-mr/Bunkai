@@ -265,6 +265,21 @@ struct Lifter<'a> {
     stack_params: HashMap<u64, usize>,
 }
 
+/// Imports that never return. The analysis only sees this for direct calls.
+fn import_never_returns(n: &str) -> bool {
+    matches!(
+        n.strip_prefix("_o_").unwrap_or(n),
+        "exit"
+            | "_exit"
+            | "abort"
+            | "ExitProcess"
+            | "ExitThread"
+            | "longjmp"
+            | "__stack_chk_fail"
+            | "__assert_fail"
+    )
+}
+
 /// first metadata id of the per-address `DILocation`s
 const LOC0: u64 = 100;
 /// first metadata id of the per-slot `DILocalVariable`s (each followed by its type)
@@ -341,6 +356,32 @@ impl Lifter<'_> {
                 0
             }
         }))
+    }
+    /// The name of the import whose pointer slot (IAT / GOT) `i` calls or jumps through.
+    fn imported(&self, op: &Operand, i: &Insn) -> Option<String> {
+        let Operand::Mem(m) = op else {
+            return None;
+        };
+        if m.seg.is_some() || m.index.is_some() {
+            return None;
+        }
+        let slot = match m.base.map(|b| b.id) {
+            Some(RIP) => i.mem_ref?,
+            None => m.disp as u64,
+            _ => return None,
+        };
+        let name = ident(self.prog.labels.get(&slot)?.strip_prefix("__imp_")?);
+        // the thunk of an import is named after it: keep that one an indirect jump
+        (name != ident(&self.name_of(self.f.addr))).then_some(name)
+    }
+    /// `@"name"` of an imported function
+    fn import_ref(&mut self, name: &str) -> String {
+        let word = self.word();
+        let params = vec![word.as_str(); self.abi.args.len()].join(", ");
+        self.decls
+            .entry(name.to_string())
+            .or_insert_with(|| format!("declare {word} @\"{name}\"({params})"));
+        format!("@\"{name}\"")
     }
     /// `@"name"` of a function, declared when not the one being lifted
     fn func_ref(&mut self, a: u64) -> String {
@@ -1057,10 +1098,16 @@ impl Lifter<'_> {
             }
             "call" => {
                 let target = i.target.filter(|_| i.flow == Flow::Call);
-                let never = target.is_some_and(|tg| (self.abi.never_returns)(&self.name_of(tg)));
-                let callee = match target {
-                    Some(tg) => self.func_ref(tg),
-                    None => {
+                let import = match target {
+                    None => self.imported(&ops[0], i),
+                    Some(_) => None,
+                };
+                let never = target.is_some_and(|tg| (self.abi.never_returns)(&self.name_of(tg)))
+                    || import.as_deref().is_some_and(import_never_returns);
+                let callee = match (target, &import) {
+                    (Some(tg), _) => self.func_ref(tg),
+                    (None, Some(name)) => self.import_ref(name),
+                    (None, None) => {
                         let v = self.read(&ops[0], 64, i)?;
                         self.calc(format!("inttoptr i64 {v} to ptr"))
                     }
@@ -1087,6 +1134,18 @@ impl Lifter<'_> {
                     let c = self.func_ref(tg);
                     self.call(c, Some(tg), true);
                     self.finish_tail_call(tg);
+                    return Some(true);
+                }
+                None if self.imported(&ops[0], i).is_some() => {
+                    // tail call through the import table
+                    let name = self.imported(&ops[0], i)?;
+                    let c = self.import_ref(&name);
+                    self.call(c, None, true);
+                    if noreturn || import_never_returns(&name) {
+                        self.emit("unreachable");
+                    } else {
+                        self.ret();
+                    }
                     return Some(true);
                 }
                 None => {

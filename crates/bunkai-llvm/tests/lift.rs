@@ -417,3 +417,14 @@ fn win64_guesses_the_stack_arguments_of_an_indirect_call() {
         "(i64 1, i64 2, i64 3, i64 4)"
     );
 }
+
+#[test]
+fn calls_through_the_import_table_are_named() {
+    let p = sample("hello.exe");
+    let l = bunkai_llvm::lift(&p, func(&p, "entry")).unwrap();
+    assert!(l.ir.contains("call i64 @\"MessageBoxA\""), "{}", l.ir);
+    // a `jmp` through the table is a tail call, and ExitProcess does not return
+    assert!(l.ir.contains("call i64 @\"ExitProcess\""), "{}", l.ir);
+    assert!(!l.ir.contains("__imp_"), "{}", l.ir);
+    assert!(!l.ir.contains("__bunkai_indirect_jump"), "{}", l.ir);
+}

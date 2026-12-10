@@ -858,6 +858,7 @@ mod tests {
                     "deref".into(),
                     E::Deref {
                         ty: Ty::Int(64),
+                        signed: true,
                         ptr: Box::new(E::Global("g_20c0".into())),
                     },
                 ),
@@ -866,6 +867,7 @@ mod tests {
                     E::bin(BinOp::Xor, E::Var("x".into()), E::Int(0x20c0)),
                 ),
             ],
+            structs: vec![],
         };
 
         Go.rewrite(&p, &mut f);
@@ -930,6 +932,7 @@ mod tests {
                 "deref".into(),
                 E::Deref {
                     ty: Ty::Int(64),
+                    signed: true,
                     ptr: Box::new(E::Global("g_20c0".into())),
                 },
             )
@@ -974,6 +977,7 @@ mod tests {
             locals: vec![],
             slots: vec![],
             body: vec![S::Return(Some(E::Int(0x20c0)))],
+            structs: vec![],
         };
         Go.rewrite(&p, &mut f);
         assert_eq!(f.body[0], S::Return(Some(E::Str("hello".into()))));

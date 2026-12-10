@@ -135,6 +135,8 @@ pub fn finish(p: &Program, lang: &dyn Lang, mut fs: Vec<ast::Function>) -> Vec<a
             }
         }
         lang.rewrite(p, d);
+        // last: the idioms above read plain offsets
+        bunkai_decomp::structs::recover(d, model_for(p).pointer);
     }
     fs
 }

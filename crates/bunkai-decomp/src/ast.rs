@@ -7,6 +7,8 @@ pub enum Ty {
     Void,
     Bool,
     Int(u32),
+    /// an integer the code only ever treats as unsigned (see `signedness`)
+    UInt(u32),
     Ptr,
     Other(String),
 }
@@ -29,7 +31,7 @@ impl Ty {
     pub fn bits(&self) -> u32 {
         match self {
             Ty::Bool => 1,
-            Ty::Int(b) => *b,
+            Ty::Int(b) | Ty::UInt(b) => *b,
             _ => 64,
         }
     }
@@ -48,6 +50,7 @@ impl Ty {
                 }
             }
             Ty::Int(b) => crate::datamodel::current().int_name(*b, signed),
+            Ty::UInt(b) => crate::datamodel::current().int_name(*b, false),
         }
     }
 }
@@ -164,8 +167,13 @@ pub enum Expr {
     },
     Deref {
         ty: Ty,
+        /// how the value read is extended (`movsx` / `movzx`, signed or unsigned compares)
+        signed: bool,
         ptr: Box<Expr>,
     },
+    /// the address of the field at a byte offset of the structure a pointer points to
+    /// (read or written, it prints as `p->field_8`)
+    Field(Box<Expr>, u64),
     /// pointer plus a byte offset
     PtrAdd(Box<Expr>, Box<Expr>),
     /// `base[index]` (the base is a typed pointer, the index counts elements)
@@ -185,7 +193,10 @@ impl Expr {
     pub fn walk(&self, f: &mut dyn FnMut(&Expr)) {
         f(self);
         match self {
-            Expr::Un(_, a) | Expr::Cast { e: a, .. } | Expr::Deref { ptr: a, .. } => a.walk(f),
+            Expr::Un(_, a)
+            | Expr::Cast { e: a, .. }
+            | Expr::Deref { ptr: a, .. }
+            | Expr::Field(a, _) => a.walk(f),
             Expr::Bin(_, a, b) | Expr::PtrAdd(a, b) | Expr::Index(a, b) => {
                 a.walk(f);
                 b.walk(f);
@@ -205,7 +216,10 @@ impl Expr {
     pub fn walk_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
         f(self);
         match self {
-            Expr::Un(_, a) | Expr::Cast { e: a, .. } | Expr::Deref { ptr: a, .. } => a.walk_mut(f),
+            Expr::Un(_, a)
+            | Expr::Cast { e: a, .. }
+            | Expr::Deref { ptr: a, .. }
+            | Expr::Field(a, _) => a.walk_mut(f),
             Expr::Bin(_, a, b) | Expr::PtrAdd(a, b) | Expr::Index(a, b) => {
                 a.walk_mut(f);
                 b.walk_mut(f);
@@ -357,6 +371,15 @@ impl Stmt {
             _ => {}
         }
     }
+    /// The statement lists nested directly in this one.
+    pub fn blocks_mut(&mut self) -> Vec<&mut Vec<Stmt>> {
+        match self {
+            Stmt::If { then, els, .. } => vec![then, els],
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Loop(body) => vec![body],
+            Stmt::Switch { cases, .. } => cases.iter_mut().map(|c| &mut c.body).collect(),
+            _ => vec![],
+        }
+    }
     /// Visit every expression (mutably) of this statement and the nested ones.
     pub fn each_expr_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
         match self {
@@ -410,6 +433,15 @@ pub struct Function {
     /// variables (parameters included) that the binary kept in a stack slot: C name -> slot (`rbp-0x14`)
     pub slots: Vec<(String, String)>,
     pub body: Vec<Stmt>,
+    /// the structures recovered for its pointers (see `structs`)
+    pub structs: Vec<Struct>,
+}
+
+/// A structure as far as a function shows it: what it accesses, at which offsets.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Struct {
+    pub name: String,
+    pub fields: Vec<(u64, Ty)>,
 }
 
 // ---------------------------------------------------------------- printing
@@ -425,7 +457,11 @@ fn prec(e: &Expr) -> u8 {
             }
         }
         Expr::Call { .. } | Expr::Index(..) => 16,
-        Expr::Global(_) | Expr::Un(..) | Expr::Cast { .. } | Expr::Deref { .. } => 14,
+        Expr::Global(_)
+        | Expr::Un(..)
+        | Expr::Cast { .. }
+        | Expr::Deref { .. }
+        | Expr::Field(..) => 14,
         Expr::Bin(op, ..) => op.prec(),
         Expr::PtrAdd(..) => 12,
         Expr::Cond(..) => 3,
@@ -505,7 +541,11 @@ pub fn expr(e: &Expr, min: u8) -> String {
             format!("{} {} {}", expr(a, p), op.sym(), expr(b, p + 1))
         }
         Expr::Cast { ty, signed, e } => format!("({}){}", ty.c(*signed), expr(e, 14)),
-        Expr::Deref { ty, ptr } => format!("*({} *){}", ty.c(ty.bits() > 8), expr(ptr, 14)),
+        Expr::Deref { ty, signed, ptr } => match &**ptr {
+            Expr::Field(base, offset) => format!("{}->field_{offset:x}", expr(base, 16)),
+            _ => format!("*({} *){}", ty.c(*signed), expr(ptr, 14)),
+        },
+        Expr::Field(base, offset) => format!("&{}->field_{offset:x}", expr(base, 16)),
         Expr::PtrAdd(p, o) => format!("(char *){} + {}", expr(p, 14), expr(o, 13)),
         Expr::Index(p, i) => format!("{}[{}]", expr(p, 16), expr(i, 0)),
         Expr::Call { callee, args } => {
@@ -549,6 +589,7 @@ fn stmt(out: &mut String, s: &Stmt, ind: usize, last: bool) {
                 expr(
                     &Expr::Deref {
                         ty: ty.clone(),
+                        signed: ty.bits() > 8,
                         ptr: Box::new(ptr.clone())
                     },
                     0
@@ -669,6 +710,21 @@ impl Function {
 
     fn print(&self) -> String {
         let mut o = String::new();
+        for s in &self.structs {
+            let _ = writeln!(o, "struct {} {{", s.name);
+            let mut end = 0;
+            for (offset, ty) in &s.fields {
+                if *offset > end {
+                    let gap = Ty::Int(8).c(true);
+                    let _ = writeln!(o, "    {gap} gap_{end:x}[{:#x}];", offset - end);
+                }
+                let t = ty.c(true);
+                let space = if t.ends_with('*') { "" } else { " " };
+                let _ = writeln!(o, "    {t}{space}field_{offset:x};");
+                end = offset + u64::from(ty.bits() / 8);
+            }
+            o.push_str("};\n\n");
+        }
         let params: Vec<String> = self
             .params
             .iter()
