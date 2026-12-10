@@ -56,6 +56,11 @@ export interface Decompiled {
   /** type spelling in force: auto, fixed, or a data model name; and what auto detects */
   types: string;
   detected: string;
+  /** language profile: the choice (auto or an id), the one in force, what detection finds, the options */
+  lang: string;
+  lang_used: string;
+  lang_detected: { id: string; score: number };
+  langs: { id: string; name: string }[];
   /** per line of `c`: the machine address it was made from (null: none) */
   lines: (string | null)[];
 }

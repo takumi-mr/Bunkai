@@ -38,6 +38,8 @@ export const api = {
   resolve: (s: string) => call<Resolved>("resolve", { q: s }, { path: `/resolve?q=${q(s)}` }),
   rename: (addr: string, name: string) => call("rename", { addr, name }, { path: "/rename", method: "POST", body: { addr, name } }),
   /** how decompiled integer types are spelled: auto, fixed, lp64, llp64, ilp32, ip16l32 */
+  /** source language profile: auto, or an id from `Decompiled.langs` */
+  setLang: (name: string) => call("set_lang", { name }, { path: "/lang", method: "POST", body: { name } }),
   setDataModel: (name: string) => call("set_data_model", { name }, { path: "/data_model", method: "POST", body: { name } }),
   renameVar: (addr: string, slot: string, name: string) => call("rename_var", { addr, slot, name }, { path: "/rename_var", method: "POST", body: { addr, slot, name } }),
   suggestions: () => call<Suggestions>("suggestions"),

@@ -94,6 +94,9 @@ enum Cmd {
         /// integer type spelling: auto (from the binary), fixed (int32_t), or lp64 / llp64 / ilp32 / ip16l32
         #[arg(long, default_value = "auto")]
         types: String,
+        /// source language profile: auto (detect), c, rust or go
+        #[arg(long, default_value = "auto")]
+        lang: String,
     },
     /// Ask Claude for provisional names of functions, variables and globals
     ///
@@ -294,16 +297,15 @@ fn main() -> Result<()> {
             all,
             addrs,
             types,
+            lang,
         } => {
             let p = analyze_file(&file, &opts)?;
+            let lang = bunkai_lang::select(&p, Some(&lang)).map_err(anyhow::Error::msg)?;
             if all {
                 let (mut ok, mut failed, mut with_goto, mut lines, mut broken) = (0, 0, 0, 0, 0);
                 for f in p.functions.values().filter(|f| f.thunk_of.is_none()) {
                     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        let l = bunkai_llvm::lift_with(&p, f, true).map_err(|e| e.to_string())?;
-                        let t = bunkai_llvm::optimize(&l.ir)?;
-                        let o = bunkai_decomp::Options::default();
-                        bunkai_decomp::decompile(&t, &o)
+                        bunkai_service::decompile::decompile(&p, f, lang)
                     }));
                     match r {
                         Ok(Ok(fs)) => {
@@ -349,12 +351,9 @@ fn main() -> Result<()> {
             let f = p
                 .function_containing(addr)
                 .ok_or_else(|| anyhow!("no function at 0x{addr:x}"))?;
-            let text =
-                bunkai_service::decompile::optimized(&p, f, addrs).map_err(anyhow::Error::msg)?;
-            let module = bunkai_decomp::ir::parse_module(&text).map_err(anyhow::Error::msg)?;
-            let o = bunkai_service::decompile::options(&p, &module);
-            for m in &module {
-                let d = bunkai_decomp::decompile_func(m, &o);
+            let fs =
+                bunkai_service::decompile::decompile(&p, f, lang).map_err(anyhow::Error::msg)?;
+            for d in &fs {
                 let style = bunkai_service::decompile::style_for(&p, Some(&types))
                     .map_err(anyhow::Error::msg)?;
                 if ast {

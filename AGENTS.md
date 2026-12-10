@@ -28,6 +28,7 @@ crates/bunkai-service/   UI 向け API。Session、アノテーション、JSON 
 crates/bunkai-debug/     デバッグ接続。transport.rs（TCP / シリアル）、gdb.rs（GDB RSP クライアント）、uart.rs（コンソール）、target.rs（DebugTarget trait）
 crates/bunkai-mcp/       MCP サーバ。lib.rs が JSON-RPC、tools.rs がツールの定義（TOOLS 表）と処理
 crates/bunkai-ai/        Claude API のクライアント（claude.rs、生の HTTP）と、仮の名前付け（lib.rs の label）
+crates/bunkai-lang/      言語プロファイル（C / Rust / Go）：検出、呼び出し規約（ABI）、シンボルのデマングル（Rust legacy / v0）、AST の書き換え。`Lang` トレイトに足す
 crates/bunkai-decomp/    IR テキスト → AST → 疑似 C。ir.rs（IR パーサ）、cfg.rs（支配木・後支配木・ループ）、structure.rs（構造化と式の復元）、ast.rs（AST と出力）
 crates/bunkai-llvm/      LLVM IR へのリフト。operand.rs（Intel 構文のオペランド）、lift.rs（x86-64 → テキストの IR）、opt.rs（最適化：feature `llvm` なら inkwell、なければ `opt` コマンド）
 crates/bunkai/           CLI（clap）と、ブラウザ版の HTTP サーバ（axum）。app/dist を rust-embed で埋め込む

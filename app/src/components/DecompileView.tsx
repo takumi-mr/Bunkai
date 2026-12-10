@@ -91,6 +91,13 @@ export function DecompileView() {
         {busy && <span className="dim">decompiling…</span>}
         <span className="grow" />
         {d && (
+          <select value={d.lang} title={`source language: auto = ${d.lang_detected.id} (${d.lang_detected.score}%)`}
+            onChange={e => api.setLang(e.target.value).then(() => useStore.getState().refresh()).catch(x => showToast((x as Error).message))}>
+            <option value="auto">lang: auto ({d.lang_detected.id})</option>
+            {d.langs.map(l => <option key={l.id} value={l.id}>lang: {l.name}</option>)}
+          </select>
+        )}
+        {d && (
           <select value={d.types} title={`integer types: auto = ${d.detected}`}
             onChange={e => api.setDataModel(e.target.value).then(() => useStore.getState().refresh()).catch(x => showToast((x as Error).message))}>
             <option value="auto">types: auto ({d.detected})</option>

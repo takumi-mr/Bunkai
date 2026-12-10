@@ -141,6 +141,9 @@ pub struct Annotations {
     /// how the decompiler spells integer types: `fixed`, or a data model name; absent = detect
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_model: Option<String>,
+    /// source language profile chosen by the user (`None`: detect)
+    #[serde(default)]
+    pub lang: Option<String>,
 }
 
 pub struct Session {
@@ -487,6 +490,17 @@ impl Service {
         })
     }
 
+    /// Choose the source language the decompiler assumes: `auto` or a profile id (`c`, `rust`, `go`).
+    pub fn set_lang(&self, id: &str) -> Result<Value> {
+        let id = id.trim().to_ascii_lowercase();
+        self.write(|s| {
+            bunkai_lang::select(&s.prog, Some(&id)).map_err(Error::bad)?;
+            s.ann.lang = (id != "auto" && !id.is_empty()).then_some(id);
+            s.save()?;
+            Ok(json!({"ok": true}))
+        })
+    }
+
     /// Choose how decompiled integer types are spelled: `auto`, `fixed` (`int32_t`) or a data
     /// model (`lp64`, `llp64`, `ilp32`, `ip16l32`).
     pub fn set_data_model(&self, name: &str) -> Result<Value> {
@@ -581,7 +595,8 @@ impl Service {
             if f.thunk_of.is_some() {
                 return Err(Error::bad("a thunk has nothing to decompile"));
             }
-            let fs = decompile::decompile(&s.prog, f).map_err(|e| {
+            let lang = bunkai_lang::select(&s.prog, s.ann.lang.as_deref()).map_err(Error::bad)?;
+            let fs = decompile::decompile(&s.prog, f, lang).map_err(|e| {
                 Error::internal(format!(
                     "decompile failed: {}",
                     e.lines().next().unwrap_or("")
@@ -603,7 +618,7 @@ impl Service {
                     .get(&g.addr)
                     .cloned()
                     .unwrap_or_else(|| g.name.clone());
-                let id = decompile::c_ident(&n);
+                let id = decompile::c_ident(&lang.demangle(&n).unwrap_or(n));
                 if words.contains(id.as_str()) {
                     links.insert(id, json!(h(g.addr)));
                 }
@@ -640,7 +655,10 @@ impl Service {
                         s.prog
                             .labels
                             .iter()
-                            .map(|(a, l)| (decompile::c_ident(l), *a))
+                            .map(|(a, l)| {
+                                let l = lang.demangle(l).unwrap_or_else(|| l.clone());
+                                (decompile::c_ident(&l), *a)
+                            })
                             .collect()
                     });
                     if let Some(a) = map.get(*w) {
@@ -674,6 +692,14 @@ impl Service {
                 // the spelling in force, and what detection would pick
                 "types": s.ann.data_model.clone().unwrap_or_else(|| "auto".into()),
                 "detected": decompile::model_for(&s.prog).name,
+                // the language profile in force, what detection would pick, and the choices
+                "lang": s.ann.lang.clone().unwrap_or_else(|| "auto".into()),
+                "lang_used": lang.id(),
+                "lang_detected": {
+                    "id": bunkai_lang::detect(&s.prog).0.id(),
+                    "score": bunkai_lang::detect(&s.prog).1,
+                },
+                "langs": bunkai_lang::all().iter().map(|l| json!({"id": l.id(), "name": l.name()})).collect::<Vec<_>>(),
                 "c": c,
                 "gotos": c.matches("goto ").count(),
                 // machine address each line was made from (null: none)
@@ -873,6 +899,32 @@ mod datamodel_tests {
         assert!(m("hello_x64.elf").char_signed);
         assert!(!m("hello_arm64.elf").char_signed);
         assert!(m("hello_arm64.macho").char_signed);
+    }
+
+    #[test]
+    fn language_is_detected_and_can_be_chosen() {
+        let p = program("hello_x64.elf");
+        // a plain C binary stays C; unknown names are refused; a choice wins over detection
+        assert_eq!(bunkai_lang::select(&p, None).unwrap().id(), "c");
+        assert_eq!(bunkai_lang::select(&p, Some("auto")).unwrap().id(), "c");
+        assert_eq!(bunkai_lang::select(&p, Some("rust")).unwrap().id(), "rust");
+        assert!(bunkai_lang::select(&p, Some("cobol")).is_err());
+    }
+
+    #[test]
+    fn windows_calls_use_the_microsoft_convention() {
+        if bunkai_llvm::opt::backend().is_none() {
+            return;
+        }
+        let p = program("hello.exe");
+        let f = p.function_containing(p.bin.info.entry).unwrap();
+        let c = decompile::decompile(&p, f, bunkai_lang::by_id("c").unwrap())
+            .unwrap()
+            .iter()
+            .map(|d| d.to_c())
+            .collect::<String>();
+        // rcx rdx r8 r9 carry MessageBoxA's four arguments
+        assert!(c.contains("\"Hello from PE\", \"Kaiseki\", 0)"), "{c}");
     }
 
     #[test]

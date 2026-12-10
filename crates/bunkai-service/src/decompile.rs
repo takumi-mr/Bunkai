@@ -2,9 +2,10 @@
 
 use bunkai_core::{Function, Program};
 use bunkai_decomp::{DataModel, Options, TypeStyle, ast, ir};
+use bunkai_lang::Lang;
 
 /// Options for the structurer: string literals by global name, argument counts of callees.
-pub fn options(p: &Program, module: &[ir::Func]) -> Options {
+pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
     let mut o = Options {
         model: Some(model_for(p)),
         ..Options::default()
@@ -22,7 +23,7 @@ pub fn options(p: &Program, module: &[ir::Func]) -> Options {
             .functions
             .values()
             .find(|g| g.thunk_of.is_none() && bunkai_llvm::ident(&g.name) == callee)
-            && let Ok(t) = optimized(p, g, false)
+            && let Ok(t) = optimized(p, g, false, lang)
             && let Ok(ms) = ir::parse_module(&t)
             && let Some(m) = ms.iter().find(|m| m.name == callee)
         {
@@ -33,20 +34,60 @@ pub fn options(p: &Program, module: &[ir::Func]) -> Options {
 }
 
 /// The function's IR after LLVM's simplification (`locs`: keep the machine addresses as debug locations).
-pub fn optimized(p: &Program, f: &Function, locs: bool) -> Result<String, String> {
-    let l = bunkai_llvm::lift_with(p, f, locs)?;
+pub fn optimized(p: &Program, f: &Function, locs: bool, lang: &dyn Lang) -> Result<String, String> {
+    let l = bunkai_llvm::lift_abi(p, f, locs, &lang.abi(p))?;
     bunkai_llvm::optimize(&l.ir)
 }
 
 /// Decompile the function into AST form (statements carry `Stmt::Loc` markers, see [`line_addrs`]).
-pub fn decompile(p: &Program, f: &Function) -> Result<Vec<ast::Function>, String> {
-    let text = optimized(p, f, true)?;
+pub fn decompile(p: &Program, f: &Function, lang: &dyn Lang) -> Result<Vec<ast::Function>, String> {
+    let text = optimized(p, f, true, lang)?;
     let module = ir::parse_module(&text)?;
-    let o = options(p, &module);
-    Ok(module
-        .iter()
-        .map(|m| bunkai_decomp::decompile_func(m, &o))
-        .collect())
+    let o = options(p, &module, lang);
+    Ok(finish(
+        p,
+        lang,
+        module
+            .iter()
+            .map(|m| bunkai_decomp::decompile_func(m, &o))
+            .collect(),
+    ))
+}
+
+/// What a language adds to the structured output: readable symbol names, then its idioms.
+pub fn finish(p: &Program, lang: &dyn Lang, mut fs: Vec<ast::Function>) -> Vec<ast::Function> {
+    let names = demangled(p, lang);
+    for d in &mut fs {
+        if let Some(n) = names.get(&d.name) {
+            d.name = n.clone();
+        }
+        if !names.is_empty() {
+            for st in &mut d.body {
+                st.each_expr_mut(&mut |e| {
+                    e.walk_mut(&mut |x| {
+                        if let ast::Expr::Global(g) = x
+                            && let Some(n) = names.get(g)
+                        {
+                            *g = n.clone();
+                        }
+                    })
+                });
+            }
+        }
+        lang.rewrite(d);
+    }
+    fs
+}
+
+/// C identifier of a symbol as the decompiler first prints it -> the one its language reads as.
+pub fn demangled(p: &Program, lang: &dyn Lang) -> std::collections::HashMap<String, String> {
+    let mut m = std::collections::HashMap::new();
+    for l in p.labels.values() {
+        if let Some(d) = lang.demangle(l) {
+            m.insert(c_ident(l), c_ident(&d));
+        }
+    }
+    m
 }
 
 /// Identifier as the C output prints it.

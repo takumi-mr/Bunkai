@@ -17,8 +17,7 @@ use bunkai_core::{Arch, Flow, Function, Insn, Program};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
-const ARGS: [usize; 6] = [7, 6, 2, 1, 8, 9]; // rdi rsi rdx rcx r8 r9
-const CLOBBERED: [usize; 9] = [1, 2, 6, 7, 8, 9, 10, 11, 0];
+pub use crate::abi::Abi;
 /// Bytes above the entry rsp kept in the frame (return address, stack arguments).
 const ABOVE: i64 = 64;
 
@@ -172,6 +171,7 @@ struct Lifter<'a> {
     extra: String,
     /// attach `!dbg` locations carrying the machine address (as offset from `base`)
     locs: bool,
+    abi: Abi,
     base: u64,
     cur: Option<u64>,
     used: std::collections::BTreeSet<u64>,
@@ -588,12 +588,12 @@ impl Lifter<'_> {
     // ---- calls
     fn call(&mut self, callee: String) {
         let mut args = vec![];
-        for r in ARGS {
+        for r in self.abi.args.clone() {
             let v = self.calc(format!("load i64, ptr %{}", GPRS[r]));
             args.push(format!("i64 {v}"));
         }
         let r = self.calc(format!("call i64 {callee}({})", args.join(", ")));
-        for r in CLOBBERED {
+        for r in self.abi.clobbered.clone() {
             self.emit(format!("store i64 poison, ptr %{}", GPRS[r]));
         }
         self.emit(format!("store i64 {r}, ptr %rax"));
@@ -1146,6 +1146,11 @@ pub fn lift(prog: &Program, f: &Function) -> Result<Lifted, String> {
 /// machine address (offset from the function's lowest block, plus one). LLVM keeps these
 /// through its optimizations, which lets the decompiler tie its output back to the disassembly.
 pub fn lift_with(prog: &Program, f: &Function, locs: bool) -> Result<Lifted, String> {
+    lift_abi(prog, f, locs, &Abi::sysv())
+}
+
+/// Like [`lift_with`], for a function that takes its arguments the way `abi` says.
+pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<Lifted, String> {
     if prog.bin.info.arch != Arch::X86_64 {
         return Err(format!(
             "lifting {} is not supported yet (x86-64 only)",
@@ -1199,6 +1204,7 @@ pub fn lift_with(prog: &Program, f: &Function, locs: bool) -> Result<Lifted, Str
         unlifted_mn: vec![],
         extra: String::new(),
         locs,
+        abi: abi.clone(),
         base: f.blocks.iter().map(|b| b.start).min().unwrap_or(f.addr),
         cur: None,
         used: Default::default(),
@@ -1208,7 +1214,13 @@ pub fn lift_with(prog: &Program, f: &Function, locs: bool) -> Result<Lifted, Str
     let mut head = String::new();
     let _ = writeln!(
         head,
-        "define i64 {fname}(i64 %arg_rdi, i64 %arg_rsi, i64 %arg_rdx, i64 %arg_rcx, i64 %arg_r8, i64 %arg_r9){} {{",
+        "define i64 {fname}({}){} {{",
+        lf.abi
+            .args
+            .iter()
+            .map(|r| format!("i64 %arg_{}", GPRS[*r]))
+            .collect::<Vec<_>>()
+            .join(", "),
         if locs { " !dbg !1" } else { "" }
     );
     let _ = writeln!(head, "entry:");
@@ -1229,7 +1241,7 @@ pub fn lift_with(prog: &Program, f: &Function, locs: bool) -> Result<Lifted, Str
         if r == "rsp" {
             continue;
         }
-        let init = if ["rdi", "rsi", "rdx", "rcx", "r8", "r9"].contains(&r) {
+        let init = if lf.abi.args.iter().any(|a| GPRS[*a] == r) {
             format!("%arg_{r}")
         } else {
             "poison".into()

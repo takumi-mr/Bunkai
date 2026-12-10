@@ -7,6 +7,7 @@
 //! - [`register`] adds both as analysis passes (`lift.llvm` → `ir.llvm`,
 //!   `llvm.opt` → `ir.llvm.opt`) to a plugin registry.
 
+pub mod abi;
 pub mod lift;
 pub mod operand;
 pub mod opt;
@@ -14,7 +15,8 @@ pub mod opt;
 use bunkai_core::{AnalysisPass, PluginInfo, PluginKind, PluginRegistry, Program};
 use std::collections::BTreeMap;
 
-pub use lift::{Lifted, ident, lift, lift_with};
+pub use abi::Abi;
+pub use lift::{Lifted, ident, lift, lift_abi, lift_with};
 pub use opt::optimize;
 
 /// Artifact `ir.llvm` / `ir.llvm.opt`: IR text per function address.

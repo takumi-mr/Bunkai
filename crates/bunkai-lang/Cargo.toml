@@ -1,0 +1,11 @@
+[package]
+name = "bunkai-lang"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Source-language profiles (C, Rust, Go): detection, calling convention, symbol names and idiom rewrites for the decompiler"
+
+[dependencies]
+bunkai-core = { version = "0.1.0", path = "../bunkai-core" }
+bunkai-decomp = { version = "0.1.0", path = "../bunkai-decomp" }
+bunkai-llvm = { version = "0.1.0", path = "../bunkai-llvm" }

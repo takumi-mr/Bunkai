@@ -69,6 +69,7 @@ pub async fn run(
         .route("/resolve", get(|State(s): State<St>, Query(q): Query<ResolveQ>| async move { reply(s.resolve(&q.q)) }))
         .route("/rename", post(|State(s): State<St>, Json(r): Json<RenameReq>| async move { reply(s.rename(&r.addr, &r.name)) }))
         .route("/data_model", post(|State(s): State<St>, Json(r): Json<DataModelReq>| async move { reply(s.set_data_model(&r.name)) }))
+        .route("/lang", post(|State(s): State<St>, Json(r): Json<DataModelReq>| async move { reply(s.set_lang(&r.name)) }))
         .route("/rename_var", post(|State(s): State<St>, Json(r): Json<RenameVarReq>| async move { reply(s.rename_var(&r.addr, &r.slot, &r.name)) }))
         .route(
             "/decompile/{addr}",

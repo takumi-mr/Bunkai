@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 bunkai-core = { version = "0.1.0", path = "../bunkai-core" }
 bunkai-decomp = { version = "0.1.0", path = "../bunkai-decomp" }
+bunkai-lang = { version = "0.1.0", path = "../bunkai-lang" }
 bunkai-llvm = { version = "0.1.0", path = "../bunkai-llvm" }
 regex = "1.13.2"
 serde = { version = "1.0.230", features = ["derive"] }

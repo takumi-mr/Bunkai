@@ -156,3 +156,24 @@ fn zero_idiom_is_a_constant() {
     let l = bunkai_llvm::lift(&p, f).unwrap();
     assert!(l.ir.contains("xor i32 0, 0"), "{}", l.ir);
 }
+
+#[test]
+fn calling_convention_decides_the_parameters() {
+    use bunkai_llvm::Abi;
+    let p = sample("hello_x64.elf");
+    let f = func(&p, "fib");
+    let sig = |a: &Abi| {
+        let ir = bunkai_llvm::lift_abi(&p, f, false, a).unwrap().ir;
+        ir.lines()
+            .find(|l| l.starts_with("define"))
+            .unwrap()
+            .to_string()
+    };
+    assert!(sig(&Abi::sysv()).contains("%arg_rdi, i64 %arg_rsi"));
+    assert!(
+        sig(&Abi::win64()).starts_with(
+            "define i64 @\"fib\"(i64 %arg_rcx, i64 %arg_rdx, i64 %arg_r8, i64 %arg_r9)"
+        )
+    );
+    assert!(sig(&Abi::go()).contains("%arg_rax, i64 %arg_rbx"));
+}

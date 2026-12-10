@@ -324,6 +324,7 @@ dependencies = [
  "bunkai-ai",
  "bunkai-core",
  "bunkai-decomp",
+ "bunkai-lang",
  "bunkai-llvm",
  "bunkai-mcp",
  "bunkai-service",
@@ -391,6 +392,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bunkai-lang"
+version = "0.1.0"
+dependencies = [
+ "bunkai-core",
+ "bunkai-decomp",
+ "bunkai-llvm",
+]
+
+[[package]]
 name = "bunkai-llvm"
 version = "0.1.0"
 dependencies = [
@@ -414,6 +424,7 @@ version = "0.1.0"
 dependencies = [
  "bunkai-core",
  "bunkai-decomp",
+ "bunkai-lang",
  "bunkai-llvm",
  "regex",
  "serde",

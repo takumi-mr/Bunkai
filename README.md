@@ -169,6 +169,7 @@ crates/
   bunkai-mcp/          MCP サーバ（AI エージェント向けのツール）
   bunkai-ai/           Claude API のクライアントと、仮の名前付け（bunkai label）
   bunkai-llvm/         LLVM IR へのリフト（x86-64）と、LLVM による最適化（デコンパイラの前段）
+  bunkai-lang/         言語プロファイル（C / Rust / Go）：検出・呼び出し規約・デマングル・イディオム書き換え
   bunkai-decomp/       最適化後の IR から AST（構造化）と疑似 C を作る（LLVM にも解析エンジンにも依存しない）
   bunkai/              CLI + ブラウザ版の HTTP サーバ (axum)。app/dist を埋め込む
 app/                   フロントエンド（bun + Vite + React + TypeScript + zustand）
