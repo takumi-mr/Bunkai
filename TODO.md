@@ -142,6 +142,7 @@ LLVM は WASM プラグインの中では動かせないため、ネイティブ
 
 ## CI / リリース
 
+- [x] 開発コマンドと CI の手順を Task（`Taskfile.yml`）にまとめる
 - [x] 🔴 CI を全ジョブ通す（Linux x86_64 / ARM64、Windows、macOS ARM64 / Intel）
 - [ ] 🟡 タグを付けたら GitHub Releases にインストーラを添付する
 - [ ] 🟢 macOS の署名と公証、Windows の署名

@@ -13,6 +13,7 @@ Bunkai は Rust 製の解析エンジンと React + TypeScript 製の GUI（Taur
 - [README.md](README.md)：機能一覧、対応形式・アーキテクチャ、CLI / GUI / MCP / デコンパイラの使い方、クレート構成
 - [docs/architecture.md](docs/architecture.md)：各クレートの内部設計、拡張手順（API 追加時の 4 か所変更、プラグイン・MCP ツール追加など）、データ表現や依存関係の制約
 - [TODO.md](TODO.md)：タスク一覧とロードマップ
+- [Taskfile.yml](Taskfile.yml)：ビルド・実行・検証のコマンド（`task` で一覧。CI も同じタスクを実行する）
 - [.github/workflows/ci.yml](.github/workflows/ci.yml)：PR と `main` で実行する format・lint・test（Linux x86_64 のみ）
 - [.github/workflows/release.yml](.github/workflows/release.yml)：タグ（`v*`）で実行する各 OS のテストと release ビルド、必要なシステムパッケージ
 - [.github/workflows/release-please.yml](.github/workflows/release-please.yml)：リリース PR の作成と、マージ後のタグ付け・release ビルド（設定は [release-please-config.json](release-please-config.json)）
@@ -26,11 +27,12 @@ Bunkai は Rust 製の解析エンジンと React + TypeScript 製の GUI（Taur
 
 ### ビルドと検証
 
-- **Rust**：edition 2024。変更後は `cargo fmt`、`cargo clippy --workspace`（警告ゼロ）、`cargo test --workspace` を通す。
-- **フロントエンド**（`app/`）：TypeScript strict。変更後は `bun run build`（`tsc -b` + Vite ビルド）を通す。UI を変更した場合は Rust 側のビルドより先に実行し、`bunkai serve <binary>` で動作確認する。
+- 変更後は `task fmt` と `task check`（format 確認・lint・test）を通す。
+- **Rust**：edition 2024。clippy は警告ゼロ。
+- **フロントエンド**（`app/`）：TypeScript strict。UI を変更した場合は `task serve -- <binary>` で動作確認する。
 - **回帰確認**
-  - 解析エンジン（`bunkai-core`）の変更時：`samples/` の全バイナリで `bunkai funcs` / `disasm` / `export` を実行し、検出される関数数や名前が悪化していないこと（リファクタリングでは出力が完全一致すること）を確認する。
-  - デコンパイラ（`bunkai-llvm` / `bunkai-decomp`）の変更時：大きいバイナリに対して `bunkai lift --all` / `bunkai decompile --all` を実行し、失敗数や未定義変数を読む関数が 0 であること、未リフト命令や `goto` の割合が悪化していないことを確認する。
+  - 解析エンジン（`bunkai-core`）の変更時：変更の前後で `task regress:core OUT=<dir>`（`samples/` の全バイナリの `funcs` / `disasm` / `export`）を実行して比較し、検出される関数数や名前が悪化していないこと（リファクタリングでは出力が完全一致すること）を確認する。
+  - デコンパイラ（`bunkai-llvm` / `bunkai-decomp`）の変更時：大きいバイナリに対して `task regress:decomp -- <binary>`（`lift --all` / `decompile --all`）を実行し、失敗数や未定義変数を読む関数が 0 であること、未リフト命令や `goto` の割合が悪化していないことを確認する。
   - AI 名前推測の材料（`naming_context`）の変更時：`bunkai label --eval` で精度を比較する。
 
 ### Git・PR 運用

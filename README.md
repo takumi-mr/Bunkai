@@ -25,14 +25,14 @@ Ghidra / IDA のようなバイナリ解析プラットフォームです。Rust
 
 ## 使い方
 
+ビルドや検証のコマンドは [Task](https://taskfile.dev)（[Taskfile.yml](Taskfile.yml)）にまとめています。Task のほかに Rust と [bun](https://bun.sh) が必要です。`task` を実行すると一覧が出ます。依存パッケージのインストールと UI のビルドは、必要なときに自動で実行されます。`bun install` で `Unknown lockfile version` と出る場合は、`bun upgrade` で bun を更新してください。
+
 ### デスクトップアプリ（Tauri）
 
 ```sh
-cd app
-bun install
-bun run tauri dev                 # 開発（ホットリロード）
-bun run tauri build               # インストーラ（.msi / .dmg / .deb / .AppImage）を作成
-../target/release/bunkai-app path/to/binary   # ファイルを指定して起動
+task app:dev                      # 開発（ホットリロード）
+task app:build                    # インストーラ（.msi / .dmg / .deb / .AppImage）を作成
+./target/release/bunkai-app path/to/binary    # ファイルを指定して起動
 ```
 
 ファイルはネイティブのダイアログから開くか、ウィンドウにドラッグ＆ドロップします。ビルドには C コンパイラ（capstone のビルド用）と、Linux では Tauri 用のシステムライブラリ（webkit2gtk など）が必要です。CI の `.github/workflows/ci.yml` を参照してください。
@@ -40,9 +40,9 @@ bun run tauri build               # インストーラ（.msi / .dmg / .deb / .A
 ### ブラウザ版と CLI
 
 ```sh
-(cd app && bun install && bun run build)   # UI をビルドする（bunkai に埋め込まれる）
-cargo build --release -p bunkai
-./target/release/bunkai serve path/to/binary --open   # http://127.0.0.1:8765
+task serve -- path/to/binary --open        # http://127.0.0.1:8765
+task cli -- info samples/hello_x64.elf     # CLI をビルドして実行
+task build                                 # target/release/bunkai を作るだけ
 
 ./target/release/bunkai info    samples/hello_x64.elf
 ./target/release/bunkai disasm  samples/hello_x64.elf main
@@ -52,7 +52,7 @@ cargo build --release -p bunkai
 ./target/release/bunkai plugins                        # 組み込みのローダ / アーキテクチャ / 解析パスの一覧
 ```
 
-UI だけを開発するときは、`bunkai serve <file>` を起動したまま `cd app && bun run dev` を実行します。`/api` は Vite が bunkai に転送します。
+UI だけを開発するときは、`task serve -- <file>` を起動したまま `task ui:dev` を実行します。`/api` は Vite が bunkai に転送します。
 
 関数一覧と逆アセンブルのシンボル名は、言語プロファイルに従ってデマングルされます。GUI ではデコンパイルと同じ言語設定を使います。CLI の `funcs` と `disasm` は既定で言語を自動判定し、`--lang` で上書きできます。関数の指定には元のシンボル名、デマングル後の名前、アドレスを使えます。同じ表示名の関数が複数ある場合は、元のシンボル名かアドレスで指定してください。
 
