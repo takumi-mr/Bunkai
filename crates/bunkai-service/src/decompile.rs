@@ -144,10 +144,18 @@ pub fn demangled(p: &Program, lang: &dyn Lang) -> std::collections::HashMap<Stri
     let mut m = std::collections::HashMap::new();
     for l in p.labels.values() {
         if let Some(d) = lang.demangle(l) {
-            m.insert(c_ident(l), c_ident(&d));
+            m.insert(c_ident(l), display_ident(lang, &d));
         }
     }
     m
+}
+
+pub fn display_ident(lang: &dyn Lang, name: &str) -> String {
+    if lang.qualified_symbols() {
+        name.split("::").map(c_ident).collect::<Vec<_>>().join("::")
+    } else {
+        c_ident(name)
+    }
 }
 
 /// Identifier as the C output prints it.

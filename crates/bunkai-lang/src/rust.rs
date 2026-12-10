@@ -1,4 +1,7 @@
 use crate::{Evidence, Lang};
+use bunkai_core::{Arch, Format, Program};
+use bunkai_decomp::ast::{BinOp, Expr, Function, Stmt, Ty};
+use bunkai_llvm::Abi;
 
 /// Rust: legacy (`_ZN…17h<hash>E`) and v0 (`_R…`) symbol mangling, SysV/Win64 calls.
 pub struct Rust;
@@ -39,6 +42,134 @@ impl Lang for Rust {
     }
     fn demangle(&self, symbol: &str) -> Option<String> {
         demangle(symbol)
+    }
+    fn qualified_symbols(&self) -> bool {
+        true
+    }
+    fn abi(&self, p: &Program) -> Abi {
+        Abi {
+            never_returns,
+            ..crate::default_abi(p)
+        }
+    }
+    fn rewrite(&self, p: &Program, f: &mut Function) {
+        if p.bin.info.arch == Arch::X86_64 {
+            let (register, direct_limit) = if p.bin.info.format == Format::Pe {
+                ("rcx", 8)
+            } else {
+                ("rdi", 16)
+            };
+            if let Some(bytes) = result_slot(f, register, direct_limit) {
+                f.params[0].1 = Ty::Other(format!("/* possible sret: {bytes} bytes */ void *"));
+            }
+        }
+        for stmt in &mut f.body {
+            stmt.each_expr_mut(&mut |e| e.walk_mut(&mut fold_runtime_call));
+        }
+    }
+}
+
+fn panic_display(name: &str) -> Option<&str> {
+    let routine = name.strip_prefix("core::panicking::")?;
+    match routine {
+        "panic" | "panic_fmt" => Some("panic!"),
+        "panic_bounds_check"
+        | "panic_nounwind"
+        | "panic_nounwind_fmt"
+        | "panic_cannot_unwind"
+        | "panic_in_cleanup" => Some(routine),
+        _ => routine
+            .strip_prefix("panic_const::")
+            .filter(|n| n.starts_with("panic_const_")),
+    }
+}
+
+fn never_returns(symbol: &str) -> bool {
+    let readable = demangle(symbol);
+    let name = readable.as_deref().unwrap_or(symbol);
+    name == "rust_begin_unwind" || panic_display(name).is_some()
+}
+
+fn fold_runtime_call(e: &mut Expr) {
+    let Expr::Call { callee, .. } = e else { return };
+    let Expr::Global(name) = callee.as_mut() else {
+        return;
+    };
+    let shown = panic_display(name).or_else(|| {
+        // Keep the instantiation of the drop glue and its pointer argument.
+        name.strip_prefix("core::mem::")
+            .filter(|n| *n == "drop" || n.starts_with("drop::"))
+            .or_else(|| {
+                name.strip_prefix("core::ptr::")
+                    .filter(|n| *n == "drop_in_place" || n.starts_with("drop_in_place::"))
+            })
+    });
+    if let Some(shown) = shown {
+        *name = shown.to_string();
+    }
+}
+
+/// Evidence for a hidden aggregate result on x86-64. An ordinary output
+/// parameter can have the same machine representation, so keep its ABI intact.
+fn result_slot(f: &Function, register: &str, direct_limit: u64) -> Option<u64> {
+    let (param, _) = f.params.first()?;
+    if param != register {
+        return None;
+    }
+    let mut body = f
+        .body
+        .iter()
+        .filter(|stmt| !matches!(stmt, Stmt::Loc(_) | Stmt::Comment(_)));
+    let Some(Stmt::Return(Some(value))) = body.next_back() else {
+        return None;
+    };
+    if result_offset(value, param) != Some(0) {
+        return None;
+    }
+    let mut writes = Vec::new();
+    for stmt in body {
+        match stmt {
+            Stmt::Store {
+                ty: Ty::Int(bits),
+                ptr,
+                val,
+            } if matches!(*bits, 8 | 16 | 32 | 64 | 128)
+                && !val.reads(param)
+                && !val.has_call() =>
+            {
+                let start = result_offset(ptr, param)?;
+                writes.push((start, start.checked_add(u64::from(*bits / 8))?));
+            }
+            Stmt::Assign(name, val) if name != param && !val.reads(param) && !val.has_call() => {}
+            _ => return None,
+        }
+    }
+    writes.sort_unstable();
+    let mut end = 0;
+    for (start, next) in writes {
+        if start != end {
+            return None;
+        }
+        end = next;
+    }
+    (end > direct_limit).then_some(end)
+}
+
+fn result_offset(e: &Expr, param: &str) -> Option<u64> {
+    match e {
+        Expr::Var(v) if v == param => Some(0),
+        Expr::Cast {
+            ty: Ty::Ptr | Ty::Int(64),
+            e,
+            ..
+        } => result_offset(e, param),
+        Expr::PtrAdd(base, offset) | Expr::Bin(BinOp::Add, base, offset) => {
+            let Expr::Int(offset) = **offset else {
+                return None;
+            };
+            result_offset(base, param)?.checked_add(offset.try_into().ok()?)
+        }
+        _ => None,
     }
 }
 
@@ -161,5 +292,63 @@ mod tests {
         );
         assert!(demangle("main").is_none());
         assert!(demangle("_ZN4core5panic").is_none());
+    }
+
+    #[test]
+    fn rust_runtime_calls_keep_their_operands() {
+        let arg = Expr::Var("ptr".into());
+        for (name, shown) in [
+            ("core::panicking::panic_fmt", "panic!"),
+            ("core::panicking::panic_bounds_check", "panic_bounds_check"),
+            ("core::ptr::drop_in_place::_Box_", "drop_in_place::_Box_"),
+            ("core::mem::drop::_Box_", "drop::_Box_"),
+            ("app::drop", "app::drop"),
+        ] {
+            let mut call = Expr::Call {
+                callee: Box::new(Expr::Global(name.into())),
+                args: vec![arg.clone()],
+            };
+            fold_runtime_call(&mut call);
+            assert_eq!(
+                call,
+                Expr::Call {
+                    callee: Box::new(Expr::Global(shown.into())),
+                    args: vec![arg.clone()],
+                }
+            );
+        }
+        assert!(never_returns(
+            "_ZN4core9panicking5panic17h0123456789abcdefE"
+        ));
+        assert!(!never_returns("app::panic"));
+    }
+
+    #[test]
+    fn result_slot_requires_complete_writes_and_returned_pointer() {
+        let dst = Expr::Var("rdi".into());
+        let mut f = Function {
+            name: "make_big".into(),
+            ret: Ty::Int(64),
+            params: vec![("rdi".into(), Ty::Int(64))],
+            locals: vec![],
+            slots: vec![],
+            body: [16, 0, 8]
+                .into_iter()
+                .map(|offset| Stmt::Store {
+                    ty: Ty::Int(64),
+                    ptr: Expr::bin(BinOp::Add, dst.clone(), Expr::Int(offset)),
+                    val: Expr::Int(42),
+                })
+                .chain([Stmt::Loc(5), Stmt::Return(Some(dst.clone()))])
+                .collect(),
+        };
+        assert_eq!(result_slot(&f, "rdi", 16), Some(24));
+        assert_eq!(result_slot(&f, "rcx", 8), None);
+        let last = f.body.len() - 1;
+        f.body[last] = Stmt::Return(Some(Expr::Int(0)));
+        assert_eq!(result_slot(&f, "rdi", 16), None);
+        f.body[last] = Stmt::Return(Some(dst));
+        f.body.remove(2);
+        assert_eq!(result_slot(&f, "rdi", 16), None);
     }
 }

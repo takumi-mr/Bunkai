@@ -68,6 +68,10 @@ pub trait Lang: Sync {
     fn demangle(&self, _symbol: &str) -> Option<String> {
         None
     }
+    /// Keep namespace separators when printing readable symbol names.
+    fn qualified_symbols(&self) -> bool {
+        false
+    }
     /// Arguments handed to an indirect call do not count as uses of a parameter (see
     /// `bunkai_decomp::Options::ignore_indirect_args`).
     fn ignore_indirect_args(&self) -> bool {
