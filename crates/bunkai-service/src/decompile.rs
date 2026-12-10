@@ -4,10 +4,58 @@ use bunkai_core::{Function, Program};
 use bunkai_decomp::{DataModel, Options, TypeStyle, ast, ir};
 use bunkai_lang::Lang;
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+type ParsedModule = Arc<[ir::Func]>;
+type ModuleSlot = Arc<Mutex<Option<ParsedModule>>>;
+
+/// Per-language facts and lazily analyzed functions, owned by one Program.
+struct Analysis {
+    by_name: HashMap<String, u64>,
+    caps: HashMap<u64, usize>,
+    modules: Mutex<HashMap<u64, ModuleSlot>>,
+    arities: Mutex<HashMap<String, usize>>,
+}
+
+fn analysis(p: &Program, lang: &dyn Lang) -> Arc<Analysis> {
+    p.artifacts
+        .get_or_init_shared(&format!("decompile.analysis.{}", lang.id()), || Analysis {
+            by_name: p
+                .functions
+                .values()
+                .filter(|g| g.thunk_of.is_none())
+                .map(|g| (bunkai_llvm::ident(&g.name), g.addr))
+                .collect(),
+            caps: lang.max_params(p),
+            modules: Mutex::default(),
+            arities: Mutex::default(),
+        })
+}
+
+impl Analysis {
+    /// The same module serves the structurer and arity inference. Keep locations
+    /// so that a function first seen as a callee can still be displayed later.
+    fn module(&self, p: &Program, f: &Function, lang: &dyn Lang) -> Result<ParsedModule, String> {
+        let parse = || ir::parse_module(&optimized(p, f, true, lang)?).map(ParsedModule::from);
+        if !p.functions.get(&f.addr).is_some_and(|g| std::ptr::eq(f, g)) {
+            return parse();
+        }
+        let slot = Arc::clone(self.modules.lock().unwrap().entry(f.addr).or_default());
+        // Hold only this function's lock during optimization. It is released
+        // before looking at any callees, and failed optimizations can be retried.
+        let mut cached = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(module) = &*cached {
+            return Ok(Arc::clone(module));
+        }
+        let module = parse()?;
+        *cached = Some(Arc::clone(&module));
+        Ok(module)
+    }
+}
 
 /// Options for the structurer: string literals by global name, argument counts of callees.
 pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
-    let caps = lang.max_params(p);
+    let analysis = analysis(p, lang);
     let mut o = Options {
         model: Some(model_for(p)),
         ..Options::default()
@@ -21,59 +69,30 @@ pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
         o.string_addrs.insert(s.addr, s.value.clone());
     }
     o.ignore_indirect_args = lang.ignore_indirect_args();
-    let key = format!(
-        "{}|{}|{:x}|{}",
-        p.bin.info.path,
-        p.bin.info.file_size,
-        p.bin.info.entry,
-        lang.id()
-    );
-    let cached: HashMap<String, Option<usize>> = ARITY_CACHE
-        .lock()
-        .ok()
-        .and_then(|c| c.get(&key).cloned())
-        .unwrap_or_default();
     let mut ar = Arities {
         p,
         lang,
-        by_name: p
-            .functions
-            .values()
-            .filter(|g| g.thunk_of.is_none())
-            .map(|g| (bunkai_llvm::ident(&g.name), g))
-            .collect(),
-        memo: cached.clone(),
+        analysis: &analysis,
+        memo: HashMap::new(),
         model: model_for(p),
-        caps: &caps,
     };
     if let [m] = module
-        && let Some(g) = ar.by_name.get(&m.name)
+        && let Some(addr) = analysis.by_name.get(&m.name)
     {
-        o.max_params = caps.get(&g.addr).copied();
+        o.max_params = analysis.caps.get(addr).copied();
     }
     for callee in module.iter().flat_map(|m| m.callees()) {
         if let Some(n) = ar.of(&callee, ARITY_DEPTH) {
             o.arity.insert(callee.clone(), n);
         }
     }
-    if let Ok(mut c) = ARITY_CACHE.lock() {
-        c.entry(key).or_default().extend(
-            ar.memo
-                .iter()
-                .filter(|(_, v)| v.is_some())
-                .map(|(k, v)| (k.clone(), *v)),
-        );
-    }
+    analysis
+        .arities
+        .lock()
+        .unwrap()
+        .extend(ar.memo.into_iter().filter_map(|(name, n)| Some((name, n?))));
     o
 }
-
-/// Argument counts worked out so far, per binary and language: working them out means lifting and
-/// optimizing the callees, which later functions of the same binary share.
-static ARITY_CACHE: std::sync::LazyLock<std::sync::Mutex<ArityCache>> =
-    std::sync::LazyLock::new(Default::default);
-
-/// binary and language -> function -> argument count
-type ArityCache = HashMap<String, HashMap<String, Option<usize>>>;
 
 /// The function's IR after LLVM's simplification (`locs`: keep the machine addresses as debug locations).
 pub fn optimized(p: &Program, f: &Function, locs: bool, lang: &dyn Lang) -> Result<String, String> {
@@ -83,8 +102,7 @@ pub fn optimized(p: &Program, f: &Function, locs: bool, lang: &dyn Lang) -> Resu
 
 /// Decompile the function into AST form (statements carry `Stmt::Loc` markers, see [`line_addrs`]).
 pub fn decompile(p: &Program, f: &Function, lang: &dyn Lang) -> Result<Vec<ast::Function>, String> {
-    let text = optimized(p, f, true, lang)?;
-    let module = ir::parse_module(&text)?;
+    let module = analysis(p, lang).module(p, f, lang)?;
     let o = options(p, &module, lang);
     Ok(finish(
         p,
@@ -218,11 +236,10 @@ const ARITY_DEPTH: u32 = 4;
 struct Arities<'a> {
     p: &'a Program,
     lang: &'a dyn Lang,
-    by_name: HashMap<String, &'a Function>,
+    analysis: &'a Analysis,
     /// `None` while being worked out (recursion) or when it could not be
     memo: HashMap<String, Option<usize>>,
     model: DataModel,
-    caps: &'a HashMap<u64, usize>,
 }
 
 impl Arities<'_> {
@@ -230,7 +247,15 @@ impl Arities<'_> {
         if let Some(v) = self.memo.get(name) {
             return *v;
         }
-        let Some(g) = self.by_name.get(name).copied() else {
+        if let Some(n) = self.analysis.arities.lock().unwrap().get(name).copied() {
+            return Some(n);
+        }
+        let Some(g) = self
+            .analysis
+            .by_name
+            .get(name)
+            .and_then(|addr| self.p.functions.get(addr))
+        else {
             // not part of the binary: a library function we know the prototype of
             return bunkai_decomp::proto::lookup(name, &self.model).map(|p| p.params.len());
         };
@@ -239,8 +264,7 @@ impl Arities<'_> {
         }
         self.memo.insert(name.to_string(), None);
         let r = (|| {
-            let t = optimized(self.p, g, false, self.lang).ok()?;
-            let ms = ir::parse_module(&t).ok()?;
+            let ms = self.analysis.module(self.p, g, self.lang).ok()?;
             let m = ms.iter().find(|m| m.name == name)?;
             let known: HashMap<String, usize> = m
                 .callees()
@@ -254,9 +278,57 @@ impl Arities<'_> {
                     ignore_indirect_args: self.lang.ignore_indirect_args(),
                 },
             );
-            Some(n.min(self.caps.get(&g.addr).copied().unwrap_or(usize::MAX)))
+            Some(
+                n.min(
+                    self.analysis
+                        .caps
+                        .get(&g.addr)
+                        .copied()
+                        .unwrap_or(usize::MAX),
+                ),
+            )
         })();
         self.memo.insert(name.to_string(), r);
         r
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_callee_module_is_reused_with_locations_within_one_program() {
+        if bunkai_llvm::opt::backend().is_none() {
+            return;
+        }
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/hello_x64.elf");
+        let load = || crate::analyze_file(file, &bunkai_core::LoadOptions::default()).unwrap();
+        let mut p = load();
+        let lang = bunkai_lang::by_id("c").unwrap();
+        let shared = analysis(&p, lang);
+        let main = &p.functions[&shared.by_name["main"]];
+        let fib = &p.functions[&shared.by_name["fib"]];
+        let main_module = shared.module(&p, main, lang).unwrap();
+        assert_eq!(options(&p, &main_module, lang).arity.get("fib"), Some(&1));
+
+        let slot = Arc::clone(&shared.modules.lock().unwrap()[&fib.addr]);
+        let analyzed_callee = slot.lock().unwrap().clone().unwrap();
+        let displayed_callee = shared.module(&p, fib, lang).unwrap();
+        assert!(Arc::ptr_eq(&analyzed_callee, &displayed_callee));
+        assert!(
+            displayed_callee[0]
+                .blocks
+                .iter()
+                .any(|b| b.term_loc.is_some())
+        );
+
+        assert!(!Arc::ptr_eq(&shared, &analysis(&load(), lang)));
+        assert!(!Arc::ptr_eq(
+            &shared,
+            &analysis(&p, bunkai_lang::by_id("go").unwrap()),
+        ));
+        p.add_function(fib.clone());
+        assert!(!Arc::ptr_eq(&shared, &analysis(&p, lang)));
     }
 }
