@@ -722,8 +722,12 @@ impl Lifter<'_> {
                 if matches!(ops[0], Operand::Reg(r) if r.id == RSP) {
                     return Some(false); // stack adjustment, tracked statically
                 }
-                let a = self.read(&ops[0], w, i)?;
-                let b = self.read(&ops[1], w, i)?;
+                let (mut a, mut b) = (self.read(&ops[0], w, i)?, self.read(&ops[1], w, i)?);
+                // `xor eax, eax` / `sub eax, eax` set a register to 0 whatever it held (even undefined)
+                let same = matches!((&ops[0], &ops[1]), (Operand::Reg(x), Operand::Reg(y)) if x.id == y.id && x.bits == y.bits && x.shift == y.shift);
+                if same && matches!(m, "xor" | "sub") {
+                    (a, b) = ("0".into(), "0".into());
+                }
                 let (op, kind) = match m {
                     "add" => ("add", 0),
                     "sub" | "cmp" => ("sub", 1),

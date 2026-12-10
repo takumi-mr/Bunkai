@@ -28,6 +28,8 @@ pub struct Options {
     pub strings: HashMap<String, String>,
     /// number of arguments of functions defined elsewhere (the lifter passes six)
     pub arity: HashMap<String, usize>,
+    /// address -> the string stored there (for plain integer constants that point at it)
+    pub string_addrs: HashMap<u64, String>,
 }
 
 /// How many leading parameters a function really uses.
@@ -677,7 +679,19 @@ fn bin(op: &str, ty: &Ty, a: Expr, b: Expr) -> Expr {
         "udiv" => Expr::bin(B::UDiv, as_unsigned(a, bits), as_unsigned(b, bits)),
         "urem" => Expr::bin(B::URem, as_unsigned(a, bits), as_unsigned(b, bits)),
         "shl" => Expr::bin(B::Shl, a, b),
-        "ashr" => Expr::bin(B::AShr, a, b),
+        // `(x << 32) >> 32` is a sign extension of the low 32 bits
+        "ashr" => match (a, &b) {
+            (Expr::Bin(B::Shl, x, k), Expr::Int(n))
+                if *k == Expr::Int(*n) && matches!(n, 8 | 16 | 32) && bits == 64 =>
+            {
+                Expr::Cast {
+                    ty: Ty::Int(64 - *n as u32),
+                    signed: true,
+                    e: x,
+                }
+            }
+            (a, _) => Expr::bin(B::AShr, a, b),
+        },
         "lshr" => Expr::bin(B::LShr, as_unsigned(a, bits), b),
         "and" if boolean => Expr::bin(B::LAnd, a, b),
         "and" => match b {
@@ -883,7 +897,10 @@ impl<'a> S<'a> {
                 }
                 Expr::Var(self.var(n))
             }
-            Value::Int(i) => Expr::Int(*i),
+            Value::Int(i) => u64::try_from(*i)
+                .ok()
+                .and_then(|a| self.o.string_addrs.get(&a))
+                .map_or(Expr::Int(*i), |t| Expr::Str(t.clone())),
             Value::Bool(b) => Expr::Bool(*b),
             Value::Global(g) => self
                 .o

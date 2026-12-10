@@ -147,3 +147,12 @@ fn passes_in_the_pipeline() {
         "only what the goal needs runs"
     );
 }
+
+#[test]
+fn zero_idiom_is_a_constant() {
+    // xor eax, eax; ret: eax is 0 even though rax starts out undefined
+    let p = raw(&[0x31, 0xc0, 0xc3]);
+    let f = p.functions.values().next().unwrap();
+    let l = bunkai_llvm::lift(&p, f).unwrap();
+    assert!(l.ir.contains("xor i32 0, 0"), "{}", l.ir);
+}

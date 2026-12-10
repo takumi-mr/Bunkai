@@ -12,6 +12,7 @@ pub fn options(p: &Program, module: &[ir::Func]) -> Options {
             None => format!("g_{:x}", s.addr),
         };
         o.strings.insert(n, s.value.clone());
+        o.string_addrs.insert(s.addr, s.value.clone());
     }
     for callee in module.iter().flat_map(|m| m.callees()) {
         if let Some(g) = p
