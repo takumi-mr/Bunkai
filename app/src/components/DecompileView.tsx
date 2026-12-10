@@ -6,7 +6,7 @@ import type { Decompiled } from "../types";
 
 const KEYWORDS = new Set(["if", "else", "while", "do", "for", "switch", "case", "default", "break", "continue", "return", "goto", "sizeof"]);
 const TYPES = new Set(["void", "char", "bool", "short", "int", "long", "signed", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "__int128", "unsigned"]);
-const TOKEN = /(\/\*.*?\*\/)|("(?:[^"\\]|\\.)*")|(\b0x[0-9a-fA-F]+\b|\b\d+\b)|([A-Za-z_]\w*)/g;
+const TOKEN = /(\/\*.*?\*\/)|("(?:[^"\\]|\\.)*")|(\b0x[0-9a-fA-F]+\b|\b\d+\b)|([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)/g;
 
 /** One line of pseudo-C as coloured spans; identifiers that are functions of the binary are links. */
 function Line({ text, d, go, rename }: { text: string; d: Decompiled; go: (a: string) => void; rename: (slot: string, current: string) => void }) {

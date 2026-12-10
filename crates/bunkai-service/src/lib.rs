@@ -608,7 +608,10 @@ impl Service {
             let (c, lines) = decompile::line_addrs(f, &fs, style);
             // identifiers in the output that are functions of this binary
             let words: BTreeSet<&str> = c
-                .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                .split(|ch: char| {
+                    !(ch.is_ascii_alphanumeric() || ch == '_' || (ch == ':' && lang.qualified_symbols()))
+                })
+                .map(|word| word.trim_matches(':'))
                 .filter(|w| !w.is_empty())
                 .collect();
             let mut links = serde_json::Map::new();
@@ -619,7 +622,10 @@ impl Service {
                     .get(&g.addr)
                     .cloned()
                     .unwrap_or_else(|| g.name.clone());
-                let id = decompile::c_ident(&lang.demangle(&n).unwrap_or(n));
+                let id = match lang.demangle(&n) {
+                    Some(name) => decompile::display_ident(lang, &name),
+                    None => decompile::c_ident(&n),
+                };
                 if words.contains(id.as_str()) {
                     links.insert(id, json!(h(g.addr)));
                 }
@@ -627,7 +633,12 @@ impl Service {
             // names the user or a model gave to the things the output mentions
             let mut names = serde_json::Map::new();
             let mut put = |id: &str, a: u64| {
-                if let Some((n, prov)) = s.name_ex(a) {
+                if let Some((mut n, prov)) = s.name_ex(a) {
+                    if lang.qualified_symbols() && !prov && !s.ann.names.contains_key(&a)
+                        && let Some(readable) = lang.demangle(&n)
+                    {
+                        n = readable;
+                    }
                     names.insert(
                         id.to_string(),
                         json!({"addr": h(a), "name": n, "prov": prov}),
@@ -657,8 +668,11 @@ impl Service {
                             .labels
                             .iter()
                             .map(|(a, l)| {
-                                let l = lang.demangle(l).unwrap_or_else(|| l.clone());
-                                (decompile::c_ident(&l), *a)
+                                let id = match lang.demangle(l) {
+                                    Some(name) => decompile::display_ident(lang, &name),
+                                    None => decompile::c_ident(l),
+                                };
+                                (id, *a)
                             })
                             .collect()
                     });

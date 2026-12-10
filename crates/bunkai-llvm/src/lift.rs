@@ -795,11 +795,19 @@ impl Lifter<'_> {
         let outgoing = self.outgoing.clone();
         self.call(c, Some(tg), true);
         self.outgoing = outgoing;
-        self.ret();
+        self.finish_tail_call(tg);
         let body = std::mem::replace(&mut self.out, out);
         self.flags = flags;
         let _ = write!(self.extra, "{name}:\n{body}");
         format!("%{name}")
+    }
+
+    fn finish_tail_call(&mut self, target: u64) {
+        if (self.abi.never_returns)(&self.name_of(target)) {
+            self.emit("unreachable");
+        } else {
+            self.ret();
+        }
     }
     fn dead_block(&mut self, a: u64) -> String {
         let name = format!("dead_{a:x}_{}", self.tmp);
@@ -1078,8 +1086,7 @@ impl Lifter<'_> {
                     // tail call
                     let c = self.func_ref(tg);
                     self.call(c, Some(tg), true);
-                    let v = self.calc("load i64, ptr %rax");
-                    self.emit(format!("ret i64 {v}"));
+                    self.finish_tail_call(tg);
                     return Some(true);
                 }
                 None => {

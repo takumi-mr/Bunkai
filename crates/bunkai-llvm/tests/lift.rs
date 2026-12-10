@@ -242,8 +242,21 @@ fn conditional_tail_call_and_noreturn() {
     }
     let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
     assert!(l.ir.contains("unreachable"), "{}", l.ir);
+    let returns =
+        l.ir.lines()
+            .any(|line| line.trim_start().starts_with("ret i64"));
+    assert!(returns, "{}", l.ir);
+    p.labels.insert(0x1010, "callee".into());
+    let abi = bunkai_llvm::Abi {
+        never_returns: |name| name == "callee",
+        ..bunkai_llvm::Abi::sysv()
+    };
+    let never = bunkai_llvm::lift_abi(&p, &p.functions[&0x1000], false, &abi).unwrap();
+    assert!(never.ir.contains("call i64 @\"callee\""), "{}", never.ir);
+    assert!(!never.ir.contains("ret i64 "), "{}", never.ir);
     if llvm() {
         bunkai_llvm::optimize(&l.ir).unwrap();
+        bunkai_llvm::optimize(&never.ir).unwrap();
     }
 }
 
