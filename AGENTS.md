@@ -25,6 +25,8 @@ crates/bunkai-core/      解析エンジン（UI に依存しない）
   src/strings.rs         文字列の抽出
   tests/                 Raw バイト列を使ったテスト（raw.rs）とプラグインのテスト（plugins.rs）
 crates/bunkai-service/   UI 向け API。Session、アノテーション、JSON 応答
+crates/bunkai-debug/     デバッグ接続。transport.rs（TCP / シリアル）、gdb.rs（GDB RSP クライアント）、uart.rs（コンソール）、target.rs（DebugTarget trait）
+crates/bunkai-mcp/       MCP サーバ。lib.rs が JSON-RPC、tools.rs がツールの定義（TOOLS 表）と処理
 crates/bunkai/           CLI（clap）と、ブラウザ版の HTTP サーバ（axum）。app/dist を rust-embed で埋め込む
 app/                     フロントエンド（React + TS + zustand + @tanstack/react-virtual）
   src/api.ts             通信層。Tauri では invoke、ブラウザでは fetch('/api/...')
@@ -45,6 +47,7 @@ cargo clippy --workspace
 cargo run -p bunkai -- info samples/hello_x64.elf
 cargo run -p bunkai -- disasm samples/hello_arm64.elf main
 cargo run -p bunkai -- plugins                         # 登録されているプラグインの一覧
+cargo run -p bunkai -- mcp --allow-hw samples/hello_x64.elf   # MCP サーバ（stdin / stdout）
 cargo run -p bunkai -- serve samples/hello_x64.elf     # http://127.0.0.1:8765
 
 # フロントエンド（app/ で実行）
@@ -72,6 +75,19 @@ UI から呼ぶ機能は、次の 4 か所を必ずそろえて変更します�
 4. `app/src/api.ts`：`call(cmd, args, { path, method, body })` を追加。Tauri のコマンド名・引数名と HTTP のパスを一致させる
 
 重い処理（ファイルの解析など）は、Tauri では `spawn_blocking`、axum では `tokio::task::spawn_blocking` で実行します。
+
+### AI エージェント向けのツール（MCP）を追加するとき
+
+- `crates/bunkai-mcp/src/tools.rs` の `TOOLS` 表に追加します。解析の処理は `bunkai-service` を呼び、ツール内に重複して書かないでください。
+- 返す内容は LLM が読みやすい短いテキストにします（JSON をそのまま返さない、件数の多い一覧は `filter` / `limit` を付ける）。
+- 実機やプロセスに触れるツールは `hw: true` にします（`--allow-hw` のときだけ公開）。書き込み・リセット・消去を伴うものは `destructive: true` にし、説明文にも「人間に確認する」旨を書きます。
+- 静的解析のツールはファイル上のアドレス、デバッグのツールは実行時のアドレスを扱います。シンボル名からの変換ではロードバイアスを足します。
+
+### デバッグ接続
+
+- 新しいデバッグの方式（probe-rs など）は `bunkai-debug` の `DebugTarget` を実装します。GDB RSP を話す相手（gdbserver、QEMU、OpenOCD、J-Link、Black Magic Probe）は `GdbRemote` で扱えます。
+- レジスタの並びは target.xml から取得します。アーキテクチャごとの固定の表は作らないでください。
+- `bunkai-debug` のテストは、gdbserver が無い環境では自動的にスキップされます。UART のテストは擬似端末（pty）を使うため Unix のみです。
 
 ### アドレスの扱い
 
@@ -108,7 +124,7 @@ UI から呼ぶ機能は、次の 4 か所を必ずそろえて変更します�
 
 ## テスト
 
-- `cargo test --workspace`：コアのテスト（`tests/raw.rs`、`tests/plugins.rs`）とサービスのテスト（`bunkai-service` 内の `raw_roundtrip`）
+- `cargo test --workspace`：コアのテスト（`tests/raw.rs`、`tests/plugins.rs`）、サービスのテスト（`raw_roundtrip`）、デバッグ接続のテスト（`bunkai-debug/tests`：gdbserver と pty）、MCP のテスト（`bunkai-mcp/tests/protocol.rs`）
 - UI の変更は、`bunkai serve samples/hello_x64.elf` を起動してブラウザで確認します。Playwright で操作確認してもかまいません。
 - テスト用バイナリは `samples/build.sh` で再生成できます。gcc、clang、lld、llvm-dlltool が必要です。
 

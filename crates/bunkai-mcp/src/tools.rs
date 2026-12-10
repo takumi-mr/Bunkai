@@ -1,0 +1,1452 @@
+//! Tool definitions and handlers.
+
+use crate::{DebugSession, Server};
+use bunkai_debug::{Console, DebugTarget, Endpoint, GdbRemote, StopReason};
+use bunkai_service::{RawOptions, parse_addr};
+use serde_json::{Value, json};
+use std::fmt::Write as _;
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+type Handler = fn(&mut Server, &Args) -> Result<String, String>;
+
+struct Tool {
+    name: &'static str,
+    title: &'static str,
+    desc: &'static str,
+    /// (name, type, description, required)
+    params: &'static [(&'static str, &'static str, &'static str, bool)],
+    /// touches devices / processes: only with --allow-hw
+    hw: bool,
+    read_only: bool,
+    destructive: bool,
+    run: Handler,
+}
+
+const TOOLS: &[Tool] = &[
+    // ---------------------------------------------------------------- analysis
+    Tool {
+        name: "open",
+        title: "Open binary",
+        desc: "Load and auto-analyze a file (ELF, PE, Mach-O, or raw code with raw_arch).",
+        params: &[
+            ("path", "string", "file path", true),
+            (
+                "raw_arch",
+                "string",
+                "treat as raw code: x86, x86_64, arm, thumb, arm64, mips, mipsel, ppc, riscv32, riscv64",
+                false,
+            ),
+            (
+                "base",
+                "string",
+                "load address for raw code (default 0)",
+                false,
+            ),
+        ],
+        hw: false,
+        read_only: false,
+        destructive: false,
+        run: open,
+    },
+    Tool {
+        name: "info",
+        title: "Binary info",
+        desc: "Format, architecture, entry point, sections, libraries and counts of the open binary.",
+        params: &[],
+        hw: false,
+        read_only: true,
+        destructive: false,
+        run: info,
+    },
+    Tool {
+        name: "functions",
+        title: "List functions",
+        desc: "Discovered functions: address, name, size, instruction count, incoming xrefs.",
+        params: &[
+            (
+                "filter",
+                "string",
+                "case-insensitive substring of the name",
+                false,
+            ),
+            ("limit", "integer", "max rows (default 200)", false),
+        ],
+        hw: false,
+        read_only: true,
+        destructive: false,
+        run: functions,
+    },
+    Tool {
+        name: "disasm",
+        title: "Disassemble function",
+        desc: "Disassembly of the function containing an address or name, by basic block, with call targets, string references and comments.",
+        params: &[("target", "string", "function name or address", true)],
+        hw: false,
+        read_only: true,
+        destructive: false,
+        run: disasm,
+    },
+    Tool {
+        name: "xrefs",
+        title: "Cross references",
+        desc: "Code and data references to an address or name.",
+        params: &[("target", "string", "name or address", true)],
+        hw: false,
+        read_only: true,
+        destructive: false,
+        run: xrefs,
+    },
+    Tool {
+        name: "strings",
+        title: "List strings",
+        desc: "Strings found in the binary with their addresses and number of references.",
+        params: &[
+            ("filter", "string", "case-insensitive substring", false),
+            ("limit", "integer", "max rows (default 200)", false),
+        ],
+        hw: false,
+        read_only: true,
+        destructive: false,
+        run: strings,
+    },
+    Tool {
+        name: "symbols",
+        title: "Imports and exports",
+        desc: "Imported functions (with their thunks), exports and symbols.",
+        params: &[
+            ("filter", "string", "case-insensitive substring", false),
+            (
+                "limit",
+                "integer",
+                "max rows per section (default 200)",
+                false,
+            ),
+        ],
+        hw: false,
+        read_only: true,
+        destructive: false,
+        run: symbols,
+    },
+    Tool {
+        name: "callgraph",
+        title: "Call graph",
+        desc: "Callers and callees around a function.",
+        params: &[("target", "string", "function name or address", true)],
+        hw: false,
+        read_only: true,
+        destructive: false,
+        run: callgraph,
+    },
+    Tool {
+        name: "hex",
+        title: "Hex dump",
+        desc: "Bytes of the file image at an address.",
+        params: &[
+            ("addr", "string", "name or address", true),
+            ("len", "integer", "bytes (default 128, max 4096)", false),
+        ],
+        hw: false,
+        read_only: true,
+        destructive: false,
+        run: hexdump,
+    },
+    Tool {
+        name: "rename",
+        title: "Rename",
+        desc: "Name an address (function, data, label). Saved with the project and shown in the UI.",
+        params: &[
+            ("target", "string", "name or address", true),
+            ("name", "string", "new name (empty to reset)", true),
+        ],
+        hw: false,
+        read_only: false,
+        destructive: false,
+        run: rename,
+    },
+    Tool {
+        name: "comment",
+        title: "Comment",
+        desc: "Attach a comment to an address. Use it to record findings for the human.",
+        params: &[
+            ("target", "string", "name or address", true),
+            ("text", "string", "comment (empty to delete)", true),
+        ],
+        hw: false,
+        read_only: false,
+        destructive: false,
+        run: comment,
+    },
+    Tool {
+        name: "plugins",
+        title: "Plugins",
+        desc: "Registered loaders, architectures and the analysis pass pipeline.",
+        params: &[],
+        hw: false,
+        read_only: true,
+        destructive: false,
+        run: plugins,
+    },
+    Tool {
+        name: "journal",
+        title: "Session journal",
+        desc: "Tool calls made in this session (newest last).",
+        params: &[("limit", "integer", "entries (default 50)", false)],
+        hw: false,
+        read_only: true,
+        destructive: false,
+        run: journal,
+    },
+    // ---------------------------------------------------------------- serial
+    Tool {
+        name: "serial_ports",
+        title: "Serial ports",
+        desc: "Serial / USB-serial ports present on this machine.",
+        params: &[],
+        hw: true,
+        read_only: true,
+        destructive: false,
+        run: serial_ports,
+    },
+    Tool {
+        name: "uart_open",
+        title: "Open UART",
+        desc: "Open a serial console. Output is buffered in the background from now on.",
+        params: &[
+            (
+                "port",
+                "string",
+                "device path or COM name, optionally PATH@BAUD",
+                true,
+            ),
+            ("baud", "integer", "baud rate (default 115200)", false),
+        ],
+        hw: true,
+        read_only: false,
+        destructive: false,
+        run: uart_open,
+    },
+    Tool {
+        name: "uart_read",
+        title: "Read UART",
+        desc: "Unread console output (waits up to timeout_ms for output to start).",
+        params: &[
+            ("id", "string", "console id", true),
+            ("timeout_ms", "integer", "default 1000", false),
+        ],
+        hw: true,
+        read_only: true,
+        destructive: false,
+        run: uart_read,
+    },
+    Tool {
+        name: "uart_expect",
+        title: "Wait for UART output",
+        desc: "Wait until a regex appears in the console output; returns the output up to the match.",
+        params: &[
+            ("id", "string", "console id", true),
+            ("pattern", "string", "regex, e.g. '=> $' or 'login:'", true),
+            ("timeout_ms", "integer", "default 5000", false),
+        ],
+        hw: true,
+        read_only: true,
+        destructive: false,
+        run: uart_expect,
+    },
+    Tool {
+        name: "uart_write",
+        title: "Write UART",
+        desc: "Send text to the console. Commands can change device state: ask first for anything that erases, flashes or resets.",
+        params: &[
+            ("id", "string", "console id", true),
+            (
+                "data",
+                "string",
+                "text; \\r \\n \\x03 escapes are honoured",
+                true,
+            ),
+            (
+                "line",
+                "boolean",
+                "append a carriage return (default true)",
+                false,
+            ),
+        ],
+        hw: true,
+        read_only: false,
+        destructive: true,
+        run: uart_write,
+    },
+    Tool {
+        name: "uart_close",
+        title: "Close UART",
+        desc: "Close a serial console.",
+        params: &[("id", "string", "console id", true)],
+        hw: true,
+        read_only: false,
+        destructive: false,
+        run: uart_close,
+    },
+    // ---------------------------------------------------------------- debugger
+    Tool {
+        name: "debug_launch",
+        title: "Launch under debugger",
+        desc: "Run the open binary (or `path`) under gdbserver on this machine, stopped at its first instruction.",
+        params: &[
+            ("args", "array", "command line arguments", false),
+            (
+                "path",
+                "string",
+                "executable (default: the open file)",
+                false,
+            ),
+        ],
+        hw: true,
+        read_only: false,
+        destructive: false,
+        run: debug_launch,
+    },
+    Tool {
+        name: "debug_connect",
+        title: "Connect debugger",
+        desc: "Attach to a GDB remote stub: HOST:PORT (gdbserver, QEMU -s on :1234, OpenOCD :3333, J-Link :2331) or a serial port (Black Magic Probe).",
+        params: &[
+            ("endpoint", "string", "HOST:PORT or serial:PATH@BAUD", true),
+            (
+                "bias",
+                "string",
+                "runtime - file address (default: detected for Linux processes, else 0)",
+                false,
+            ),
+            (
+                "big_endian",
+                "boolean",
+                "decode registers as big-endian",
+                false,
+            ),
+        ],
+        hw: true,
+        read_only: false,
+        destructive: false,
+        run: debug_connect,
+    },
+    Tool {
+        name: "debug_status",
+        title: "Debugger status",
+        desc: "Why the target stopped, where (symbolized), core registers and code around pc.",
+        params: &[("id", "string", "debug session id", true)],
+        hw: true,
+        read_only: true,
+        destructive: false,
+        run: debug_status,
+    },
+    Tool {
+        name: "debug_registers",
+        title: "Registers",
+        desc: "Register values.",
+        params: &[
+            ("id", "string", "debug session id", true),
+            ("all", "boolean", "include vector / system registers", false),
+        ],
+        hw: true,
+        read_only: true,
+        destructive: false,
+        run: debug_registers,
+    },
+    Tool {
+        name: "debug_read_memory",
+        title: "Read memory",
+        desc: "Hex dump of target memory (runtime address or symbol).",
+        params: &[
+            ("id", "string", "debug session id", true),
+            (
+                "addr",
+                "string",
+                "runtime address, register name or symbol",
+                true,
+            ),
+            ("len", "integer", "bytes (default 64, max 4096)", false),
+        ],
+        hw: true,
+        read_only: true,
+        destructive: false,
+        run: debug_read_memory,
+    },
+    Tool {
+        name: "debug_write_memory",
+        title: "Write memory",
+        desc: "Write bytes to target memory. On hardware this can corrupt state: ask the human first.",
+        params: &[
+            ("id", "string", "debug session id", true),
+            ("addr", "string", "runtime address or symbol", true),
+            ("hex", "string", "bytes as hex, e.g. 90 90", true),
+        ],
+        hw: true,
+        read_only: false,
+        destructive: true,
+        run: debug_write_memory,
+    },
+    Tool {
+        name: "debug_breakpoint",
+        title: "Breakpoint",
+        desc: "Set (or remove) a breakpoint at a runtime address or symbol.",
+        params: &[
+            ("id", "string", "debug session id", true),
+            ("location", "string", "symbol or runtime address", true),
+            ("remove", "boolean", "remove instead", false),
+        ],
+        hw: true,
+        read_only: false,
+        destructive: false,
+        run: debug_breakpoint,
+    },
+    Tool {
+        name: "debug_continue",
+        title: "Continue",
+        desc: "Resume until a breakpoint, signal or exit; interrupts the target after timeout_ms.",
+        params: &[
+            ("id", "string", "debug session id", true),
+            ("timeout_ms", "integer", "default 10000", false),
+        ],
+        hw: true,
+        read_only: false,
+        destructive: false,
+        run: debug_continue,
+    },
+    Tool {
+        name: "debug_step",
+        title: "Step",
+        desc: "Execute single instructions.",
+        params: &[
+            ("id", "string", "debug session id", true),
+            (
+                "count",
+                "integer",
+                "instructions (default 1, max 1000)",
+                false,
+            ),
+        ],
+        hw: true,
+        read_only: false,
+        destructive: false,
+        run: debug_step,
+    },
+    Tool {
+        name: "debug_monitor",
+        title: "Monitor command",
+        desc: "Stub specific command (e.g. OpenOCD `reset halt`, `flash banks`). Can reset or erase hardware: ask first.",
+        params: &[
+            ("id", "string", "debug session id", true),
+            ("command", "string", "command text", true),
+        ],
+        hw: true,
+        read_only: false,
+        destructive: true,
+        run: debug_monitor,
+    },
+    Tool {
+        name: "debug_disconnect",
+        title: "Disconnect",
+        desc: "Detach from the target (a launched process is killed).",
+        params: &[("id", "string", "debug session id", true)],
+        hw: true,
+        read_only: false,
+        destructive: false,
+        run: debug_disconnect,
+    },
+];
+
+pub(crate) fn list(allow_hw: bool) -> Vec<Value> {
+    TOOLS
+        .iter()
+        .filter(|t| allow_hw || !t.hw)
+        .map(|t| {
+            let mut props = serde_json::Map::new();
+            let mut required = vec![];
+            for (n, ty, d, req) in t.params {
+                let mut p = json!({ "type": ty, "description": d });
+                if *ty == "array" {
+                    p["items"] = json!({ "type": "string" });
+                }
+                props.insert(n.to_string(), p);
+                if *req {
+                    required.push(*n);
+                }
+            }
+            json!({
+                "name": t.name,
+                "title": t.title,
+                "description": t.desc,
+                "inputSchema": { "type": "object", "properties": props, "required": required },
+                "annotations": { "title": t.title, "readOnlyHint": t.read_only, "destructiveHint": t.destructive, "openWorldHint": t.hw },
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn run(s: &mut Server, name: &str, args: &Value) -> Result<String, String> {
+    let t = TOOLS
+        .iter()
+        .find(|t| t.name == name)
+        .ok_or_else(|| format!("unknown tool `{name}`"))?;
+    if t.hw && !s.opts.allow_hw {
+        return Err(
+            "hardware / debugging tools are disabled; start the server with --allow-hw".into(),
+        );
+    }
+    (t.run)(s, &Args(args))
+}
+
+// ------------------------------------------------------------------ helpers
+
+struct Args<'a>(&'a Value);
+
+impl Args<'_> {
+    fn opt(&self, k: &str) -> Option<&str> {
+        self.0.get(k).and_then(Value::as_str)
+    }
+    fn str(&self, k: &str) -> Result<&str, String> {
+        self.opt(k).ok_or_else(|| format!("missing argument `{k}`"))
+    }
+    fn num(&self, k: &str, default: u64) -> u64 {
+        match self.0.get(k) {
+            Some(Value::Number(n)) => n.as_u64().unwrap_or(default),
+            Some(Value::String(s)) => parse_addr(s).unwrap_or(default),
+            _ => default,
+        }
+    }
+    fn flag(&self, k: &str, default: bool) -> bool {
+        self.0.get(k).and_then(Value::as_bool).unwrap_or(default)
+    }
+}
+
+fn svc<T>(r: bunkai_service::Result<T>) -> Result<T, String> {
+    r.map_err(|e| e.message)
+}
+
+fn s_of(v: &Value, k: &str) -> String {
+    match v.get(k) {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Null) | None => String::new(),
+        Some(x) => x.to_string(),
+    }
+}
+
+fn hexnum(s: &str) -> u64 {
+    parse_addr(s).unwrap_or(0)
+}
+
+fn matches(filter: Option<&str>, hay: &str) -> bool {
+    filter
+        .map(|f| hay.to_lowercase().contains(&f.to_lowercase()))
+        .unwrap_or(true)
+}
+
+impl Server {
+    /// Static (file) address of a name or address.
+    fn resolve(&self, q: &str) -> Result<u64, String> {
+        let r = svc(self.service.resolve(q))?;
+        Ok(hexnum(&s_of(&r, "addr")))
+    }
+
+    /// `name+0xoff` for a static address, if inside a known function.
+    fn symbolize(&self, st: u64) -> Option<String> {
+        let r = self.service.resolve(&format!("0x{st:x}")).ok()?;
+        let f = hexnum(r.get("func")?.as_str()?);
+        let fj = self.service.function(&format!("0x{f:x}")).ok()?;
+        let name = s_of(&fj, "name");
+        Some(if st == f {
+            name
+        } else {
+            format!("{name}+0x{:x}", st - f)
+        })
+    }
+
+    fn session(&mut self, a: &Args) -> Result<&mut DebugSession, String> {
+        let id = a.str("id")?;
+        let open: Vec<String> = self.debuggers.keys().cloned().collect();
+        self.debuggers
+            .get_mut(id)
+            .ok_or_else(|| format!("no debug session `{id}` (open sessions: {open:?})"))
+    }
+
+    fn console(&self, a: &Args) -> Result<&Console, String> {
+        let id = a.str("id")?;
+        self.consoles
+            .get(id)
+            .ok_or_else(|| format!("no console `{id}`"))
+    }
+
+    /// Runtime address from a number, a register name or a symbol (+ load bias).
+    fn runtime_addr(&mut self, id: &str, q: &str) -> Result<u64, String> {
+        let q = q.trim();
+        if let Some(v) = parse_addr(q) {
+            return Ok(v);
+        }
+        let sess = self
+            .debuggers
+            .get_mut(id)
+            .ok_or_else(|| format!("no debug session `{id}`"))?;
+        if let Ok(regs) = sess.target.registers()
+            && let Some(r) = regs.iter().find(|r| r.name == q).and_then(|r| r.value)
+        {
+            return Ok(r);
+        }
+        let bias = sess.bias;
+        let st = self.resolve(q)?;
+        Ok((st as i64).wrapping_add(bias) as u64)
+    }
+}
+
+// ------------------------------------------------------------------ analysis tools
+
+fn open(s: &mut Server, a: &Args) -> Result<String, String> {
+    let raw = RawOptions {
+        arch: a.opt("raw_arch").map(String::from),
+        base: a.opt("base").map(String::from),
+        big_endian: false,
+    };
+    svc(s.service.open_path(a.str("path")?, &raw))?;
+    info(s, a)
+}
+
+fn info(s: &mut Server, _a: &Args) -> Result<String, String> {
+    let i = svc(s.service.info())?;
+    let mut o = String::new();
+    let _ = writeln!(
+        o,
+        "{}  {} {} {}-bit {}",
+        s_of(&i, "path"),
+        s_of(&i, "format"),
+        s_of(&i, "arch"),
+        s_of(&i, "bits"),
+        s_of(&i, "endian")
+    );
+    let _ = writeln!(
+        o,
+        "entry {}  base {}  size {} bytes",
+        s_of(&i, "entry"),
+        s_of(&i, "base"),
+        s_of(&i, "file_size")
+    );
+    let _ = writeln!(o, "counts {}", i["counts"]);
+    if let Some(l) = i["libraries"].as_array().filter(|l| !l.is_empty()) {
+        let _ = writeln!(
+            o,
+            "libraries {}",
+            l.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    let _ = writeln!(o, "sections:");
+    for sec in i["sections"].as_array().into_iter().flatten() {
+        let _ = writeln!(
+            o,
+            "  {:<20} {:>12} size {:>8} {}",
+            s_of(sec, "name"),
+            s_of(sec, "addr"),
+            s_of(sec, "size"),
+            s_of(sec, "perm")
+        );
+    }
+    Ok(o)
+}
+
+fn functions(s: &mut Server, a: &Args) -> Result<String, String> {
+    let v = svc(s.service.functions())?;
+    let limit = a.num("limit", 200) as usize;
+    let all: Vec<&Value> = v
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| matches(a.opt("filter"), &s_of(f, "name")))
+        .collect();
+    let mut o = format!("{} functions\n", all.len());
+    for f in all.iter().take(limit) {
+        let thunk = f["thunk"]
+            .as_str()
+            .map(|t| format!("  -> import {t}"))
+            .unwrap_or_default();
+        let _ = writeln!(
+            o,
+            "{:>12}  {:<32} size {:>6}  insns {:>5}  xrefs {:>3}{thunk}",
+            s_of(f, "addr"),
+            s_of(f, "name"),
+            s_of(f, "size"),
+            s_of(f, "insns"),
+            s_of(f, "xrefs")
+        );
+    }
+    if all.len() > limit {
+        let _ = writeln!(o, "... {} more (use filter / limit)", all.len() - limit);
+    }
+    Ok(o)
+}
+
+/// Text listing of a function; `mark` highlights one instruction, `window` limits lines around it.
+fn listing(
+    s: &Server,
+    target: &str,
+    mark: Option<u64>,
+    window: Option<usize>,
+) -> Result<String, String> {
+    listing_opts(s, target, mark, window, true)
+}
+
+fn listing_opts(
+    s: &Server,
+    target: &str,
+    mark: Option<u64>,
+    window: Option<usize>,
+    header: bool,
+) -> Result<String, String> {
+    let st = s.resolve(target)?;
+    let f = svc(s.service.function(&format!("0x{st:x}")))?;
+    let mut lines: Vec<String> = vec![];
+    let mut mark_line = None;
+    for b in f["blocks"].as_array().into_iter().flatten() {
+        lines.push(format!(
+            "  loc_{}:",
+            s_of(b, "start").trim_start_matches("0x")
+        ));
+        for i in b["insns"].as_array().into_iter().flatten() {
+            let addr = s_of(i, "a");
+            let mut ann = vec![];
+            if let Some(l) = i["lbl"].as_str() {
+                ann.push(format!("[{l}]"));
+            }
+            if let Some(ac) = i["ac"].as_str() {
+                ann.push(ac.to_string());
+            }
+            if let Some(c) = i["c"].as_str() {
+                ann.push(format!("// {c}"));
+            }
+            let here = mark == Some(hexnum(&addr));
+            if here {
+                mark_line = Some(lines.len());
+            }
+            let text = format!("{} {}", s_of(i, "m"), s_of(i, "o"));
+            let ann = if ann.is_empty() {
+                String::new()
+            } else {
+                format!("  ; {}", ann.join("  "))
+            };
+            lines.push(
+                format!(
+                    "{} {:>10}:  {:<40}{}",
+                    if here { "=>" } else { "  " },
+                    addr,
+                    text.trim_end(),
+                    ann
+                )
+                .trim_end()
+                .to_string(),
+            );
+        }
+    }
+    let names = |k: &str| {
+        f[k].as_array()
+            .into_iter()
+            .flatten()
+            .map(|c| s_of(c, "name"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if !header {
+        let (from, to) = match (window, mark_line) {
+            (Some(w), Some(m)) => (m.saturating_sub(w / 2), (m + w / 2 + 1).min(lines.len())),
+            _ => (0, lines.len()),
+        };
+        return Ok(lines[from..to].join("\n") + "\n");
+    }
+    let mut o = format!(
+        "{} @ {}  size {}",
+        s_of(&f, "name"),
+        s_of(&f, "addr"),
+        s_of(&f, "size")
+    );
+    if let Some(t) = f["thunk"].as_str() {
+        let _ = write!(o, "  (thunk to import {t})");
+    }
+    let _ = write!(
+        o,
+        "\ncallers: {}\ncallees: {}\n",
+        names("callers"),
+        names("callees")
+    );
+    if let Some(c) = f["comment"].as_str() {
+        let _ = writeln!(o, "// {c}");
+    }
+    let (from, to) = match (window, mark_line) {
+        (Some(w), Some(m)) => (m.saturating_sub(w / 2), (m + w / 2 + 1).min(lines.len())),
+        _ => (0, lines.len()),
+    };
+    for l in &lines[from..to] {
+        let _ = writeln!(o, "{l}");
+    }
+    Ok(o)
+}
+
+fn disasm(s: &mut Server, a: &Args) -> Result<String, String> {
+    listing(s, a.str("target")?, None, None)
+}
+
+fn xrefs(s: &mut Server, a: &Args) -> Result<String, String> {
+    let st = s.resolve(a.str("target")?)?;
+    let v = svc(s.service.xrefs(&format!("0x{st:x}")))?;
+    let refs = v.get("refs").cloned().unwrap_or(v);
+    let rows = refs.as_array().cloned().unwrap_or_default();
+    let mut o = format!("{} references to 0x{st:x}\n", rows.len());
+    for x in rows {
+        let _ = writeln!(
+            o,
+            "{:>12}  {:<5} in {:<28} {}",
+            s_of(&x, "from"),
+            s_of(&x, "kind"),
+            s_of(&x, "func_name"),
+            s_of(&x, "text")
+        );
+    }
+    Ok(o)
+}
+
+fn strings(s: &mut Server, a: &Args) -> Result<String, String> {
+    let v = svc(s.service.strings())?;
+    let limit = a.num("limit", 200) as usize;
+    let all: Vec<&Value> = v
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|x| matches(a.opt("filter"), &s_of(x, "value")))
+        .collect();
+    let mut o = format!("{} strings\n", all.len());
+    for x in all.iter().take(limit) {
+        let _ = writeln!(
+            o,
+            "{:>12}  xrefs {:>2}  {:?}",
+            s_of(x, "addr"),
+            s_of(x, "xrefs"),
+            s_of(x, "value")
+        );
+    }
+    if all.len() > limit {
+        let _ = writeln!(o, "... {} more", all.len() - limit);
+    }
+    Ok(o)
+}
+
+fn symbols(s: &mut Server, a: &Args) -> Result<String, String> {
+    let v = svc(s.service.symbols())?;
+    let limit = a.num("limit", 200) as usize;
+    let mut o = String::new();
+    for (sec, cols) in [
+        ("imports", ["name", "library", "thunk"]),
+        ("exports", ["name", "addr", ""]),
+        ("symbols", ["name", "addr", "kind"]),
+    ] {
+        let rows: Vec<&Value> = v[sec]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|x| matches(a.opt("filter"), &s_of(x, "name")))
+            .collect();
+        let _ = writeln!(o, "{sec} ({})", rows.len());
+        for r in rows.iter().take(limit) {
+            let _ = writeln!(
+                o,
+                "  {:<36} {:<20} {}",
+                s_of(r, cols[0]),
+                s_of(r, cols[1]),
+                if cols[2].is_empty() {
+                    String::new()
+                } else {
+                    s_of(r, cols[2])
+                }
+            );
+        }
+    }
+    Ok(o)
+}
+
+fn callgraph(s: &mut Server, a: &Args) -> Result<String, String> {
+    let st = s.resolve(a.str("target")?)?;
+    let v = svc(s.service.callgraph(&format!("0x{st:x}")))?;
+    let mut o = String::new();
+    let names: std::collections::HashMap<String, String> = v["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|n| (s_of(n, "addr"), s_of(n, "name")))
+        .collect();
+    let _ = writeln!(o, "{} nodes", names.len());
+    for e in v["edges"].as_array().into_iter().flatten() {
+        let (f, t) = (s_of(e, "from"), s_of(e, "to"));
+        let _ = writeln!(
+            o,
+            "  {} -> {}",
+            names.get(&f).unwrap_or(&f),
+            names.get(&t).unwrap_or(&t)
+        );
+    }
+    if names.is_empty() {
+        o = serde_json::to_string_pretty(&v).unwrap_or_default();
+    }
+    Ok(o)
+}
+
+fn dump(addr: u64, bytes: &[u8]) -> String {
+    let mut o = String::new();
+    for (i, c) in bytes.chunks(16).enumerate() {
+        let hex: Vec<String> = c.iter().map(|b| format!("{b:02x}")).collect();
+        let asc: String = c
+            .iter()
+            .map(|&b| {
+                if (0x20..0x7f).contains(&b) {
+                    b as char
+                } else {
+                    '.'
+                }
+            })
+            .collect();
+        let _ = writeln!(
+            o,
+            "{:>12x}  {:<48} {asc}",
+            addr + (i * 16) as u64,
+            hex.join(" ")
+        );
+    }
+    o
+}
+
+fn hexdump(s: &mut Server, a: &Args) -> Result<String, String> {
+    let st = s.resolve(a.str("addr")?)?;
+    let len = a.num("len", 128).min(4096) as usize;
+    let v = svc(s.service.hex(&format!("0x{st:x}"), Some(len)))?;
+    let bytes: Vec<u8> = (0..s_of(&v, "hex").len() / 2)
+        .filter_map(|i| u8::from_str_radix(&s_of(&v, "hex")[i * 2..i * 2 + 2], 16).ok())
+        .collect();
+    if bytes.is_empty() {
+        return Ok(serde_json::to_string_pretty(&v).unwrap_or_default());
+    }
+    Ok(dump(
+        hexnum(&s_of(&v, "addr")).max(st.min(hexnum(&s_of(&v, "addr")))),
+        &bytes,
+    ))
+}
+
+fn rename(s: &mut Server, a: &Args) -> Result<String, String> {
+    let st = s.resolve(a.str("target")?)?;
+    svc(s.service.rename(&format!("0x{st:x}"), a.str("name")?))?;
+    Ok(format!("0x{st:x} is now `{}`", a.str("name")?))
+}
+
+fn comment(s: &mut Server, a: &Args) -> Result<String, String> {
+    let st = s.resolve(a.str("target")?)?;
+    svc(s.service.comment(&format!("0x{st:x}"), a.str("text")?))?;
+    Ok(format!("comment set at 0x{st:x}"))
+}
+
+fn plugins(_s: &mut Server, _a: &Args) -> Result<String, String> {
+    let reg = bunkai_core::PluginRegistry::global();
+    let mut o = String::new();
+    for p in reg.plugins() {
+        let _ = writeln!(
+            o,
+            "{:<7} {:<10} {}",
+            format!("{:?}", p.kind).to_lowercase(),
+            p.name,
+            p.description
+        );
+    }
+    let _ = writeln!(o, "pipeline:");
+    for p in reg.pipeline(None)? {
+        let _ = writeln!(
+            o,
+            "  {:<10} requires [{}] provides [{}]",
+            p.info().name,
+            p.requires().join(", "),
+            p.provides().join(", ")
+        );
+    }
+    Ok(o)
+}
+
+fn journal(s: &mut Server, a: &Args) -> Result<String, String> {
+    let n = a.num("limit", 50) as usize;
+    let start = s.journal.len().saturating_sub(n);
+    let mut o = format!("{} calls\n", s.journal.len());
+    for e in &s.journal[start..] {
+        let first = s_of(e, "result").lines().next().unwrap_or("").to_string();
+        let _ = writeln!(
+            o,
+            "{} {} {} -> {}",
+            if e["ok"] == true { "ok " } else { "ERR" },
+            s_of(e, "tool"),
+            e["args"],
+            first
+        );
+    }
+    Ok(o)
+}
+
+// ------------------------------------------------------------------ serial tools
+
+fn serial_ports(_s: &mut Server, _a: &Args) -> Result<String, String> {
+    let ports = bunkai_debug::transport::serial_ports();
+    if ports.is_empty() {
+        return Ok("no serial ports found".into());
+    }
+    Ok(ports
+        .iter()
+        .map(|p| format!("{}  {}", s_of(p, "path"), s_of(p, "type")))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+fn uart_open(s: &mut Server, a: &Args) -> Result<String, String> {
+    let port = a.str("port")?;
+    let spec = if port.contains('@') || a.0.get("baud").is_none() {
+        port.to_string()
+    } else {
+        format!("{port}@{}", a.num("baud", 115_200))
+    };
+    let ep = match Endpoint::parse(&spec)? {
+        e @ Endpoint::Serial { .. } => e,
+        Endpoint::Tcp { .. } => Endpoint::parse(&format!("serial:{spec}"))?,
+    };
+    let c =
+        Console::open(ep.open().map_err(|e| format!("{spec}: {e}"))?).map_err(|e| e.to_string())?;
+    let id = s.new_id("uart");
+    let d = c.describe();
+    s.consoles.insert(id.clone(), c);
+    Ok(format!("console `{id}` open on {d}"))
+}
+
+fn output_text(o: bunkai_debug::uart::Output) -> String {
+    let mut t = o.text;
+    if o.dropped > 0 {
+        t = format!("[{} earlier bytes dropped]\n{t}", o.dropped);
+    }
+    if o.matched == Some(false) {
+        t.push_str("\n[pattern not seen before timeout]");
+    }
+    if t.is_empty() {
+        "[no output]".into()
+    } else {
+        t
+    }
+}
+
+fn uart_read(s: &mut Server, a: &Args) -> Result<String, String> {
+    let c = s.console(a)?;
+    Ok(output_text(c.read(
+        Duration::from_millis(a.num("timeout_ms", 1000)),
+        Duration::from_millis(150),
+    )?))
+}
+
+fn uart_expect(s: &mut Server, a: &Args) -> Result<String, String> {
+    let c = s.console(a)?;
+    Ok(output_text(c.expect(
+        a.str("pattern")?,
+        Duration::from_millis(a.num("timeout_ms", 5000)),
+    )?))
+}
+
+fn unescape(s: &str) -> Vec<u8> {
+    let mut out = vec![];
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() {
+            match b[i + 1] {
+                b'r' => out.push(b'\r'),
+                b'n' => out.push(b'\n'),
+                b't' => out.push(b'\t'),
+                b'\\' => out.push(b'\\'),
+                b'x' if i + 3 < b.len() => {
+                    if let Ok(v) = u8::from_str_radix(&s[i + 2..i + 4], 16) {
+                        out.push(v);
+                        i += 4;
+                        continue;
+                    }
+                    out.extend_from_slice(&b[i..i + 2]);
+                }
+                _ => out.extend_from_slice(&b[i..i + 2]),
+            }
+            i += 2;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn uart_write(s: &mut Server, a: &Args) -> Result<String, String> {
+    let mut data = unescape(a.str("data")?);
+    if a.flag("line", true) {
+        data.push(b'\r');
+    }
+    let id = a.str("id")?.to_string();
+    let c = s
+        .consoles
+        .get_mut(&id)
+        .ok_or_else(|| format!("no console `{id}`"))?;
+    c.write(&data)?;
+    Ok(format!("sent {} bytes", data.len()))
+}
+
+fn uart_close(s: &mut Server, a: &Args) -> Result<String, String> {
+    let id = a.str("id")?;
+    s.consoles
+        .remove(id)
+        .map(|_| format!("closed `{id}`"))
+        .ok_or_else(|| format!("no console `{id}`"))
+}
+
+// ------------------------------------------------------------------ debugger tools
+
+fn stop_text(r: &StopReason) -> String {
+    match r {
+        StopReason::Signal {
+            name, signal, info, ..
+        } => {
+            let why: Vec<&str> = info
+                .iter()
+                .filter(|(k, _)| k != "core")
+                .map(|(k, _)| k.as_str())
+                .collect();
+            let why = if why.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", why.join(", "))
+            };
+            let hint = match signal {
+                5 => " - breakpoint, step or initial stop",
+                2 => " - interrupted",
+                11 => " - segmentation fault",
+                6 => " - abort",
+                _ => "",
+            };
+            format!("stopped: {name}{why}{hint}")
+        }
+        StopReason::Exited { code } => format!("process exited with code {code}"),
+        StopReason::Terminated { signal } => format!(
+            "process terminated by {}",
+            bunkai_debug::gdb::signal_name(*signal)
+        ),
+        StopReason::Timeout => "still running at timeout: interrupted (SIGINT)".into(),
+        StopReason::Running => "running".into(),
+    }
+}
+
+fn attach(
+    s: &mut Server,
+    mut target: GdbRemote,
+    bias: Option<i64>,
+    child: Option<std::process::Child>,
+    output: Arc<Mutex<String>>,
+) -> Result<String, String> {
+    let entry = s.service.info().ok().map(|i| hexnum(&s_of(&i, "entry")));
+    let bias = bias
+        .or_else(|| entry.and_then(|e| target.load_bias(e)))
+        .unwrap_or(0);
+    let id = s.new_id("dbg");
+    let head = format!(
+        "debug session `{id}`: {} arch {} load bias {}0x{:x}\n",
+        target.describe(),
+        target.architecture().unwrap_or_else(|| "unknown".into()),
+        if bias < 0 { "-" } else { "" },
+        bias.unsigned_abs()
+    );
+    s.debuggers.insert(
+        id.clone(),
+        DebugSession {
+            target,
+            bias,
+            child,
+            output,
+            output_seen: 0,
+        },
+    );
+    Ok(head + &status_of(s, &id)?)
+}
+
+fn debug_connect(s: &mut Server, a: &Args) -> Result<String, String> {
+    let mut g = GdbRemote::connect(a.str("endpoint")?)?;
+    g.set_big_endian(a.flag("big_endian", false));
+    let bias = a.opt("bias").map(|b| {
+        let neg = b.trim().starts_with('-');
+        let v = parse_addr(b.trim().trim_start_matches('-')).unwrap_or(0) as i64;
+        if neg { -v } else { v }
+    });
+    attach(s, g, bias, None, Arc::new(Mutex::new(String::new())))
+}
+
+fn debug_launch(s: &mut Server, a: &Args) -> Result<String, String> {
+    let path = match a.opt("path") {
+        Some(p) => p.to_string(),
+        None => s_of(&svc(s.service.info())?, "path"),
+    };
+    if Command::new("gdbserver").arg("--version").output().is_err() {
+        return Err("gdbserver is not installed (or not in PATH); start a stub yourself and use debug_connect".into());
+    }
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .map_err(|e| e.to_string())?
+        .port();
+    let args: Vec<String> =
+        a.0.get("args")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect();
+    let mut child = Command::new("gdbserver")
+        .arg("--once")
+        .arg(format!("127.0.0.1:{port}"))
+        .arg(&path)
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let output = Arc::new(Mutex::new(String::new()));
+    for pipe in [
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let out = output.clone();
+        std::thread::spawn(move || {
+            let mut pipe = pipe;
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = pipe.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let text = String::from_utf8_lossy(&buf[..n]);
+                // drop gdbserver's own chatter
+                let kept: String = text
+                    .split_inclusive('\n')
+                    .filter(|l| {
+                        !(l.starts_with("Process ")
+                            || l.starts_with("Listening on port")
+                            || l.starts_with("Remote debugging")
+                            || l.starts_with("Child exited")
+                            || l.starts_with("Detaching"))
+                    })
+                    .collect();
+                out.lock().unwrap().push_str(&kept);
+            }
+        });
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let g = loop {
+        match GdbRemote::connect(&format!("127.0.0.1:{port}")) {
+            Ok(g) => break g,
+            Err(e) if Instant::now() < deadline && e.contains("refused") => {
+                std::thread::sleep(Duration::from_millis(50))
+            }
+            Err(e) => {
+                let _ = child.kill();
+                return Err(format!("gdbserver: {e} {}", output.lock().unwrap()));
+            }
+        }
+    };
+    attach(s, g, None, Some(child), output)
+}
+
+fn status_of(s: &mut Server, id: &str) -> Result<String, String> {
+    let sess = s
+        .debuggers
+        .get_mut(id)
+        .ok_or_else(|| format!("no debug session `{id}`"))?;
+    let stop = sess.target.stop_reason()?;
+    let mut o = stop_text(&stop) + "\n";
+    let new_output = {
+        let out = sess.output.lock().unwrap();
+        let t = out[sess.output_seen.min(out.len())..].to_string();
+        sess.output_seen = out.len();
+        t
+    } + &sess.target.take_console();
+    if matches!(
+        stop,
+        StopReason::Exited { .. } | StopReason::Terminated { .. }
+    ) {
+        if !new_output.is_empty() {
+            let _ = write!(o, "program output:\n{new_output}");
+        }
+        return Ok(o);
+    }
+    let bias = sess.bias;
+    let regs = sess.target.registers()?;
+    let core = sess.target.core_register_names();
+    let pc = sess.target.pc().ok();
+    if let Some(pc) = pc {
+        let st = (pc as i64).wrapping_sub(bias) as u64;
+        let sym = s.symbolize(st);
+        let _ = writeln!(
+            o,
+            "pc 0x{pc:x}{}",
+            sym.as_ref()
+                .map(|n| format!(" = {n} (file 0x{st:x})"))
+                .unwrap_or_default()
+        );
+    }
+    let shown: Vec<String> = regs
+        .iter()
+        .filter(|r| core.contains(&r.name) && r.bits <= 64)
+        .map(|r| format!("{}=0x{:x}", r.name, r.value.unwrap_or(0)))
+        .collect();
+    for chunk in shown.chunks(6) {
+        let _ = writeln!(o, "  {}", chunk.join(" "));
+    }
+    if let Some(pc) = pc {
+        let st = (pc as i64).wrapping_sub(bias) as u64;
+        match listing_opts(s, &format!("0x{st:x}"), Some(st), Some(12), false) {
+            Ok(l) => {
+                let _ = write!(o, "code (file addresses):\n{l}");
+            }
+            Err(_) => {
+                let sess = s.debuggers.get_mut(id).unwrap();
+                if let Ok(m) = sess.target.read_memory(pc, 32) {
+                    let _ = write!(
+                        o,
+                        "pc is outside the analyzed code; bytes:\n{}",
+                        dump(pc, &m)
+                    );
+                }
+            }
+        }
+    }
+    if !new_output.is_empty() {
+        let _ = write!(o, "program output:\n{new_output}");
+    }
+    Ok(o)
+}
+
+fn debug_status(s: &mut Server, a: &Args) -> Result<String, String> {
+    status_of(s, a.str("id")?)
+}
+
+fn debug_registers(s: &mut Server, a: &Args) -> Result<String, String> {
+    let all = a.flag("all", false);
+    let sess = s.session(a)?;
+    let core = sess.target.core_register_names();
+    let mut o = String::new();
+    for r in sess.target.registers()? {
+        if !all && !core.contains(&r.name) {
+            continue;
+        }
+        let v = r
+            .value
+            .map(|v| format!("0x{v:x}"))
+            .unwrap_or_else(|| format!("raw {}", r.raw));
+        let _ = writeln!(o, "{:<8} {v}", r.name);
+    }
+    Ok(o)
+}
+
+fn debug_read_memory(s: &mut Server, a: &Args) -> Result<String, String> {
+    let id = a.str("id")?.to_string();
+    let addr = s.runtime_addr(&id, a.str("addr")?)?;
+    let len = a.num("len", 64).min(4096) as usize;
+    let m = s.session(a)?.target.read_memory(addr, len)?;
+    Ok(dump(addr, &m))
+}
+
+fn debug_write_memory(s: &mut Server, a: &Args) -> Result<String, String> {
+    let id = a.str("id")?.to_string();
+    let addr = s.runtime_addr(&id, a.str("addr")?)?;
+    let hex: String = a
+        .str("hex")?
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .collect();
+    let bytes: Vec<u8> = (0..hex.len() / 2)
+        .map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap())
+        .collect();
+    s.session(a)?.target.write_memory(addr, &bytes)?;
+    Ok(format!("wrote {} bytes at 0x{addr:x}", bytes.len()))
+}
+
+fn debug_breakpoint(s: &mut Server, a: &Args) -> Result<String, String> {
+    let id = a.str("id")?.to_string();
+    let addr = s.runtime_addr(&id, a.str("location")?)?;
+    let remove = a.flag("remove", false);
+    let sess = s.session(a)?;
+    if remove {
+        sess.target.remove_breakpoint(addr)?;
+    } else {
+        sess.target.set_breakpoint(addr)?;
+    }
+    let st = (addr as i64).wrapping_sub(sess.bias) as u64;
+    let sym = s
+        .symbolize(st)
+        .map(|n| format!(" ({n})"))
+        .unwrap_or_default();
+    Ok(format!(
+        "breakpoint {} at 0x{addr:x}{sym}",
+        if remove { "removed" } else { "set" }
+    ))
+}
+
+fn debug_continue(s: &mut Server, a: &Args) -> Result<String, String> {
+    let t = Duration::from_millis(a.num("timeout_ms", 10_000).min(600_000));
+    let id = a.str("id")?.to_string();
+    let r = s.session(a)?.target.cont(t)?;
+    let mut o = String::new();
+    if r == StopReason::Timeout {
+        o.push_str("timeout: the target was still running and has been interrupted\n");
+    }
+    Ok(o + &status_of(s, &id)?)
+}
+
+fn debug_step(s: &mut Server, a: &Args) -> Result<String, String> {
+    let n = a.num("count", 1).clamp(1, 1000);
+    let id = a.str("id")?.to_string();
+    for _ in 0..n {
+        let r = s.session(a)?.target.step()?;
+        if !matches!(r, StopReason::Signal { signal: 5, .. }) {
+            break;
+        }
+    }
+    status_of(s, &id)
+}
+
+fn debug_monitor(s: &mut Server, a: &Args) -> Result<String, String> {
+    let cmd = a.str("command")?.to_string();
+    let out = s.session(a)?.target.monitor(&cmd)?;
+    Ok(if out.is_empty() { "OK".into() } else { out })
+}
+
+fn debug_disconnect(s: &mut Server, a: &Args) -> Result<String, String> {
+    let id = a.str("id")?.to_string();
+    let mut sess = s
+        .debuggers
+        .remove(&id)
+        .ok_or_else(|| format!("no debug session `{id}`"))?;
+    let launched = sess.child.is_some();
+    if !launched {
+        let _ = sess.target.detach();
+    }
+    Ok(format!(
+        "session `{id}` closed{}",
+        if launched { " (process killed)" } else { "" }
+    ))
+}

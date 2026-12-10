@@ -18,7 +18,9 @@ Ghidra / IDA のようなバイナリ解析プラットフォームです。Rust
 | 文字列 | ASCII / UTF-16LE。参照元の命令に注釈を表示 |
 | GUI | シンボルツリー（関数・Imports・Exports・Strings・Sections）、リスティング、関数グラフ（CFG）、コールグラフ、Hex ビュー、インスペクタ（xref・呼び出し元/先） |
 | アノテーション | 名前の変更・コメント。`<file>.bunkai.json` に自動保存し、エクスポート/インポートも可能 |
-| CLI | `info` `funcs` `disasm` `strings` `imports` `xrefs` `export` (JSON) |
+| CLI | `info` `funcs` `disasm` `strings` `imports` `xrefs` `export` (JSON) `plugins` `mcp` |
+| AI エージェント | `bunkai mcp` で MCP サーバとして動作。静的解析・リネーム/コメント・デバッガ・UART をツールとして提供し、すべての操作を記録 |
+| デバッグ | GDB リモートプロトコル（gdbserver / QEMU / OpenOCD / J-Link / Black Magic Probe）と UART コンソール |
 
 ## 使い方
 
@@ -51,6 +53,41 @@ cargo build --release -p bunkai
 
 UI だけを開発するときは、`bunkai serve <file>` を起動したまま `cd app && bun run dev` を実行します。`/api` は Vite が bunkai に転送します。
 
+### AI エージェントから使う（MCP）
+
+`bunkai mcp` は、標準入出力で [Model Context Protocol](https://modelcontextprotocol.io) を話すサーバです。Claude Code などのエージェントが、Bunkai の解析機能をツールとして呼び出し、自律的に解析を進められます。エージェントが付けた名前やコメントは `<file>.bunkai.json` に保存され、GUI でそのまま確認できます。
+
+```sh
+# Claude Code に登録（静的解析のみ）
+claude mcp add bunkai -- /path/to/bunkai mcp
+
+# デバッガと UART も使う場合
+claude mcp add bunkai -- /path/to/bunkai mcp --allow-hw --journal bunkai-journal.jsonl
+```
+
+| ツール | 内容 |
+|---|---|
+| `open` `info` `functions` `disasm` `xrefs` `strings` `symbols` `callgraph` `hex` | 静的解析。名前でもアドレスでも指定できる |
+| `rename` `comment` | 解析結果の記録（GUI と共有） |
+| `debug_launch` `debug_connect` | gdbserver でローカル実行 / GDB スタブに接続（PIE のロードバイアスは自動検出） |
+| `debug_status` `debug_registers` `debug_read_memory` `debug_breakpoint` `debug_continue` `debug_step` | 停止位置をシンボルと逆アセンブルに対応づけて表示。`continue` はタイムアウトで割り込み |
+| `debug_write_memory` `debug_monitor` | 書き込みやリセットを伴う操作（破壊的な操作として MCP の注釈を付けている） |
+| `serial_ports` `uart_open` `uart_read` `uart_expect` `uart_write` | UART コンソール（ブートログ、U-Boot、シェル）。`uart_expect` で正規表現のプロンプトを待つ |
+| `journal` | このセッションで行った操作の一覧 |
+
+デバッガと UART のツールは、実機やプロセスを操作するため、`--allow-hw` を付けたときだけ有効になります。
+
+接続先の例：
+
+| 対象 | エンドポイント |
+|---|---|
+| ローカルの Linux プロセス | `debug_launch`（gdbserver が必要） |
+| QEMU（`qemu-system-* -s -S`） | `localhost:1234` |
+| OpenOCD（JTAG / SWD） | `localhost:3333` |
+| SEGGER J-Link GDB Server | `localhost:2331` |
+| Black Magic Probe | `/dev/ttyACM0`（Windows では `COM3` など） |
+| UART | `uart_open` に `/dev/ttyUSB0@115200` |
+
 ### キー操作（Ghidra / IDA 風）
 
 | キー | 動作 |
@@ -69,6 +106,8 @@ UI だけを開発するときは、`bunkai serve <file>` を起動したまま 
 crates/
   bunkai-core/         解析エンジン（ローダ、逆アセンブラ、関数/CFG/xref 解析）
   bunkai-service/      UI 向け API（セッション、アノテーション、JSON 応答）
+  bunkai-debug/        デバッグ接続（GDB リモートプロトコル、UART、TCP / シリアルの通信路）
+  bunkai-mcp/          MCP サーバ（AI エージェント向けのツール）
   bunkai/              CLI + ブラウザ版の HTTP サーバ (axum)。app/dist を埋め込む
 app/                   フロントエンド（bun + Vite + React + TypeScript + zustand）
   src/api.ts           通信層：Tauri では invoke、ブラウザでは fetch を使う

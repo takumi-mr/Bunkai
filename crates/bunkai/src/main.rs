@@ -51,6 +51,17 @@ enum Cmd {
     Export { file: String },
     /// List the registered loader / architecture / analysis-pass plugins
     Plugins,
+    /// Serve the Model Context Protocol on stdin/stdout for AI agents
+    Mcp {
+        /// file to open at startup (agents can also call the `open` tool)
+        file: Option<String>,
+        /// enable serial (UART) and debugger tools; they touch real devices and processes
+        #[arg(long)]
+        allow_hw: bool,
+        /// append every tool call to this JSONL file
+        #[arg(long)]
+        journal: Option<std::path::PathBuf>,
+    },
     /// Start the GUI (web UI on localhost)
     Serve {
         /// file to open (optional: files can also be dropped into the UI)
@@ -95,6 +106,18 @@ fn main() -> Result<()> {
     };
     let opts = raw.to_load_options()?;
     match cli.cmd {
+        Cmd::Mcp {
+            file,
+            allow_hw,
+            journal,
+        } => {
+            let svc = bunkai_service::Service::new();
+            if let Some(f) = file {
+                svc.open_path(&f, &raw)
+                    .map_err(|e| anyhow::anyhow!(e.message))?;
+            }
+            bunkai_mcp::serve_stdio(svc, bunkai_mcp::Options { allow_hw, journal })?;
+        }
         Cmd::Plugins => {
             let reg = bunkai_core::PluginRegistry::global();
             println!("{:<8} {:<10} DESCRIPTION", "KIND", "NAME");
