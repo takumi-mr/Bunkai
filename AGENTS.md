@@ -107,6 +107,7 @@ UI から呼ぶ機能は、次の 4 か所を必ずそろえて変更します�
 - 式の畳み込みでは、load と call の評価順を保ちます（store・call をまたいで動かさない）。順序の変更は `tests/structure.rs` の `store_order_kept` を通すこと。
 - 逆アセンブルとの対応は、リフタが付ける `!dbg` 位置（行番号＝関数の最小アドレスからの差＋1）を IR パーサが読み、AST の `Stmt::Loc` マーカーとして運びます。マーカーは文の直前に置き、`opt` の先頭で `clean_locs` が整理します（ブロックの末尾に残さない）。新しい文を作るときは `self.mark(&mut out)` を忘れないこと。`bunkai decompile --all` は位置情報ありで走るので、マーカーが構造化を壊していないか（goto の数が変わらないか）も見られます。
 - 変数名：リフタはスタックスロットへの書き込みごとに `llvm.dbg.value(値, 変数 = スロット名 `rbp-0x14`)` を出します（`dbg.declare` は GEP を通すと最適化で消えるので使わない）。`structure.rs` の `slot_classes` が phi・キャストでつながる値を同じ変数にまとめ、`Function.slots`（C の変数名 → スロット）として返します。名前そのもの（ユーザー名・AI の仮ラベル）はサービスが付けます（`Annotations.var_names` / `suggested_vars`）。デコンパイラは名前を知りません。
+- 型の表記：AST は幅（`Ty::Int(32)`）だけを持ち、`int` か `long` かは `datamodel.rs` の `DataModel` / `TypeStyle` が出力時に決めます（`to_c_styled` / `with_style`）。幅から名前を決める処理は `Ty::c` だけに置き、型名を文字列で直接書かないこと（書くと `native` で崩れます）。判定（`model_for`）はサービス側（`bunkai-service::decompile`）にあります。
 - 変更したら `bunkai decompile --all <大きいバイナリ>` で、failed と「未定義変数を読む関数」が 0 であることと、goto を使う関数の割合が悪化していないことを確認します。
 
 ### デバッグ接続

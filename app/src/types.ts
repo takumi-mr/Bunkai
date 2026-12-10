@@ -53,6 +53,9 @@ export interface Decompiled {
   names: Record<string, { addr: string; name: string; prov: boolean }>;
   /** variables that lived in a stack slot: C name -> slot, and the name given to it, if any */
   vars: Record<string, { slot: string; name?: string; prov?: boolean; reason?: string }>;
+  /** type spelling in force: auto, fixed, or a data model name; and what auto detects */
+  types: string;
+  detected: string;
   /** per line of `c`: the machine address it was made from (null: none) */
   lines: (string | null)[];
 }

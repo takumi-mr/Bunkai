@@ -39,7 +39,7 @@ impl Ty {
             Ty::Void => "void".into(),
             Ty::Bool => "bool".into(),
             Ty::Ptr => "void *".into(),
-            Ty::Other(s) => s.clone(),
+            Ty::Other(s) => crate::datamodel::current().respell(s),
             Ty::Int(128) => {
                 if signed {
                     "__int128".into()
@@ -47,7 +47,7 @@ impl Ty {
                     "unsigned __int128".into()
                 }
             }
-            Ty::Int(b) => format!("{}int{b}_t", if signed { "" } else { "u" }),
+            Ty::Int(b) => crate::datamodel::current().int_name(*b, signed),
         }
     }
 }
@@ -462,7 +462,7 @@ pub fn expr(e: &Expr, min: u8) -> String {
             let a: Vec<String> = args.iter().map(|a| expr(a, 4)).collect();
             let c = match &**callee {
                 Expr::Global(g) => g.clone(),
-                other => format!("((int64_t (*)()){})", expr(other, 14)),
+                other => format!("(({} (*)()){})", Ty::Int(64).c(true), expr(other, 14)),
             };
             format!("{c}({})", a.join(", "))
         }
@@ -584,9 +584,14 @@ fn print_if(out: &mut String, cond: &Expr, then: &[Stmt], els: &[Stmt], ind: usi
 const MARK: char = '\u{1}';
 
 impl Function {
-    /// Pseudo-C of the whole function.
+    /// Pseudo-C of the whole function (exact-width integer names).
     pub fn to_c(&self) -> String {
         self.to_c_mapped().0
+    }
+
+    /// Pseudo-C with integer types spelled in `style`.
+    pub fn to_c_styled(&self, style: crate::TypeStyle) -> String {
+        crate::datamodel::with_style(style, || self.to_c())
     }
 
     /// Pseudo-C and, for each line, the source location (`Stmt::Loc`) it came from.

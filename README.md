@@ -114,7 +114,7 @@ bunkai lift --all /usr/bin/python3                # 全関数を変換し、変�
 
 ### デコンパイル
 
-GUI では中央の `Decompile` タブで見られます。関数名をクリックするとその関数へ移動し、行をクリックすると逆アセンブルの該当アドレスが選ばれます（逆に、逆アセンブルで選んだ命令に対応する行がハイライトされます）。関数名・データ名の変更や AI の仮ラベル（`name?`）、スタック変数の名前も反映されます。変数名はダブルクリックで付けられます。LLVM の `opt` が PATH にあるか、feature `llvm` が必要です。
+GUI では中央の `Decompile` タブで見られます。関数名をクリックするとその関数へ移動し、行をクリックすると逆アセンブルの該当アドレスが選ばれます（逆に、逆アセンブルで選んだ命令に対応する行がハイライトされます）。整数型の表記（`int` / `long` ...）はバイナリから判定したデータモデル（LP64 / LLP64 / ILP32）に従い、`Decompile` タブのセレクタで切り替えられます。関数名・データ名の変更や AI の仮ラベル（`name?`）、スタック変数の名前も反映されます。変数名はダブルクリックで付けられます。LLVM の `opt` が PATH にあるか、feature `llvm` が必要です。
 
 最適化した IR から if / while / switch を復元し、疑似 C を出力します。構造にできない箇所は `goto` とラベルで残します。
 
@@ -122,6 +122,7 @@ GUI では中央の `Decompile` タブで見られます。関数名をクリッ
 bunkai decompile samples/hello_x64.elf fib          # 疑似 C
 bunkai decompile samples/hello_x64.elf main --ast   # AST（デバッグ用）
 bunkai decompile samples/hello_x64.elf fib --addrs  # 各行の元になった機械語のアドレスを左に表示
+bunkai decompile samples/hello_x64.elf fib --types fixed   # int32_t 形式（既定は auto：int / long など）
 bunkai decompile --all /bin/ls                      # 全関数：失敗数・未定義変数・goto の数
 ```
 

@@ -5,7 +5,7 @@ import { useStore } from "../store";
 import type { Decompiled } from "../types";
 
 const KEYWORDS = new Set(["if", "else", "while", "do", "for", "switch", "case", "default", "break", "continue", "return", "goto", "sizeof"]);
-const TYPES = new Set(["void", "char", "bool", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "__int128", "unsigned"]);
+const TYPES = new Set(["void", "char", "bool", "short", "int", "long", "signed", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "__int128", "unsigned"]);
 const TOKEN = /(\/\*.*?\*\/)|("(?:[^"\\]|\\.)*")|(\b0x[0-9a-fA-F]+\b|\b\d+\b)|([A-Za-z_]\w*)/g;
 
 /** One line of pseudo-C as coloured spans; identifiers that are functions of the binary are links. */
@@ -90,6 +90,14 @@ export function DecompileView() {
         {d && <span className={d.gotos ? "warn" : "dim"}>{d.gotos ? `${d.gotos} goto` : "structured"}</span>}
         {busy && <span className="dim">decompiling…</span>}
         <span className="grow" />
+        {d && (
+          <select value={d.types} title={`integer types: auto = ${d.detected}`}
+            onChange={e => api.setDataModel(e.target.value).then(() => useStore.getState().refresh()).catch(x => showToast((x as Error).message))}>
+            <option value="auto">types: auto ({d.detected})</option>
+            <option value="fixed">types: int32_t…</option>
+            {["lp64", "llp64", "ilp32", "ip16l32"].map(m => <option key={m} value={m}>types: {m}</option>)}
+          </select>
+        )}
         {d && <button onClick={() => navigator.clipboard.writeText(d.c).then(() => showToast("copied"))}>Copy</button>}
       </div>
       {err && <div className="empty">{err}</div>}

@@ -37,6 +37,8 @@ export const api = {
   hex: (addr: string, len = 2048) => call<HexDump>("hex", { addr, len }, { path: `/hex?addr=${q(addr)}&len=${len}` }),
   resolve: (s: string) => call<Resolved>("resolve", { q: s }, { path: `/resolve?q=${q(s)}` }),
   rename: (addr: string, name: string) => call("rename", { addr, name }, { path: "/rename", method: "POST", body: { addr, name } }),
+  /** how decompiled integer types are spelled: auto, fixed, lp64, llp64, ilp32, ip16l32 */
+  setDataModel: (name: string) => call("set_data_model", { name }, { path: "/data_model", method: "POST", body: { name } }),
   renameVar: (addr: string, slot: string, name: string) => call("rename_var", { addr, slot, name }, { path: "/rename_var", method: "POST", body: { addr, slot, name } }),
   suggestions: () => call<Suggestions>("suggestions"),
   /** accept (becomes a user name / comment) or reject a provisional AI name; `slot` for a variable */

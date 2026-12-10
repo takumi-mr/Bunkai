@@ -190,3 +190,33 @@ done:
     // debug values print nothing
     assert!(!f.to_c().contains("dbg"), "{}", f.to_c());
 }
+
+#[test]
+fn spelling_follows_the_data_model() {
+    use bunkai_decomp::{DataModel, TypeStyle};
+    let fs = decompile(
+        r#"
+define i64 @f(i64 %arg_rdi) {
+entry:
+  %t = trunc i64 %arg_rdi to i32
+  %u = add i32 %t, 1
+  %z = zext i32 %u to i64
+  ret i64 %z
+}
+"#,
+        &Options::default(),
+    )
+    .unwrap();
+    let f = &fs[0];
+    assert!(f.to_c().contains("int64_t f(int64_t rdi)"), "{}", f.to_c());
+    let lp64 = f.to_c_styled(TypeStyle::Native(DataModel::LP64));
+    assert!(
+        lp64.contains("long f(long rdi)") && lp64.contains("(int)"),
+        "{lp64}"
+    );
+    // on Windows x64 a 64-bit integer is `long long`, `long` is only 32 bits
+    let llp64 = f.to_c_styled(TypeStyle::Native(DataModel::LLP64));
+    assert!(llp64.contains("long long f(long long rdi)"), "{llp64}");
+    // the style does not leak out of the call
+    assert!(f.to_c().contains("int64_t"));
+}

@@ -76,6 +76,10 @@ fn rename(svc: Svc<'_>, addr: String, name: String) -> R {
     svc.rename(&addr, &name)
 }
 #[tauri::command]
+fn set_data_model(svc: Svc<'_>, name: String) -> R {
+    svc.set_data_model(&name)
+}
+#[tauri::command]
 fn rename_var(svc: Svc<'_>, addr: String, slot: String, name: String) -> R {
     svc.rename_var(&addr, &slot, &name)
 }
@@ -138,6 +142,7 @@ pub fn run() {
             resolve,
             rename,
             rename_var,
+            set_data_model,
             comment,
             suggestions,
             resolve_suggestion,

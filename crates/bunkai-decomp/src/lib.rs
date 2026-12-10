@@ -11,9 +11,11 @@
 
 pub mod ast;
 pub mod cfg;
+pub mod datamodel;
 pub mod ir;
 mod structure;
 
+pub use datamodel::{DataModel, TypeStyle, with_style};
 pub use structure::{Options, arity, decompile_func};
 
 /// Decompile every function of an IR module.

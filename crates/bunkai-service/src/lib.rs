@@ -138,6 +138,9 @@ pub struct Annotations {
     /// names of stack variables set (or accepted) by the user: function -> slot -> name
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub var_names: BTreeMap<u64, BTreeMap<String, String>>,
+    /// how the decompiler spells integer types: `fixed`, or a data model name; absent = detect
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_model: Option<String>,
 }
 
 pub struct Session {
@@ -484,6 +487,18 @@ impl Service {
         })
     }
 
+    /// Choose how decompiled integer types are spelled: `auto`, `fixed` (`int32_t`) or a data
+    /// model (`lp64`, `llp64`, `ilp32`, `ip16l32`).
+    pub fn set_data_model(&self, name: &str) -> Result<Value> {
+        let name = name.trim().to_ascii_lowercase();
+        self.write(|s| {
+            decompile::style_for(&s.prog, Some(&name)).map_err(Error::bad)?;
+            s.ann.data_model = (name != "auto" && !name.is_empty()).then_some(name);
+            s.save()?;
+            Ok(json!({"ok": true}))
+        })
+    }
+
     /// Name (or, with an empty name, restore) the variable kept in stack slot `slot`
     /// (`rbp-0x14`) of the function containing `at`.
     pub fn rename_var(&self, at: &str, slot: &str, name: &str) -> Result<Value> {
@@ -572,7 +587,9 @@ impl Service {
                     e.lines().next().unwrap_or("")
                 ))
             })?;
-            let (c, lines) = decompile::line_addrs(f, &fs);
+            let style =
+                decompile::style_for(&s.prog, s.ann.data_model.as_deref()).map_err(Error::bad)?;
+            let (c, lines) = decompile::line_addrs(f, &fs, style);
             // identifiers in the output that are functions of this binary
             let words: BTreeSet<&str> = c
                 .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
@@ -654,6 +671,9 @@ impl Service {
                 "name": s.func_name(f),
                 "names": names,
                 "vars": vars,
+                // the spelling in force, and what detection would pick
+                "types": s.ann.data_model.clone().unwrap_or_else(|| "auto".into()),
+                "detected": decompile::model_for(&s.prog).name,
                 "c": c,
                 "gotos": c.matches("goto ").count(),
                 // machine address each line was made from (null: none)
@@ -824,5 +844,55 @@ mod tests {
         let f = svc.function("0x1000").unwrap();
         assert_eq!(f["callees"][0]["name"], "helper");
         assert_eq!(svc.resolve("helper").unwrap()["addr"], "0x1006");
+    }
+}
+
+#[cfg(test)]
+mod datamodel_tests {
+    use super::*;
+    use bunkai_core::{Binary, LoadOptions};
+
+    fn program(sample: &str) -> Program {
+        let path = format!("{}/../../samples/{sample}", env!("CARGO_MANIFEST_DIR"));
+        let bin = Binary::load(
+            &path,
+            std::fs::read(&path).unwrap(),
+            &LoadOptions::default(),
+        )
+        .unwrap();
+        Program::analyze(bin).unwrap()
+    }
+
+    #[test]
+    fn model_is_detected_from_the_binary() {
+        let m = |s| decompile::model_for(&program(s));
+        assert_eq!(m("hello_x64.elf").name, "lp64");
+        assert_eq!(m("hello.exe").name, "llp64");
+        assert_eq!(m("hello_thumb.elf").name, "ilp32");
+        // plain char: signed on x86, unsigned on ARM Linux, signed on Apple ARM
+        assert!(m("hello_x64.elf").char_signed);
+        assert!(!m("hello_arm64.elf").char_signed);
+        assert!(m("hello_arm64.macho").char_signed);
+    }
+
+    #[test]
+    fn style_can_be_overridden() {
+        let p = program("hello_x64.elf");
+        use bunkai_decomp::TypeStyle;
+        assert!(
+            matches!(decompile::style_for(&p, None), Ok(TypeStyle::Native(m)) if m.name == "lp64")
+        );
+        assert!(matches!(
+            decompile::style_for(&p, Some("auto")),
+            Ok(TypeStyle::Native(_))
+        ));
+        assert_eq!(
+            decompile::style_for(&p, Some("fixed")),
+            Ok(TypeStyle::Fixed)
+        );
+        assert!(
+            matches!(decompile::style_for(&p, Some("LLP64")), Ok(TypeStyle::Native(m)) if m.name == "llp64")
+        );
+        assert!(decompile::style_for(&p, Some("nope")).is_err());
     }
 }

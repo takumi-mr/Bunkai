@@ -109,3 +109,4 @@ button.mini { padding: 0 5px; font-size: 11px; }
 .decomp .cl.mapped { cursor: pointer; }
 .decomp .la { display: inline-block; width: 8ch; margin-right: 2ch; color: var(--addr); opacity: .75; user-select: none; }
 .c-var { color: #e6e9ef; cursor: text; } .c-var.prov { color: #c3a6ff; }
+.decomp .dbar select { background: var(--bg3); color: var(--fg); border: 1px solid var(--line); border-radius: 3px; font: inherit; font-size: 12px; padding: 1px 4px; }

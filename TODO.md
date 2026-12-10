@@ -92,7 +92,9 @@ LLVM は WASM プラグインの中では動かせないため、ネイティブ
 - [ ] 🟢 対応づけの精度：phi の代入（`v1 = rdi` など）と、定数に畳まれた命令（`lea rdi, [rip+…]`）にもアドレスを付ける。複数アドレスの範囲を持たせる
 - [ ] 🟢 AST を `naming_context` に渡し、AI の仮ラベルの精度を上げる
 - [ ] 🟡 AArch64 / RISC-V のリフト（各 `ArchPlugin` に命令の意味を書く）
-- [ ] 🟢 型の推定（ポインタ / 整数 / 構造体）と、インポート関数のプロトタイプの適用
+- [x] 🟡 `DataModel`：`int` / `long` / ポインタ / `wchar_t` の幅と `char` の符号を持ち、フォーマット・アーキテクチャから自動判定（64 ビット Windows は LLP64、他の 64 ビットは LP64、32 ビットは ILP32。`char` は ARM Linux・PowerPC・RISC-V で unsigned）。表記は `TypeStyle`（`fixed` = `int32_t` / `native` = `int`・`long`）で切り替え、画面のセレクタと CLI `--types` で上書き（サイドカーに保存）
+- [ ] 🟢 型の推定（ポインタ / 整数 / 構造体、符号は `jl`/`jb`・`movsx`/`movzx` から）と、インポート関数のプロトタイプの適用（`DataModel` を使って `size_t` や `char *` に解決する）
+- [ ] 🟢 データモデルの判定材料を増やす（`.comment` のコンパイラ、PE のリンカ版、ELF の OS ABI。MinGW や Cygwin、`-mabi=ilp32` の x32 などの例外）
 - [ ] 🟢 ライブラリ関数のプロトタイプ DB
 
 ## 解析エンジン

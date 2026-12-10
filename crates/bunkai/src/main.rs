@@ -91,6 +91,9 @@ enum Cmd {
         /// show the machine address each line was made from
         #[arg(long)]
         addrs: bool,
+        /// integer type spelling: auto (from the binary), fixed (int32_t), or lp64 / llp64 / ilp32 / ip16l32
+        #[arg(long, default_value = "auto")]
+        types: String,
     },
     /// Ask Claude for provisional names of functions, variables and globals
     ///
@@ -290,6 +293,7 @@ fn main() -> Result<()> {
             ast,
             all,
             addrs,
+            types,
         } => {
             let p = analyze_file(&file, &opts)?;
             if all {
@@ -351,10 +355,12 @@ fn main() -> Result<()> {
             let o = bunkai_service::decompile::options(&p, &module);
             for m in &module {
                 let d = bunkai_decomp::decompile_func(m, &o);
+                let style = bunkai_service::decompile::style_for(&p, Some(&types))
+                    .map_err(anyhow::Error::msg)?;
                 if ast {
                     println!("{d:#?}");
                 } else if addrs {
-                    let (c, map) = d.to_c_mapped();
+                    let (c, map) = bunkai_decomp::with_style(style, || d.to_c_mapped());
                     let base = f.blocks.iter().map(|b| b.start).min().unwrap_or(f.addr);
                     for (l, a) in c.lines().zip(map) {
                         match a {
@@ -363,7 +369,7 @@ fn main() -> Result<()> {
                         }
                     }
                 } else {
-                    print!("{}", d.to_c());
+                    print!("{}", d.to_c_styled(style));
                 }
             }
         }
