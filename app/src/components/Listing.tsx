@@ -1,5 +1,6 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useEffect, useMemo, useRef } from "react";
+import { useTranslation } from "react-i18next";
 import { displayComment } from "../insn";
 import { useStore } from "../store";
 import type { Insn } from "../types";
@@ -9,6 +10,7 @@ import { Operands } from "./Operands";
 type Row = { kind: "header" } | { kind: "label"; addr: string; text: string; xrefs: number } | { kind: "insn"; ins: Insn } | { kind: "gap" };
 
 export function Listing() {
+  const { t } = useTranslation();
   const { func, cur, select, go } = useStore();
   const scroller = useRef<HTMLDivElement>(null);
 
@@ -39,7 +41,7 @@ export function Listing() {
     if (i >= 0) v.scrollToIndex(i, { align: "auto" });
   }, [cur, rows]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (!func) return <div className="empty">Open a binary to start.</div>;
+  if (!func) return <div className="empty">{t("common.openToStart")}</div>;
 
   return (
     <div className="view listing" ref={scroller}>
@@ -54,7 +56,7 @@ export function Listing() {
                 <div>; ================ FUNCTION ================</div>
                 <div>; <span className={"fn" + (func.prov ? " prov" : "")}>{func.name}{func.prov ? "?" : ""}</span>  @ {func.addr}   size={func.size}   blocks={func.blocks.length}{func.thunk ? `   thunk → ${func.thunk}` : ""}</div>
                 {func.comment ? <div className="uc">; {func.comment}</div> : null}
-                <div>; callers: {func.callers.length === 0 ? "—" : func.callers.slice(0, 8).map((c, i) => (
+                <div>; {t("listing.callers")} {func.callers.length === 0 ? "—" : func.callers.slice(0, 8).map((c, i) => (
                   <span key={c.addr}>{i ? ", " : ""}<span className="tok name" onClick={e => { e.stopPropagation(); go(c.addr); }}>{c.name ?? c.addr}</span></span>
                 ))}{func.callers.length > 8 ? " …" : ""}</div>
               </div>

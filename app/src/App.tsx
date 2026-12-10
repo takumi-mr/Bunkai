@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { api, isTauri } from "./api";
 import { CallGraph } from "./components/CallGraph";
 import { FunctionGraph } from "./components/FunctionGraph";
@@ -13,7 +14,7 @@ import { SymbolPanel } from "./components/SymbolPanel";
 import { findInsn } from "./insn";
 import { useStore, type CenterTab } from "./store";
 
-const CTABS: [CenterTab, string][] = [["listing", "Listing"], ["decompile", "Decompile"], ["graph", "Function Graph"], ["callgraph", "Call Graph"], ["hex", "Hex"]];
+const CTABS: CenterTab[] = ["listing", "decompile", "graph", "callgraph", "hex"];
 
 function Splitter({ onDrag }: { onDrag: (x: number) => void }) {
   return (
@@ -30,6 +31,7 @@ function Splitter({ onDrag }: { onDrag: (x: number) => void }) {
 let started = false;
 
 export default function App() {
+  const { t } = useTranslation();
   const s = useStore();
   const open = useOpener();
   const [lw, setLw] = useState(320);
@@ -101,7 +103,7 @@ export default function App() {
         <Splitter onDrag={x => setLw(Math.max(160, x))} />
         <section className="panel">
           <div className="tabs">
-            {CTABS.map(([t, label]) => <div key={t} className={"tab" + (s.ctab === t ? " on" : "")} onClick={() => s.setCTab(t)}>{label}</div>)}
+            {CTABS.map(tab => <div key={tab} className={"tab" + (s.ctab === tab ? " on" : "")} onClick={() => s.setCTab(tab)}>{t(`tabs.${tab}`)}</div>)}
           </div>
           {s.ctab === "listing" && <Listing />}
           {s.ctab === "decompile" && <DecompileView />}
@@ -114,10 +116,10 @@ export default function App() {
       </main>
       <footer>
         <span>{s.cur ?? "—"}</span>
-        <span>{s.func ? "in " + s.func.name : ""}</span>
+        <span>{s.func ? t("footer.inFunction", { name: s.func.name ?? s.func.addr }) : ""}</span>
         <span>{s.busy}</span>
         <span className="sp" />
-        <span>{isTauri ? "desktop" : "browser"}</span>
+        <span>{t(isTauri ? "footer.desktop" : "footer.browser")}</span>
       </footer>
       {s.openDialog && <OpenDialog />}
       <PromptModal />

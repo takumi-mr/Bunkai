@@ -35,6 +35,8 @@ task app:build                    # インストーラ（.msi / .dmg / .deb / .A
 ./target/release/bunkai-app path/to/binary    # ファイルを指定して起動
 ```
 
+GUI の表示言語は日本語と英語で、ヘッダで切り替えます（初期値はブラウザや OS の言語）。逆アセンブル・疑似 C と、API のエラーメッセージは英語です。
+
 ファイルはネイティブのダイアログから開くか、ウィンドウにドラッグ＆ドロップします。ビルドには C コンパイラ（capstone のビルド用）と、Linux では Tauri 用のシステムライブラリ（webkit2gtk など）が必要です。CI の `.github/workflows/ci.yml` を参照してください。
 
 ### ブラウザ版と CLI

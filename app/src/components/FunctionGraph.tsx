@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { useTranslation } from "react-i18next";
 import { edgeKey, edgePath, layoutGraph } from "../graph/layout";
 import { usePanZoom } from "../graph/usePanZoom";
 import { displayComment, operandText } from "../insn";
@@ -10,6 +11,7 @@ const FONT = '11.5px ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono
 const COLORS = { t: "var(--green)", f: "var(--red)", u: "var(--blue)" } as const;
 
 export function FunctionGraph() {
+  const { t } = useTranslation();
   const { func, cur, select, go } = useStore();
 
   const g = useMemo(() => {
@@ -34,7 +36,7 @@ export function FunctionGraph() {
     return { k: 1, y: 20, x: w / 2 - (g?.layout.x.get(func?.addr ?? "") ?? 0) - (root?.w ?? 0) / 2 };
   }, func?.addr);
 
-  if (!func || !g) return <div className="empty">No function.</div>;
+  if (!func || !g) return <div className="empty">{t("common.noFunction")}</div>;
   const { x: X, y: Y, back } = g.layout;
   const byId = new Map(g.nodes.map(n => [n.id, n]));
 

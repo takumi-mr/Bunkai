@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { api } from "../api";
 import { edgeKey, edgePath, layoutGraph } from "../graph/layout";
 import { usePanZoom } from "../graph/usePanZoom";
@@ -6,6 +7,7 @@ import { useStore } from "../store";
 import type { CallGraph as CG } from "../types";
 
 export function CallGraph() {
+  const { t } = useTranslation();
   const { func, go, rev } = useStore();
   const [cg, setCg] = useState<CG | null>(null);
   useEffect(() => { if (func) api.callgraph(func.addr).then(setCg).catch(() => setCg(null)); }, [func?.addr, rev]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -22,7 +24,7 @@ export function CallGraph() {
     return { k: 1, y: 30, x: w / 2 - (g?.layout.x.get(cg?.root ?? "") ?? 0) - (root?.w ?? 0) / 2 };
   }, cg?.root);
 
-  if (!cg || !g) return <div className="empty">No function.</div>;
+  if (!cg || !g) return <div className="empty">{t("common.noFunction")}</div>;
   const { x: X, y: Y, back } = g.layout;
   const byId = new Map(g.nodes.map(n => [n.id, n]));
   return (

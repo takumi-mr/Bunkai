@@ -1,5 +1,7 @@
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import { api, isTauri } from "../api";
+import i18n from "../i18n";
 import { useStore } from "../store";
 import type { RawOptions } from "../types";
 
@@ -9,13 +11,13 @@ export function useOpener() {
   const { loadAll, showToast, setBusy } = useStore();
   return async (src: { path: string } | { file: File }, raw: RawOptions = {}) => {
     const name = "path" in src ? src.path.split(/[\\/]/).pop() : src.file.name;
-    setBusy(`analyzing ${name}…`);
+    setBusy(i18n.t("open.analyzing", { name }));
     try {
       const r = "path" in src ? await api.openPath(src.path, raw) : await api.openFile(src.file, raw);
-      showToast(`${name}: ${r.functions} functions`);
+      showToast(i18n.t("open.opened", { name, count: r.functions }));
       await loadAll();
     } catch (e) {
-      showToast("failed: " + (e as Error).message, 5000);
+      showToast(i18n.t("open.failed", { message: (e as Error).message }), 5000);
     } finally {
       setBusy(null);
     }
@@ -23,6 +25,7 @@ export function useOpener() {
 }
 
 export function OpenDialog() {
+  const { t } = useTranslation();
   const { info, setOpenDialog } = useStore();
   const open = useOpener();
   const [over, setOver] = useState(false);
@@ -44,23 +47,23 @@ export function OpenDialog() {
   return (
     <div className="overlay" onClick={e => e.target === e.currentTarget && info && setOpenDialog(false)}>
       <div className="card">
-        <h2>Open binary</h2>
+        <h2>{t("open.title")}</h2>
         <div className={"dz" + (over ? " over" : "")}
           onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
           onDrop={e => { e.preventDefault(); setOver(false); const f = e.dataTransfer.files[0]; if (f) open({ file: f }, raw); }}>
-          Drop an ELF / PE / Mach-O / raw file here<br />or <a onClick={browse}>browse…</a>
+          {t("open.drop")}<br />{t("open.or")} <a onClick={browse}>{t("open.browse")}</a>
         </div>
         <div className="row2">
-          <label>Raw arch</label>
+          <label>{t("open.rawArch")}</label>
           <select value={raw.arch ?? ""} onChange={e => setRaw({ ...raw, arch: e.target.value })}>
-            <option value="">auto-detect (ELF/PE/Mach-O)</option>
+            <option value="">{t("open.autoDetect")}</option>
             {ARCHES.map(a => <option key={a}>{a}</option>)}
           </select>
-          <label>base</label>
+          <label>{t("open.base")}</label>
           <input value={raw.base ?? ""} onChange={e => setRaw({ ...raw, base: e.target.value })} style={{ width: 110 }} />
-          <label><input type="checkbox" checked={raw.big_endian} onChange={e => setRaw({ ...raw, big_endian: e.target.checked })} /> BE</label>
+          <label><input type="checkbox" checked={raw.big_endian} onChange={e => setRaw({ ...raw, big_endian: e.target.checked })} /> {t("open.bigEndian")}</label>
         </div>
-        <div className="row2 end">{info && <button onClick={() => setOpenDialog(false)}>Close</button>}</div>
+        <div className="row2 end">{info && <button onClick={() => setOpenDialog(false)}>{t("common.close")}</button>}</div>
       </div>
     </div>
   );

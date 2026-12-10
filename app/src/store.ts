@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { api } from "./api";
+import i18n from "./i18n";
 import { findInsn } from "./insn";
 import type { Func, FuncSummary, Info, StringEntry, Symbols } from "./types";
 import { hex } from "./util";
@@ -77,7 +78,7 @@ export const useStore = create<State>((set, get) => ({
       return;
     }
     if (!r.mapped && !r.func) {
-      get().showToast("address not mapped: " + addr);
+      get().showToast(i18n.t("prompt.unmapped", { addr }));
       return;
     }
     if (push) {
@@ -131,7 +132,7 @@ export const useStore = create<State>((set, get) => ({
     if (ins?.t) target = ins.t;
     else if (func && func.addr !== cur && !func.blocks.some(b => b.start === cur)) target = func.addr;
     const current = target === func?.addr ? func.name ?? "" : ins?.t === target ? ins.tn ?? "" : "";
-    const v = await get().ask(`Rename ${target}`, current, "empty = restore default name");
+    const v = await get().ask(i18n.t("prompt.rename", { target }), current, i18n.t("prompt.restoreHint"));
     if (v === null) return;
     try { await api.rename(target, v); } catch (e) { get().showToast((e as Error).message); return; }
     await get().refresh();
@@ -139,7 +140,7 @@ export const useStore = create<State>((set, get) => ({
   async renameVar(slot, current) {
     const { func } = get();
     if (!func) return;
-    const v = await get().ask(`Name the variable at ${slot}`, current, "empty = restore default name");
+    const v = await get().ask(i18n.t("prompt.renameVariable", { slot }), current, i18n.t("prompt.restoreHint"));
     if (v === null) return;
     try { await api.renameVar(func.addr, slot, v); } catch (e) { get().showToast((e as Error).message); return; }
     await get().refresh();
@@ -148,13 +149,13 @@ export const useStore = create<State>((set, get) => ({
     const { cur, func } = get();
     if (!cur) return;
     const ins = findInsn(func, cur);
-    const v = await get().ask(`Comment @ ${cur}`, ins?.c ?? (cur === func?.addr ? func.comment ?? "" : ""), "empty = delete");
+    const v = await get().ask(i18n.t("prompt.comment", { addr: cur }), ins?.c ?? (cur === func?.addr ? func.comment ?? "" : ""), i18n.t("prompt.deleteHint"));
     if (v === null) return;
     await api.comment(cur, v);
     await get().refresh();
   },
   async gotoPrompt() {
-    const v = await get().ask("Go to", "", "address (hex) or symbol name");
+    const v = await get().ask(i18n.t("prompt.goTo"), "", i18n.t("prompt.goHint"));
     if (!v) return;
     try { const r = await api.resolve(v); await get().go(r.addr); } catch (e) { get().showToast((e as Error).message); }
   },
