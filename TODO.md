@@ -90,7 +90,7 @@ LLVM は WASM プラグインの中では動かせないため、ネイティブ
 - [x] 🟢 Go: `.gopclntab`（1.16 以降）から関数名と関数の開始位置を復元（`bunkai_lang::recover_symbols`、strip 済みでも可）
 - [x] 🟢 引数の数の推定を呼び出しグラフで行う（呼び出し先の引数数を最大 4 段まで再帰的に求め、プロトタイプ表も使う。渡すだけのレジスタは使用とみなさない。Go は `.gopclntab` の `args` を上限にする）
 - [x] 🟢 Go: 引数の `string` (ptr, len) を文字列リテラルに復元、スタック伸長チェックと panic 呼び出し以降を到達不能に、複数の戻り値レジスタ（`__retN`）、`*.with.overflow` を演算とフラグに
-- [ ] 🟢 Go: 静的な string ヘッダ（インターフェースに詰めた文字列。`fmt.Println("hello")` の `"hello"` が復元できない）
+- [x] 🟢 Go: 静的な string ヘッダ（インターフェースに詰めた文字列。`fmt.Println("hello")` の `"hello"` が復元できない）
 - [ ] 🟢 Go: 複数戻り値を `a, b := f()` の形で表示（今は `__ret1(v)`）
 - [ ] 🟢 Go: `defer` の復元、文字列の比較・連結（`runtime.concatstring*`）の書き換え
 - [ ] 🟢 Go: インライン展開された `WriteString` などに由来する `runtime.panicunsafeslice*` 呼び出しの整理
