@@ -101,7 +101,8 @@ impl RawOptions {
 }
 
 pub fn analyze_bytes(name: &str, data: Vec<u8>, opts: &LoadOptions) -> Result<Program> {
-    let bin = Binary::load(name, data, opts).map_err(|e| Error::bad(e.to_string()))?;
+    let mut bin = Binary::load(name, data, opts).map_err(|e| Error::bad(e.to_string()))?;
+    bunkai_lang::recover_symbols(&mut bin);
     Program::analyze(bin).map_err(Error::bad)
 }
 

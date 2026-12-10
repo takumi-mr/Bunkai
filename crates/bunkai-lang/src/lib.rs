@@ -42,6 +42,18 @@ impl Evidence {
     }
 }
 
+/// Add the symbols a language's runtime tables hold but the binary's symbol table lacks (Go keeps
+/// every function name in `.gopclntab`, even when stripped). Names already in the symbol table win.
+pub fn recover_symbols(bin: &mut bunkai_core::Binary) -> usize {
+    let found = go::pclntab_symbols(bin);
+    let known: std::collections::HashSet<u64> = bin.symbols.iter().map(|s| s.addr).collect();
+    let before = bin.symbols.len();
+    bin.symbols
+        .extend(found.into_iter().filter(|s| !known.contains(&s.addr)));
+    bin.symbols.sort_by_key(|s| s.addr);
+    bin.symbols.len() - before
+}
+
 pub trait Lang: Sync {
     /// Short stable identifier (`c`, `rust`, `go`), as stored in the sidecar.
     fn id(&self) -> &'static str;
