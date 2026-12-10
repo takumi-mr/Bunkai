@@ -112,6 +112,8 @@ bunkai lift samples/hello_x64.elf main --raw-ir   # 変換しただけの IR
 bunkai lift --all /usr/bin/python3                # 全関数を変換し、変換できなかった命令を集計
 ```
 
+`bunkai lift` と `bunkai lift --all` は、既定でバイナリから言語を判定し、そのプロファイルの呼び出し規約（ABI）を使います。`--lang c`、`--lang rust`、`--lang go` でプロファイルを指定できます。
+
 ### デコンパイル
 
 GUI では中央の `Decompile` タブで見られます。関数名をクリックするとその関数へ移動し、行をクリックすると逆アセンブルの該当アドレスが選ばれます（逆に、逆アセンブルで選んだ命令に対応する行がハイライトされます）。整数型の表記（`int` / `long` ...）はバイナリから判定したデータモデル（LP64 / LLP64 / ILP32）に従い、`Decompile` タブのセレクタで切り替えられます。関数名・データ名の変更や AI の仮ラベル（`name?`）、スタック変数の名前も反映されます。変数名はダブルクリックで付けられます。LLVM の `opt` が PATH にあるか、feature `llvm` が必要です。
