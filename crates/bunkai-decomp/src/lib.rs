@@ -13,6 +13,7 @@ pub mod ast;
 pub mod cfg;
 pub mod datamodel;
 pub mod ir;
+pub mod proto;
 mod structure;
 
 pub use datamodel::{DataModel, TypeStyle, with_style};

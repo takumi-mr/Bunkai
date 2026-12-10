@@ -168,6 +168,8 @@ pub enum Expr {
     },
     /// pointer plus a byte offset
     PtrAdd(Box<Expr>, Box<Expr>),
+    /// `base[index]` (the base is a typed pointer, the index counts elements)
+    Index(Box<Expr>, Box<Expr>),
     Call {
         callee: Box<Expr>,
         args: Vec<Expr>,
@@ -184,7 +186,7 @@ impl Expr {
         f(self);
         match self {
             Expr::Un(_, a) | Expr::Cast { e: a, .. } | Expr::Deref { ptr: a, .. } => a.walk(f),
-            Expr::Bin(_, a, b) | Expr::PtrAdd(a, b) => {
+            Expr::Bin(_, a, b) | Expr::PtrAdd(a, b) | Expr::Index(a, b) => {
                 a.walk(f);
                 b.walk(f);
             }
@@ -204,7 +206,7 @@ impl Expr {
         f(self);
         match self {
             Expr::Un(_, a) | Expr::Cast { e: a, .. } | Expr::Deref { ptr: a, .. } => a.walk_mut(f),
-            Expr::Bin(_, a, b) | Expr::PtrAdd(a, b) => {
+            Expr::Bin(_, a, b) | Expr::PtrAdd(a, b) | Expr::Index(a, b) => {
                 a.walk_mut(f);
                 b.walk_mut(f);
             }
@@ -336,6 +338,34 @@ impl Stmt {
             _ => {}
         }
     }
+    /// Visit every expression (mutably) of this statement and the nested ones.
+    pub fn each_expr_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        match self {
+            Stmt::Assign(_, e) | Stmt::Expr(e) => f(e),
+            Stmt::Store { ptr, val, .. } => {
+                f(ptr);
+                f(val);
+            }
+            Stmt::If { cond, then, els } => {
+                f(cond);
+                then.iter_mut().chain(els).for_each(|s| s.each_expr_mut(f));
+            }
+            Stmt::While { cond, body } | Stmt::DoWhile { body, cond } => {
+                f(cond);
+                body.iter_mut().for_each(|s| s.each_expr_mut(f));
+            }
+            Stmt::Loop(b) => b.iter_mut().for_each(|s| s.each_expr_mut(f)),
+            Stmt::Switch { value, cases } => {
+                f(value);
+                cases
+                    .iter_mut()
+                    .flat_map(|c| &mut c.body)
+                    .for_each(|s| s.each_expr_mut(f));
+            }
+            Stmt::Return(Some(e)) => f(e),
+            _ => {}
+        }
+    }
     /// Visit this statement and all nested ones.
     pub fn walk(&self, f: &mut dyn FnMut(&Stmt)) {
         f(self);
@@ -375,7 +405,7 @@ fn prec(e: &Expr) -> u8 {
                 20
             }
         }
-        Expr::Call { .. } => 16,
+        Expr::Call { .. } | Expr::Index(..) => 16,
         Expr::Global(_) | Expr::Un(..) | Expr::Cast { .. } | Expr::Deref { .. } => 14,
         Expr::Bin(op, ..) => op.prec(),
         Expr::PtrAdd(..) => 12,
@@ -458,6 +488,7 @@ pub fn expr(e: &Expr, min: u8) -> String {
         Expr::Cast { ty, signed, e } => format!("({}){}", ty.c(*signed), expr(e, 14)),
         Expr::Deref { ty, ptr } => format!("*({} *){}", ty.c(ty.bits() > 8), expr(ptr, 14)),
         Expr::PtrAdd(p, o) => format!("(char *){} + {}", expr(p, 14), expr(o, 13)),
+        Expr::Index(p, i) => format!("{}[{}]", expr(p, 16), expr(i, 0)),
         Expr::Call { callee, args } => {
             let a: Vec<String> = args.iter().map(|a| expr(a, 4)).collect();
             let c = match &**callee {
@@ -621,7 +652,14 @@ impl Function {
         let params: Vec<String> = self
             .params
             .iter()
-            .map(|(n, t)| format!("{} {n}", t.c(true).trim_end_matches(' ')))
+            .map(|(n, t)| {
+                let t = t.c(true);
+                if t.ends_with('*') {
+                    format!("{t}{n}")
+                } else {
+                    format!("{t} {n}")
+                }
+            })
             .collect();
         let _ = writeln!(
             o,
@@ -652,7 +690,10 @@ impl Function {
         groups.retain(|g| !g.0.contains(" ["));
         for (ty, names) in &groups {
             if ty.ends_with('*') {
-                let _ = writeln!(o, "    {ty}*{};", names.join(", *"));
+                let base = ty.trim_end_matches('*').trim_end();
+                let stars = &ty[base.len()..].trim_start();
+                let list: Vec<String> = names.iter().map(|n| format!("{stars}{n}")).collect();
+                let _ = writeln!(o, "    {base} {};", list.join(", "));
             } else {
                 let _ = writeln!(o, "    {ty} {};", names.join(", "));
             }

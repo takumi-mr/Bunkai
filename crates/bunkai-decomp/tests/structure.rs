@@ -220,3 +220,46 @@ entry:
     // the style does not leak out of the call
     assert!(f.to_c().contains("int64_t"));
 }
+
+#[test]
+fn main_signature_and_argv_indexing() {
+    let out = c(r#"
+define i64 @main(i64 %arg_rdi, i64 %arg_rsi) {
+entry:
+  %n = trunc i64 %arg_rdi to i32
+  %i = sext i32 %n to i64
+  %o = shl i64 %i, 3
+  %a = add i64 %arg_rsi, %o
+  %p = inttoptr i64 %a to ptr
+  %v = load i64, ptr %p
+  ret i64 %v
+}
+"#);
+    println!("{out}");
+    assert!(
+        out.contains("int32_t main(int32_t argc, char **argv)"),
+        "{out}"
+    );
+    assert!(out.contains("argv["), "{out}");
+    assert!(!out.contains("<< 3"), "{out}");
+}
+
+#[test]
+fn library_prototypes_type_and_trim_calls() {
+    let out = c(r#"
+declare i64 @strlen(i64, i64, i64, i64, i64, i64)
+declare i64 @malloc(i64, i64, i64, i64, i64, i64)
+define i64 @f(i64 %arg_rdi, i64 %arg_rsi) {
+entry:
+  %n = call i64 @strlen(i64 %arg_rdi, i64 %arg_rsi, i64 undef, i64 undef, i64 undef, i64 undef)
+  %p = call i64 @malloc(i64 %n, i64 undef, i64 undef, i64 undef, i64 undef, i64 undef)
+  ret i64 %p
+}
+"#);
+    println!("{out}");
+    assert!(out.contains("strlen(rdi)"), "{out}");
+    assert!(out.contains("malloc("), "{out}");
+    assert!(out.contains("char *rdi"), "{out}");
+    // a pointer local is declared with the star on the name
+    assert!(!out.contains("**v"), "{out}");
+}

@@ -19,7 +19,9 @@
 
 use crate::ast::*;
 use crate::cfg::Cfg;
+use crate::datamodel::DataModel;
 use crate::ir::{self, Inst, Op, Term, Value};
+use crate::proto;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[derive(Default, Clone, Debug)]
@@ -30,6 +32,8 @@ pub struct Options {
     pub arity: HashMap<String, usize>,
     /// address -> the string stored there (for plain integer constants that point at it)
     pub string_addrs: HashMap<u64, String>,
+    /// sizes of `int`/`long`/pointers, for library prototypes (`None`: LP64)
+    pub model: Option<DataModel>,
 }
 
 /// How many leading parameters a function really uses.
@@ -124,6 +128,9 @@ struct S<'a> {
     dloc: HashMap<String, u32>,
     /// SSA value -> stack slot it was stored to (through phis)
     slot_of: HashMap<String, String>,
+    /// C types learned from library prototypes, per SSA value
+    hints: HashMap<String, Ty>,
+    model: DataModel,
     slots: Vec<(String, String)>,
 }
 
@@ -206,12 +213,21 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
     let mut taken = HashSet::new();
     for (n, _) in &f.params {
         let mut c = n.strip_prefix("arg_").unwrap_or(n).to_string();
+        if f.name == "main"
+            && let Some(k) = f.params.iter().position(|p| p.0 == *n).filter(|k| *k < 3)
+        {
+            c = ["argc", "argv", "envp"][k].to_string();
+        }
         while !taken.insert(c.clone()) {
             c.push('_');
         }
         params.insert(n.clone(), c);
     }
 
+    let model = o.model.unwrap_or(DataModel::LP64);
+    let mut cl = classes(f);
+    let slot_of = slot_classes(f, &mut cl);
+    let hints = type_hints(f, &mut cl, &model);
     let mut s = S {
         f,
         o,
@@ -235,7 +251,9 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
         self_arity: arity(f),
         min_loc: None,
         dloc: HashMap::new(),
-        slot_of: slot_classes(f),
+        slot_of,
+        hints,
+        model,
         slots: vec![],
     };
     let mut body = if f.blocks.is_empty() {
@@ -304,11 +322,15 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
     }
     let params: Vec<(String, Ty)> = f.params[..nparams]
         .iter()
-        .map(|(n, t)| (s.params[n].clone(), t.clone()))
+        .map(|(n, t)| (s.params[n].clone(), s.hints.get(n).unwrap_or(t).clone()))
         .collect();
-    Function {
+    let mut ret = if s.void_ret { Ty::Void } else { f.ret.clone() };
+    if f.name == "main" && ret != Ty::Void {
+        ret = Ty::Int(s.model.int);
+    }
+    let mut func = Function {
         name: ast_name(&f.name),
-        ret: if s.void_ret { Ty::Void } else { f.ret.clone() },
+        ret,
         params: params.clone(),
         locals: s
             .var_ty
@@ -321,41 +343,55 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
             .filter(|(v, _)| used.contains(v) || params.iter().any(|(p, _)| p == v))
             .collect(),
         body,
+    };
+    retype(&mut func, &s.model);
+    func
+}
+
+/// SSA values that are one C variable: phis merge their incoming values, and a width change
+/// (`trunc`, `zext`, `inttoptr`, a copy) keeps the variable.
+struct Classes {
+    id: HashMap<String, usize>,
+    parent: Vec<usize>,
+}
+
+impl Classes {
+    fn node(&mut self, n: &str) -> usize {
+        if let Some(x) = self.id.get(n) {
+            return *x;
+        }
+        let x = self.parent.len();
+        self.parent.push(x);
+        self.id.insert(n.to_string(), x);
+        x
+    }
+    fn find(&mut self, mut x: usize) -> usize {
+        while self.parent[x] != x {
+            self.parent[x] = self.parent[self.parent[x]];
+            x = self.parent[x];
+        }
+        x
+    }
+    fn unite(&mut self, a: &str, b: &str) {
+        let (a, b) = (self.node(a), self.node(b));
+        let (ra, rb) = (self.find(a), self.find(b));
+        self.parent[rb] = ra;
     }
 }
 
-/// Which stack slot each SSA value belongs to: the slot of the `dbg.value`s that mention it,
-/// shared across phis (a loop variable and everything merged into it is one variable).
-fn slot_classes(f: &ir::Func) -> HashMap<String, String> {
-    fn find(p: &mut [usize], mut x: usize) -> usize {
-        while p[x] != x {
-            p[x] = p[p[x]];
-            x = p[x];
-        }
-        x
-    }
-    let mut id: HashMap<String, usize> = HashMap::new();
-    let mut parent: Vec<usize> = vec![];
-    fn node(n: &str, id: &mut HashMap<String, usize>, parent: &mut Vec<usize>) -> usize {
-        if let Some(x) = id.get(n) {
-            return *x;
-        }
-        let x = parent.len();
-        parent.push(x);
-        id.insert(n.to_string(), x);
-        x
-    }
-    let mut votes: Vec<(usize, &str)> = vec![];
+fn classes(f: &ir::Func) -> Classes {
+    let mut c = Classes {
+        id: HashMap::new(),
+        parent: vec![],
+    };
     for i in f.blocks.iter().flat_map(|b| &b.insts) {
         match &i.op {
             Op::Phi { incoming } => {
-                let Some(d) = i.dest.as_deref() else { continue };
-                let a = node(d, &mut id, &mut parent);
-                for (v, _) in incoming {
-                    if let Value::Local(n) = v {
-                        let b = node(n, &mut id, &mut parent);
-                        let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
-                        parent[rb] = ra;
+                if let Some(d) = i.dest.as_deref() {
+                    for (v, _) in incoming {
+                        if let Value::Local(n) = v {
+                            c.unite(d, n);
+                        }
                     }
                 }
             }
@@ -363,27 +399,30 @@ fn slot_classes(f: &ir::Func) -> HashMap<String, String> {
                 v: Value::Local(n), ..
             }
             | Op::Copy(Value::Local(n)) => {
-                // a width change is still the same variable
                 if let Some(d) = i.dest.as_deref() {
-                    let (a, b) = (node(d, &mut id, &mut parent), node(n, &mut id, &mut parent));
-                    let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
-                    parent[rb] = ra;
+                    c.unite(d, n);
                 }
-            }
-            Op::Dbg {
-                var,
-                v: Value::Local(n),
-            } => {
-                let x = node(n, &mut id, &mut parent);
-                votes.push((x, var));
             }
             _ => {}
         }
     }
+    c
+}
+
+/// Which stack slot each SSA value belongs to: the slot of the `dbg.value`s that mention it,
+/// shared across the value's class (a loop variable and everything merged into it is one variable).
+fn slot_classes(f: &ir::Func, c: &mut Classes) -> HashMap<String, String> {
     let mut tally: HashMap<usize, HashMap<&str, usize>> = HashMap::new();
-    for (x, var) in votes {
-        let r = find(&mut parent, x);
-        *tally.entry(r).or_default().entry(var).or_default() += 1;
+    for i in f.blocks.iter().flat_map(|b| &b.insts) {
+        if let Op::Dbg {
+            var,
+            v: Value::Local(n),
+        } = &i.op
+        {
+            let x = c.node(n);
+            let r = c.find(x);
+            *tally.entry(r).or_default().entry(var).or_default() += 1;
+        }
     }
     let best: HashMap<usize, &str> = tally
         .into_iter()
@@ -393,10 +432,87 @@ fn slot_classes(f: &ir::Func) -> HashMap<String, String> {
                 .map(|(k, _)| (r, k))
         })
         .collect();
-    id.into_iter()
+    let names: Vec<(String, usize)> = c.id.iter().map(|(n, x)| (n.clone(), *x)).collect();
+    names
+        .into_iter()
         .filter_map(|(n, x)| {
-            let r = find(&mut parent, x);
-            best.get(&r).map(|k| (n.to_string(), k.to_string()))
+            let r = c.find(x);
+            best.get(&r).map(|k| (n, k.to_string()))
+        })
+        .collect()
+}
+
+/// How specific a type is as evidence about a variable: `char *` beats `void *` beats `size_t`.
+fn rank(t: &Ty) -> u8 {
+    match t {
+        Ty::Other(s) if s.ends_with('*') => 3,
+        Ty::Ptr => 2,
+        _ => 1,
+    }
+}
+
+fn strip_const(t: &Ty) -> Ty {
+    match t {
+        Ty::Other(s) => Ty::Other(s.replace("const ", "")),
+        t => t.clone(),
+    }
+}
+
+/// C types of values, learned from the library functions they are passed to or come from
+/// (`p = malloc(n)`, `strlen(s)`), spread over everything that is the same variable.
+fn type_hints(f: &ir::Func, c: &mut Classes, model: &DataModel) -> HashMap<String, Ty> {
+    let mut best: HashMap<usize, Ty> = HashMap::new();
+    let mut note = |c: &mut Classes, n: &str, t: Ty| {
+        let x = c.node(n);
+        let r = c.find(x);
+        let t = strip_const(&t);
+        match best.get(&r) {
+            Some(old) if rank(old) >= rank(&t) => {}
+            _ => {
+                best.insert(r, t);
+            }
+        }
+    };
+    if f.name == "main" {
+        for (k, (n, _)) in f.params.iter().enumerate().take(3) {
+            let t = if k == 0 {
+                Ty::Int(model.int)
+            } else {
+                Ty::Other("char **".into())
+            };
+            note(c, n, t);
+        }
+    }
+    for i in f.blocks.iter().flat_map(|b| &b.insts) {
+        let Op::Call {
+            callee: Value::Global(name),
+            args,
+        } = &i.op
+        else {
+            continue;
+        };
+        let Some(p) = proto::lookup(name, model) else {
+            continue;
+        };
+        if let Some(d) = i.dest.as_deref()
+            && p.ret != Ty::Void
+        {
+            note(c, d, p.ret.clone());
+        }
+        for (a, t) in args.iter().zip(&p.params) {
+            if let Value::Local(n) = a
+                && (proto::is_pointer(t) || matches!(t, Ty::Other(_)))
+            {
+                note(c, n, t.clone());
+            }
+        }
+    }
+    let names: Vec<(String, usize)> = c.id.iter().map(|(n, x)| (n.clone(), *x)).collect();
+    names
+        .into_iter()
+        .filter_map(|(n, x)| {
+            let r = c.find(x);
+            best.get(&r).map(|t| (n, t.clone()))
         })
         .collect()
 }
@@ -865,7 +981,12 @@ impl<'a> S<'a> {
         self.next_var += 1;
         let v = format!("v{}", self.next_var);
         self.vars.insert(n.to_string(), v.clone());
-        let ty = self.local_ty.get(n).cloned().unwrap_or(Ty::Int(64));
+        let ty = self
+            .hints
+            .get(n)
+            .or_else(|| self.local_ty.get(n))
+            .cloned()
+            .unwrap_or(Ty::Int(64));
         self.var_ty.push((v.clone(), ty));
         if let Some(k) = self.slot_of.get(n) {
             self.slots.push((v.clone(), k.clone()));
@@ -949,6 +1070,17 @@ impl<'a> S<'a> {
             name = plain.to_string();
         } else if name == self.f.name {
             a.truncate(self.self_arity);
+        } else if let Some(p) = proto::lookup(&name, &self.model) {
+            if p.variadic {
+                while a.last() == Some(&Expr::Undef) {
+                    a.pop();
+                }
+                if a.len() < p.params.len() {
+                    a.resize(p.params.len(), Expr::Undef);
+                }
+            } else {
+                a.truncate(p.params.len());
+            }
         } else if let Some(n) = known_arity(&name).or_else(|| self.o.arity.get(&name).copied()) {
             a.truncate(n);
         } else {
@@ -1433,5 +1565,71 @@ impl<'a> S<'a> {
         self.stops = saved;
         self.open.pop();
         (Stmt::Loop(stmts), exit)
+    }
+}
+
+/// With C types known: `*(long *)(argv + i * 8)` becomes `argv[i]`, and a cast to the type a
+/// variable already has disappears.
+fn retype(f: &mut Function, model: &DataModel) {
+    let types: HashMap<String, Ty> = f.params.iter().chain(&f.locals).cloned().collect();
+    let ty_of = |e: &Expr| match e {
+        Expr::Var(v) => types.get(v).cloned(),
+        _ => None,
+    };
+    // a widening cast of an index (`(long)i`) is not worth showing
+    let plain = |e: &Expr| match e {
+        Expr::Cast {
+            ty: Ty::Int(64), e, ..
+        } if matches!(**e, Expr::Var(_)) => (**e).clone(),
+        e => e.clone(),
+    };
+    let rewrite = |e: &Expr| -> Option<Expr> {
+        if let Expr::Cast { ty, e: inner, .. } = e
+            && ty_of(inner).as_ref() == Some(ty)
+        {
+            return Some((**inner).clone());
+        }
+        let Expr::Deref { ty, ptr } = e else {
+            return None;
+        };
+        let Expr::Bin(BinOp::Add, a, b) = &**ptr else {
+            return None;
+        };
+        let width = ty.bits() as u64 / 8;
+        if width == 0 {
+            return None;
+        }
+        for (p, o) in [(a, b), (b, a)] {
+            let Some(t) = ty_of(p) else { continue };
+            if proto::pointee_size(&t, model) != Some(width) {
+                continue;
+            }
+            let idx = match &**o {
+                Expr::Int(k) if *k % width as i128 == 0 => Expr::Int(*k / width as i128),
+                Expr::Bin(BinOp::Shl, x, s) if matches!(**s, Expr::Int(k) if k < 64 && 1u64 << k == width) => {
+                    plain(x)
+                }
+                Expr::Bin(BinOp::Mul, x, m) if matches!(**m, Expr::Int(k) if k as u64 == width) => {
+                    plain(x)
+                }
+                o if width == 1 => plain(o),
+                _ => continue,
+            };
+            return Some(Expr::Index(p.clone(), Box::new(idx)));
+        }
+        None
+    };
+    // casts first, so that the indices the second pass sees are already plain
+    for casts in [true, false] {
+        let mut fix = |e: &mut Expr| {
+            if matches!(e, Expr::Cast { .. }) == casts
+                && let Some(n) = rewrite(e)
+            {
+                *e = n;
+            }
+        };
+        for st in &mut f.body {
+            st.each_expr_mut(&mut |e| e.walk_mut(&mut fix));
+        }
     }
 }

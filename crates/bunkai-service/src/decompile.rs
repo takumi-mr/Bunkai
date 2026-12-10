@@ -5,7 +5,10 @@ use bunkai_decomp::{DataModel, Options, TypeStyle, ast, ir};
 
 /// Options for the structurer: string literals by global name, argument counts of callees.
 pub fn options(p: &Program, module: &[ir::Func]) -> Options {
-    let mut o = Options::default();
+    let mut o = Options {
+        model: Some(model_for(p)),
+        ..Options::default()
+    };
     for s in &p.strings {
         let n = match p.labels.get(&s.addr) {
             Some(l) => bunkai_llvm::ident(l),
