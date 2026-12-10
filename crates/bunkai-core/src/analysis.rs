@@ -73,7 +73,7 @@ pub struct Program {
     pub artifacts: Artifacts,
 }
 
-/// Named results of analysis passes.
+/// Named results of analysis passes and on-demand analyses.
 ///
 /// Built-in results live in `Program`'s own fields and are only *marked* here;
 /// plugin results (an LLVM module, a decompiled AST...) are stored as values.
@@ -81,7 +81,10 @@ pub struct Program {
 pub struct Artifacts {
     present: std::collections::BTreeSet<String>,
     values: HashMap<String, Box<dyn Any + Send + Sync>>,
+    shared: std::sync::Mutex<HashMap<String, SharedArtifact>>,
 }
+
+type SharedArtifact = Arc<std::sync::OnceLock<Arc<dyn Any + Send + Sync>>>;
 
 impl Artifacts {
     pub fn has(&self, name: &str) -> bool {
@@ -101,13 +104,37 @@ impl Artifacts {
     pub fn get_mut<T: Any>(&mut self, name: &str) -> Option<&mut T> {
         self.values.get_mut(name)?.downcast_mut()
     }
-    /// Forget an artifact so the passes providing it run again.
+    /// Initialize an on-demand artifact once for readers of this program.
+    /// On-demand artifacts do not mark any pass as completed.
+    /// Each shared artifact name must always be used with the same type.
+    pub fn get_or_init_shared<T: Any + Send + Sync>(
+        &self,
+        name: &str,
+        init: impl FnOnce() -> T,
+    ) -> Arc<T> {
+        let slot = Arc::clone(
+            self.shared
+                .lock()
+                .unwrap()
+                .entry(name.to_string())
+                .or_default(),
+        );
+        Arc::clone(slot.get_or_init(|| Arc::new(init())))
+            .downcast()
+            .unwrap_or_else(|_| panic!("shared artifact `{name}` has a different type"))
+    }
+    /// Forget a pass-produced or on-demand artifact.
     pub fn invalidate(&mut self, name: &str) {
         self.present.remove(name);
         self.values.remove(name);
+        self.shared.get_mut().unwrap().remove(name);
     }
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.present.iter().map(String::as_str)
+    }
+
+    fn clear_shared(&mut self) {
+        self.shared.get_mut().unwrap().clear();
     }
 }
 
@@ -141,6 +168,7 @@ impl Program {
             if !provides.is_empty() && provides.iter().all(|a| self.artifacts.has(a)) {
                 continue;
             }
+            self.artifacts.clear_shared();
             pass.run(self)
                 .map_err(|e| format!("{}: {e}", pass.info().name))?;
             for a in provides {
@@ -190,6 +218,7 @@ impl Program {
 
     /// Add (or replace) a function and index its instructions.
     pub fn add_function(&mut self, func: Function) {
+        self.artifacts.clear_shared();
         for b in &func.blocks {
             for i in &b.insns {
                 self.insn_owner.entry(i.addr).or_insert(func.addr);
