@@ -1,8 +1,11 @@
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import { api, isTauri } from "../api";
+import { LANGUAGES, setLanguage, type Language } from "../i18n";
 import { useStore } from "../store";
 
 export function Header() {
+  const { t, i18n } = useTranslation();
   const { info, back, fwd, go, showToast, setOpenDialog, refresh } = useStore();
   const [q, setQ] = useState("");
 
@@ -10,8 +13,8 @@ export function Header() {
     if (!info) return;
     if (isTauri) {
       const { save } = await import("@tauri-apps/plugin-dialog");
-      const path = await save({ defaultPath: "project.bunkai.json", filters: [{ name: "Bunkai project", extensions: ["json"] }] });
-      if (path) { await api.projectSave(path); showToast("project saved"); }
+      const path = await save({ defaultPath: "project.bunkai.json", filters: [{ name: t("header.annotationFile"), extensions: ["json"] }] });
+      if (path) { await api.projectSave(path); showToast(t("header.saved")); }
     } else {
       location.href = api.exportUrl;
     }
@@ -20,8 +23,8 @@ export function Header() {
     if (!info) return;
     if (isTauri) {
       const { open } = await import("@tauri-apps/plugin-dialog");
-      const path = await open({ filters: [{ name: "Bunkai project", extensions: ["json"] }] });
-      if (typeof path === "string") { await api.projectLoad(path); await refresh(); showToast("project loaded"); }
+      const path = await open({ filters: [{ name: t("header.annotationFile"), extensions: ["json"] }] });
+      if (typeof path === "string") { await api.projectLoad(path); await refresh(); showToast(t("header.loaded")); }
     } else {
       const inp = document.createElement("input");
       inp.type = "file";
@@ -29,8 +32,8 @@ export function Header() {
       inp.onchange = async () => {
         const f = inp.files?.[0];
         if (!f) return;
-        try { await api.importAnnotations(JSON.parse(await f.text())); await refresh(); showToast("project loaded"); }
-        catch { showToast("import failed"); }
+        try { await api.importAnnotations(JSON.parse(await f.text())); await refresh(); showToast(t("header.loaded")); }
+        catch { showToast(t("header.importFailed")); }
       };
       inp.click();
     }
@@ -39,19 +42,22 @@ export function Header() {
   return (
     <header>
       <span className="logo">◆ Bunkai</span>
-      <span className="file">{info ? `${info.path.split(/[\\/]/).pop()} — ${info.format.toUpperCase()} ${info.arch} ${info.bits}-bit ${info.endian}` : "no file"}</span>
+      <span className="file">{info ? `${info.path.split(/[\\/]/).pop()} — ${info.format.toUpperCase()} ${info.arch} ${info.bits}-bit ${info.endian}` : t("header.noFile")}</span>
       <span className="sp" />
-      <button title="Back (Esc)" onClick={back}>◀</button>
-      <button title="Forward" onClick={fwd}>▶</button>
-      <input className="goto" placeholder="Go to address / name  (G)" value={q} onChange={e => setQ(e.target.value)}
+      <button title={t("header.back")} onClick={back}>◀</button>
+      <button title={t("header.forward")} onClick={fwd}>▶</button>
+      <input className="goto" placeholder={t("header.goPlaceholder")} value={q} onChange={e => setQ(e.target.value)}
         onKeyDown={async e => {
           if (e.key !== "Enter") return;
           try { const r = await api.resolve(q); await go(r.addr); (e.target as HTMLInputElement).blur(); } catch (er) { showToast((er as Error).message); }
         }} />
-      <button onClick={() => setOpenDialog(true)}>Open…</button>
-      <button onClick={importProject} title="Load annotations">Import</button>
-      <button onClick={exportProject} title="Save annotations">Export</button>
-      <button onClick={() => showToast("G: go to · N: rename · ; : comment · Space: listing/graph · Enter/dbl-click: follow · Esc: back · ↑↓: move", 6000)}>?</button>
+      <button onClick={() => setOpenDialog(true)}>{t("header.open")}</button>
+      <button onClick={importProject} title={t("header.importTitle")}>{t("header.import")}</button>
+      <button onClick={exportProject} title={t("header.exportTitle")}>{t("header.export")}</button>
+      <button onClick={() => showToast(t("header.help"), 6000)}>?</button>
+      <select value={i18n.language} title={t("header.language")} aria-label={t("header.language")} onChange={e => setLanguage(e.target.value as Language)}>
+        {Object.entries(LANGUAGES).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+      </select>
     </header>
   );
 }

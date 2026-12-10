@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { big } from "../util";
 import { api } from "../api";
 import { useStore } from "../store";
@@ -10,6 +11,7 @@ const TOKEN = /(\/\*.*?\*\/)|("(?:[^"\\]|\\.)*")|(\b0x[0-9a-fA-F]+\b|\b\d+\b)|([
 
 /** One line of pseudo-C as coloured spans; identifiers that are functions of the binary are links. */
 function Line({ text, d, go, rename }: { text: string; d: Decompiled; go: (a: string) => void; rename: (slot: string, current: string) => void }) {
+  const { t } = useTranslation();
   const { links, names, vars } = d;
   const label = (n: { name: string; prov: boolean }) => n.name + (n.prov ? "?" : "");
   const out: React.ReactNode[] = [];
@@ -27,7 +29,7 @@ function Line({ text, d, go, rename }: { text: string; d: Decompiled; go: (a: st
     else if (id && vars[id]) {
       const v = vars[id];
       out.push(
-        <span key={k++} className={"c-var" + (v.prov ? " prov" : "")} title={`${v.slot}${v.reason ? " — " + v.reason : ""}  (double-click to name)`}
+        <span key={k++} className={"c-var" + (v.prov ? " prov" : "")} title={`${v.slot}${v.reason ? " — " + v.reason : ""}  ${t("decompile.nameVariableHint")}`}
           onDoubleClick={() => rename(v.slot, v.name ?? "")}>{v.name ? label({ name: v.name, prov: !!v.prov }) : tok}</span>,
       );
     } else if (id && (links[id] || names[id])) {
@@ -43,6 +45,7 @@ function Line({ text, d, go, rename }: { text: string; d: Decompiled; go: (a: st
 }
 
 export function DecompileView() {
+  const { t } = useTranslation();
   const { func, rev, cur, go, select, showToast, renameVar } = useStore();
   const [d, setD] = useState<Decompiled | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -53,10 +56,7 @@ export function DecompileView() {
     if (!func) return;
     setD(null);
     setErr(null);
-    if (func.thunk) {
-      setErr(`thunk → ${func.thunk}: nothing to decompile`);
-      return;
-    }
+    if (func.thunk) return;
     const n = ++seq.current;
     setBusy(true);
     api.decompile(func.addr)
@@ -82,32 +82,32 @@ export function DecompileView() {
   const first = useRef<HTMLDivElement>(null);
   useEffect(() => { first.current?.scrollIntoView({ block: "nearest" }); }, [active, d]);
 
-  if (!func) return <div className="empty">Open a binary to start.</div>;
+  if (!func) return <div className="empty">{t("common.openToStart")}</div>;
   return (
     <div className="view decomp">
       <div className="dbar">
         <span>{func.name} @ {func.addr}</span>
-        {d && <span className={d.gotos ? "warn" : "dim"}>{d.gotos ? `${d.gotos} goto` : "structured"}</span>}
-        {busy && <span className="dim">decompiling…</span>}
+        {d && <span className={d.gotos ? "warn" : "dim"}>{d.gotos ? `${d.gotos} goto` : t("decompile.structured")}</span>}
+        {busy && <span className="dim">{t("decompile.busy")}</span>}
         <span className="grow" />
         {d && (
-          <select value={d.lang} title={`source language: auto = ${d.lang_detected.id} (${d.lang_detected.score}%)`}
+          <select value={d.lang} title={t("decompile.langTitle", { id: d.lang_detected.id, score: d.lang_detected.score })}
             onChange={e => api.setLang(e.target.value).then(() => useStore.getState().refresh()).catch(x => showToast((x as Error).message))}>
-            <option value="auto">lang: auto ({d.lang_detected.id})</option>
-            {d.langs.map(l => <option key={l.id} value={l.id}>lang: {l.name}</option>)}
+            <option value="auto">{t("decompile.langAuto", { id: d.lang_detected.id })}</option>
+            {d.langs.map(l => <option key={l.id} value={l.id}>{t("decompile.lang", { name: l.name })}</option>)}
           </select>
         )}
         {d && (
-          <select value={d.types} title={`integer types: auto = ${d.detected}`}
+          <select value={d.types} title={t("decompile.typesTitle", { model: d.detected })}
             onChange={e => api.setDataModel(e.target.value).then(() => useStore.getState().refresh()).catch(x => showToast((x as Error).message))}>
-            <option value="auto">types: auto ({d.detected})</option>
-            <option value="fixed">types: int32_t…</option>
-            {["lp64", "llp64", "ilp32", "ip16l32"].map(m => <option key={m} value={m}>types: {m}</option>)}
+            <option value="auto">{t("decompile.typesAuto", { model: d.detected })}</option>
+            <option value="fixed">{t("decompile.types", { model: "int32_t…" })}</option>
+            {["lp64", "llp64", "ilp32", "ip16l32"].map(m => <option key={m} value={m}>{t("decompile.types", { model: m })}</option>)}
           </select>
         )}
-        {d && <button onClick={() => navigator.clipboard.writeText(d.c).then(() => showToast("copied"))}>Copy</button>}
+        {d && <button onClick={() => navigator.clipboard.writeText(d.c).then(() => showToast(t("decompile.copied")))}>{t("decompile.copy")}</button>}
       </div>
-      {err && <div className="empty">{err}</div>}
+      {func.thunk ? <div className="empty">{t("decompile.thunk", { target: func.thunk })}</div> : err && <div className="empty">{err}</div>}
       {d && (
         <pre className="code">
           {lines.map((l, i) => {
@@ -115,7 +115,7 @@ export function DecompileView() {
             const on = active.has(i);
             return (
               <div key={i} ref={i === firstIdx ? first : undefined}
-                className={"cl" + (on ? " sel" : "") + (a ? " mapped" : "")} title={a ? "select " + a + " in the listing" : undefined}
+                className={"cl" + (on ? " sel" : "") + (a ? " mapped" : "")} title={a ? t("decompile.selectLine", { addr: a }) : undefined}
                 onClick={() => a && select(a)}>
                 <span className="ln">{i + 1}</span><span className="la">{a ? a.replace(/^0x/, "") : ""}</span><span><Line text={l} d={d} go={x => go(x)} rename={renameVar} /></span>
               </div>

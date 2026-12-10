@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { api } from "../api";
 import { useStore } from "../store";
 import type { HexDump } from "../types";
 import { big, hex } from "../util";
 
 export function HexView() {
+  const { t } = useTranslation();
   const { info, cur, select } = useStore();
   const [dump, setDump] = useState<HexDump | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -46,11 +48,11 @@ export function HexView() {
   }
   return (
     <div className="view hexview">
-      <div className="dim">section {dump.section}  [{dump.sec_start} – {dump.sec_end})</div>
+      <div className="dim">{t("hex.section", { name: dump.section, start: dump.sec_start, end: dump.sec_end })}</div>
       {rows}
       <div className="hxnav">
-        <button onClick={() => load(base - 1024n > 0n ? base - 1024n + 256n : 0n)}>◀ prev</button>{" "}
-        <button onClick={() => load(base + BigInt(bytes.length) + 256n)}>next ▶</button>
+        <button onClick={() => load(base - 1024n > 0n ? base - 1024n + 256n : 0n)}>{t("hex.prev")}</button>{" "}
+        <button onClick={() => load(base + BigInt(bytes.length) + 256n)}>{t("hex.next")}</button>
       </div>
     </div>
   );
