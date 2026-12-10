@@ -30,7 +30,7 @@ pub fn decompile(ir_text: &str, opts: &Options) -> Result<Vec<ast::Function>, St
 /// Variables a function reads but never defines (parameters, assignments, local arrays):
 /// a non-empty answer means the structuring lost a definition.
 pub fn undefined_vars(f: &ast::Function) -> Vec<String> {
-    use ast::{Expr, Stmt, Ty};
+    use ast::{Expr, Ty};
     use std::collections::BTreeSet;
     let mut defined: BTreeSet<String> = f.params.iter().map(|p| p.0.clone()).collect();
     defined.extend(
@@ -42,9 +42,7 @@ pub fn undefined_vars(f: &ast::Function) -> Vec<String> {
     let mut read = BTreeSet::new();
     for s in &f.body {
         s.walk(&mut |x| {
-            if let Stmt::Assign(v, _) = x {
-                defined.insert(v.clone());
-            }
+            defined.extend(x.defines().cloned());
             x.each_expr_shallow(&mut |e| {
                 e.walk(&mut |y| {
                     if let Expr::Var(v) = y {

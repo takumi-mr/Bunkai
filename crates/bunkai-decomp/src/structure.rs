@@ -164,12 +164,46 @@ struct S<'a> {
     min_loc: Option<u32>,
     /// source location of each deferred value
     dloc: HashMap<String, u32>,
+    /// call result -> its further result registers: (index, SSA value), see [`result_reads`]
+    results: HashMap<String, Vec<(usize, String)>>,
+    /// SSA values the call statement they belong to already defines
+    folded: HashSet<String>,
     /// SSA value -> stack slot it was stored to (through phis)
     slot_of: HashMap<String, String>,
     /// C types learned from library prototypes, per SSA value
     hints: HashMap<String, Ty>,
     model: DataModel,
     slots: Vec<(String, String)>,
+}
+
+/// The `__bunkai_retN(r)` instructions that read a further result register of the call that made
+/// `r` (see `Abi::results` of the lifter), by `r`. Those whose argument is something else (a phi
+/// of two calls) are left to be printed as they are.
+fn result_reads(f: &ir::Func) -> HashMap<String, Vec<(usize, String)>> {
+    let insts = || f.blocks.iter().flat_map(|b| &b.insts);
+    let index = |i: &Inst| match &i.op {
+        Op::Call {
+            callee: Value::Global(g),
+            args,
+        } => match (g.strip_prefix("__bunkai_ret")?.parse().ok()?, &args[..]) {
+            (n, [Value::Local(r)]) => Some((n, r.clone())),
+            _ => None,
+        },
+        _ => None,
+    };
+    let calls: HashSet<&String> = insts()
+        .filter(|i| matches!(i.op, Op::Call { .. }) && index(i).is_none())
+        .filter_map(|i| i.dest.as_ref())
+        .collect();
+    let mut reads: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+    for i in insts() {
+        if let (Some((n, r)), Some(d)) = (index(i), &i.dest)
+            && calls.contains(&r)
+        {
+            reads.entry(r).or_default().push((n, d.clone()));
+        }
+    }
+    reads
 }
 
 pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
@@ -201,6 +235,8 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
         .collect();
     let cfg = Cfg::new(&succs);
 
+    let results = result_reads(f);
+    let folded: HashSet<String> = results.values().flatten().map(|r| r.1.clone()).collect();
     let mut uses: HashMap<String, Vec<usize>> = HashMap::new();
     let mut local_ty = HashMap::new();
     let mut phis: Vec<Vec<Phi>> = vec![];
@@ -224,7 +260,7 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
                     dest: i.dest.clone().unwrap_or_default(),
                     inc,
                 });
-            } else {
+            } else if !i.dest.as_ref().is_some_and(|d| folded.contains(d)) {
                 for v in i.op.values() {
                     if let Value::Local(n) = v {
                         uses.entry(n.clone()).or_default().push(bi);
@@ -296,6 +332,8 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
         .min(o.max_params.unwrap_or(usize::MAX)),
         min_loc: None,
         dloc: HashMap::new(),
+        results,
+        folded,
         slot_of,
         hints,
         model,
@@ -340,9 +378,7 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
     let mut used: HashSet<String> = HashSet::new();
     for st in &body {
         st.walk(&mut |x| {
-            if let Stmt::Assign(v, _) = x {
-                used.insert(v.clone());
-            }
+            used.extend(x.defines().cloned());
             x.each_expr_shallow(&mut |e| {
                 e.walk(&mut |y| {
                     if let Expr::Var(v) = y {
@@ -744,6 +780,24 @@ fn drop_assigns(b: &mut Vec<Stmt>, read: &HashSet<String>, changed: &mut bool) {
             Stmt::Assign(v, e) if !read.contains(&v) => {
                 *changed = true;
                 if e.has_effect() {
+                    b.push(Stmt::Expr(e));
+                }
+            }
+            Stmt::Results(mut v, e) => {
+                for n in v.iter_mut().filter(|n| *n != "_" && !read.contains(*n)) {
+                    *n = "_".into();
+                    *changed = true;
+                }
+                while v.len() > 1 && v.last().is_some_and(|n| n == "_") {
+                    v.pop();
+                    *changed = true;
+                }
+                // nothing but the first result left: an ordinary assignment, or just the call
+                if v.len() > 1 {
+                    b.push(Stmt::Results(v, e));
+                } else if v[0] != "_" {
+                    b.push(Stmt::Assign(v.swap_remove(0), e));
+                } else {
                     b.push(Stmt::Expr(e));
                 }
             }
@@ -1243,6 +1297,7 @@ impl<'a> S<'a> {
             self.min_loc = inst.loc;
             match &inst.op {
                 Op::Phi { .. } | Op::Dbg { .. } => {}
+                _ if inst.dest.as_ref().is_some_and(|d| self.folded.contains(d)) => {}
                 Op::Other(t) if t.trim_start().starts_with("alloca [") && inst.dest.is_some() => {
                     // the stack frame: a local byte array
                     let d = inst.dest.clone().unwrap();
@@ -1286,6 +1341,11 @@ impl<'a> S<'a> {
                         continue;
                     };
                     let users = self.uses.get(d).cloned().unwrap_or_default();
+                    if let Some(st) = self.results_of(d, !users.is_empty(), &e) {
+                        self.mark(&mut out);
+                        out.push(st);
+                        continue;
+                    }
                     match users.len() {
                         0 => {
                             if is_call {
@@ -1312,6 +1372,24 @@ impl<'a> S<'a> {
             }
         }
         out
+    }
+
+    /// The statement for a call whose further result registers are read: `a, b := f()`.
+    fn results_of(&mut self, d: &str, first: bool, call: &Expr) -> Option<Stmt> {
+        let reads = self.results.get(d)?.clone();
+        let used: Vec<(usize, String)> = reads
+            .into_iter()
+            .filter(|(_, v)| self.uses.contains_key(v))
+            .collect();
+        let last = used.iter().map(|r| r.0).max()?;
+        let mut names = vec!["_".to_string(); last + 1];
+        if first {
+            names[0] = self.var(d);
+        }
+        for (n, v) in used {
+            names[n] = self.var(&v);
+        }
+        Some(Stmt::Results(names, call.clone()))
     }
 
     /// Marker for the statement about to be pushed.
