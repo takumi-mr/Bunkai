@@ -18,8 +18,10 @@ jobs:
             target: x86_64-pc-windows-msvc
           - os: macos-latest
             target: aarch64-apple-darwin
-          - os: macos-13
+          # Intel Macs: cross-compiled on the ARM runner (macos-13 runners are retired)
+          - os: macos-latest
             target: x86_64-apple-darwin
+            cross: true
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -38,6 +40,7 @@ jobs:
           bun install --frozen-lockfile
           bun run build
       - name: Tests
+        if: ${{ !matrix.cross }}
         run: cargo test --workspace --target ${{ matrix.target }}
       - name: CLI / browser-mode server
         run: cargo build --release -p bunkai --target ${{ matrix.target }}
