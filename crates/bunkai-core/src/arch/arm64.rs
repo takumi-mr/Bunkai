@@ -7,6 +7,9 @@ use crate::loader::{Arch, Binary};
 use crate::plugin::{ArchPlugin, CodeDecoder, PluginInfo, PluginKind};
 use std::collections::HashMap;
 
+#[path = "arm64_lift.rs"]
+mod lift;
+
 pub struct Arm64Plugin;
 
 struct Arm64;
@@ -46,6 +49,12 @@ impl ArchPlugin for Arm64Plugin {
     }
     fn supports(&self, arch: Arch) -> bool {
         arch == Arch::Arm64
+    }
+    fn lift_registers(&self, _arch: Arch) -> Option<crate::lift::Registers> {
+        Some(lift::REGISTERS)
+    }
+    fn lift_block(&self, _arch: Arch, insns: &[Insn]) -> Vec<Option<crate::lift::Semantics>> {
+        insns.iter().map(lift::lower).collect()
     }
     fn decoder(&self, bin: &Binary) -> Result<Box<dyn CodeDecoder>, String> {
         Ok(Box::new(CsDecoder(CsEngine::new(

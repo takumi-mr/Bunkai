@@ -12,12 +12,98 @@ fn sample(name: &str) -> Program {
 }
 
 fn raw(code: &[u8]) -> Program {
+    raw_arch(Arch::X86_64, code)
+}
+
+fn raw_arch(arch: Arch, code: &[u8]) -> Program {
     let opts = LoadOptions {
-        raw_arch: Some(Arch::X86_64),
+        raw_arch: Some(arch),
         raw_base: 0x1000,
         raw_big_endian: false,
     };
     Program::analyze(Binary::load("test", code.to_vec(), &opts).unwrap()).unwrap()
+}
+
+#[test]
+fn aarch64_and_riscv_samples_lift_with_and_without_locations() {
+    let optimize = llvm();
+    for (file, main, fib, triple, arg) in [
+        ("hello_arm64.elf", "main", "fib", "aarch64", "x0"),
+        ("hello_arm64.macho", "_main", "_fib", "aarch64", "x0"),
+        ("hello_rv64.elf", "main", "fib", "riscv64", "a0"),
+    ] {
+        let p = sample(file);
+        for f in p.functions.values().filter(|f| f.thunk_of.is_none()) {
+            for locs in [false, true] {
+                let l = bunkai_llvm::lift_with(&p, f, locs).unwrap();
+                assert!(l.ir.contains(&format!("target triple = \"{triple}-")));
+                assert!(l.ir.contains(&format!("i64 %arg_{arg}")));
+                if f.name == main || f.name == fib {
+                    assert_eq!(
+                        l.unlifted, 0,
+                        "{file} {}: {:?}",
+                        f.name, l.unlifted_mnemonics
+                    );
+                    assert!(l.ir.contains("br i1"));
+                    assert!(l.ir.contains("%frame"));
+                }
+                if optimize {
+                    let optimized = bunkai_llvm::optimize(&l.ir)
+                        .unwrap_or_else(|e| panic!("{file} {} (locs={locs}): {e}", f.name));
+                    if f.name == fib {
+                        assert!(
+                            optimized.contains(&format!("call i64 @{fib}(")),
+                            "{optimized}"
+                        );
+                        assert!(!optimized.contains("alloca"), "{optimized}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn riscv32_uses_a_32_bit_word_and_hardwired_zero() {
+    // addi a0, zero, -1; ret
+    let p = raw_arch(
+        Arch::RiscV32,
+        &[0x13, 0x05, 0xf0, 0xff, 0x67, 0x80, 0x00, 0x00],
+    );
+    let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+    assert_eq!(l.unlifted, 0, "{:?}", l.unlifted_mnemonics);
+    assert!(l.ir.contains("target triple = \"riscv32-"));
+    assert!(l.ir.contains("i32 %arg_a0"));
+    assert!(!l.ir.contains("ptr %zero"), "{}", l.ir);
+    if llvm() {
+        let optimized = bunkai_llvm::optimize(&l.ir).unwrap();
+        assert!(optimized.contains("ret i32 -1"), "{optimized}");
+    }
+}
+
+#[test]
+fn aarch64_does_not_reuse_flags_across_an_unlifted_comparison() {
+    let p = raw_arch(
+        Arch::Arm64,
+        &[
+            0x1f, 0x00, 0x00, 0x71, // cmp w0, #0
+            0x00, 0x20, 0x60, 0x1e, // fcmp d0, d0
+            0x60, 0x00, 0x00, 0x54, // b.eq 0x1014
+            0x20, 0x00, 0x80, 0x52, // mov w0, #1
+            0xc0, 0x03, 0x5f, 0xd6, // ret
+            0x40, 0x00, 0x80, 0x52, // mov w0, #2
+            0xc0, 0x03, 0x5f, 0xd6, // ret
+        ],
+    );
+    let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+    assert_eq!(l.unlifted_mnemonics, ["fcmp"]);
+    if llvm() {
+        let optimized = bunkai_llvm::optimize(&l.ir).unwrap();
+        assert!(
+            optimized.contains("call i8 @__bunkai_unknown_nzcv(i64 4100)"),
+            "{optimized}"
+        );
+    }
 }
 
 fn func<'a>(p: &'a Program, n: &str) -> &'a bunkai_core::Function {

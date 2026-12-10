@@ -7,6 +7,9 @@ use crate::loader::{Arch, Binary};
 use crate::plugin::{ArchPlugin, CodeDecoder, PluginInfo, PluginKind};
 use std::collections::HashMap;
 
+#[path = "riscv_lift.rs"]
+mod lift;
+
 pub struct RiscVPlugin;
 
 struct RiscV;
@@ -52,6 +55,13 @@ impl ArchPlugin for RiscVPlugin {
     }
     fn supports(&self, arch: Arch) -> bool {
         matches!(arch, Arch::RiscV32 | Arch::RiscV64)
+    }
+    fn lift_registers(&self, arch: Arch) -> Option<crate::lift::Registers> {
+        Some(lift::registers(arch))
+    }
+    fn lift_block(&self, arch: Arch, insns: &[Insn]) -> Vec<Option<crate::lift::Semantics>> {
+        let regs = lift::registers(arch);
+        insns.iter().map(|i| lift::lower(i, regs)).collect()
     }
     fn decoder(&self, bin: &Binary) -> Result<Box<dyn CodeDecoder>, String> {
         Ok(Box::new(CsDecoder(CsEngine::new(

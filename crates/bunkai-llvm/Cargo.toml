@@ -12,4 +12,4 @@ llvm = ["dep:inkwell"]
 
 [dependencies]
 bunkai-core = { version = "0.1.0", path = "../bunkai-core" }
-inkwell = { version = "0.11.0", default-features = false, features = ["llvm18-1-prefer-dynamic", "target-x86"], optional = true }
+inkwell = { version = "0.11.0", default-features = false, features = ["llvm18-1-prefer-dynamic", "target-x86", "target-aarch64", "target-riscv"], optional = true }

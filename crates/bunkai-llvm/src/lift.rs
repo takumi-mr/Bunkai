@@ -13,11 +13,14 @@
 //! caller-saved registers clobbered.
 
 use crate::operand::{GPRS, Mem, Operand, RBP, RIP, RSP, Reg, XMM, parse, split};
+use bunkai_core::lift::Registers;
 use bunkai_core::{Arch, Flow, Function, Insn, Program};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
 pub use crate::abi::Abi;
+#[path = "integer.rs"]
+mod integer;
 /// Bytes above the entry rsp kept in the frame (return address, stack arguments).
 const ABOVE: i64 = 64;
 
@@ -172,6 +175,7 @@ struct Lifter<'a> {
     /// attach `!dbg` locations carrying the machine address (as offset from `base`)
     locs: bool,
     abi: Abi,
+    registers: Option<Registers>,
     base: u64,
     cur: Option<u64>,
     used: std::collections::BTreeSet<u64>,
@@ -189,9 +193,29 @@ fn ty(bits: u32) -> String {
 }
 
 impl Lifter<'_> {
+    fn names(&self) -> &'static [&'static str] {
+        self.registers.map_or(&GPRS, |r| r.names)
+    }
+
+    fn word(&self) -> String {
+        ty(self.registers.map_or(64, |r| r.bits))
+    }
+
+    fn return_reg(&self) -> &'static str {
+        self.registers
+            .map_or("rax", |r| r.names[usize::from(r.args[0])])
+    }
+
+    fn ret(&mut self) {
+        let word = self.word();
+        let v = self.calc(format!("load {word}, ptr %{}", self.return_reg()));
+        self.emit(format!("ret {word} {v}"));
+    }
+
     fn t(&mut self) -> String {
         self.tmp += 1;
-        format!("%t{}", self.tmp)
+        let prefix = if self.registers.is_some() { "tmp" } else { "t" };
+        format!("%{prefix}{}", self.tmp)
     }
     fn emit(&mut self, s: impl AsRef<str>) {
         self.out.push_str("  ");
@@ -229,10 +253,11 @@ impl Lifter<'_> {
             if n == ident(&self.name_of(self.f.addr)) {
                 n = format!("{n}_{a:x}");
             }
-            let params = vec!["i64"; self.abi.args.len()].join(", ");
+            let word = self.word();
+            let params = vec![word.as_str(); self.abi.args.len()].join(", ");
             self.decls
                 .entry(n.clone())
-                .or_insert_with(|| format!("declare i64 @\"{n}\"({params})"));
+                .or_insert_with(|| format!("declare {word} @\"{n}\"({params})"));
         }
         format!("@\"{n}\"")
     }
@@ -257,10 +282,9 @@ impl Lifter<'_> {
         self.decls
             .entry("__bunkai_unlifted".into())
             .or_insert_with(|| "declare void @__bunkai_unlifted(i64)".into());
-        self.emit(format!(
-            "call void @__bunkai_unlifted(i64 {}) ; {} {}",
-            i.addr, i.mnemonic, i.op_str
-        ));
+        self.emit(format!("call void @__bunkai_unlifted(i64 {})", i.addr));
+        self.out.pop(); // append the disassembly after any !dbg attachment
+        let _ = writeln!(self.out, " ; {} {}", i.mnemonic, i.op_str);
         self.flags = None;
     }
 
@@ -592,16 +616,17 @@ impl Lifter<'_> {
 
     // ---- calls
     fn call(&mut self, callee: String) {
+        let word = self.word();
         let mut args = vec![];
         for r in self.abi.args.clone() {
-            let v = self.calc(format!("load i64, ptr %{}", GPRS[r]));
-            args.push(format!("i64 {v}"));
+            let v = self.calc(format!("load {word}, ptr %{}", self.names()[r]));
+            args.push(format!("{word} {v}"));
         }
-        let r = self.calc(format!("call i64 {callee}({})", args.join(", ")));
+        let r = self.calc(format!("call {word} {callee}({})", args.join(", ")));
         for r in self.abi.clobbered.clone() {
-            self.emit(format!("store i64 poison, ptr %{}", GPRS[r]));
+            self.emit(format!("store {word} poison, ptr %{}", self.names()[r]));
         }
-        self.emit(format!("store i64 {r}, ptr %rax"));
+        self.emit(format!("store {word} {r}, ptr %{}", self.return_reg()));
         // further result registers: values the callee produced, known only through the call
         for (k, reg) in self.abi.results.clone().into_iter().enumerate() {
             let n = k + 1;
@@ -622,8 +647,7 @@ impl Lifter<'_> {
         let (out, flags) = (std::mem::take(&mut self.out), self.flags.take());
         let c = self.func_ref(tg);
         self.call(c);
-        let v = self.calc("load i64, ptr %rax");
-        self.emit(format!("ret i64 {v}"));
+        self.ret();
         let body = std::mem::replace(&mut self.out, out);
         self.flags = flags;
         let _ = write!(self.extra, "{name}:\n{body}");
@@ -1171,10 +1195,7 @@ pub fn lift_with(prog: &Program, f: &Function, locs: bool) -> Result<Lifted, Str
 /// Like [`lift_with`], for a function that takes its arguments the way `abi` says.
 pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<Lifted, String> {
     if prog.bin.info.arch != Arch::X86_64 {
-        return Err(format!(
-            "lifting {} is not supported yet (x86-64 only)",
-            prog.bin.info.arch
-        ));
+        return integer::lift(prog, f, locs, abi);
     }
     let heights = stack_heights(f);
     // frame bounds from every stack state seen
@@ -1224,6 +1245,7 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         extra: String::new(),
         locs,
         abi: abi.clone(),
+        registers: None,
         base: f.blocks.iter().map(|b| b.start).min().unwrap_or(f.addr),
         cur: None,
         used: Default::default(),
@@ -1309,35 +1331,43 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
             lf.emit("unreachable");
         }
     }
-    let mut ir = String::new();
-    let _ = writeln!(
-        ir,
-        "; lifted by bunkai from {} @ 0x{:x}",
-        ident(&f.name),
-        f.addr
-    );
-    let _ = writeln!(
-        ir,
-        "target datalayout = \"e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128\""
-    );
-    let _ = writeln!(ir, "target triple = \"x86_64-unknown-linux-gnu\"\n");
-    for (k, d) in &lf.decls {
-        if k.starts_with("g:") {
-            let _ = writeln!(ir, "{d}");
+    Ok(lf.finish(
+        head,
+        "x86_64-unknown-linux-gnu",
+        "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
+    ))
+}
+
+impl Lifter<'_> {
+    fn finish(self, head: String, triple: &str, layout: &str) -> Lifted {
+        let lf = self;
+        let f = lf.f;
+        let mut ir = String::new();
+        let _ = writeln!(
+            ir,
+            "; lifted by bunkai from {} @ 0x{:x}",
+            ident(&f.name),
+            f.addr
+        );
+        let _ = writeln!(ir, "target datalayout = \"{layout}\"");
+        let _ = writeln!(ir, "target triple = \"{triple}\"\n");
+        for (k, d) in &lf.decls {
+            if k.starts_with("g:") {
+                let _ = writeln!(ir, "{d}");
+            }
         }
-    }
-    for (k, d) in &lf.decls {
-        if !k.starts_with("g:") {
-            let _ = writeln!(ir, "{d}");
+        for (k, d) in &lf.decls {
+            if !k.starts_with("g:") {
+                let _ = writeln!(ir, "{d}");
+            }
         }
-    }
-    ir.push('\n');
-    ir.push_str(&head);
-    ir.push_str(&lf.out);
-    ir.push_str(&lf.extra);
-    ir.push_str("}\n");
-    if locs {
-        ir.push_str(
+        ir.push('\n');
+        ir.push_str(&head);
+        ir.push_str(&lf.out);
+        ir.push_str(&lf.extra);
+        ir.push_str("}\n");
+        if lf.locs {
+            ir.push_str(
             "\n!llvm.dbg.cu = !{!0}\n!llvm.module.flags = !{!2}\n\
              !0 = distinct !DICompileUnit(language: DW_LANG_C, file: !3, producer: \"bunkai\", isOptimized: true, runtimeVersion: 0, emissionKind: FullDebug)\n\
              !1 = distinct !DISubprogram(name: \"f\", scope: !3, file: !3, line: 1, type: !4, scopeLine: 1, spFlags: DISPFlagDefinition, unit: !0)\n\
@@ -1346,31 +1376,32 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
              !4 = !DISubroutineType(types: !5)\n\
              !5 = !{}\n",
         );
-        for (k, (id, bits)) in &lf.slot_vars {
-            let m = VAR0 + 2 * *id as u64;
-            let _ = writeln!(
-                ir,
-                "!{m} = !DILocalVariable(name: \"{k}\", scope: !1, file: !3, line: 1, type: !{})",
-                m + 1
-            );
-            let _ = writeln!(
-                ir,
-                "!{} = !DIBasicType(name: \"i{bits}\", size: {bits}, encoding: DW_ATE_signed)",
-                m + 1
-            );
+            for (k, (id, bits)) in &lf.slot_vars {
+                let m = VAR0 + 2 * *id as u64;
+                let _ = writeln!(
+                    ir,
+                    "!{m} = !DILocalVariable(name: \"{k}\", scope: !1, file: !3, line: 1, type: !{})",
+                    m + 1
+                );
+                let _ = writeln!(
+                    ir,
+                    "!{} = !DIBasicType(name: \"i{bits}\", size: {bits}, encoding: DW_ATE_signed)",
+                    m + 1
+                );
+            }
+            for d in &lf.used {
+                let _ = writeln!(
+                    ir,
+                    "!{} = !DILocation(line: {}, column: 1, scope: !1)",
+                    LOC0 + d,
+                    d + 1
+                );
+            }
         }
-        for d in &lf.used {
-            let _ = writeln!(
-                ir,
-                "!{} = !DILocation(line: {}, column: 1, scope: !1)",
-                LOC0 + d,
-                d + 1
-            );
+        Lifted {
+            ir,
+            unlifted: lf.unlifted,
+            unlifted_mnemonics: lf.unlifted_mn,
         }
     }
-    Ok(Lifted {
-        ir,
-        unlifted: lf.unlifted,
-        unlifted_mnemonics: lf.unlifted_mn,
-    })
 }

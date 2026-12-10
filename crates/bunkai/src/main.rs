@@ -62,7 +62,7 @@ enum Cmd {
         #[arg(long)]
         journal: Option<std::path::PathBuf>,
     },
-    /// Lift a function to LLVM IR and simplify it with LLVM (x86-64)
+    /// Lift a function to LLVM IR and simplify it with LLVM (x86-64, AArch64, RISC-V)
     ///
     /// The optimizer runs in process when built with `--features llvm`,
     /// otherwise through `opt` from LLVM on PATH.
@@ -77,7 +77,7 @@ enum Cmd {
         #[arg(long)]
         all: bool,
     },
-    /// Decompile a function to pseudo-C (lift, optimize, structure; x86-64)
+    /// Decompile a function to pseudo-C (x86-64, AArch64, RISC-V)
     Decompile {
         file: String,
         /// function name or address (default: entry point)
