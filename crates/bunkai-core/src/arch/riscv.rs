@@ -1,0 +1,106 @@
+//! RISC-V (RV32/RV64 with the C extension).
+
+use super::capstone::{CsDecoder, CsEngine, Semantics};
+use super::{operands, parse_imm, parse_simm};
+use crate::disasm::Insn;
+use crate::loader::{Arch, Binary};
+use crate::plugin::{ArchPlugin, CodeDecoder, PluginInfo, PluginKind};
+use std::collections::HashMap;
+
+pub struct RiscVPlugin;
+
+struct RiscV;
+
+impl Semantics for RiscV {
+    fn is_call(&self, m: &str, op: &str) -> bool {
+        matches!(m, "call" | "c.jal" | "c.jalr")
+            || (matches!(m, "jal" | "jalr") && (op.starts_with("ra") || !op.contains(',')))
+    }
+    fn is_ret(&self, m: &str, op: &str) -> bool {
+        m == "ret"
+            || (matches!(m, "c.jr" | "jr") && op == "ra")
+            || (m == "jalr" && op.starts_with("zero, ra"))
+    }
+    fn is_jump(&self, m: &str, _op: &str) -> bool {
+        m.starts_with('b')
+            || matches!(
+                m,
+                "j" | "jr" | "jal" | "jalr" | "c.j" | "c.jr" | "c.beqz" | "c.bnez"
+            )
+    }
+    fn is_unconditional(&self, m: &str, _op: &str) -> bool {
+        matches!(m, "j" | "jr" | "jal" | "jalr" | "c.j" | "c.jr")
+    }
+    fn is_halt(&self, m: &str) -> bool {
+        matches!(m, "unimp" | "c.unimp" | "ebreak" | "c.ebreak")
+    }
+    // Capstone's RISC-V groups are unreliable (e.g. `jal` with a link register)
+    fn use_groups(&self) -> bool {
+        false
+    }
+    fn relative_targets(&self) -> bool {
+        true
+    }
+    fn register_branch(&self, m: &str) -> bool {
+        matches!(m, "jalr" | "jr" | "c.jr" | "c.jalr")
+    }
+}
+
+impl ArchPlugin for RiscVPlugin {
+    fn info(&self) -> PluginInfo {
+        PluginInfo::builtin(PluginKind::Arch, "riscv", "RISC-V RV32 / RV64 (+C)")
+    }
+    fn supports(&self, arch: Arch) -> bool {
+        matches!(arch, Arch::RiscV32 | Arch::RiscV64)
+    }
+    fn decoder(&self, bin: &Binary) -> Result<Box<dyn CodeDecoder>, String> {
+        Ok(Box::new(CsDecoder(CsEngine::new(
+            bin.info.arch,
+            bin.info.endian,
+            RiscV,
+        )?)))
+    }
+    /// Tracks `auipc` results per register and resolves `addi` / loads / stores off them.
+    fn block_refs(&self, _bin: &Binary, insns: &[Insn]) -> Vec<(u64, u64)> {
+        let mut out = Vec::new();
+        let mut pages: HashMap<String, u64> = HashMap::new();
+        for i in insns {
+            if let Some(r) = i.mem_ref {
+                out.push((i.addr, r));
+            }
+            let ops = operands(&i.op_str);
+            match i.mnemonic.as_str() {
+                "auipc" if ops.len() == 2 => {
+                    if let Some(imm) = parse_imm(ops[1]) {
+                        let imm = ((imm as i64) << 44 >> 44) << 12; // sign-extend 20 bits
+                        pages.insert(ops[0].to_string(), (i.addr as i64 + imm) as u64);
+                    }
+                }
+                "addi" | "c.addi" if ops.len() == 3 => {
+                    if let (Some(page), Some(off)) =
+                        (pages.get(ops[1]).copied(), parse_simm(ops[2]))
+                    {
+                        out.push((i.addr, (page as i64 + off) as u64));
+                    }
+                }
+                m if (m.starts_with('l')
+                    || m.starts_with('s')
+                    || m.starts_with("c.l")
+                    || m.starts_with("c.s")
+                    || m.starts_with("fl")
+                    || m.starts_with("fs"))
+                    && ops.len() == 2 =>
+                {
+                    // ld rd, off(base)
+                    if let Some((off, base)) = ops[1].trim_end_matches(')').split_once('(')
+                        && let (Some(page), Some(off)) = (pages.get(base).copied(), parse_simm(off))
+                    {
+                        out.push((i.addr, (page as i64 + off) as u64));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+}

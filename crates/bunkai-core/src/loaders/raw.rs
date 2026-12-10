@@ -1,0 +1,36 @@
+//! Raw code images (no container format).
+
+use crate::loader::*;
+
+/// Map `data` at `base` as one RWX section. `data` itself is attached by the registry.
+pub fn load_raw(path: &str, data: &[u8], arch: Arch, base: u64, big: bool) -> Binary {
+    let len = data.len() as u64;
+    Binary {
+        info: BinaryInfo {
+            path: path.into(),
+            format: Format::Raw,
+            arch,
+            endian: if big { Endian::Big } else { Endian::Little },
+            bits: arch.bits(),
+            entry: base,
+            base,
+            file_size: len,
+            libraries: vec![],
+        },
+        sections: vec![Section {
+            name: "raw".into(),
+            addr: base,
+            size: len,
+            file_offset: 0,
+            file_size: len,
+            read: true,
+            write: true,
+            exec: true,
+        }],
+        symbols: vec![],
+        imports: vec![],
+        exports: vec![],
+        data: vec![],
+        arm_modes: vec![],
+    }
+}

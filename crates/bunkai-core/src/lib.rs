@@ -1,10 +1,20 @@
 //! bunkai-core: multi-format, multi-architecture binary analysis engine.
+//!
+//! Formats, instruction sets and analysis steps are plugins registered in a
+//! [`PluginRegistry`]; see [`plugin`] for the interfaces.
 
 pub mod analysis;
+pub mod arch;
 pub mod disasm;
 pub mod loader;
+pub mod loaders;
+pub mod passes;
+pub mod plugin;
 pub mod strings;
 
 pub use analysis::{BasicBlock, Function, Program, Xref, XrefKind};
-pub use disasm::{Disassembler, Flow, Insn};
+pub use disasm::{Flow, Insn};
 pub use loader::{Arch, Binary, Endian, Format, LoadOptions};
+pub use plugin::{
+    AnalysisPass, ArchPlugin, CodeDecoder, LoaderPlugin, PluginInfo, PluginKind, PluginRegistry,
+};

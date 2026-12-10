@@ -46,6 +46,7 @@ cargo build --release -p bunkai
 ./target/release/bunkai xrefs   samples/hello_x64.elf puts
 ./target/release/bunkai export  samples/hello.exe > analysis.json
 ./target/release/bunkai funcs firmware.bin --raw thumb --base 0x08000000
+./target/release/bunkai plugins                        # 組み込みのローダ / アーキテクチャ / 解析パスの一覧
 ```
 
 UI だけを開発するときは、`bunkai serve <file>` を起動したまま `cd app && bun run dev` を実行します。`/api` は Vite が bunkai に転送します。
@@ -85,12 +86,4 @@ React の UI は 1 つのコードで、デスクトップ版（Tauri IPC）と�
 
 ## ロードマップ
 
-- [ ] デコンパイラ（IR へのリフト → SSA → 構造化 → 疑似 C）
-- [ ] switch テーブルの解決、間接ジャンプの解析
-- [ ] 型・構造体エディタ、呼び出し規約、スタック変数
-- [ ] DWARF / PDB のデバッグ情報
-- [ ] プロジェクト DB（複数ファイル、解析結果のキャッシュ）
-- [ ] Python / Lua によるスクリプティング API、プラグイン
-- [ ] バイナリ差分（BinDiff 風）
-- [ ] デバッガ連携 (gdb-remote)
-- [ ] アプリのアイコン（現在は Tauri の既定アイコン）
+今後やることは [TODO.md](TODO.md) で管理しています。

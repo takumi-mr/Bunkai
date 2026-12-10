@@ -49,6 +49,8 @@ enum Cmd {
     Xrefs { file: String, target: String },
     /// Dump the whole analysis as JSON
     Export { file: String },
+    /// List the registered loader / architecture / analysis-pass plugins
+    Plugins,
     /// Start the GUI (web UI on localhost)
     Serve {
         /// file to open (optional: files can also be dropped into the UI)
@@ -93,6 +95,13 @@ fn main() -> Result<()> {
     };
     let opts = raw.to_load_options()?;
     match cli.cmd {
+        Cmd::Plugins => {
+            println!("{:<8} {:<10} DESCRIPTION", "KIND", "NAME");
+            for p in bunkai_core::PluginRegistry::global().plugins() {
+                let kind = format!("{:?}", p.kind).to_lowercase();
+                println!("{:<8} {:<10} {}", kind, p.name, p.description);
+            }
+        }
         Cmd::Info { file } => {
             let p = analyze_file(&file, &opts)?;
             let i = &p.bin.info;

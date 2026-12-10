@@ -1,0 +1,47 @@
+//! Code (call / jump) and data cross references.
+
+use crate::analysis::{Program, Xref, XrefKind};
+use crate::disasm::Flow;
+use crate::plugin::{AnalysisPass, PluginInfo, PluginKind};
+
+pub struct XrefsPass;
+
+impl AnalysisPass for XrefsPass {
+    fn info(&self) -> PluginInfo {
+        PluginInfo::builtin(PluginKind::Pass, "xrefs", "Code and data cross references")
+    }
+    fn run(&self, p: &mut Program) -> Result<(), String> {
+        let mut xs = Vec::new();
+        for f in p.functions.values() {
+            for i in f.insns() {
+                if let Some(t) = i.target {
+                    let kind = if matches!(i.flow, Flow::Call) {
+                        XrefKind::Call
+                    } else {
+                        XrefKind::Jump
+                    };
+                    xs.push(Xref {
+                        from: i.addr,
+                        to: t,
+                        kind,
+                        func: Some(f.addr),
+                    });
+                }
+            }
+            for (from, to) in p.data_refs(f) {
+                if p.bin.is_mapped(to) {
+                    xs.push(Xref {
+                        from,
+                        to,
+                        kind: XrefKind::Data,
+                        func: Some(f.addr),
+                    });
+                }
+            }
+        }
+        for x in xs {
+            p.add_xref(x);
+        }
+        Ok(())
+    }
+}

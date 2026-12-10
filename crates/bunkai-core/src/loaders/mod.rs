@@ -1,0 +1,44 @@
+//! Built-in file format loaders.
+
+pub mod elf;
+pub mod macho;
+pub mod pe;
+pub mod raw;
+
+use crate::loader::*;
+use crate::plugin::PluginRegistry;
+
+pub(crate) fn register(r: &mut PluginRegistry) {
+    r.add_loader(elf::ElfLoader);
+    r.add_loader(pe::PeLoader);
+    r.add_loader(macho::MachOLoader);
+}
+
+pub(crate) fn empty(
+    path: &str,
+    format: Format,
+    arch: Arch,
+    endian: Endian,
+    bits: u32,
+    entry: u64,
+) -> Binary {
+    Binary {
+        info: BinaryInfo {
+            path: path.into(),
+            format,
+            arch,
+            endian,
+            bits,
+            entry,
+            base: 0,
+            file_size: 0,
+            libraries: vec![],
+        },
+        sections: vec![],
+        symbols: vec![],
+        imports: vec![],
+        exports: vec![],
+        data: vec![],
+        arm_modes: vec![],
+    }
+}

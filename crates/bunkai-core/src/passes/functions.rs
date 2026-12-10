@@ -1,0 +1,352 @@
+//! Function discovery: seed collection and recursive descent with CFG construction.
+
+use crate::analysis::{BasicBlock, Function, Program};
+use crate::disasm::{Flow, Insn};
+use crate::loader::SymbolKind;
+use crate::plugin::{AnalysisPass, CodeDecoder, PluginInfo, PluginKind, decode_linear};
+use rayon::prelude::*;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+const MAX_INSNS_PER_FUNC: usize = 50_000;
+
+pub struct FunctionsPass;
+
+impl AnalysisPass for FunctionsPass {
+    fn info(&self) -> PluginInfo {
+        PluginInfo::builtin(
+            PluginKind::Pass,
+            "functions",
+            "Seeds (entry, symbols, stubs, pointer tables, prologues) + recursive descent",
+        )
+    }
+    fn run(&self, p: &mut Program) -> Result<(), String> {
+        discover(p);
+        Ok(())
+    }
+}
+
+fn discover(p: &mut Program) {
+    let dec = p.decoder();
+    let bin = &p.bin;
+    let mut seeds: BTreeSet<u64> = BTreeSet::new();
+    if bin.info.entry != 0 && bin.is_exec(bin.info.entry) {
+        seeds.insert(bin.info.entry);
+    }
+    for s in &bin.symbols {
+        if s.kind == SymbolKind::Function && bin.is_exec(s.addr) {
+            seeds.insert(s.addr);
+        }
+    }
+    for e in &bin.exports {
+        if bin.is_exec(e.addr) {
+            seeds.insert(e.addr);
+        }
+    }
+    for i in &bin.imports {
+        if let Some(s) = i.stub.filter(|s| bin.is_exec(*s)) {
+            seeds.insert(s);
+        }
+    }
+    // Stub sections: each indirect jump ends one stub
+    for sec in bin
+        .sections
+        .iter()
+        .filter(|s| s.exec && is_stub_section(&s.name))
+    {
+        let Some(code) = bin.bytes_at(sec.addr) else {
+            continue;
+        };
+        let code = &code[..(sec.size as usize).min(code.len())];
+        let mut start = sec.addr;
+        let mut first: Option<String> = None;
+        for i in decode_linear(&*dec, bin, code, sec.addr, 100_000) {
+            if first.is_none() && is_padding(&i) {
+                start = i.end();
+                continue;
+            }
+            if first.is_none() {
+                first = Some(i.mnemonic.clone());
+            }
+            if matches!(i.flow, Flow::IndirectJump | Flow::Jump | Flow::Halt) {
+                // skip alignment padding chunks
+                if !first
+                    .as_deref()
+                    .map(|m| m.starts_with("nop") || m == "int3" || m == ".byte")
+                    .unwrap_or(true)
+                {
+                    seeds.insert(start);
+                }
+                start = i.end();
+                first = None;
+            }
+        }
+    }
+    // Pointer tables (constructors / destructors)
+    for sec in bin
+        .sections
+        .iter()
+        .filter(|s| is_ptr_table_section(&s.name))
+    {
+        let n = (bin.info.bits / 8) as u64;
+        let mut a = sec.addr;
+        while a + n <= sec.addr + sec.file_size {
+            if let Some(v) = bin.read_ptr(a)
+                && bin.is_exec(v)
+            {
+                seeds.insert(v);
+            }
+            a += n;
+        }
+    }
+    // Prologue scan in exec sections when symbols are scarce
+    prologue_scan(p, &mut seeds);
+
+    // Breadth-first rounds; each round explores its functions in parallel.
+    let mut known: HashSet<u64> = seeds.iter().copied().collect();
+    let mut frontier: Vec<u64> = seeds.into_iter().collect();
+    while !frontier.is_empty() {
+        let this = &*p;
+        let known_ref = &known;
+        let results: Vec<Function> = frontier
+            .par_iter()
+            .map_init(|| this.decoder(), |d, &f| explore(this, &**d, f, known_ref))
+            .collect();
+        let mut next = Vec::new();
+        for func in results {
+            for &c in &func.calls {
+                if p.bin.is_exec(c) && known.insert(c) {
+                    next.push(c);
+                }
+            }
+            p.add_function(func);
+        }
+        frontier = next;
+    }
+}
+
+fn prologue_scan(p: &Program, seeds: &mut BTreeSet<u64>) {
+    let bin = &p.bin;
+    let pats = p.arch().prologues(bin.info.arch);
+    if pats.is_empty() {
+        return;
+    }
+    for sec in bin
+        .sections
+        .iter()
+        .filter(|s| s.exec && !is_stub_section(&s.name))
+    {
+        let Some(code) = bin.bytes_at(sec.addr) else {
+            continue;
+        };
+        let code = &code[..(sec.size as usize).min(code.len())];
+        let mut off = 0usize;
+        while off < code.len() {
+            let addr = sec.addr + off as u64;
+            if addr.is_multiple_of(16) && pats.iter().any(|p| code[off..].starts_with(p)) {
+                seeds.insert(addr);
+            }
+            off += 1;
+        }
+    }
+}
+
+fn explore(p: &Program, dec: &dyn CodeDecoder, start: u64, known: &HashSet<u64>) -> Function {
+    let bin = &p.bin;
+    let mut insns: BTreeMap<u64, Insn> = BTreeMap::new();
+    // effective control flow (handles MIPS delay slots: branch effect applies after the slot)
+    let mut eff: HashMap<u64, (Flow, Option<u64>)> = HashMap::new();
+    let mut leaders: BTreeSet<u64> = BTreeSet::from([start]);
+    let mut calls: BTreeSet<u64> = BTreeSet::new();
+    let mut work = vec![start];
+
+    while let Some(mut a) = work.pop() {
+        loop {
+            if insns.contains_key(&a) || insns.len() >= MAX_INSNS_PER_FUNC {
+                break;
+            }
+            if a != start && known.contains(&a) {
+                // fell into another function
+                break;
+            }
+            let Some(code) = bin.bytes_at(a) else { break };
+            if !bin.is_exec(a) {
+                break;
+            }
+            let Some(i) = dec.decode(bin, code, a) else {
+                break;
+            };
+            let mut flow = i.flow;
+            let target = i.target;
+            let mut next = i.end();
+            let mut last_addr = i.addr;
+            if dec.has_delay_slot() && flow != Flow::Seq && flow != Flow::Halt {
+                // include delay slot
+                let ds = bin.bytes_at(next).and_then(|c| dec.decode(bin, c, next));
+                insns.insert(i.addr, i);
+                if let Some(ds) = ds {
+                    last_addr = ds.addr;
+                    next = ds.end();
+                    insns.insert(ds.addr, ds);
+                }
+            } else {
+                insns.insert(i.addr, i);
+            }
+            if matches!(flow, Flow::Jump)
+                && target
+                    .map(|t| t != start && known.contains(&t))
+                    .unwrap_or(false)
+            {
+                // tail call to known function
+                calls.insert(target.unwrap());
+                flow = Flow::Ret;
+            }
+            if matches!(flow, Flow::Jump) && target.map(|t| !bin.is_exec(t)).unwrap_or(true) {
+                flow = Flow::IndirectJump;
+            }
+            eff.insert(last_addr, (flow, target));
+            match flow {
+                Flow::Seq => {}
+                Flow::Call => {
+                    if let Some(t) = target {
+                        calls.insert(t);
+                    }
+                    // noreturn heuristic: call to known non-returning import
+                    if target
+                        .and_then(|t| p.labels.get(&t))
+                        .map(|n| is_noreturn(n))
+                        .unwrap_or(false)
+                    {
+                        eff.insert(last_addr, (Flow::Halt, target));
+                        leaders.insert(next);
+                        break;
+                    }
+                }
+                Flow::IndirectCall => {}
+                Flow::CondJump => {
+                    if let Some(t) = target {
+                        leaders.insert(t);
+                        work.push(t);
+                    }
+                    leaders.insert(next);
+                }
+                Flow::Jump => {
+                    let t = target.unwrap();
+                    leaders.insert(t);
+                    work.push(t);
+                    leaders.insert(next);
+                    break;
+                }
+                Flow::Ret | Flow::IndirectJump | Flow::Halt => {
+                    leaders.insert(next);
+                    break;
+                }
+            }
+            a = next;
+        }
+    }
+
+    // split into basic blocks
+    let mut blocks: Vec<BasicBlock> = Vec::new();
+    let mut cur: Option<BasicBlock> = None;
+    let mut prev_end: Option<u64> = None;
+    let mut prev_ends_block = false;
+    for (addr, i) in insns {
+        let new_block =
+            cur.is_none() || leaders.contains(&addr) || prev_ends_block || prev_end != Some(addr);
+        if new_block {
+            if let Some(b) = cur.take() {
+                blocks.push(b);
+            }
+            cur = Some(BasicBlock {
+                start: addr,
+                end: addr,
+                insns: vec![],
+                succs: vec![],
+            });
+        }
+        let b = cur.as_mut().unwrap();
+        b.end = i.end();
+        prev_end = Some(i.end());
+        prev_ends_block = eff
+            .get(&addr)
+            .map(|(f, _)| f.ends_block() || *f == Flow::Halt)
+            .unwrap_or(false);
+        b.insns.push(i);
+    }
+    if let Some(b) = cur.take() {
+        blocks.push(b);
+    }
+    let starts: HashSet<u64> = blocks.iter().map(|b| b.start).collect();
+    for b in &mut blocks {
+        let last = b.insns.last().unwrap();
+        let (flow, target) = eff.get(&last.addr).copied().unwrap_or((Flow::Seq, None));
+        let mut succs = vec![];
+        match flow {
+            Flow::Jump => succs.extend(target),
+            Flow::CondJump => {
+                succs.extend(target);
+                succs.push(b.end);
+            }
+            Flow::Seq | Flow::Call | Flow::IndirectCall => succs.push(b.end),
+            _ => {}
+        }
+        succs.retain(|s| starts.contains(s));
+        succs.dedup();
+        b.succs = succs;
+    }
+    let size = blocks.iter().map(|b| b.end - b.start).sum();
+    let name = p
+        .labels
+        .get(&start)
+        .cloned()
+        .unwrap_or_else(|| format!("sub_{start:x}"));
+    Function {
+        addr: start,
+        name,
+        size,
+        blocks,
+        calls: calls.into_iter().collect(),
+        thunk_of: None,
+    }
+}
+
+fn is_padding(i: &Insn) -> bool {
+    i.mnemonic.starts_with("nop")
+        || i.mnemonic == "int3"
+        || i.mnemonic == ".byte"
+        || i.bytes.iter().all(|&b| b == 0)
+        || (i.bytes.len() == 4 && i.bytes.iter().all(|&b| b == 0xd4)) // lld ARM/AArch64 trap padding
+}
+
+fn is_stub_section(n: &str) -> bool {
+    matches!(n, ".plt" | ".plt.sec" | ".plt.got" | ".iplt")
+        || n.ends_with("__stubs")
+        || n.ends_with("__auth_stubs")
+}
+
+fn is_ptr_table_section(n: &str) -> bool {
+    matches!(n, ".init_array" | ".fini_array" | ".ctors" | ".dtors")
+        || n.ends_with("__mod_init_func")
+        || n.ends_with("__init_offsets")
+}
+
+fn is_noreturn(name: &str) -> bool {
+    let n = name.trim_start_matches('_').split('@').next().unwrap_or("");
+    matches!(
+        n,
+        "exit"
+            | "abort"
+            | "Exit"
+            | "assert_fail"
+            | "stack_chk_fail"
+            | "libc_start_main"
+            | "ExitProcess"
+            | "err"
+            | "errx"
+            | "longjmp"
+            | "cxa_throw"
+            | "terminate"
+    ) || n.starts_with("_ZSt20__throw")
+        || n.starts_with("ZSt20__throw")
+        || n.starts_with("ZSt9terminate")
+}

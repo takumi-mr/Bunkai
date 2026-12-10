@@ -15,11 +15,15 @@ Bunkai は Ghidra / IDA 風のバイナリ解析プラットフォームです�
 
 ```
 crates/bunkai-core/      解析エンジン（UI に依存しない）
-  src/loader.rs          ファイル形式 → Binary（セクション、シンボル、インポート、エクスポート）
-  src/disasm.rs          Capstone のラッパー。命令の制御フロー分類 (Flow) と分岐先・メモリ参照の計算
-  src/analysis.rs        関数の発見（rayon で並列化）、基本ブロック / CFG、xref、サンクの解決
+  src/plugin.rs          プラグインの trait（LoaderPlugin / ArchPlugin / CodeDecoder / AnalysisPass）と PluginRegistry
+  src/loader.rs          形式に依存しないモデル Binary（セクション、シンボル、インポート、エクスポート）
+  src/loaders/           LoaderPlugin の実装（elf / pe / macho）と Raw の読み込み
+  src/disasm.rs          命令のモデル（Insn、制御フローの分類 Flow）
+  src/arch/              ArchPlugin の実装。capstone.rs が共通のデコーダ、各ファイルが命令の意味づけ（Semantics）
+  src/passes/            AnalysisPass の実装：labels → functions（rayon で並列化）→ thunks → xrefs
+  src/analysis.rs        解析結果 Program（関数、xref、ラベル）と問い合わせ
   src/strings.rs         文字列の抽出
-  tests/raw.rs           Raw バイト列を使ったテスト
+  tests/                 Raw バイト列を使ったテスト（raw.rs）とプラグインのテスト（plugins.rs）
 crates/bunkai-service/   UI 向け API。Session、アノテーション、JSON 応答
 crates/bunkai/           CLI（clap）と、ブラウザ版の HTTP サーバ（axum）。app/dist を rust-embed で埋め込む
 app/                     フロントエンド（React + TS + zustand + @tanstack/react-virtual）
@@ -40,6 +44,7 @@ cargo test --workspace
 cargo clippy --workspace
 cargo run -p bunkai -- info samples/hello_x64.elf
 cargo run -p bunkai -- disasm samples/hello_arm64.elf main
+cargo run -p bunkai -- plugins                         # 登録されているプラグインの一覧
 cargo run -p bunkai -- serve samples/hello_x64.elf     # http://127.0.0.1:8765
 
 # フロントエンド（app/ で実行）
@@ -75,11 +80,13 @@ UI から呼ぶ機能は、次の 4 か所を必ずそろえて変更します�
 
 ### 解析エンジン
 
-- 新しいアーキテクチャへの対応は、まず `disasm.rs` の `Disassembler::new` と、分類関数（`mnemonic_is_call` / `_ret` / `_jump`、`is_unconditional`、`is_halt`）に追加します。
+- 解析エンジンはプラグインの組み合わせです。ファイル形式は `LoaderPlugin`、命令セットは `ArchPlugin`、解析の各段階は `AnalysisPass` として実装し、`PluginRegistry` に登録します（組み込みは `loaders/mod.rs`・`arch/mod.rs`・`passes/mod.rs` の `register`）。`bunkai plugins` で一覧を確認できます。
+- プラグインの trait は、将来 WIT に写して WASM プラグインにする前提です。参照や `Arc` ではなくバイト列・命令の配列・アドレスの組といった単純なデータでやり取りし、呼び出しはブロック単位などにまとめてください（1 命令ごとの細かい呼び出しを増やさない）。
+- 新しいアーキテクチャは `arch/` にファイルを追加し、Capstone で扱えるものは `Semantics`（call / ret / jump / halt の判定、`mem_ref`）を実装して `CsEngine` / `CsDecoder` を使います。
 - Capstone の出力形式はアーキテクチャによって違います。たとえば RISC-V の分岐先は PC からの相対値、ARM の即値には `#` が付きます。追加したら必ず実際のバイナリで確認してください。
-- `adrp+add`（ARM64）や `auipc+addi`（RISC-V）のような、複数の命令でアドレスを組み立てる処理は、`analysis.rs` の `refs_in_function` に追加します。
+- `adrp+add`（ARM64）や `auipc+addi`（RISC-V）のような、複数の命令でアドレスを組み立てる処理は、各 `ArchPlugin` の `block_refs` に実装します。
 - ARM と Thumb の判定は、ELF のマッピングシンボル（`$a` / `$t`）を元にした `Binary::is_thumb_at` で行います。
-- 解析の挙動を変えたら、`samples/` のすべてのバイナリで `bunkai funcs` / `disasm` を実行し、関数の数や名前が悪化していないことを確認してください。
+- 解析の挙動を変えたら、`samples/` のすべてのバイナリで `bunkai funcs` / `disasm` / `export` を実行し、関数の数や名前が悪化していないことを確認してください。リファクタリングでは、変更前後の出力が完全に一致することを確かめます。
 
 ### フロントエンド
 
@@ -93,9 +100,13 @@ UI から呼ぶ機能は、次の 4 か所を必ずそろえて変更します�
 - TypeScript：strict。`bun run build`（`tsc -b` を含む）が通ること
 - コメントとドキュメントは、既存のファイルに合わせる（コード中は英語、README / AGENTS.md は日本語）
 
+## TODO の管理
+
+やることは `TODO.md` で管理しています。作業を始める前に確認し、終わったら `[x]` にしてください。作業中に新しく見つかった課題も `TODO.md` に追加します。
+
 ## テスト
 
-- `cargo test --workspace`：コアのテスト（`tests/raw.rs`）とサービスのテスト（`bunkai-service` 内の `raw_roundtrip`）
+- `cargo test --workspace`：コアのテスト（`tests/raw.rs`、`tests/plugins.rs`）とサービスのテスト（`bunkai-service` 内の `raw_roundtrip`）
 - UI の変更は、`bunkai serve samples/hello_x64.elf` を起動してブラウザで確認します。Playwright で操作確認してもかまいません。
 - テスト用バイナリは `samples/build.sh` で再生成できます。gcc、clang、lld、llvm-dlltool が必要です。
 

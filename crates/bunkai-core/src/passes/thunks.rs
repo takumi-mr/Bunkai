@@ -1,0 +1,58 @@
+//! Recognise import thunks (PLT entries, IAT jumps, Mach-O stubs).
+
+use crate::analysis::Program;
+use crate::disasm::Flow;
+use crate::plugin::{AnalysisPass, PluginInfo, PluginKind};
+use std::collections::HashMap;
+
+pub struct ThunksPass;
+
+impl AnalysisPass for ThunksPass {
+    fn info(&self) -> PluginInfo {
+        PluginInfo::builtin(
+            PluginKind::Pass,
+            "thunks",
+            "Name small functions that only jump to an import",
+        )
+    }
+    fn run(&self, p: &mut Program) -> Result<(), String> {
+        let slots: HashMap<u64, String> = p
+            .bin
+            .imports
+            .iter()
+            .map(|i| (i.slot, i.name.clone()))
+            .collect();
+        let mut renames = vec![];
+        for (addr, f) in &p.functions {
+            if f.insn_count() > 6 {
+                continue;
+            }
+            let ends_indirect = f
+                .insns()
+                .last()
+                .map(|i| matches!(i.flow, Flow::IndirectJump))
+                .unwrap_or(false);
+            if !ends_indirect {
+                continue;
+            }
+            for (_, r) in p.data_refs(f) {
+                if let Some(n) = slots.get(&r) {
+                    renames.push((*addr, n.clone()));
+                    break;
+                }
+            }
+        }
+        for (addr, imp) in renames {
+            let f = p.functions.get_mut(&addr).unwrap();
+            f.thunk_of = Some(imp.clone());
+            if f.name.starts_with("sub_") || f.name.ends_with("@plt") {
+                f.name = imp;
+            }
+            p.labels.insert(addr, f.name.clone());
+        }
+        for f in p.functions.values() {
+            p.labels.entry(f.addr).or_insert_with(|| f.name.clone());
+        }
+        Ok(())
+    }
+}
