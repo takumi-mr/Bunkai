@@ -30,12 +30,20 @@ enum Cmd {
     /// Show headers, sections, libraries
     Info { file: String },
     /// List discovered functions
-    Funcs { file: String },
+    Funcs {
+        file: String,
+        /// source language profile: auto (detect), c, rust or go
+        #[arg(long, default_value = "auto")]
+        lang: String,
+    },
     /// Disassemble a function (name or address) or the entry point
     Disasm {
         file: String,
         /// function name or address
         target: Option<String>,
+        /// source language profile: auto (detect), c, rust or go
+        #[arg(long, default_value = "auto")]
+        lang: String,
     },
     /// List strings
     Strings {
@@ -156,14 +164,19 @@ fn analyze_file(path: &str, opts: &LoadOptions) -> Result<Program> {
     bunkai_service::analyze_file(path, opts).map_err(|e| anyhow!(e))
 }
 
-fn resolve(p: &Program, s: &str) -> Option<u64> {
+fn resolve(p: &Program, s: &str, lang: &dyn bunkai_lang::Lang) -> Result<u64> {
     if let Some(f) = p.functions.values().find(|f| f.name == s) {
-        return Some(f.addr);
+        return Ok(f.addr);
     }
     if let Some((a, _)) = p.labels.iter().find(|(_, n)| n.as_str() == s) {
-        return Some(*a);
+        return Ok(*a);
     }
-    parse_addr(s)
+    if let Some(addr) = parse_addr(s) {
+        return Ok(addr);
+    }
+    bunkai_lang::resolve_demangled(p, lang, s)
+        .map_err(anyhow::Error::msg)?
+        .ok_or_else(|| anyhow!("cannot resolve {s}"))
 }
 
 fn main() -> Result<()> {
@@ -274,7 +287,7 @@ fn main() -> Result<()> {
                 return Ok(());
             }
             let addr = match target {
-                Some(t) => resolve(&p, &t).ok_or_else(|| anyhow!("cannot resolve {t}"))?,
+                Some(t) => resolve(&p, &t, lang)?,
                 None => p.bin.info.entry,
             };
             let f = p
@@ -351,7 +364,7 @@ fn main() -> Result<()> {
                 return Ok(());
             }
             let addr = match target {
-                Some(t) => resolve(&p, &t).ok_or_else(|| anyhow!("cannot resolve {t}"))?,
+                Some(t) => resolve(&p, &t, lang)?,
                 None => p.bin.info.entry,
             };
             let f = p
@@ -441,8 +454,9 @@ fn main() -> Result<()> {
                 );
             }
         }
-        Cmd::Funcs { file } => {
+        Cmd::Funcs { file, lang } => {
             let p = analyze_file(&file, &opts)?;
+            let lang = bunkai_lang::select(&p, Some(&lang)).map_err(anyhow::Error::msg)?;
             println!(
                 "{:>18} {:>8} {:>6} {:>6}  name",
                 "address", "size", "blocks", "insns"
@@ -454,14 +468,15 @@ fn main() -> Result<()> {
                     f.size,
                     f.blocks.len(),
                     f.insn_count(),
-                    f.name
+                    lang.demangle(&f.name).as_deref().unwrap_or(&f.name)
                 );
             }
         }
-        Cmd::Disasm { file, target } => {
+        Cmd::Disasm { file, target, lang } => {
             let p = analyze_file(&file, &opts)?;
+            let lang = bunkai_lang::select(&p, Some(&lang)).map_err(anyhow::Error::msg)?;
             let addr = match target {
-                Some(t) => resolve(&p, &t).ok_or_else(|| anyhow!("cannot resolve {t}"))?,
+                Some(t) => resolve(&p, &t, lang)?,
                 None => p.bin.info.entry,
             };
             let f = p
@@ -469,7 +484,7 @@ fn main() -> Result<()> {
                 .ok_or_else(|| anyhow!("no function at 0x{addr:x}"))?;
             println!(
                 "; ===== function {} @ 0x{:x}  ({} blocks) =====",
-                f.name,
+                lang.demangle(&f.name).as_deref().unwrap_or(&f.name),
                 f.addr,
                 f.blocks.len()
             );
@@ -493,7 +508,10 @@ fn main() -> Result<()> {
                 for i in &b.insns {
                     let bytes: String = i.bytes.iter().map(|b| format!("{b:02x}")).collect();
                     let c = p
-                        .auto_comment(i)
+                        .auto_comment_with(i, &|addr| {
+                            let name = p.labels.get(&addr)?;
+                            Some(lang.demangle(name).unwrap_or_else(|| name.clone()))
+                        })
                         .map(|c| format!("  ; {c}"))
                         .unwrap_or_default();
                     println!(
@@ -525,7 +543,7 @@ fn main() -> Result<()> {
         }
         Cmd::Xrefs { file, target } => {
             let p = analyze_file(&file, &opts)?;
-            let addr = resolve(&p, &target).ok_or_else(|| anyhow!("cannot resolve {target}"))?;
+            let addr = resolve(&p, &target, bunkai_lang::detect(&p).0)?;
             for x in p.xrefs_to.get(&addr).into_iter().flatten() {
                 let fname = x
                     .func

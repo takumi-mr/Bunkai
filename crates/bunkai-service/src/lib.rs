@@ -172,6 +172,21 @@ impl Session {
         self.name_of(f.addr).unwrap_or_else(|| f.name.clone())
     }
 
+    fn display_lang(&self) -> &'static dyn bunkai_lang::Lang {
+        bunkai_lang::select(&self.prog, self.ann.lang.as_deref())
+            .unwrap_or_else(|_| bunkai_lang::detect(&self.prog).0)
+    }
+
+    fn display_name(&self, a: u64, lang: &dyn bunkai_lang::Lang) -> Option<(String, bool)> {
+        let (name, provisional) = self.name_ex(a)?;
+        let name = if provisional || self.ann.names.contains_key(&a) {
+            name
+        } else {
+            lang.demangle(&name).unwrap_or(name)
+        };
+        Some((name, provisional))
+    }
+
     fn provisional(&self, a: u64) -> Option<&Suggestion> {
         match self.name_ex(a) {
             Some((_, true)) => self.ann.suggested.get(&a),
@@ -266,13 +281,14 @@ impl Service {
 
     pub fn functions(&self) -> Result<Value> {
         self.read(|s| {
+            let lang = s.display_lang();
             Ok(Value::Array(
                 s.prog
                     .functions
                     .values()
                     .map(|f| {
                         json!({
-                            "addr": h(f.addr), "name": s.func_name(f), "size": f.size, "blocks": f.blocks.len(),
+                            "addr": h(f.addr), "name": s.display_name(f.addr, lang).map(|(n, _)| n), "size": f.size, "blocks": f.blocks.len(),
                             "insns": f.insn_count(), "thunk": f.thunk_of,
                             "prov": s.provisional(f.addr),
                             "xrefs": s.prog.xrefs_to.get(&f.addr).map(|v| v.len()).unwrap_or(0),
@@ -287,7 +303,8 @@ impl Service {
         let a = addr(at)?;
         self.read(|s| {
             let f = s.prog.function_containing(a).ok_or_else(|| Error::not_found(format!("no function at {at}")))?;
-            let name_of = |x: u64| s.name_of(x);
+            let lang = s.display_lang();
+            let name_of = |x: u64| s.display_name(x, lang).map(|(n, _)| n);
             let blocks: Vec<Value> = f
                 .blocks
                 .iter()
@@ -300,7 +317,7 @@ impl Service {
                             "b": i.bytes.iter().map(|x| format!("{x:02x}")).collect::<String>(),
                             "m": i.mnemonic, "o": i.op_str, "f": i.flow,
                             "t": i.target.map(h),
-                            "tn": i.target.and_then(|t| s.name_of(t)),
+                            "tn": i.target.and_then(name_of),
                             "tp": i.target.is_some_and(|t| s.provisional(t).is_some()),
                             "vn": s.var_notes(f.addr, i),
                             "lbl": if i.addr != f.addr { s.ann.names.get(&i.addr).cloned() } else { None },
@@ -321,11 +338,11 @@ impl Service {
                 .filter_map(|x| x.func)
                 .collect::<BTreeSet<_>>()
                 .into_iter()
-                .map(|c| json!({ "addr": h(c), "name": s.name_of(c) }))
+                .map(|c| json!({ "addr": h(c), "name": name_of(c) }))
                 .collect();
-            let callees: Vec<Value> = f.calls.iter().map(|c| json!({ "addr": h(*c), "name": s.name_of(*c) })).collect();
+            let callees: Vec<Value> = f.calls.iter().map(|c| json!({ "addr": h(*c), "name": name_of(*c) })).collect();
             Ok(json!({
-                "addr": h(f.addr), "name": s.func_name(f), "size": f.size, "thunk": f.thunk_of,
+                "addr": h(f.addr), "name": name_of(f.addr), "size": f.size, "thunk": f.thunk_of,
                 "prov": s.provisional(f.addr),
                 "vars": s.ann.suggested_vars.get(&f.addr).map(|m| m.iter().map(|(k, v)| json!({"slot": k, "name": v.name, "confidence": v.confidence, "reason": v.reason})).collect::<Vec<_>>()).unwrap_or_default(),
                 "comment": s.ann.comments.get(&f.addr),
@@ -429,8 +446,13 @@ impl Service {
                         .find(|(_, n)| n.as_str() == t)
                         .map(|(a, _)| *a)
                 })
-                .or_else(|| parse_addr(t))
-                .ok_or_else(|| Error::not_found(format!("cannot resolve '{t}'")))?;
+                .or_else(|| parse_addr(t));
+            let found = match found {
+                Some(a) => a,
+                None => bunkai_lang::resolve_demangled(&s.prog, s.display_lang(), t)
+                    .map_err(Error::bad)?
+                    .ok_or_else(|| Error::not_found(format!("cannot resolve '{t}'")))?,
+            };
             Ok(json!({
                 "addr": h(found),
                 "func": s.prog.function_containing(found).map(|f| h(f.addr)),
@@ -633,12 +655,7 @@ impl Service {
             // names the user or a model gave to the things the output mentions
             let mut names = serde_json::Map::new();
             let mut put = |id: &str, a: u64| {
-                if let Some((mut n, prov)) = s.name_ex(a) {
-                    if lang.qualified_symbols() && !prov && !s.ann.names.contains_key(&a)
-                        && let Some(readable) = lang.demangle(&n)
-                    {
-                        n = readable;
-                    }
+                if let Some((n, prov)) = s.display_name(a, lang) {
                     names.insert(
                         id.to_string(),
                         json!({"addr": h(a), "name": n, "prov": prov}),
@@ -701,7 +718,7 @@ impl Service {
             }
             Ok(json!({
                 "addr": h(f.addr),
-                "name": s.func_name(f),
+                "name": s.display_name(f.addr, lang).map(|(n, _)| n),
                 "names": names,
                 "vars": vars,
                 // the spelling in force, and what detection would pick
@@ -885,6 +902,64 @@ mod tests {
         let f = svc.function("0x1000").unwrap();
         assert_eq!(f["callees"][0]["name"], "helper");
         assert_eq!(svc.resolve("helper").unwrap()["addr"], "0x1006");
+    }
+
+    #[test]
+    fn listing_demangles_symbols_without_overriding_renames() {
+        let svc = Service::new();
+        let raw = RawOptions {
+            arch: Some("x86_64".into()),
+            base: Some("0x1000".into()),
+            big_endian: false,
+        };
+        svc.open_bytes("t.bin", vec![0xe8, 1, 0, 0, 0, 0xc3, 0xc3], &raw)
+            .unwrap();
+        let addr = 0x1006;
+        let target = "0x1006";
+        let mangled = "_ZN3app6helper17h0123456789abcdefE";
+        let readable = "app::helper";
+        svc.write(|s| {
+            s.prog.labels.insert(addr, mangled.into());
+            s.prog.bin.symbols.push(bunkai_core::loader::Symbol {
+                name: mangled.into(),
+                addr,
+                size: 1,
+                kind: bunkai_core::loader::SymbolKind::Function,
+            });
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(svc.functions().unwrap()[1]["name"], readable);
+        assert_eq!(svc.function(target).unwrap()["name"], readable);
+        let caller = svc.function("0x1000").unwrap();
+        let call = &caller["blocks"][0]["insns"][0];
+        assert_eq!(call["t"], target);
+        assert_eq!(call["tn"], readable);
+        assert_eq!(call["ac"], readable);
+        assert_eq!(caller["callees"][0]["name"], readable);
+        assert_eq!(svc.resolve(mangled).unwrap()["addr"], target);
+        assert_eq!(svc.resolve(readable).unwrap()["addr"], target);
+
+        svc.set_lang("c").unwrap();
+        assert_eq!(svc.functions().unwrap()[1]["name"], mangled);
+        assert!(svc.resolve(readable).is_err());
+        svc.set_lang("auto").unwrap();
+        let user_name = "_ZN3app5named17h0123456789abcdefE";
+        svc.rename(target, user_name).unwrap();
+        assert_eq!(svc.functions().unwrap()[1]["name"], user_name);
+        svc.rename(target, "").unwrap();
+        assert_eq!(svc.functions().unwrap()[1]["name"], readable);
+
+        svc.write(|s| {
+            s.prog
+                .labels
+                .insert(0x1000, "_ZN3app6helper17hfedcba9876543210E".into());
+            Ok(())
+        })
+        .unwrap();
+        let err = svc.resolve(readable).unwrap_err();
+        assert!(err.message.contains("ambiguous demangled name"));
     }
 }
 
