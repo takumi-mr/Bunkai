@@ -6,6 +6,7 @@
 pub mod analysis;
 pub mod arch;
 pub mod disasm;
+pub mod lift;
 pub mod loader;
 pub mod loaders;
 pub mod passes;

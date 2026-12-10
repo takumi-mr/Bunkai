@@ -339,6 +339,7 @@ pub fn parse_module(src: &str) -> Result<Vec<Func>, String> {
         if let Some((id, rest)) = l[1..].split_once(" = !DILocation(line: ")
             && let (Ok(id), Some(n)) = (id.parse::<u32>(), rest.split(',').next())
             && let Ok(n) = n.trim().parse::<u32>()
+            && n != 0
         {
             locs.insert(id, n);
         }
@@ -401,28 +402,31 @@ pub fn parse_module(src: &str) -> Result<Vec<Func>, String> {
             }
         }
         let blk = block.get_or_insert_with(|| ("entry".to_string(), vec![]));
-        if let Some(d) = line.strip_prefix("call void @llvm.dbg.value(metadata ") {
-            let (_, rest) = split_word(d);
-            let v = parse_value(rest.split(',').next().unwrap_or(""));
-            let var = rest
-                .split("metadata !")
-                .nth(1)
-                .map(|t| {
-                    t.chars()
-                        .take_while(char::is_ascii_digit)
-                        .collect::<String>()
-                })
-                .and_then(|n| n.parse::<u32>().ok())
-                .and_then(|n| vars.get(&n).cloned());
-            if let Some(var) = var {
+        if let Some(d) = line
+            .strip_prefix("call void @llvm.dbg.value(")
+            .or_else(|| line.strip_prefix("#dbg_value("))
+        {
+            let parts = split_top(d, ',');
+            if let [val, var, ..] = parts.as_slice()
+                && let Some(id) = var.trim_start_matches("metadata ").strip_prefix('!')
+                && let Ok(id) = id.parse::<u32>()
+                && let Some(var) = vars.get(&id)
+            {
+                let (_, v) = typed(val.trim_start_matches("metadata "));
                 blk.1.push(Inst {
                     dest: None,
                     ty: Ty::Void,
                     opty: Ty::Void,
-                    op: Op::Dbg { var, v },
+                    op: Op::Dbg {
+                        var: var.clone(),
+                        v,
+                    },
                     loc: None,
                 });
             }
+            continue;
+        }
+        if line.starts_with("#dbg_") {
             continue;
         }
         let loc = line
@@ -820,6 +824,29 @@ fn parse_call(dest: Option<String>, body: &str) -> Result<Item, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_debug_records_and_ignores_zero_lines() {
+        let ir = r#"
+define i32 @f(i32 %arg) {
+entry:
+    #dbg_value(i32 %arg, !1, !DIExpression(), !2)
+    %result = add i32 %arg, 1, !dbg !2
+    ret i32 %result, !dbg !3
+}
+!1 = !DILocalVariable(name: "sp-0x4", scope: !4)
+!2 = !DILocation(line: 5, column: 1, scope: !4)
+!3 = !DILocation(line: 0, scope: !4)
+"#;
+        let module = parse_module(ir).unwrap();
+        let entry = &module[0].blocks[0];
+        assert!(matches!(
+            &entry.insts[0].op,
+            Op::Dbg { var, v: Value::Local(v) } if var == "sp-0x4" && v == "arg"
+        ));
+        assert_eq!(entry.insts[1].loc, Some(5));
+        assert_eq!(entry.term_loc, None);
+    }
 
     #[test]
     fn parses_lifter_output() {

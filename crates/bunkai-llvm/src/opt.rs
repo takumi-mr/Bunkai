@@ -26,26 +26,45 @@ mod imp {
     use inkwell::context::Context;
     use inkwell::memory_buffer::MemoryBuffer;
     use inkwell::passes::PassBuilderOptions;
-    use inkwell::targets::{CodeModel, InitializationConfig, RelocMode, Target};
+    use inkwell::targets::{CodeModel, InitializationConfig, RelocMode, Target, TargetTriple};
 
     pub fn backend() -> Option<String> {
         Some("in-process".into())
     }
 
     pub fn optimize(ir: &str) -> Result<String, String> {
-        Target::initialize_x86(&InitializationConfig::default());
         let ctx = Context::create();
         let buf = MemoryBuffer::create_from_memory_range_copy(ir.as_bytes(), "lifted");
         let m = ctx.create_module_from_ir(buf).map_err(|e| e.to_string())?;
         m.verify()
             .map_err(|e| format!("lifted IR is invalid: {e}"))?;
-        // the lifted code's target, not the host's (Bunkai may run on ARM)
-        let triple = inkwell::targets::TargetTriple::create("x86_64-unknown-linux-gnu");
-        let target = Target::from_name("x86-64").ok_or("x86-64 target missing")?;
+        let config = InitializationConfig::default();
+        let module_triple = m.get_triple();
+        let arch = module_triple
+            .as_str()
+            .to_str()
+            .unwrap_or("")
+            .split('-')
+            .next();
+        let (triple, cpu) = match arch {
+            Some("aarch64" | "aarch64_be") => {
+                Target::initialize_aarch64(&config);
+                (module_triple, "")
+            }
+            Some("riscv32" | "riscv64") => {
+                Target::initialize_riscv(&config);
+                (module_triple, "")
+            }
+            _ => {
+                Target::initialize_x86(&config);
+                (TargetTriple::create("x86_64-unknown-linux-gnu"), "x86-64")
+            }
+        };
+        let target = Target::from_triple(&triple).map_err(|e| e.to_string())?;
         let tm = target
             .create_target_machine(
                 &triple,
-                "x86-64",
+                cpu,
                 "",
                 OptimizationLevel::Default,
                 RelocMode::Default,

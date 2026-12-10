@@ -33,7 +33,7 @@ impl AnalysisPass for LiftPass {
             ..PluginInfo::builtin(
                 PluginKind::Pass,
                 "lift.llvm",
-                "Lift x86-64 functions to LLVM IR (registers / flags / stack frame as allocas)",
+                "Lift x86-64, AArch64 and RISC-V functions to LLVM IR",
             )
         }
     }

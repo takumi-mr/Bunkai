@@ -71,6 +71,14 @@ pub trait ArchPlugin: Send + Sync {
     fn info(&self) -> PluginInfo;
     fn supports(&self, arch: Arch) -> bool;
     fn decoder(&self, bin: &Binary) -> Result<Box<dyn CodeDecoder>, String>;
+    /// Integer register layout and calling convention for the instruction semantics.
+    fn lift_registers(&self, _arch: Arch) -> Option<crate::lift::Registers> {
+        None
+    }
+    /// Lower one basic block to integer effects. A missing entry denotes an unsupported instruction.
+    fn lift_block(&self, _arch: Arch, insns: &[Insn]) -> Vec<Option<crate::lift::Semantics>> {
+        insns.iter().map(|_| None).collect()
+    }
     /// Data references of one basic block, as `(instruction, referenced address)`
     /// pairs, including addresses built across instructions (e.g. `adrp`+`add`).
     fn block_refs(&self, _bin: &Binary, insns: &[Insn]) -> Vec<(u64, u64)> {

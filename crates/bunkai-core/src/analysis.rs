@@ -112,6 +112,11 @@ impl Artifacts {
 }
 
 impl Program {
+    /// The architecture plugin that decoded this program.
+    pub fn arch_plugin(&self) -> &dyn ArchPlugin {
+        self.arch.as_ref()
+    }
+
     /// Analyze with the built-in plugins.
     pub fn analyze(bin: Binary) -> Result<Program, String> {
         Program::analyze_with(bin, PluginRegistry::global())

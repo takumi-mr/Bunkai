@@ -104,7 +104,7 @@ claude mcp add bunkai -- /path/to/bunkai mcp --allow-hw --journal bunkai-journal
 
 ### デコンパイラ（LLVM IR へのリフト）
 
-x86-64 の関数を LLVM IR に変換し、LLVM の最適化で式にまとめます（制御構造の復元と疑似 C は `bunkai decompile`）。
+x86-64、AArch64、RISC-V（RV32 / RV64）の関数を LLVM IR に変換し、LLVM の最適化で式にまとめます（制御構造の復元と疑似 C は `bunkai decompile`）。AArch64 と RISC-V は整数演算、基本的なロード・ストア、分岐、整数レジスタ経由の呼び出しに対応し、RISC-V の代表的な圧縮命令にも対応します。未対応の命令は、元のアドレスを引数に取る `__bunkai_unlifted` の呼び出しとして残ります。
 
 ```sh
 bunkai lift samples/hello_x64.elf main            # 最適化した IR
@@ -168,7 +168,7 @@ crates/
   bunkai-debug/        デバッグ接続（GDB リモートプロトコル、UART、TCP / シリアルの通信路）
   bunkai-mcp/          MCP サーバ（AI エージェント向けのツール）
   bunkai-ai/           Claude API のクライアントと、仮の名前付け（bunkai label）
-  bunkai-llvm/         LLVM IR へのリフト（x86-64）と、LLVM による最適化（デコンパイラの前段）
+  bunkai-llvm/         LLVM IR へのリフト（x86-64 / AArch64 / RISC-V）と、LLVM による最適化
   bunkai-lang/         言語プロファイル（C / Rust / Go）：検出・呼び出し規約・デマングル・イディオム書き換え
   bunkai-decomp/       最適化後の IR から AST（構造化）と疑似 C を作る（LLVM にも解析エンジンにも依存しない）
   bunkai/              CLI + ブラウザ版の HTTP サーバ (axum)。app/dist を埋め込む
