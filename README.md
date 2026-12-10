@@ -35,7 +35,7 @@ bun run tauri build               # インストーラ（.msi / .dmg / .deb / .A
 ../target/release/bunkai-app path/to/binary   # ファイルを指定して起動
 ```
 
-ファイルはネイティブのダイアログから開くか、ウィンドウにドラッグ＆ドロップします。Linux では先に Tauri 用のシステムライブラリ（webkit2gtk など）が必要です。CI の `.github/workflows/ci.yml` を参照してください。
+ファイルはネイティブのダイアログから開くか、ウィンドウにドラッグ＆ドロップします。ビルドには C コンパイラ（capstone のビルド用）と、Linux では Tauri 用のシステムライブラリ（webkit2gtk など）が必要です。CI の `.github/workflows/ci.yml` を参照してください。
 
 ### ブラウザ版と CLI
 
@@ -177,10 +177,10 @@ app/                   フロントエンド（bun + Vite + React + TypeScript +
   src/components/      シンボル一覧、リスティング、関数グラフ、コールグラフ、Hex、インスペクタ
   src/graph/           グラフのレイアウト（Sugiyama 方式の簡易版）とパン/ズーム
   src-tauri/           デスクトップアプリ（Tauri 2）。コマンドは bunkai-service を呼ぶだけ
-samples/               テスト用バイナリ（build.sh で再生成）
+samples/               テスト用バイナリ（build.sh で再生成：gcc / clang / lld / llvm-dlltool が必要）
 ```
 
-React の UI は 1 つのコードで、デスクトップ版（Tauri IPC）とブラウザ版（HTTP）の両方に対応しています。どちらの経路も `bunkai-service` の同じ関数を呼びます。
+React の UI は 1 つのコードで、デスクトップ版（Tauri IPC）とブラウザ版（HTTP）の両方に対応しています。どちらの経路も `bunkai-service` の同じ関数を呼びます。内部設計や拡張手順の詳細は [docs/architecture.md](docs/architecture.md) を参照してください。
 
 ## 性能の目安
 
