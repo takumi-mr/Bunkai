@@ -254,6 +254,10 @@ fn rewrite_stmts(
                     } else {
                         scan_types.remove(v);
                     }
+                } else {
+                    for v in st.defines() {
+                        scan_types.remove(v);
+                    }
                 }
             }
         }
@@ -265,6 +269,12 @@ fn rewrite_stmts(
                 if is_string_type_expr(p, named, string_types, e) {
                     string_types.insert(v.clone());
                 } else {
+                    string_types.remove(v);
+                }
+                rewrite_value(p, named, string_types, e);
+            }
+            ast::Stmt::Results(names, e) => {
+                for v in names {
                     string_types.remove(v);
                 }
                 rewrite_value(p, named, string_types, e);
@@ -312,7 +322,7 @@ fn rewrite_stmts(
 fn drop_assigned(string_types: &mut HashSet<String>, stmts: &[ast::Stmt]) {
     for st in stmts {
         st.walk(&mut |s| {
-            if let ast::Stmt::Assign(v, _) = s {
+            for v in s.defines() {
                 string_types.remove(v);
             }
         });
@@ -864,6 +874,26 @@ mod tests {
                 E::bin(BinOp::Xor, E::Var("x".into()), E::Int(0x20c0)),
             )
         );
+    }
+
+    #[test]
+    fn calls_with_several_results_are_rewritten_too() {
+        let p = synthetic_go_program(64);
+        let mut stmts = [ast::Stmt::Results(
+            vec!["v1".into(), "v2".into()],
+            ast::Expr::Call {
+                callee: Box::new(ast::Expr::Global("f".into())),
+                args: vec![ast::Expr::Int(0x20c0)],
+            },
+        )];
+        let mut types = HashSet::from(["v2".to_string()]);
+        rewrite_stmts(&p, &HashMap::new(), &mut types, &mut stmts);
+        let ast::Stmt::Results(_, ast::Expr::Call { args, .. }) = &stmts[0] else {
+            panic!("{stmts:?}");
+        };
+        assert_eq!(args, &[ast::Expr::Str("hello".into())]);
+        // the call overwrites v2: it is no longer known to hold the string type
+        assert!(types.is_empty(), "{types:?}");
     }
 
     #[test]

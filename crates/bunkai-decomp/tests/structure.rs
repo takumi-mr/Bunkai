@@ -326,3 +326,79 @@ ok:
     assert!(out.contains("rdi * rsi"), "{out}");
     assert!(!out.contains("extractvalue"), "{out}");
 }
+
+#[test]
+fn further_result_registers_join_their_call() {
+    let out = c(r#"
+define i64 @use(i64 %arg_rax) {
+entry:
+  %q = call i64 @divmod(i64 %arg_rax)
+  %r = call i64 @__bunkai_ret1(i64 %q)
+  %s = add i64 %q, %r
+  %t = call i64 @three(i64 %s)
+  %u = call i64 @__bunkai_ret2(i64 %t)
+  ret i64 %u
+}
+"#);
+    println!("{out}");
+    assert!(out.contains("v1, v2 := divmod(rax);"), "{out}");
+    // results nobody reads are `_`
+    assert!(out.contains("_, _, v3 := three(v1 + v2);"), "{out}");
+    assert!(!out.contains("__ret"), "{out}");
+}
+
+#[test]
+fn results_only_passed_along_are_left_out() {
+    // Go keeps result registers alive around a loop to hand them to the next call, which does
+    // not take them
+    let out = decompile(
+        r#"
+define i64 @loop(i64 %arg_rax) {
+entry:
+  br label %h
+h:
+  %keep = phi i64 [ 0, %entry ], [ %c, %h ]
+  %a = call i64 @f(i64 %arg_rax, i64 %keep)
+  %b = call i64 @__bunkai_ret1(i64 %a)
+  %c = call i64 @__bunkai_ret2(i64 %a)
+  %z = icmp eq i64 %b, 0
+  br i1 %z, label %h, label %done
+done:
+  ret i64 %a
+}
+"#,
+        &Options {
+            arity: [("f".to_string(), 1)].into(),
+            ..Options::default()
+        },
+    )
+    .unwrap()[0]
+        .to_c();
+    println!("{out}");
+    assert!(out.contains("v2, v3 := f(rax);"), "{out}");
+}
+
+#[test]
+fn result_of_merged_calls_stays_a_read() {
+    // the argument of `__bunkai_ret1` is not one call's result: nothing to attach it to
+    let out = c(r#"
+define i64 @either(i64 %arg_rax) {
+entry:
+  %c = icmp eq i64 %arg_rax, 0
+  br i1 %c, label %a, label %b
+a:
+  %x = call i64 @f()
+  br label %m
+b:
+  %y = call i64 @g()
+  br label %m
+m:
+  %p = phi i64 [ %x, %a ], [ %y, %b ]
+  %r = call i64 @__bunkai_ret1(i64 %p)
+  ret i64 %r
+}
+"#);
+    println!("{out}");
+    assert!(out.contains("__ret1("), "{out}");
+    assert!(!out.contains(":="), "{out}");
+}
