@@ -67,6 +67,8 @@ pub(crate) struct Simulated {
     pub tries: Vec<Try>,
     /// whether each block can raise an exception
     pub throwing: Vec<bool>,
+    /// blocks of a `finally`, which stand for all copies of its code
+    pub shared: Vec<bool>,
 }
 
 pub(crate) enum TryKind {
@@ -1614,5 +1616,18 @@ pub(crate) fn run(
             .collect(),
         tries,
         throwing,
+        shared: f
+            .blocks
+            .iter()
+            .map(|b| {
+                plan.tries.iter().any(|t| match t.kind {
+                    Kind::Finally(at) => {
+                        let end = plan.leave.iter().copied().filter(|&l| l >= at).min();
+                        b.start >= at && end.is_some_and(|end| b.start <= end)
+                    }
+                    _ => false,
+                })
+            })
+            .collect(),
     })
 }
