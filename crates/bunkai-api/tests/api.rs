@@ -50,6 +50,22 @@ async fn upload_then_read() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["path"], "a.elf");
 
+    let (_, info) = call(&router, Method::GET, "/api/info", vec![]).await;
+    assert_eq!(info.get("compiler"), Some(&Value::Null));
+    assert_eq!(info["decompile_abi"], "sysv");
+
+    let (status, _) = call(
+        &router,
+        Method::POST,
+        "/api/lang",
+        json!({"name": "go"}).to_string().into_bytes(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, info) = call(&router, Method::GET, "/api/info", vec![]).await;
+    assert_eq!(info.get("compiler"), Some(&Value::Null));
+    assert_eq!(info["decompile_abi"], "go");
+
     let rename = json!({"addr": "0x1189", "name": "renamed"});
     let (status, body) = call(
         &router,

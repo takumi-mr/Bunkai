@@ -416,6 +416,11 @@ impl Service {
                 base: h(i.base),
                 file_size: i.file_size,
                 libraries: i.libraries.clone(),
+                compiler: bunkai_lang::detect(p)
+                    .0
+                    .compiler_metadata(p)
+                    .map(Into::into),
+                decompile_abi: s.display_lang().abi(p).name_for_arch(i.arch),
                 persistent: s.sidecar.is_some(),
                 counts: Counts {
                     functions: p.functions.len(),

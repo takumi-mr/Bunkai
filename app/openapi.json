@@ -982,6 +982,76 @@
           }
         }
       },
+      "CompilerInfo": {
+        "type": "object",
+        "required": [
+          "toolchain",
+          "version"
+        ],
+        "properties": {
+          "toolchain": {
+            "type": "string"
+          },
+          "version": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CompilerVersion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "CompilerVersion": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "value",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "exact"
+                ]
+              },
+              "value": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "first",
+              "before",
+              "kind"
+            ],
+            "properties": {
+              "before": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Exclusive upper bound."
+              },
+              "first": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "range"
+                ]
+              }
+            }
+          }
+        ]
+      },
       "Counts": {
         "type": "object",
         "required": [
@@ -1433,6 +1503,8 @@
           "base",
           "file_size",
           "libraries",
+          "compiler",
+          "decompile_abi",
           "persistent",
           "counts",
           "sections"
@@ -1449,8 +1521,26 @@
             "format": "int32",
             "minimum": 0
           },
+          "compiler": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CompilerInfo",
+                "description": "Compiler evidence recovered from this file."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "counts": {
             "$ref": "#/components/schemas/Counts"
+          },
+          "decompile_abi": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Calling convention selected for native decompilation."
           },
           "endian": {
             "type": "string"

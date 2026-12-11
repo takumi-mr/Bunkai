@@ -625,11 +625,7 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
         frame_low: low,
         locs,
         abi: Abi {
-            name: if arch == Arch::Arm64 {
-                "aapcs64"
-            } else {
-                "riscv"
-            },
+            name: abi.name_for_arch(arch).unwrap_or(abi.name),
             args: regs.args.iter().map(|&r| usize::from(r)).collect(),
             clobbered: regs.clobbered.iter().map(|&r| usize::from(r)).collect(),
             results: vec![],

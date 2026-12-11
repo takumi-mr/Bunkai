@@ -2,7 +2,7 @@
 //! The lifter models a function as `i64 f(i64 %arg_<reg>, ...)` over exactly these registers.
 
 use crate::operand::GPRS;
-use bunkai_core::Format;
+use bunkai_core::{Arch, Format};
 
 #[derive(Debug, Clone)]
 pub struct Abi {
@@ -86,6 +86,16 @@ fn regs(names: &[&str]) -> Vec<usize> {
 }
 
 impl Abi {
+    /// The convention modelled by the lifter on this architecture.
+    pub fn name_for_arch(&self, arch: Arch) -> Option<&'static str> {
+        match arch {
+            Arch::X86_64 => Some(self.name),
+            Arch::Arm64 => Some("aapcs64"),
+            Arch::RiscV32 | Arch::RiscV64 => Some("riscv"),
+            _ => None,
+        }
+    }
+
     /// The convention of the platform a file format belongs to: Microsoft x64 for PE, System V
     /// elsewhere.
     pub fn of(format: Format) -> Abi {

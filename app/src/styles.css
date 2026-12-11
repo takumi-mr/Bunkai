@@ -73,7 +73,7 @@ main { display: grid; min-height: 0; }
 .side .it { font-family: var(--mono); padding: 2px 4px; cursor: pointer; border-radius: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .side .it:hover { background: var(--bg3); }
 .side .k { color: var(--dim); }
-.kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; font-family: var(--mono); }
+.kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; font-family: var(--mono); overflow-wrap: anywhere; }
 .kv > div:nth-child(odd) { color: var(--dim); }
 footer { background: var(--bg2); border-top: 1px solid var(--line); color: var(--dim); padding: 2px 10px; font-size: 12px; display: flex; gap: 16px; }
 .overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #000a; z-index: 50; }

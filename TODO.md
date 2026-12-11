@@ -225,6 +225,7 @@ LLVM は WASM プラグインの中では動かせないため、ネイティブ
 
 ## アプリ / UI
 
+- [x] インスペクタに実行ファイルのコンパイラ情報とデコンパイル時の ABI を表示
 - [x] 🟡 バックエンドとフロントエンドを OpenAPI で結合する（`bunkai-api`、生成した型、デスクトップ版も同じ HTTP API）
 - [ ] 🟢 デスクトップ版の API 経路を macOS / Linux の実機で確認する
 - [ ] 🟢 型の生成（`tools/openapi/`）を `app/` に統合する。TypeScript 7.1 の安定版だけでは足りず、TS 7 で動く生成ツールへの乗り換えが必要（`openapi-typescript` は 2026-09 にメンテナンスモードになり更新されない。[告知](https://github.com/openapi-ts/openapi-typescript/issues/2874)。2026-12 時点では `@hey-api/openapi-ts` 0.99 も TS 7.0 で起動に失敗する）。7.1 の安定版が出たら候補を調べ直す。同じリポジトリの `openapi-fetch` の扱いも合わせて確認する

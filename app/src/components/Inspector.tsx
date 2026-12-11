@@ -14,6 +14,21 @@ export function Inspector() {
   const [xr, setXr] = useState<Xrefs | null>(null);
   useEffect(() => { if (cur) api.xrefs(cur).then(setXr).catch(() => setXr(null)); }, [cur, rev]);
   if (!info) return <section className="panel"><div className="tabs"><div className="tab on">{t("tabs.inspector")}</div></div></section>;
+  const compiler = info.compiler;
+  const version = compiler?.version;
+  const compilerVersion = version?.kind === "exact" ? version.value
+    : version?.kind === "range" ? version.before
+      ? t("inspector.versionRange", { first: version.first, before: version.before })
+      : t("inspector.versionAtLeast", { first: version.first })
+    : t("inspector.versionUnknown");
+  const abiNames: Record<string, string> = {
+    go: t("inspector.abiGo"),
+    "go-stack": t("inspector.abiGoStack"),
+    sysv: "System V AMD64",
+    win64: "Microsoft x64",
+    aapcs64: "AAPCS64",
+    riscv: "RISC-V",
+  };
   return (
     <section className="panel">
       <div className="tabs"><div className="tab on">{t("tabs.inspector")}</div></div>
@@ -62,6 +77,15 @@ export function Inspector() {
         <div className="kv">
           <div>{t("inspector.format")}</div><div>{info.format}</div>
           <div>{t("inspector.arch")}</div><div>{info.arch} ({info.bits}-bit {info.endian})</div>
+          {compiler && (
+            <>
+              <div>{t("inspector.compiler")}</div><div>{compiler.toolchain}</div>
+              <div>{t("inspector.compilerVersion")}</div><div>{compilerVersion}</div>
+            </>
+          )}
+          {info.decompile_abi && (
+            <><div>{t("inspector.decompileAbi")}</div><div>{abiNames[info.decompile_abi] ?? info.decompile_abi}</div></>
+          )}
           <div>{t("inspector.entry")}</div><div><span className="tok addr" onClick={() => go(info.entry)}>{info.entry}</span></div>
           <div>{t("inspector.base")}</div><div>{info.base}</div>
           <div>{t("inspector.size")}</div><div>{t("inspector.bytes", { value: info.file_size.toLocaleString(i18n.language) })}</div>
