@@ -8,6 +8,7 @@
 //!   `llvm.opt` → `ir.llvm.opt`) to a plugin registry.
 
 pub mod abi;
+mod clobber;
 pub mod lift;
 pub mod operand;
 pub mod opt;

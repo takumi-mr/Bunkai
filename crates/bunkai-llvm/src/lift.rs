@@ -19,6 +19,7 @@
 //! count is guessed at the call site: the contiguous outgoing slots stored in the
 //! block that the caller never reads back.
 
+use crate::clobber;
 use crate::operand::{GPRS, Mem, Operand, RBP, RIP, RSP, Reg, XMM, parse, split};
 use bunkai_core::lift::Registers;
 use bunkai_core::{Arch, Flow, Function, Insn, Program};
@@ -254,6 +255,8 @@ struct Lifter<'a> {
     registers: Option<Registers>,
     base: u64,
     cur: Option<u64>,
+    /// registers that survive the call or jump of an instruction (see [`clobber`])
+    kept: HashMap<u64, clobber::Set>,
     used: std::collections::BTreeSet<u64>,
     /// stack slots written so far (`rbp-0x14`): metadata index and width of the first store
     slot_vars: BTreeMap<String, (usize, u32)>,
@@ -301,6 +304,10 @@ impl Lifter<'_> {
     fn return_reg(&self) -> &'static str {
         self.registers
             .map_or("rax", |r| r.names[usize::from(r.args[0])])
+    }
+
+    fn return_index(&self) -> usize {
+        self.registers.map_or(0, |r| usize::from(r.args[0]))
     }
 
     fn ret(&mut self) {
@@ -812,10 +819,17 @@ impl Lifter<'_> {
         let r = self.calc(format!("call {word} {callee}({})", args.join(", ")));
         // `undef`, not `poison`: `sete al` keeps the other bits of the register, and
         // poison among them would spoil the byte that was written
-        for r in self.abi.clobbered.clone() {
-            self.emit(format!("store {word} undef, ptr %{}", self.names()[r]));
+        // some callees leave registers alone that the caller still needs
+        let kept = self.cur.and_then(|a| self.kept.get(&a).copied());
+        let survives = |reg: usize| kept.is_some_and(|k| k & (1 << reg) != 0);
+        for reg in self.abi.clobbered.clone() {
+            if !survives(reg) {
+                self.emit(format!("store {word} undef, ptr %{}", self.names()[reg]));
+            }
         }
-        self.emit(format!("store {word} {r}, ptr %{}", self.return_reg()));
+        if !survives(self.return_index()) {
+            self.emit(format!("store {word} {r}, ptr %{}", self.return_reg()));
+        }
         // further result registers: values the callee produced, known only through the call
         for (k, reg) in self.abi.results.clone().into_iter().enumerate() {
             let n = k + 1;
@@ -1453,6 +1467,7 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         registers: None,
         base: f.blocks.iter().map(|b| b.start).min().unwrap_or(f.addr),
         cur: None,
+        kept: clobber::kept(prog, f, abi, 0),
         used: Default::default(),
         slot_vars: BTreeMap::new(),
         read_slots: read_slots(f, &heights),
