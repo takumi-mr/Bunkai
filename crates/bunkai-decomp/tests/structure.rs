@@ -402,3 +402,28 @@ m:
     assert!(out.contains("__ret1("), "{out}");
     assert!(!out.contains(":="), "{out}");
 }
+
+#[test]
+fn an_address_plus_a_constant_is_kept() {
+    let out = c(r#"
+define i8 @f() {
+  %v = load i8, ptr inttoptr (i64 add (i64 ptrtoint (ptr @table to i64), i64 6) to ptr)
+  ret i8 %v
+}
+"#);
+    assert!(out.contains("&table + 6"), "{out}");
+}
+
+#[test]
+fn names_are_identifiers_and_flags_are_no_arguments() {
+    let out = c(r#"
+define i64 @f(i64 %a) {
+  %n = call i64 @llvm.ctlz.i64(i64 %a, i1 false)
+  %v = load i64, ptr @completed.0
+  %s = add i64 %n, %v
+  ret i64 %s
+}
+"#);
+    assert!(out.contains("&completed_0"), "{out}");
+    assert!(out.contains("ctlz_i64(a)"), "{out}");
+}

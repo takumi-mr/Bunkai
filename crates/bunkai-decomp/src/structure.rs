@@ -1111,6 +1111,11 @@ fn intrinsic(n: &str, args: &mut Vec<Expr>) -> String {
     let (base, width) = rest.rsplit_once(".i").map_or((rest, ""), |(b, w)| (b, w));
     match base {
         "bswap" => format!("__builtin_bswap{width}"),
+        // the second argument only says what the optimizer may assume of zero or the minimum
+        "abs" | "ctlz" | "cttz" => {
+            args.truncate(1);
+            rest.replace('.', "_")
+        }
         "fshl" | "fshr" if args.len() == 3 && args[0] == args[1] => {
             args.remove(1);
             format!(
