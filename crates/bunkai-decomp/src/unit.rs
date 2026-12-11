@@ -1,0 +1,229 @@
+//! Decompiled functions as one C file that compiles on its own: the types, the
+//! structures, and a declaration of everything the code names but does not define.
+
+use crate::ast::{Expr, Function, Stmt, Struct, Ty};
+use crate::datamodel::{DataModel, TypeStyle, with_style};
+use crate::proto::{self, Proto};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fmt::Write;
+
+/// Names the library headers would define, as far as the prototypes use them.
+const TYPEDEFS: &[(&str, &str)] = &[
+    ("ssize_t", "typedef intptr_t ssize_t;"),
+    ("off_t", "typedef int64_t off_t;"),
+    ("time_t", "typedef int64_t time_t;"),
+    ("clock_t", "typedef int64_t clock_t;"),
+    ("FILE", "typedef struct FILE FILE;"),
+    ("DIR", "typedef struct DIR DIR;"),
+    ("BOOL", "typedef int32_t BOOL;"),
+    ("DWORD", "typedef uint32_t DWORD;"),
+    ("UINT", "typedef uint32_t UINT;"),
+    ("LONG", "typedef int32_t LONG;"),
+    ("HRESULT", "typedef int32_t HRESULT;"),
+    ("WPARAM", "typedef uintptr_t WPARAM;"),
+    ("LPARAM", "typedef intptr_t LPARAM;"),
+    ("LRESULT", "typedef intptr_t LRESULT;"),
+    ("HANDLE", "typedef void *HANDLE;"),
+    ("HWND", "typedef void *HWND;"),
+    ("HDC", "typedef void *HDC;"),
+    ("HKEY", "typedef void *HKEY;"),
+    ("HMENU", "typedef void *HMENU;"),
+    ("HMODULE", "typedef void *HMODULE;"),
+    ("HINSTANCE", "typedef void *HINSTANCE;"),
+    ("HGDIOBJ", "typedef void *HGDIOBJ;"),
+    ("HCURSOR", "typedef void *HCURSOR;"),
+    ("HICON", "typedef void *HICON;"),
+    ("HGLOBAL", "typedef void *HGLOBAL;"),
+    ("HLOCAL", "typedef void *HLOCAL;"),
+];
+
+/// The definition of an operation of LLVM the output writes as a call (`smin_i32`).
+fn intrinsic(name: &str) -> Option<String> {
+    let (op, width) = name.rsplit_once("_i")?;
+    let bits: u32 = width
+        .parse()
+        .ok()
+        .filter(|b| matches!(b, 8 | 16 | 32 | 64))?;
+    let (s, u) = (format!("int{bits}_t"), format!("uint{bits}_t"));
+    let two = |t: &str, body: &str| format!("static inline {t} {name}({t} a, {t} b) {{ {body} }}");
+    let one = |body: String| format!("static inline {u} {name}({u} a) {{ {body} }}");
+    let low = bits - 1;
+    Some(match op {
+        "smin" => two(&s, "return a < b ? a : b;"),
+        "smax" => two(&s, "return a > b ? a : b;"),
+        "umin" => two(&u, "return a < b ? a : b;"),
+        "umax" => two(&u, "return a > b ? a : b;"),
+        "uadd_sat" => two(&u, &format!("{u} r = a + b; return r < a ? ({u})-1 : r;")),
+        "usub_sat" => two(&u, "return a > b ? a - b : 0;"),
+        "abs" => one(format!("return ({s})a < 0 ? ({u})(0 - a) : a;")),
+        "ctpop" => one("return __builtin_popcountll(a);".to_string()),
+        "ctlz" => one(format!(
+            "return a ? __builtin_clzll(a) - (64 - {bits}) : {bits};"
+        )),
+        "cttz" => one(format!("return a ? __builtin_ctzll(a) : {bits};")),
+        "fshl" => format!(
+            "static inline {u} {name}({u} a, {u} b, {u} n) {{ n &= {low}; return n ? ({u})(a << n | b >> ({bits} - n)) : a; }}"
+        ),
+        "fshr" => format!(
+            "static inline {u} {name}({u} a, {u} b, {u} n) {{ n &= {low}; return n ? ({u})(a << ({bits} - n) | b >> n) : b; }}"
+        ),
+        _ => return None,
+    })
+}
+
+fn declaration(ty: &Ty, name: &str) -> String {
+    let t = ty.c(true);
+    let space = if t.ends_with('*') { "" } else { " " };
+    format!("{t}{space}{name}")
+}
+
+fn prototype(name: &str, p: &Proto) -> String {
+    let mut params: Vec<String> = p.params.iter().map(|t| t.c(true)).collect();
+    if p.variadic {
+        params.push("...".into());
+    }
+    if params.is_empty() {
+        params.push("void".into());
+    }
+    format!("{}({});", declaration(&p.ret, name), params.join(", "))
+}
+
+/// Does `text` use `word` as a whole identifier?
+fn mentions(text: &str, word: &str) -> bool {
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    text.match_indices(word)
+        .any(|(i, _)| !text[..i].ends_with(part) && !text[i + word.len()..].starts_with(part))
+}
+
+/// The C file of `functions`, with the structures they use. `signature` gives the
+/// types of functions that are named but not among them.
+///
+/// The file compiles; it links only as far as the code does not read data of the
+/// binary or reach what could not be lifted (`__bunkai_unlifted`, an unresolved
+/// `__bunkai_indirect_jump`).
+pub fn emit(
+    mut functions: Vec<Function>,
+    signature: &dyn Fn(&str) -> Option<Proto>,
+    is_function: &dyn Fn(&str) -> bool,
+    model: &DataModel,
+    style: TypeStyle,
+) -> String {
+    // Functions of one name (static ones of different files) get apart. A call
+    // does not say which it means, so the name itself stays declared on its own.
+    let mut count: BTreeMap<String, usize> = BTreeMap::new();
+    for f in &functions {
+        *count.entry(f.name.clone()).or_default() += 1;
+    }
+    for (i, f) in functions.iter_mut().enumerate() {
+        if count[&f.name] > 1 {
+            f.name = format!("{}_{i}", f.name);
+        }
+    }
+    let defined: HashSet<String> = functions.iter().map(|f| f.name.clone()).collect();
+    let mut structs: BTreeMap<usize, Struct> = BTreeMap::new();
+    for f in &mut functions {
+        for s in std::mem::take(&mut f.structs) {
+            structs.entry(s.id).or_insert(s);
+        }
+    }
+    let mut called: BTreeSet<String> = BTreeSet::new();
+    let mut named: BTreeSet<String> = BTreeSet::new();
+    for f in &functions {
+        for s in &f.body {
+            s.walk(&mut |x: &Stmt| {
+                x.each_expr_shallow(&mut |e| {
+                    e.walk(&mut |y| match y {
+                        Expr::Call { callee, .. } => {
+                            if let Expr::Global(g) = &**callee {
+                                called.insert(g.clone());
+                            }
+                        }
+                        Expr::Global(g) => {
+                            named.insert(crate::ast::global_name(g));
+                        }
+                        _ => {}
+                    })
+                })
+            });
+        }
+    }
+
+    with_style(style, || {
+        let mut body = String::new();
+        for s in structs.values() {
+            let _ = writeln!(body, "{}", crate::ast::struct_declaration(s));
+        }
+        // declarations of what is defined below
+        for f in &functions {
+            let params = f.params.iter().map(|p| p.1.clone()).collect();
+            let own = Proto {
+                ret: f.ret.clone(),
+                params,
+                variadic: false,
+            };
+            let _ = writeln!(body, "{}", prototype(&f.name, &own));
+        }
+        body.push('\n');
+        // and of the rest
+        let functions_named = named.iter().filter(|n| is_function(n)).cloned();
+        let external: BTreeSet<String> = called
+            .iter()
+            .cloned()
+            .chain(functions_named)
+            .filter(|n| !defined.contains(n) && !n.starts_with("__builtin_"))
+            .collect();
+        for name in &external {
+            if let Some(definition) = intrinsic(name) {
+                let _ = writeln!(body, "{definition}");
+                continue;
+            }
+            let several = count.get(name).is_some_and(|&n| n > 1);
+            match signature(name)
+                .or_else(|| proto::lookup(name, model))
+                .filter(|_| !several)
+            {
+                Some(p) => {
+                    let _ = writeln!(body, "{}", prototype(name, &p));
+                }
+                // nothing is known: any arguments
+                None => {
+                    let _ = writeln!(body, "{} {name}();", Ty::Int(64).c(true));
+                }
+            }
+        }
+        for name in named
+            .iter()
+            .filter(|n| !defined.contains(*n) && !external.contains(*n) && !called.contains(*n))
+        {
+            let _ = writeln!(body, "extern char {name};");
+        }
+        body.push('\n');
+        for f in &functions {
+            let _ = writeln!(body, "{}", f.to_c());
+        }
+
+        let mut out =
+            String::from("#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n");
+        for (name, line) in TYPEDEFS {
+            if mentions(&body, name) {
+                let _ = writeln!(out, "{line}");
+            }
+        }
+        // structures point to each other, also to ones that are not defined here
+        let tags: BTreeSet<&str> = body
+            .match_indices("struct ")
+            .filter_map(|(i, _)| {
+                body[i + 7..]
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .next()
+            })
+            .filter(|t| !t.is_empty())
+            .collect();
+        for t in tags {
+            let _ = writeln!(out, "struct {t};");
+        }
+        out.push('\n');
+        out.push_str(&body);
+        out
+    })
+}
