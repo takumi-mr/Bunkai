@@ -17,7 +17,12 @@ struct RiscV;
 impl Semantics for RiscV {
     fn is_call(&self, m: &str, op: &str) -> bool {
         matches!(m, "call" | "c.jal" | "c.jalr")
-            || (matches!(m, "jal" | "jalr") && (op.starts_with("ra") || !op.contains(',')))
+            || (matches!(m, "jal" | "jalr")
+                && (op.starts_with("ra")
+                    || op.starts_with("x1,")
+                    || op.starts_with("t0,")
+                    || op.starts_with("x5,")
+                    || !op.contains(',')))
     }
     fn is_ret(&self, m: &str, op: &str) -> bool {
         m == "ret"

@@ -948,8 +948,11 @@ fn bin(op: &str, ty: &Ty, a: Expr, b: Expr) -> Expr {
         "sub" if a == Expr::Int(0) => Expr::Un(UnOp::Neg, Box::new(b)),
         "sub" => Expr::bin(B::Sub, a, b),
         "mul" => Expr::bin(B::Mul, a, b),
-        "sdiv" => Expr::bin(B::SDiv, a, b),
-        "srem" => Expr::bin(B::SRem, a, b),
+        "sdiv" | "fdiv" => Expr::bin(B::SDiv, a, b),
+        "srem" | "frem" => Expr::bin(B::SRem, a, b),
+        "fadd" => Expr::bin(B::Add, a, b),
+        "fsub" => Expr::bin(B::Sub, a, b),
+        "fmul" => Expr::bin(B::Mul, a, b),
         "udiv" => Expr::bin(B::UDiv, as_unsigned(a, bits), as_unsigned(b, bits)),
         "urem" => Expr::bin(B::URem, as_unsigned(a, bits), as_unsigned(b, bits)),
         "shl" => Expr::bin(B::Shl, a, b),
@@ -1026,6 +1029,32 @@ fn icmp(pred: &str, ty: &Ty, a: Expr, b: Expr) -> Expr {
     Expr::bin(op, a, b)
 }
 
+fn fcmp(pred: &str, a: Expr, b: Expr) -> Expr {
+    use BinOp as B;
+    match pred {
+        "oeq" | "ueq" => Expr::bin(B::Eq, a, b),
+        "one" | "une" => Expr::bin(B::Ne, a, b),
+        "olt" | "ult" => Expr::bin(B::FLt, a, b),
+        "ole" | "ule" => Expr::bin(B::FLe, a, b),
+        "ogt" | "ugt" => Expr::bin(B::FGt, a, b),
+        "oge" | "uge" => Expr::bin(B::FGe, a, b),
+        "uno" => Expr::Call {
+            callee: Box::new(Expr::Global("__isnan".into())),
+            args: vec![a, b],
+        },
+        "ord" => Expr::Un(
+            UnOp::LNot,
+            Box::new(Expr::Call {
+                callee: Box::new(Expr::Global("__isnan".into())),
+                args: vec![a, b],
+            }),
+        ),
+        "true" => Expr::Bool(true),
+        "false" => Expr::Bool(false),
+        _ => Expr::Raw(format!("fcmp {pred}")),
+    }
+}
+
 fn cast(op: &str, from: &Ty, to: &Ty, e: Expr) -> Expr {
     match op {
         "zext" if *from == Ty::Bool => e,
@@ -1038,6 +1067,16 @@ fn cast(op: &str, from: &Ty, to: &Ty, e: Expr) -> Expr {
             }),
         ),
         "zext" | "sext" => extend(op == "sext", from, to, e),
+        "fptoui" | "uitofp" => Expr::Cast {
+            ty: to.clone(),
+            signed: false,
+            e: Box::new(e),
+        },
+        "fpext" | "fptrunc" | "fptosi" | "sitofp" => Expr::Cast {
+            ty: to.clone(),
+            signed: true,
+            e: Box::new(e),
+        },
         "trunc" if *to == Ty::Bool => Expr::bin(BinOp::And, e, Expr::Int(1)),
         "trunc" => Expr::Cast {
             ty: to.clone(),
@@ -1189,7 +1228,10 @@ fn count_conversions(fmt: &str) -> usize {
 
 fn intrinsic(n: &str, args: &mut Vec<Expr>) -> String {
     let rest = &n["llvm.".len()..];
-    let (base, width) = rest.rsplit_once(".i").map_or((rest, ""), |(b, w)| (b, w));
+    let (base, width) = rest
+        .rsplit_once(".i")
+        .or_else(|| rest.rsplit_once(".f"))
+        .map_or((rest, ""), |(b, w)| (b, w));
     match base {
         "bswap" => format!("__builtin_bswap{width}"),
         // the second argument only says what the optimizer may assume of zero or the minimum
@@ -1197,6 +1239,19 @@ fn intrinsic(n: &str, args: &mut Vec<Expr>) -> String {
             args.truncate(1);
             rest.replace('.', "_")
         }
+        "fma" | "fmuladd" => "fma".into(),
+        "fabs" => "fabs".into(),
+        "sqrt" => "sqrt".into(),
+        "rint" => "rint".into(),
+        "floor" => "floor".into(),
+        "ceil" => "ceil".into(),
+        "trunc" => "trunc".into(),
+        "round" => "round".into(),
+        "minnum" | "minimum" => "fmin".into(),
+        "maxnum" | "maximum" => "fmax".into(),
+        "copysign" => "copysign".into(),
+        "bitreverse" => "__builtin_bitreverse".into(),
+        "ctpop" => "__builtin_popcount".into(),
         "fshl" | "fshr" if args.len() == 3 && args[0] == args[1] => {
             args.remove(1);
             format!(
@@ -1265,6 +1320,13 @@ impl<'a> S<'a> {
                 .ok()
                 .and_then(|a| self.o.string_addrs.get(&a))
                 .map_or(Expr::Int(*i), |t| Expr::Str(t.clone())),
+            Value::Float(s) => {
+                if let Some(pos) = s.strip_prefix('-') {
+                    Expr::Un(UnOp::Neg, Box::new(Expr::Name(pos.to_string())))
+                } else {
+                    Expr::Name(s.clone())
+                }
+            }
             Value::Bool(b) => Expr::Bool(*b),
             Value::Global(g) => self
                 .o
@@ -1365,6 +1427,10 @@ impl<'a> S<'a> {
             Op::Icmp { pred, a, b } => {
                 let (a, b) = (self.val(a), self.val(b));
                 icmp(pred, &i.opty, a, b)
+            }
+            Op::Fcmp { pred, a, b } => {
+                let (a, b) = (self.val(a), self.val(b));
+                fcmp(pred, a, b)
             }
             Op::Cast { op, v } => {
                 let e = self.val(v);
