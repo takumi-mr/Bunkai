@@ -53,3 +53,4 @@ F long last_scale(long *c, long a, long b) { relay(c); return scale(a, b); }
 
 F long signed_bytes(const signed char *s, long n) { long r = 0; for (long i = 0; i < (n & 15); i++) r = r * 3 + (s[i] < 0 ? -s[i] : s[i] / 2); return r; }
 F long unsigned_bytes(const unsigned char *s, long n) { long r = 0; for (long i = 0; i < (n & 15); i++) r = r * 3 + (s[i] > 127 ? s[i] - 128 : s[i] / 2); return r; }
+F long widen(int a, int b) { int d = (int)((unsigned)a - (unsigned)b); return d < 0 ? (long)(unsigned)d : (long)d * 2; }

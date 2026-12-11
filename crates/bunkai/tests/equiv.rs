@@ -142,6 +142,10 @@ const CASES: &[(&str, &str)] = &[
         "unsigned_bytes",
         r#"for (int k = 0; k < 16; k++) s1[k] = s2[k] = (char)rnd(); long n = rnd(); CHECK(name, unsigned_bytes((void *)s1, n), D(unsigned_bytes)(s2, n));"#,
     ),
+    (
+        "widen",
+        r#"long a = rnd(), b = rnd(); CHECK(name, widen(a, b), D(widen)(a, b));"#,
+    ),
 ];
 
 /// gcc settings, and what plain `char` is for clang: the output must not depend on

@@ -464,3 +464,56 @@ define i64 @f(i64 %a) {
     assert!(out.contains("&completed_0"), "{out}");
     assert!(out.contains("ctlz_i64(a)"), "{out}");
 }
+
+#[test]
+fn a_zero_extension_of_a_signed_value_says_that_it_is_unsigned() {
+    let out = c(r#"
+define i32 @f(ptr %p) {
+  %b = load i8, ptr %p
+  %w = zext i8 %b to i32
+  %neg = icmp slt i8 %b, 0
+  %r = select i1 %neg, i32 %w, i32 0
+  ret i32 %r
+}
+"#);
+    // the byte is compared as signed, so the variable is; extending it is not
+    assert!(out.contains("(uint32_t)(uint8_t)"), "{out}");
+}
+
+#[test]
+fn an_extension_of_a_value_that_has_the_type_needs_one_cast() {
+    let out = c(r#"
+define i64 @f(ptr %p) {
+  %b = load i8, ptr %p
+  %w = zext i8 %b to i64
+  ret i64 %w
+}
+"#);
+    assert!(out.contains("(uint64_t)*(uint8_t *)p"), "{out}");
+}
+
+#[test]
+fn memory_that_is_zero_extended_is_read_as_unsigned() {
+    let out = c(r#"
+define i64 @f(ptr %p) {
+  %v = load i32, ptr %p
+  %neg = icmp slt i32 %v, 0
+  %w = zext i32 %v to i64
+  %r = select i1 %neg, i64 %w, i64 0
+  ret i64 %r
+}
+"#);
+    assert!(!out.contains("(uint32_t)*(int32_t *)"), "{out}");
+}
+
+#[test]
+fn a_sign_extended_condition_is_all_ones() {
+    let out = c(r#"
+define i32 @f(i32 %a) {
+  %t = icmp eq i32 %a, 0
+  %m = sext i1 %t to i32
+  ret i32 %m
+}
+"#);
+    assert!(out.contains("-(int32_t)(a == 0)"), "{out}");
+}
