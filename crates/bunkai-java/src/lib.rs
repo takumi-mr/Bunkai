@@ -12,6 +12,7 @@
 mod cleanup;
 mod exceptions;
 mod print;
+mod reach;
 mod simulate;
 mod types;
 
@@ -154,6 +155,12 @@ fn build(
     plan: Option<&exceptions::Plan>,
 ) -> Result<Option<Method>, String> {
     let mut sim = simulate::run(p, f, renamed, plan)?;
+    // prove on the code as it is in the file, where each copy of a `finally` runs
+    let decisions = match plan {
+        Some(_) => reach::decide(f, &simulate::run(p, f, renamed, None)?),
+        None => reach::decide(f, &sim),
+    };
+    let pruned = reach::apply(&mut sim, &decisions);
     let to = cleanup::thread_jumps(&mut sim.blocks);
     for t in &mut sim.tries {
         if t.covered[to[t.entry]] {
@@ -187,7 +194,7 @@ fn build(
     };
     let mut structurizer = Structurizer::new(Cfg::rooted(&succs, sim.entry));
     let mut body = structurizer.run(&mut source, sim.entry);
-    if !nodes.is_empty() && !faithful(&structurizer, &source, &succs, sim.entry) {
+    if !nodes.is_empty() && !faithful(&structurizer, &source, &succs, sim.entry, pruned) {
         return Ok(None);
     }
     for (target, caught) in sim.handlers {
@@ -285,8 +292,14 @@ fn build(
 }
 
 /// Whether every block that can throw ended up inside exactly the statements that
-/// cover it.
-fn faithful(s: &Structurizer, source: &Blocks, succs: &[Vec<usize>], entry: usize) -> bool {
+/// cover it. `pruned`: some code was proven not to run.
+fn faithful(
+    s: &Structurizer,
+    source: &Blocks,
+    succs: &[Vec<usize>],
+    entry: usize,
+    pruned: bool,
+) -> bool {
     let mut seen = vec![false; succs.len()];
     let mut work = vec![entry];
     while let Some(b) = work.pop() {
@@ -297,8 +310,8 @@ fn faithful(s: &Structurizer, source: &Blocks, succs: &[Vec<usize>], entry: usiz
     (0..succs.len()).all(|b| {
         let node = b >= source.nodes;
         if !seen[b] || !(node || source.throwing[b]) {
-            // a statement nothing enters would be lost
-            return seen[b] || !node;
+            // a statement nothing enters would be lost, unless it is dead code
+            return seen[b] || !node || pruned;
         }
         let inside = s.regions_of(b);
         s.is_emitted(b)

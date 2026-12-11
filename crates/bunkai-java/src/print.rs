@@ -50,7 +50,7 @@ fn list(args: &[Expr]) -> String {
         .join(", ")
 }
 
-fn expr(e: &Expr, min: u8) -> String {
+pub(crate) fn expr(e: &Expr, min: u8) -> String {
     let s = match e {
         Expr::Var(v) | Expr::Name(v) | Expr::Global(v) | Expr::Raw(v) => v.clone(),
         Expr::Int(v) => v.to_string(),

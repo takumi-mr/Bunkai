@@ -77,7 +77,8 @@ LLVM は WASM プラグインの中では動かせないため、ネイティブ
 - [x] 🔴 x86-64 のリフト：レジスタとフラグを alloca に置き、スタックは静的なスタック高さ解析で `%frame` の中のスロットに対応づける。条件分岐は直前の比較から `icmp` を直接作る（パス `lift.llvm`：`requires: cfg` → `provides: ir.llvm`、CLI `bunkai lift`）
 - [x] 🔴 最適化パス（`llvm.opt`）：sroa / early-cse / instcombine / simplifycfg / gvn / adce で、レジスタ操作とスタックの退避を SSA の式にまとめる
 - [x] 🟡 難読化解除の初期対応：LLVM IR の定数伝播と整数比較の制約解析で、結果が確定する分岐と到達不能コードを構造化前に整理する
-- [ ] 🟡 TypeScript / Java などの入口を追加する際に、各入力の型変換・副作用・例外を考慮して分岐の到達可能性を判定し、証明済みの結果を使う CFG 整理を共通化する
+- [x] 🟡 Java の入口で、型変換・副作用・例外を考慮して分岐の到達可能性を判定し、証明できた分岐を取り除く（`bunkai-decomp` の `reach.rs`。言語ごとの意味は `Semantics` で与える）
+- [ ] 🟢 `reach.rs` の対象を広げる：`null` かどうか、変数どうしの関係（`x < y` の後の `y <= x`）、`static final` の値。TypeScript の入口を追加するときは、その数値の意味に合わせる
 - [x] 🟡 python3（約 9,000 関数）と coreutils の全関数で、リフトした IR が LLVM の検証を通ることを確認
 - [ ] 🟡 リフトできない命令を減らす：x87、SSE の浮動小数点・整数 SIMD、`rep movs` / `rep stos`（memcpy / memset に変換）、`notrack jmp`、8 ビットの mul / div
 - [ ] 🟡 グローバル変数の型：今は `external global i8` へのポインタ。参照の幅からサイズと型を推測する
@@ -145,6 +146,7 @@ LLVM は WASM プラグインの中では動かせないため、ネイティブ
 - [x] 🟡 Java 風のコードへのデコンパイル（`bunkai-java`。LLVM は通さない。`if` / ループ / `switch` / `&&` / `||` / 三項演算子、文字列の連結、ラムダ、デバッグ情報の変数名、名前変更の反映。制御構造の復元は `structurize.rs` をネイティブと共有）
 - [x] 🟡 `try` / `catch` / `finally` / `synchronized` の復元（`finally` の複製を除き、範囲が例外テーブルと一致しない場合はコメント付きの出力に戻す）
 - [ ] 🟢 `try` を復元できない形（大きい JAR で例外ハンドラを持つメソッドの 0.1〜2.3%）の対応と、try-with-resources（今は `addSuppressed` を含む `catch (Throwable)`）
+- [ ] 🟢 `javac` が `finally` の複製内の分岐先を書き換える形（Guava の `Monitor.enterWhen` など）。今は `catch (Throwable ..)` になり、通常の経路のコードが別に出る
 - [ ] 🟢 `catch` の変数と同じスロットを使う値の分離（デバッグ情報がないと型が `Object` になる）
 - [ ] 🟢 `invokedynamic`：ラムダの実体（`lambda$..`）を参照の xref にする（逆アセンブルとコールグラフ。デコンパイル結果には実体の名前が出る）
 - [ ] 🟢 `LineNumberTable`（元の行番号の表示）、`Signature`（ジェネリクスの型）、`MethodParameters`、チェック例外の `throws`

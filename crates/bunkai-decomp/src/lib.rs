@@ -14,6 +14,7 @@ pub mod cfg;
 pub mod datamodel;
 pub mod ir;
 pub mod proto;
+pub mod reach;
 pub mod structs;
 pub mod structure;
 pub mod structurize;

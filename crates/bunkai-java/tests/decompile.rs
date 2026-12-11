@@ -160,6 +160,28 @@ fn no_statement_needs_a_comment_or_a_goto() {
 }
 
 #[test]
+fn branches_that_go_one_way_are_removed() {
+    let p = sample("Opaque.class");
+    for name in ["constant", "parity", "nested", "counted", "selected"] {
+        let text = java(&p, &format!("Opaque.{name}"));
+        assert!(text.contains("always"), "{text}");
+        // the code that cannot run is gone
+        assert!(!text.contains("1000") && !text.contains("2000"), "{text}");
+    }
+    assert!(statements(&p, "Opaque.selected").ends_with("return arg0 + 1;"));
+}
+
+/// Overflow, NaN, calls, exceptions and truncation each keep a branch open.
+#[test]
+fn branches_that_can_go_both_ways_stay() {
+    let p = sample("Opaque.class");
+    for name in ["overflow", "nan", "effect", "caught", "finished", "wrapped"] {
+        let text = java(&p, &format!("Opaque.{name}"));
+        assert!(!text.contains("always"), "{text}");
+    }
+}
+
+#[test]
 fn values_are_written_as_valid_java() {
     let p = sample("Flow.class");
     let text = java(&p, "Flow.written");
@@ -186,7 +208,7 @@ fn renamed_members_are_used() {
 
 #[test]
 fn every_method_defines_what_it_reads() {
-    for name in ["Hello.class", "Flow.class", "Throws.class"] {
+    for name in ["Hello.class", "Flow.class", "Throws.class", "Opaque.class"] {
         let p = sample(name);
         for f in p.functions.values() {
             let method = bunkai_java::decompile(&p, f, &|_| None).unwrap();
@@ -198,7 +220,7 @@ fn every_method_defines_what_it_reads() {
 
 #[test]
 fn damaged_files_do_not_panic() {
-    for name in ["Hello.class", "Flow.class", "Throws.class"] {
+    for name in ["Hello.class", "Flow.class", "Throws.class", "Opaque.class"] {
         let data = std::fs::read(format!("{SAMPLES}/{name}")).unwrap();
         for at in (8..data.len()).step_by(5) {
             for value in [0x00, 0x10, 0x59, 0xa7, 0xff] {
