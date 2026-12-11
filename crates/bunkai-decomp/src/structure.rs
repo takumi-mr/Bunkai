@@ -393,6 +393,7 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
         structs: vec![],
     };
     retype(&mut func, &s.model);
+    drop_known_casts(&mut func);
     func
 }
 
@@ -1028,16 +1029,15 @@ fn icmp(pred: &str, ty: &Ty, a: Expr, b: Expr) -> Expr {
 fn cast(op: &str, from: &Ty, to: &Ty, e: Expr) -> Expr {
     match op {
         "zext" if *from == Ty::Bool => e,
-        "zext" => Expr::Cast {
-            ty: to.clone(),
-            signed: false,
-            e: Box::new(e),
-        },
-        "sext" => Expr::Cast {
-            ty: to.clone(),
-            signed: true,
-            e: Box::new(e),
-        },
+        "sext" if *from == Ty::Bool => Expr::Un(
+            UnOp::Neg,
+            Box::new(Expr::Cast {
+                ty: to.clone(),
+                signed: true,
+                e: Box::new(e),
+            }),
+        ),
+        "zext" | "sext" => extend(op == "sext", from, to, e),
         "trunc" if *to == Ty::Bool => Expr::bin(BinOp::And, e, Expr::Int(1)),
         "trunc" => Expr::Cast {
             ty: to.clone(),
@@ -1045,6 +1045,87 @@ fn cast(op: &str, from: &Ty, to: &Ty, e: Expr) -> Expr {
             e: Box::new(e),
         },
         _ => e,
+    }
+}
+
+/// `zext` / `sext`. C extends by the type of the value, which need not be what the
+/// instruction extends from: a `signed char` variable that is zero-extended has to
+/// be an `unsigned char` first. [`drop_known_casts`] removes the casts that turn
+/// out to say nothing.
+fn extend(signed: bool, from: &Ty, to: &Ty, e: Expr) -> Expr {
+    let e = match from.bits() {
+        8 | 16 | 32 | 64 => Expr::Cast {
+            ty: from.clone(),
+            signed,
+            e: Box::new(e),
+        },
+        // C has no type of this width
+        n if !signed && n < 64 => Expr::bin(BinOp::And, e, Expr::Int((1i128 << n) - 1)),
+        _ => e,
+    };
+    Expr::Cast {
+        ty: to.clone(),
+        signed,
+        e: Box::new(e),
+    }
+}
+
+/// The C type of an integer expression as `(width, signed)`, where it is evident.
+fn c_type(e: &Expr, vars: &HashMap<String, Ty>) -> Option<(u32, bool)> {
+    let of = |t: &Ty, signed: bool| match t {
+        Ty::Int(b) => Some((*b, signed)),
+        Ty::UInt(b) => Some((*b, false)),
+        _ => None,
+    };
+    // arithmetic is done in `int` at least
+    let promoted =
+        |e: &Expr| c_type(e, vars).map(|(b, s)| if b < 32 { (32, true) } else { (b, s) });
+    match e {
+        Expr::Var(v) => of(vars.get(v)?, true),
+        Expr::Cast { ty, signed, .. } | Expr::Deref { ty, signed, .. } => of(ty, *signed),
+        Expr::Int(v) if i32::try_from(*v).is_ok() => Some((32, true)),
+        Expr::Bin(op, a, b) => match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor => {
+                let (a, b) = (promoted(a)?, promoted(b)?);
+                // the wider type wins; of one width, the unsigned one
+                Some(match a.0.cmp(&b.0) {
+                    std::cmp::Ordering::Greater => a,
+                    std::cmp::Ordering::Less => b,
+                    std::cmp::Ordering::Equal => (a.0, a.1 && b.1),
+                })
+            }
+            BinOp::Shl | BinOp::AShr | BinOp::LShr => promoted(a),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Remove casts of a value to a type that holds every value it can have anyway, where
+/// another cast follows.
+fn drop_known_casts(f: &mut Function) {
+    let vars: HashMap<String, Ty> = f.params.iter().chain(&f.locals).cloned().collect();
+    let mut rewrite = |e: &mut Expr| {
+        let Expr::Cast { e: outer, .. } = e else {
+            return;
+        };
+        while let Expr::Cast {
+            ty: Ty::Int(n),
+            signed,
+            e: x,
+        } = &**outer
+        {
+            let holds = c_type(x, &vars).is_some_and(|(b, s)| {
+                (b == *n && s == *signed) || (b < *n && (s == *signed || !s))
+            });
+            if !holds {
+                break;
+            }
+            **outer = (**x).clone();
+        }
+    };
+    for st in &mut f.body {
+        st.each_expr_mut(&mut |e| e.walk_mut(&mut rewrite));
     }
 }
 

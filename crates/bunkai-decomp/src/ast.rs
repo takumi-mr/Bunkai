@@ -693,7 +693,16 @@ pub fn expr(e: &Expr, min: u8) -> String {
             let p = op.prec();
             format!("{} {} {}", expr(a, p), op.sym(), expr(b, p + 1))
         }
-        Expr::Cast { ty, signed, e } => format!("({}){}", ty.c(*signed), expr(e, 14)),
+        Expr::Cast { ty, signed, e } => match &**e {
+            // converting what is read to the same width: read it as that type
+            Expr::Deref { ty: read, ptr, .. }
+                if matches!((ty, read), (Ty::Int(a), Ty::Int(b)) if a == b)
+                    && !matches!(**ptr, Expr::Field(..)) =>
+            {
+                format!("*({} *){}", ty.c(*signed), expr(ptr, 14))
+            }
+            _ => format!("({}){}", ty.c(*signed), expr(e, 14)),
+        },
         Expr::Deref { ty, signed, ptr } => match &**ptr {
             Expr::Field(base, name) => format!("{}->{name}", expr(base, 16)),
             _ => format!("*({} *){}", ty.c(*signed), expr(ptr, 14)),
