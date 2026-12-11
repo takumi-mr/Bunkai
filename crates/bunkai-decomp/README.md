@@ -27,6 +27,7 @@
   - `structure.rs` の `slot_classes` が phi やキャストでつながる値を同一変数に束ね、`Function.slots`（C 変数名 → スロット）を返します。ユーザー定義名や AI の仮ラベル（`Annotations.var_names` / `suggested_vars`）の適用は `bunkai-service` 側で行い、`bunkai-decomp` は名前を持ちません。
 - **データモデルと型表記**
   - AST はビット幅（`Ty::Int(32)` など）のみを保持し、`int` / `long` / `int32_t` などの表記は出力時に `DataModel` / `TypeStyle`（`to_c_styled` / `with_style`）が決定します。
+  - `--standalone` の出力は、読み取った対象と違う環境でコンパイルされうるので、数値の 1 バイト型を `signed char` / `unsigned char` と明示します（画面の表示は対象の ABI に合わせて `char` を使います）。ライブラリ関数の型にある `char *` はそのままです。
   - 幅から型名文字列への変換は `Ty::c` に一元化し、他の場所で型名を直接文字列として書きません。バイナリからのデータモデル判定（`model_for`）は `bunkai-service::decompile` が担います。
 - **型の推定**
   - プロトタイプ：`proto.rs` の表は 1 行 1 宣言の C です。IAT / GOT のスロットを読んで呼ぶ命令は、リフタがインポート名の直接呼び出しにするので表が適用されます。UCRT の `_o_` 接頭辞は外して引きます。
