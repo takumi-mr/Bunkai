@@ -155,7 +155,28 @@ LLVM は WASM プラグインの中では動かせないため、ネイティブ
 - [ ] 🟢 クラス単位の出力（フィールド宣言、継承、全メソッド）と、`import` にする完全修飾名（今は単純名なので、同じ名前のクラスを区別できない）
 - [ ] 🟢 古いクラスファイルの `jsr` / `ret`（`gradle-api` で 29 万メソッド中 24 件がデコンパイルできない）
 - [ ] 🟢 AI の仮の名前（`naming_context`）に Java のデコンパイル結果を渡す
-- [ ] 🟢 jmod、ネストした JAR（fat JAR）、Android の DEX
+- [ ] 🟢 jmod、ネストした JAR（fat JAR）
+
+## 対応言語の追加（Zig / Objective-C / Swift）
+
+いずれもネイティブコードなので、読み込み・逆アセンブル・デコンパイルは今の仕組みを使います。足りないのは言語ごとの復元です。Zig → Objective-C → Swift の順に進めます（難しさの小さい順）。
+
+- [ ] 🟡 各言語の小さいサンプルを `samples/` に追加し、今の出力がどこまで読めるかを確認する（Objective-C と Swift の Mach-O は macOS でのビルドが必要になりそう。CI の macOS ランナーなど）
+- [ ] 🟡 Mach-O の chained fixups への対応を確認する（最近の macOS / iOS の既定。今のローダに専用の処理はない。インポート名の解決と Objective-C のメタデータ解析に影響する）
+- [ ] 🟢 Zig：言語プロファイル（判定、スライス `(ptr, len)`、エラー共用体、panic を到達不能に）
+- [ ] 🟡 Objective-C：クラス・メソッドのメタデータを読み、strip 済みでも `-[クラス名 メソッド名]` を復元する
+- [ ] 🟡 Objective-C：`objc_msgSend`（arm64 の selector stub を含む）を `[obj sel:arg]` に書き換え、ARC の `retain` / `release` を整理する
+- [ ] 🟢 Swift：名前のデマングルと言語プロファイル（判定、`retain` / `release` の整理）
+- [ ] 🟢 Swift：呼び出し規約（`self` は x20 / r13、エラーは x21 / r12）のリフト、型のメタデータと witness table の解析
+
+## Android（APK）
+
+- [ ] 🟡 APK を開く：中の `classes*.dex`、`lib/<abi>/*.so`、`AndroidManifest.xml` を一覧にして、解析する対象を選べるようにする（プロジェクト機能の複数バイナリと合わせる）
+- [ ] 🟡 DEX の読み込みと逆アセンブル（クラス・メソッド一覧、CFG、呼び出し・フィールド・文字列の xref）。Dalvik はレジスタ型のバイトコードで、JVM とは命令が別
+- [ ] 🟡 DEX の Java 風コードへのデコンパイル（`structurize.rs` と AST、`try` の復元、`reach.rs` は `bunkai-java` と共有する）
+- [ ] 🟢 バイナリ XML の `AndroidManifest.xml` と `resources.arsc` の復号（権限、コンポーネント、起点のクラス）
+- [ ] 🟢 JNI：`Java_<パッケージ>_<クラス>_<メソッド>` と `RegisterNatives` から、Java の `native` メソッドと `.so` の関数を相互に参照する
+- [ ] 🟢 R8 / ProGuard の `mapping.txt` を読み込んで名前を戻す
 
 ## アプリ / UI
 
