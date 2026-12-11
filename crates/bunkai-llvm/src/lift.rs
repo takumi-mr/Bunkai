@@ -816,7 +816,18 @@ impl Lifter<'_> {
             args.push(format!("i64 {v}"));
         }
         self.outgoing.clear();
+        let custom = target.and_then(|tg| (self.abi.custom_clobbers)(&self.name_of(tg)));
         let r = self.calc(format!("call {word} {callee}({})", args.join(", ")));
+        if let Some(only) = custom {
+            if let Some(&first) = only.first() {
+                self.emit(format!("store {word} {r}, ptr %{}", self.names()[first]));
+            }
+            for &reg in only.get(1..).unwrap_or(&[]) {
+                self.emit(format!("store {word} undef, ptr %{}", self.names()[reg]));
+            }
+            self.flags = None;
+            return;
+        }
         // `undef`, not `poison`: `sete al` keeps the other bits of the register, and
         // poison among them would spoil the byte that was written
         // some callees leave registers alone that the caller still needs
@@ -1513,6 +1524,14 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         }
         let init = if lf.abi.args.iter().any(|a| GPRS[*a] == r) {
             format!("%arg_{r}")
+        } else if lf.abi.live_in.iter().any(|a| GPRS[*a] == r) {
+            lf.decls
+                .entry(format!("__bunkai_reg_{r}"))
+                .or_insert_with(|| {
+                    format!("declare i64 @__bunkai_reg_{r}() memory(none) nounwind willreturn")
+                });
+            let _ = writeln!(head, "  %init_{r} = call i64 @__bunkai_reg_{r}()");
+            format!("%init_{r}")
         } else {
             "undef".into()
         };

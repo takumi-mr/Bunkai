@@ -1228,6 +1228,9 @@ impl<'a> S<'a> {
         if let Some(n) = name.strip_prefix("__bunkai_ret") {
             // another result register of a call (see `Abi::results`)
             name = format!("__ret{n}");
+        } else if let Some(r) = name.strip_prefix("__bunkai_reg_") {
+            // non-argument live-in register of an ABI (see `Abi::live_in`)
+            name = format!("__{r}");
         } else if name.starts_with("llvm.") {
             name = intrinsic(&name, &mut a);
         } else if let Some(&(_, fmt, drop, plain)) = PRINTF.iter().find(|p| p.0 == name) {

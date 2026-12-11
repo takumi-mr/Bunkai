@@ -18,14 +18,30 @@ pub struct Abi {
     /// where the arguments that do not fit in registers start, as an offset from `rsp` at the call
     /// (`None`: stack arguments are not modelled)
     pub stack_args: Option<i64>,
+    /// non-argument registers carrying an incoming runtime/context value on entry (indices into [`GPRS`])
+    pub live_in: Vec<usize>,
+    /// runtime helpers that preserve general registers except the returned slice (index 0 receives
+    /// the call return value; any remaining indices receive `undef`)
+    pub custom_clobbers: fn(&str) -> Option<&'static [usize]>,
 }
 
 fn none(_: &str) -> bool {
     false
 }
 
+fn no_custom_clobbers(_: &str) -> Option<&'static [usize]> {
+    None
+}
+
+fn strip_go_abi(n: &str) -> &str {
+    n.strip_suffix(".abi0")
+        .or_else(|| n.strip_suffix(".abiinternal"))
+        .unwrap_or(n)
+}
+
 /// Go's runtime: the stack-growth slow path (it re-runs the function afterwards) and panics.
 fn go_never_returns(n: &str) -> bool {
+    let n = strip_go_abi(n);
     matches!(
         n,
         "runtime.morestack"
@@ -43,6 +59,20 @@ fn go_never_returns(n: &str) -> bool {
                     || n == "runtime.panicoverflow"
                     || n == "runtime.panicfloat"
             }))
+}
+
+/// Go GC write-barrier stubs preserve `rax..r10`; `gcWriteBarrier1..8` only write `r11`.
+fn go_custom_clobbers(n: &str) -> Option<&'static [usize]> {
+    let n = strip_go_abi(n);
+    if let Some(rest) = n.strip_prefix("runtime.gcWriteBarrier") {
+        if rest.is_empty() {
+            return Some(&[]);
+        }
+        if matches!(rest, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8") {
+            return Some(&[11]);
+        }
+    }
+    None
 }
 
 fn idx(r: &str) -> usize {
@@ -74,6 +104,8 @@ impl Abi {
             results: vec![],
             never_returns: none,
             stack_args: None,
+            live_in: vec![],
+            custom_clobbers: no_custom_clobbers,
         }
     }
 
@@ -87,6 +119,8 @@ impl Abi {
             results: vec![],
             never_returns: none,
             stack_args: Some(0x20),
+            live_in: vec![],
+            custom_clobbers: no_custom_clobbers,
         }
     }
 
@@ -101,6 +135,8 @@ impl Abi {
             results: regs(&["rbx", "rcx", "rdi", "rsi", "r8", "r9", "r10", "r11"]),
             never_returns: go_never_returns,
             stack_args: None,
+            live_in: regs(&["rdx", "r14"]),
+            custom_clobbers: go_custom_clobbers,
         }
     }
 

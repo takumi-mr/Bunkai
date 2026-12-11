@@ -382,7 +382,7 @@ impl Pass<'_> {
                     let t = field.unwrap_or_else(|| ty.clone());
                     self.coerce(val, &k, &kind(&t, &model), &t);
                 }
-                Stmt::Results(_, e) | Stmt::Expr(e) | Stmt::Throw(e) => {
+                Stmt::Results(_, e) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Throw(e) => {
                     self.expr(e);
                 }
                 Stmt::Return(value) => match value {

@@ -404,6 +404,43 @@ m:
 }
 
 #[test]
+fn defer_stmt_prints_and_tracks_reads_and_live_in_reg_renders() {
+    use bunkai_decomp::ast::{Expr, Function, Stmt, Ty};
+    let f = Function {
+        name: "f".into(),
+        ret: Ty::Void,
+        params: vec![("x".into(), Ty::Int(64))],
+        locals: vec![],
+        slots: vec![],
+        body: vec![
+            Stmt::Defer(Expr::Call {
+                callee: Box::new(Expr::Global("cleanup".into())),
+                args: vec![Expr::Var("x".into()), Expr::Var("missing".into())],
+            }),
+            Stmt::Return(None),
+        ],
+        structs: vec![],
+    };
+    let text = f.to_c();
+    assert!(text.contains("defer cleanup(x, missing);"), "{text}");
+    assert_eq!(bunkai_decomp::undefined_vars(&f), vec!["missing"]);
+
+    let out = c(r#"
+declare i64 @__bunkai_reg_rdx()
+define i64 @clos() {
+entry:
+  %d = call i64 @__bunkai_reg_rdx()
+  %p = add i64 %d, 8
+  %q = inttoptr i64 %p to ptr
+  %v = load i64, ptr %q
+  ret i64 %v
+}
+"#);
+    assert!(out.contains("__rdx()"), "{out}");
+    assert!(!out.contains("__bunkai_reg_rdx"), "{out}");
+}
+
+#[test]
 fn an_address_plus_a_constant_is_kept() {
     let out = c(r#"
 define i8 @f() {

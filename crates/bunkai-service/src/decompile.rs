@@ -324,7 +324,8 @@ fn used_results(d: &ast::Function, used: &mut HashSet<String>) {
         s.walk(&mut |x| {
             x.each_expr_shallow(&mut |e| {
                 // a call that is a statement of its own drops what it returns
-                let dropped = matches!(x, ast::Stmt::Expr(_)).then_some(e as *const ast::Expr);
+                let dropped = matches!(x, ast::Stmt::Expr(_) | ast::Stmt::Defer(_))
+                    .then_some(e as *const ast::Expr);
                 e.walk(&mut |y| {
                     if let ast::Expr::Call { callee, .. } = y
                         && let ast::Expr::Global(g) = &**callee
