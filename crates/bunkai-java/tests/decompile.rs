@@ -160,6 +160,16 @@ fn no_statement_needs_a_comment_or_a_goto() {
 }
 
 #[test]
+fn values_are_written_as_valid_java() {
+    let p = sample("Flow.class");
+    let text = java(&p, "Flow.written");
+    // not the decrement `--arg0`
+    assert!(text.contains("-(-arg0)"), "{text}");
+    assert!(text.contains("? 1 : 0"), "{text}");
+    assert!(!text.contains("\\u7fff"), "{text}");
+}
+
+#[test]
 fn renamed_members_are_used() {
     let p = sample("Hello.class");
     let fib = p

@@ -631,7 +631,13 @@ pub fn expr(e: &Expr, min: u8) -> String {
                 UnOp::Not => "~",
                 UnOp::LNot => "!",
             };
-            format!("{o}{}", expr(a, 14))
+            let a = expr(a, 14);
+            // `--x` would be a decrement
+            if o == "-" && a.starts_with('-') {
+                format!("-({a})")
+            } else {
+                format!("{o}{a}")
+            }
         }
         Expr::Bin(op, a, b) => {
             let p = op.prec();

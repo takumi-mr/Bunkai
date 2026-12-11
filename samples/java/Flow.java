@@ -51,6 +51,14 @@ public class Flow {
         }
     }
 
+    // ways to print values that must stay valid Java
+    static long written(int x, boolean flag, char c) {
+        int negated = -(-x);
+        long n = 31L * (flag ? 1 : 0);
+        if (c < Integer.MAX_VALUE) n++;
+        return negated + n;
+    }
+
     static Runnable capture(int n, String s) {
         return () -> System.out.println(s + n + "!");
     }

@@ -62,7 +62,13 @@ fn expr(e: &Expr, min: u8) -> String {
                 UnOp::Not => "~",
                 UnOp::LNot => "!",
             };
-            format!("{o}{}", expr(a, 14))
+            let a = expr(a, 14);
+            // `--x` would be a decrement
+            if o == "-" && a.starts_with('-') {
+                format!("-({a})")
+            } else {
+                format!("{o}{a}")
+            }
         }
         // `javac` writes `~x` as `x ^ -1`
         Expr::Bin(BinOp::Xor, a, b) if matches!(**b, Expr::Int(-1)) => {
@@ -129,6 +135,20 @@ fn store(place: &Expr, value: &Expr) -> String {
         };
     }
     format!("{place_text} = {}", expr(value, 0))
+}
+
+/// Whether control cannot get past the statements: Java rejects code after them.
+fn leaves(body: &[Stmt]) -> bool {
+    match body.iter().rev().find(|s| !matches!(s, Stmt::Loc(_))) {
+        Some(Stmt::If { then, els, .. }) => leaves(then) && leaves(els),
+        Some(Stmt::Try {
+            body,
+            catches,
+            finally,
+        }) => leaves(finally) || leaves(body) && catches.iter().all(|c| leaves(&c.body)),
+        Some(Stmt::Synchronized { body, .. }) => leaves(body),
+        last => last.is_some_and(Stmt::is_terminator),
+    }
 }
 
 #[derive(Default)]
@@ -234,8 +254,7 @@ impl Printer {
                         self.line(indent + 1, "default:", None);
                     }
                     self.block(&c.body, indent + 2);
-                    let last = c.body.iter().rev().find(|s| !matches!(s, Stmt::Loc(_)));
-                    if !last.is_some_and(Stmt::is_terminator) {
+                    if !leaves(&c.body) {
                         self.line(indent + 2, "break;", None);
                     }
                 }
