@@ -5,10 +5,12 @@
 //! not go through LLVM: Java code may throw where machine code would be
 //! undefined (division by zero, `null`), so nothing is reordered or dropped.
 //!
-//! `try` / `catch` is not rebuilt yet: handlers follow the method body, each
-//! with a comment that tells what it covers.
+//! `try` statements come from the exception table. If the structure found would not
+//! cover exactly what the table says, handlers follow the method body instead,
+//! each with a comment that tells what it covers.
 
 mod cleanup;
+mod exceptions;
 mod print;
 mod simulate;
 mod types;
@@ -17,7 +19,8 @@ use bunkai_core::{Function, Program};
 use bunkai_decomp::ast;
 use bunkai_decomp::cfg::Cfg;
 use bunkai_decomp::structure::{opt, prune_labels};
-use bunkai_decomp::structurize::{Exit, Source, Structurizer};
+use bunkai_decomp::structurize::{Exit, Region, Source, Structurizer};
+use simulate::{Try, TryKind};
 use std::collections::{HashMap, HashSet};
 
 pub use print::print;
@@ -32,6 +35,10 @@ pub struct Method {
 
 struct Blocks {
     blocks: Vec<simulate::Block>,
+    tries: Vec<Try>,
+    throwing: Vec<bool>,
+    /// the first of the nodes that stand for `tries`
+    nodes: usize,
 }
 
 impl Source for Blocks {
@@ -57,6 +64,11 @@ impl Source for Blocks {
                 value: value.clone(),
                 groups: groups.clone(),
             },
+            Exit::Region { body, handlers } => Exit::Region {
+                body: *body,
+                handlers: handlers.clone(),
+            },
+            Exit::Leave => Exit::Leave,
         };
         (block.loc, exit)
     }
@@ -73,6 +85,43 @@ impl Source for Blocks {
             _ => None,
         }
     }
+
+    fn region(&self, b: usize) -> Option<Region> {
+        let covered = self.tries.get(b.checked_sub(self.nodes)?)?.covered.clone();
+        // what cannot throw behaves the same inside
+        let allowed = (0..covered.len())
+            .map(|b| covered[b] || !self.throwing.get(b).copied().unwrap_or(true))
+            .collect();
+        Some(Region { covered, allowed })
+    }
+
+    fn wrap(&mut self, b: usize, body: Vec<ast::Stmt>, arms: Vec<Vec<ast::Stmt>>) -> ast::Stmt {
+        let mut arms = arms.into_iter();
+        match &self.tries[b - self.nodes].kind {
+            TryKind::Catch(clauses) => ast::Stmt::Try {
+                body,
+                catches: clauses
+                    .iter()
+                    .zip(arms)
+                    .map(|((_, types), body)| ast::Catch {
+                        types: types.clone(),
+                        var: String::new(),
+                        body,
+                    })
+                    .collect(),
+                finally: vec![],
+            },
+            TryKind::Finally(_) => ast::Stmt::Try {
+                body,
+                catches: vec![],
+                finally: arms.next().unwrap_or_default(),
+            },
+            TryKind::Synchronized(lock) => ast::Stmt::Synchronized {
+                lock: lock.clone(),
+                body,
+            },
+        }
+    }
 }
 
 /// Decompile the method `f`. `renamed` gives the names the user (or a model) chose
@@ -82,15 +131,65 @@ pub fn decompile(
     f: &Function,
     renamed: &dyn Fn(u64) -> Option<String>,
 ) -> Result<Method, String> {
-    let mut sim = simulate::run(p, f, renamed)?;
-    cleanup::thread_jumps(&mut sim.blocks);
+    let first = p.bin.handlers.partition_point(|h| h.start < f.addr);
+    let end = f.blocks.iter().map(|b| b.end).max().unwrap_or(f.addr);
+    let handlers: Vec<_> = p.bin.handlers[first..]
+        .iter()
+        .take_while(|h| h.start < end)
+        .collect();
+    if !handlers.is_empty()
+        && let Some(plan) = exceptions::analyze(f, &handlers)
+        && let Ok(Some(method)) = build(p, f, renamed, Some(&plan))
+    {
+        return Ok(method);
+    }
+    build(p, f, renamed, None)?.ok_or_else(|| "cannot structure the method".into())
+}
+
+/// `None` if the `try` statements of `plan` do not come out as the table has them.
+fn build(
+    p: &Program,
+    f: &Function,
+    renamed: &dyn Fn(u64) -> Option<String>,
+    plan: Option<&exceptions::Plan>,
+) -> Result<Option<Method>, String> {
+    let mut sim = simulate::run(p, f, renamed, plan)?;
+    let to = cleanup::thread_jumps(&mut sim.blocks);
+    for t in &mut sim.tries {
+        if t.covered[to[t.entry]] {
+            t.entry = to[t.entry];
+        }
+        // all that is left of the handler's first block may be a jump
+        if let TryKind::Finally(h) = &mut t.kind {
+            *h = to[*h];
+        }
+    }
     let mut roots = vec![sim.entry];
     roots.extend(sim.handlers.iter().map(|h| h.0));
-    cleanup::merge_conditions(&mut sim.blocks, &roots);
+    for t in &sim.tries {
+        match &t.kind {
+            TryKind::Catch(clauses) => roots.extend(clauses.iter().map(|c| c.0)),
+            TryKind::Finally(h) => roots.push(*h),
+            TryKind::Synchronized(_) => {}
+        }
+        roots.push(t.entry);
+    }
+    let same = |a: usize, b: usize| sim.tries.iter().all(|t| t.covered[a] == t.covered[b]);
+    cleanup::merge_conditions(&mut sim.blocks, &roots, &same);
+    let real = sim.blocks.len();
+    let nodes = cleanup::add_regions(&mut sim.blocks, &mut sim.entry, &mut sim.tries);
     let succs: Vec<Vec<usize>> = sim.blocks.iter().map(|b| b.succs()).collect();
-    let mut source = Blocks { blocks: sim.blocks };
+    let mut source = Blocks {
+        blocks: sim.blocks,
+        tries: sim.tries,
+        throwing: sim.throwing,
+        nodes: real,
+    };
     let mut structurizer = Structurizer::new(Cfg::rooted(&succs, sim.entry));
     let mut body = structurizer.run(&mut source, sim.entry);
+    if !nodes.is_empty() && !faithful(&structurizer, &source, &succs, sim.entry) {
+        return Ok(None);
+    }
     for (target, caught) in sim.handlers {
         if structurizer.is_emitted(target) {
             body.push(ast::Stmt::Comment(format!(
@@ -116,7 +215,10 @@ pub fn decompile(
         });
     }
     prune_labels(&mut body, &targets);
+    join_finally(&mut body);
+    let caught = name_catches(&mut body);
     let reads = count_reads(&body);
+    return_directly(&mut body, &reads);
     fold_conditionals(&mut body, &sim.stack_vars, &reads);
     if matches!(body.last(), Some(ast::Stmt::Return(None))) {
         body.pop();
@@ -147,7 +249,8 @@ pub fn decompile(
     let locals: Vec<(String, String)> = sim
         .locals
         .into_iter()
-        .filter(|(n, _)| used.contains(n))
+        // a `catch` clause declares its variable itself
+        .filter(|(n, _)| used.contains(n) && !caught.contains(n))
         .collect();
     let slots: HashMap<String, String> = sim.slots;
     let mut slots: Vec<(String, String)> = slots
@@ -155,7 +258,7 @@ pub fn decompile(
         .filter(|(v, _)| used.contains(v) || sim.params.iter().any(|p| p.0 == *v))
         .collect();
     slots.sort();
-    Ok(Method {
+    Ok(Some(Method {
         function: ast::Function {
             name: sim.name,
             // constructors and initializers have none
@@ -171,7 +274,205 @@ pub fn decompile(
             structs: vec![],
         },
         modifiers: sim.modifiers,
+    }))
+}
+
+/// Whether every block that can throw ended up inside exactly the statements that
+/// cover it.
+fn faithful(s: &Structurizer, source: &Blocks, succs: &[Vec<usize>], entry: usize) -> bool {
+    let mut seen = vec![false; succs.len()];
+    let mut work = vec![entry];
+    while let Some(b) = work.pop() {
+        if !std::mem::replace(&mut seen[b], true) {
+            work.extend(&succs[b]);
+        }
+    }
+    (0..succs.len()).all(|b| {
+        let node = b >= source.nodes;
+        if !seen[b] || !(node || source.throwing[b]) {
+            // a statement nothing enters would be lost
+            return seen[b] || !node;
+        }
+        let inside = s.regions_of(b);
+        s.is_emitted(b)
+            && (node
+                || source
+                    .tries
+                    .iter()
+                    .enumerate()
+                    .all(|(k, t)| t.covered[b] == inside.contains(&(source.nodes + k))))
     })
+}
+
+/// `try { try { .. } catch .. } finally ..` is one statement.
+fn join_finally(body: &mut [ast::Stmt]) {
+    use ast::Stmt;
+    for s in body.iter_mut() {
+        for b in s.blocks_mut() {
+            join_finally(b);
+        }
+        let Stmt::Try {
+            body,
+            catches,
+            finally,
+        } = s
+        else {
+            continue;
+        };
+        let mut real = body.iter().filter(|s| !matches!(s, Stmt::Loc(_)));
+        let alone = matches!(
+            (real.next(), real.next()),
+            (Some(Stmt::Try { finally, .. }), None) if finally.is_empty()
+        );
+        if !catches.is_empty() || finally.is_empty() || !alone {
+            continue;
+        }
+        let inner = std::mem::take(body)
+            .into_iter()
+            .find(|s| matches!(s, Stmt::Try { .. }));
+        if let Some(Stmt::Try {
+            body: b,
+            catches: c,
+            ..
+        }) = inner
+        {
+            (*body, *catches) = (b, c);
+        }
+    }
+}
+
+/// How often `v` is assigned or read in `body`.
+fn mentions(body: &[ast::Stmt], v: &str) -> usize {
+    let mut n = 0;
+    for s in body {
+        s.walk(&mut |x| {
+            n += x.defines().filter(|d| *d == v).count();
+            x.each_expr_shallow(&mut |e| {
+                e.walk(&mut |y| n += usize::from(matches!(y, ast::Expr::Var(a) if a == v)))
+            });
+        });
+    }
+    n
+}
+
+/// The variable a handler stores the exception to, if it starts that way.
+fn caught_variable(body: &[ast::Stmt]) -> Option<(usize, &String)> {
+    use ast::{Expr, Stmt};
+    let (at, first) = body
+        .iter()
+        .enumerate()
+        .find(|(_, s)| !matches!(s, Stmt::Loc(_)))?;
+    match first {
+        Stmt::Assign(v, Expr::Name(n)) if n == "exception" => Some((at, v)),
+        _ => None,
+    }
+}
+
+/// Give the `catch` clauses their variables: the local the handler stores the
+/// exception to, unless that is used elsewhere too. Returns those locals.
+fn name_catches(body: &mut [ast::Stmt]) -> HashSet<String> {
+    use ast::{Expr, Stmt};
+    // local -> how often the clauses that store to it mention it
+    let mut inside: HashMap<String, usize> = HashMap::new();
+    for s in body.iter() {
+        s.walk(&mut |x| {
+            if let Stmt::Try { catches, .. } = x {
+                for c in catches {
+                    if let Some((_, v)) = caught_variable(&c.body) {
+                        *inside.entry(v.clone()).or_default() += mentions(&c.body, v);
+                    }
+                }
+            }
+        });
+    }
+    let own: HashSet<String> = inside
+        .into_iter()
+        .filter(|(v, n)| mentions(body, v) == *n)
+        .map(|x| x.0)
+        .collect();
+
+    fn name(body: &mut [Stmt], own: &HashSet<String>, count: &mut usize) {
+        for s in body.iter_mut() {
+            for b in s.blocks_mut() {
+                name(b, own, count);
+            }
+            if let Stmt::Try { catches, .. } = s {
+                for c in catches {
+                    let local = caught_variable(&c.body)
+                        .filter(|(_, v)| own.contains(*v))
+                        .map(|(at, v)| (at, v.clone()));
+                    c.var = match local {
+                        Some((at, v)) => {
+                            c.body.remove(at);
+                            v
+                        }
+                        None => {
+                            *count += 1;
+                            match *count {
+                                1 => "ex".to_string(),
+                                n => format!("ex{n}"),
+                            }
+                        }
+                    };
+                    let var = c.var.clone();
+                    for s in &mut c.body {
+                        s.each_expr_mut(&mut |e| {
+                            e.walk_mut(&mut |x| {
+                                if matches!(x, Expr::Name(n) if n == "exception") {
+                                    *x = Expr::Name(var.clone());
+                                }
+                            })
+                        });
+                    }
+                }
+            }
+        }
+    }
+    name(body, &own, &mut 0);
+    own
+}
+
+/// `v = x; return v;` is `return x;` for a variable nothing else reads: a `try`
+/// keeps the value this way while the `finally` copy runs.
+fn return_directly(body: &mut Vec<ast::Stmt>, reads: &HashMap<String, usize>) {
+    use ast::Stmt;
+    for s in body.iter_mut() {
+        for b in s.blocks_mut() {
+            return_directly(b, reads);
+        }
+    }
+    let mut i = 0;
+    while i < body.len() {
+        let next = (i + 1..body.len()).find(|&k| !matches!(body[k], Stmt::Loc(_)));
+        if let (Stmt::Assign(v, value), Some(k)) = (&body[i], next)
+            && let Stmt::Return(Some(returned)) = &body[k]
+            && reads.get(v) == Some(&1)
+            && let Some(value) = returned_value(returned, v, value)
+        {
+            body[k] = Stmt::Return(Some(value));
+            body.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+}
+
+/// What `return returned` gives right after `v = value`, if it can be written.
+fn returned_value(returned: &ast::Expr, v: &str, value: &ast::Expr) -> Option<ast::Expr> {
+    use ast::{BinOp, Expr};
+    match returned {
+        Expr::Var(r) if r == v => Some(value.clone()),
+        // a `boolean` kept in an `int` slot
+        Expr::Bin(BinOp::Ne, a, zero)
+            if matches!(&**a, Expr::Var(r) if r == v) && **zero == Expr::Int(0) =>
+        {
+            match value {
+                Expr::Int(n @ (0 | 1)) => Some(Expr::Bool(*n == 1)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// How often each variable is read, in the whole method.
@@ -248,7 +549,11 @@ fn fold_conditionals(
                 let mut here = false;
                 if matches!(
                     body[k],
-                    Stmt::Return(_) | Stmt::Assign(..) | Stmt::Expr(_) | Stmt::Store { .. }
+                    Stmt::Return(_)
+                        | Stmt::Assign(..)
+                        | Stmt::Expr(_)
+                        | Stmt::Store { .. }
+                        | Stmt::Synchronized { .. }
                 ) {
                     body[k].each_expr_shallow(&mut |e| here |= e.reads(&v));
                 }

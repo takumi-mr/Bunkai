@@ -45,6 +45,9 @@ pub fn undefined_vars(f: &ast::Function) -> Vec<String> {
     for s in &f.body {
         s.walk(&mut |x| {
             defined.extend(x.defines().cloned());
+            if let ast::Stmt::Try { catches, .. } = x {
+                defined.extend(catches.iter().map(|c| c.var.clone()));
+            }
             x.each_expr_shallow(&mut |e| {
                 e.walk(&mut |y| {
                     if let Expr::Var(v) = y {

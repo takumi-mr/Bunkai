@@ -671,6 +671,16 @@ fn has_continue(b: &[Stmt]) -> bool {
         Stmt::Continue => true,
         Stmt::If { then, els, .. } => has_continue(then) || has_continue(els),
         Stmt::Switch { cases, .. } => cases.iter().any(|c| has_continue(&c.body)),
+        Stmt::Try {
+            body,
+            catches,
+            finally,
+        } => {
+            has_continue(body)
+                || catches.iter().any(|c| has_continue(&c.body))
+                || has_continue(finally)
+        }
+        Stmt::Synchronized { body, .. } => has_continue(body),
         _ => false,
     })
 }
@@ -773,6 +783,12 @@ pub fn opt(body: Vec<Stmt>) -> Vec<Stmt> {
                     })
                     .collect(),
             }),
+            mut s @ (Stmt::Try { .. } | Stmt::Synchronized { .. }) => {
+                for b in s.blocks_mut() {
+                    *b = opt(std::mem::take(b));
+                }
+                out.push(s);
+            }
             s => out.push(s),
         }
     }
@@ -879,6 +895,11 @@ pub fn prune_labels(b: &mut Vec<Stmt>, used: &HashSet<String>) {
             Stmt::Switch { cases, .. } => cases
                 .iter_mut()
                 .for_each(|c| prune_labels(&mut c.body, used)),
+            s @ (Stmt::Try { .. } | Stmt::Synchronized { .. }) => {
+                s.blocks_mut()
+                    .into_iter()
+                    .for_each(|b| prune_labels(b, used));
+            }
             _ => {}
         }
     }

@@ -7,7 +7,7 @@ import type { Decompiled } from "../types";
 
 const KEYWORDS = new Set(["if", "else", "while", "do", "for", "switch", "case", "default", "break", "continue", "return", "goto", "sizeof",
   // Java
-  "new", "throw", "this", "super", "instanceof", "null", "true", "false", "public", "private", "protected", "static", "final", "synchronized"]);
+  "new", "throw", "try", "catch", "finally", "this", "super", "instanceof", "null", "true", "false", "public", "private", "protected", "static", "final", "synchronized"]);
 const TYPES = new Set(["void", "char", "bool", "short", "int", "long", "signed", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "__int128", "unsigned", "boolean", "byte", "float", "double"]);
 const TOKEN = /(\/\*.*?\*\/|\/\/.*)|("(?:[^"\\]|\\.)*")|(\b0x[0-9a-fA-F]+\b|\b\d+\b)|([A-Za-z_$][\w$]*(?:::[A-Za-z_$][\w$]*)*)/g;
 
