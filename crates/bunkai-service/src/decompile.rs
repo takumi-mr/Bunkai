@@ -1,9 +1,9 @@
 //! Decompilation of one function: lift → LLVM → structure (the glue shared by the CLI and the UI).
 
 use bunkai_core::{Function, Program};
-use bunkai_decomp::{DataModel, Options, TypeStyle, ast, ir, structs};
+use bunkai_decomp::{DataModel, Options, TypeStyle, ast, ir, legalize, proto, structs, unit};
 use bunkai_lang::Lang;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -17,8 +17,19 @@ struct Analysis {
     caps: HashMap<u64, usize>,
     modules: Mutex<HashMap<u64, ModuleSlot>>,
     arities: Mutex<HashMap<String, usize>>,
-    /// the structures of the whole program (`None`: too large to look at as one)
-    structs: OnceLock<Option<Arc<structs::Table>>>,
+    /// what all functions say together (`None`: too large to look at as one)
+    whole: OnceLock<Option<Arc<Whole>>>,
+    /// see [`call_targets`]
+    targets: OnceLock<HashMap<String, Option<u64>>>,
+}
+
+/// What is learnt by decompiling every function of a program.
+struct Whole {
+    structs: Arc<structs::Table>,
+    /// result and parameters of each function, before structures
+    signatures: HashMap<u64, (ast::Ty, Vec<(String, ast::Ty)>)>,
+    /// functions that look as if they returned nothing, but whose result is used
+    valued: HashSet<u64>,
 }
 
 fn analysis(p: &Program, lang: &dyn Lang) -> Arc<Analysis> {
@@ -33,7 +44,8 @@ fn analysis(p: &Program, lang: &dyn Lang) -> Arc<Analysis> {
             caps: lang.max_params(p),
             modules: Mutex::default(),
             arities: Mutex::default(),
-            structs: OnceLock::new(),
+            whole: OnceLock::new(),
+            targets: OnceLock::new(),
         })
 }
 
@@ -118,21 +130,111 @@ fn with_structs(
     edits: &[structs::Edit],
 ) -> Result<(Vec<ast::Function>, Arc<structs::Table>), String> {
     // first, so that argument counts are worked out in the same order every time
-    let shared = program_structs(p, lang);
+    let whole = program(p, lang);
     let mut fs = plain(p, f, lang)?;
     let model = model_for(p);
-    let table = shared.unwrap_or_else(|| {
-        let facts: Vec<_> = fs
-            .iter()
-            .take(1)
-            .map(|d| (f.addr, structs::facts(d, model.pointer)))
-            .collect();
-        Arc::new(structs::solve(&facts, &|_| None, model.pointer))
-    });
+    let table = match &whole {
+        Some(w) => Arc::clone(&w.structs),
+        None => {
+            let facts: Vec<_> = fs
+                .iter()
+                .take(1)
+                .map(|d| (f.addr, structs::facts(d, model.pointer)))
+                .collect();
+            Arc::new(structs::solve(&facts, &|_| None, model.pointer))
+        }
+    };
     for d in fs.iter_mut().take(1) {
+        if whole.as_ref().is_some_and(|w| w.valued.contains(&f.addr)) {
+            d.ret = ast::Ty::Int(64);
+        }
         table.apply(d, f.addr, edits, &model);
     }
+    // the output of the other profiles is only like their language, not C
+    if lang.id() == "c" {
+        let analysis = analysis(p, lang);
+        let targets = analysis.targets.get_or_init(|| call_targets(p, lang));
+        let env = legalize::Env {
+            signature: &|name| signature(whole.as_deref(), targets, edits, &model, name),
+            is_function: &|name| {
+                targets.contains_key(name) || proto::lookup(name, &model).is_some()
+            },
+            model,
+        };
+        for d in &mut fs {
+            legalize::legalize(d, &env);
+        }
+    }
     Ok((fs, table))
+}
+
+/// The types of the function a call names: its own, or a library's.
+fn signature(
+    whole: Option<&Whole>,
+    targets: &HashMap<String, Option<u64>>,
+    edits: &[structs::Edit],
+    model: &DataModel,
+    name: &str,
+) -> Option<proto::Proto> {
+    let own = whole.and_then(|w| {
+        let addr = targets.get(name).copied().flatten()?;
+        let (ret, params) = w.signatures.get(&addr)?;
+        Some(proto::Proto {
+            ret: w
+                .structs
+                .result_of(addr, ret, edits, model.pointer)
+                .unwrap_or_else(|| ret.clone()),
+            params: params
+                .iter()
+                .map(|(n, t)| {
+                    w.structs
+                        .type_of(addr, n, edits)
+                        .unwrap_or_else(|| t.clone())
+                })
+                .collect(),
+            variadic: false,
+        })
+    });
+    own.or_else(|| proto::lookup(name, model))
+}
+
+/// One C file that compiles on its own: the functions of the program, or `only` one.
+pub fn standalone(
+    p: &Program,
+    only: Option<&Function>,
+    style: TypeStyle,
+    edits: &[structs::Edit],
+) -> Result<String, String> {
+    // the other profiles write what is only like their language
+    let lang = bunkai_lang::by_id("c").ok_or("no C profile")?;
+    let chosen: Vec<&Function> = match only {
+        Some(f) => vec![f],
+        None => p
+            .functions
+            .values()
+            .filter(|g| g.thunk_of.is_none())
+            .collect(),
+    };
+    let mut functions = vec![];
+    for f in chosen {
+        let done = catch_unwind(AssertUnwindSafe(|| with_structs(p, f, lang, edits)));
+        match done {
+            Ok(Ok((fs, _))) => functions.extend(fs),
+            _ if only.is_some() => return Err(format!("cannot decompile {}", f.name)),
+            _ => {}
+        }
+    }
+    let model = model_for(p);
+    let whole = program(p, lang);
+    let analysis = analysis(p, lang);
+    let targets = analysis.targets.get_or_init(|| call_targets(p, lang));
+    Ok(unit::emit(
+        functions,
+        &|name| signature(whole.as_deref(), targets, edits, &model, name),
+        &|name| targets.contains_key(name) || proto::lookup(name, &model).is_some(),
+        &model,
+        style,
+    ))
 }
 
 /// Everything but the structures, which are decided from this form.
@@ -153,10 +255,10 @@ fn plain(p: &Program, f: &Function, lang: &dyn Lang) -> Result<Vec<ast::Function
 /// each function has its own, since all of them have to be decompiled to share them.
 const SHARE_LIMIT: usize = 4000;
 
-/// The structures of the program, worked out once from all of its functions.
-fn program_structs(p: &Program, lang: &dyn Lang) -> Option<Arc<structs::Table>> {
+/// What the whole program says, worked out once from all of its functions.
+fn program(p: &Program, lang: &dyn Lang) -> Option<Arc<Whole>> {
     let analysis = analysis(p, lang);
-    let table = analysis.structs.get_or_init(|| {
+    let whole = analysis.whole.get_or_init(|| {
         let functions: Vec<&Function> = p
             .functions
             .values()
@@ -178,21 +280,62 @@ fn program_structs(p: &Program, lang: &dyn Lang) -> Option<Arc<structs::Table>> 
             }
         });
         let pointer = model_for(p).pointer;
-        let facts: Vec<(u64, structs::Facts)> = functions
+        let mut signatures = HashMap::new();
+        let mut facts = vec![];
+        let mut used = HashSet::new();
+        for f in &functions {
+            let Ok(Ok(fs)) = catch_unwind(AssertUnwindSafe(|| plain(p, f, lang))) else {
+                continue;
+            };
+            let Some(d) = fs.first() else { continue };
+            signatures.insert(f.addr, (d.ret.clone(), d.params.clone()));
+            facts.push((f.addr, structs::facts(d, pointer)));
+            used_results(d, &mut used);
+        }
+        let targets = analysis.targets.get_or_init(|| call_targets(p, lang));
+        let mut valued = HashSet::new();
+        for addr in used
             .iter()
-            .filter_map(|f| {
-                let fs = catch_unwind(AssertUnwindSafe(|| plain(p, f, lang))).ok()?;
-                Some((f.addr, structs::facts(fs.ok()?.first()?, pointer)))
-            })
-            .collect();
-        let targets = call_targets(p, lang);
-        Some(Arc::new(structs::solve(
-            &facts,
-            &|name| targets.get(name).copied().flatten(),
-            pointer,
-        )))
+            .filter_map(|n| targets.get(n).copied().flatten())
+        {
+            if let Some((ret, _)) = signatures.get_mut(&addr)
+                && *ret == ast::Ty::Void
+            {
+                *ret = ast::Ty::Int(64);
+                valued.insert(addr);
+            }
+        }
+        Some(Arc::new(Whole {
+            structs: Arc::new(structs::solve(
+                &facts,
+                &|name| targets.get(name).copied().flatten(),
+                pointer,
+            )),
+            signatures,
+            valued,
+        }))
     });
-    table.clone()
+    whole.clone()
+}
+
+/// The functions `d` calls for their result.
+fn used_results(d: &ast::Function, used: &mut HashSet<String>) {
+    for s in &d.body {
+        s.walk(&mut |x| {
+            x.each_expr_shallow(&mut |e| {
+                // a call that is a statement of its own drops what it returns
+                let dropped = matches!(x, ast::Stmt::Expr(_)).then_some(e as *const ast::Expr);
+                e.walk(&mut |y| {
+                    if let ast::Expr::Call { callee, .. } = y
+                        && let ast::Expr::Global(g) = &**callee
+                        && dropped != Some(y as *const ast::Expr)
+                    {
+                        used.insert(g.clone());
+                    }
+                })
+            })
+        });
+    }
 }
 
 /// The name a call is printed with -> the function it reaches (`None`: more than one).

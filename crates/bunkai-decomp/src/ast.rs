@@ -639,6 +639,31 @@ pub fn global_name(g: &str) -> String {
         .join("::")
 }
 
+/// `struct s1 { ... };`, with the gaps between the known fields filled.
+pub fn struct_declaration(s: &Struct) -> String {
+    let mut o = String::new();
+    let _ = writeln!(o, "struct {} {{", s.name);
+    let mut end = 0;
+    for Field {
+        offset,
+        bits,
+        name,
+        ty,
+    } in &s.fields
+    {
+        if *offset > end {
+            let gap = Ty::Int(8).c(true);
+            let _ = writeln!(o, "    {gap} gap_{end:x}[{:#x}];", offset - end);
+        }
+        let t = ty.c(true);
+        let space = if t.ends_with('*') { "" } else { " " };
+        let _ = writeln!(o, "    {t}{space}{name};");
+        end = offset + u64::from(bits / 8);
+    }
+    o.push_str("};\n");
+    o
+}
+
 pub fn expr(e: &Expr, min: u8) -> String {
     let s = match e {
         Expr::Var(v) => v.clone(),
@@ -867,25 +892,7 @@ impl Function {
     fn print(&self) -> String {
         let mut o = String::new();
         for s in &self.structs {
-            let _ = writeln!(o, "struct {} {{", s.name);
-            let mut end = 0;
-            for Field {
-                offset,
-                bits,
-                name,
-                ty,
-            } in &s.fields
-            {
-                if *offset > end {
-                    let gap = Ty::Int(8).c(true);
-                    let _ = writeln!(o, "    {gap} gap_{end:x}[{:#x}];", offset - end);
-                }
-                let t = ty.c(true);
-                let space = if t.ends_with('*') { "" } else { " " };
-                let _ = writeln!(o, "    {t}{space}{name};");
-                end = offset + u64::from(bits / 8);
-            }
-            o.push_str("};\n\n");
+            let _ = writeln!(o, "{}", struct_declaration(s));
         }
         let params: Vec<String> = self
             .params

@@ -115,6 +115,10 @@ enum Cmd {
         /// source language profile: auto (detect), c, rust or go
         #[arg(long, default_value = "auto")]
         lang: String,
+        /// print one C file that compiles on its own (every function, or the target);
+        /// always uses the C profile
+        #[arg(long)]
+        standalone: bool,
     },
     /// Ask Claude for provisional names of functions, variables and globals
     ///
@@ -415,9 +419,25 @@ fn main() -> Result<()> {
             addrs,
             types,
             lang,
+            standalone,
         } => {
             let p = analyze_file(&file, &opts)?;
             let lang = bunkai_lang::select(&p, Some(&lang)).map_err(anyhow::Error::msg)?;
+            if standalone {
+                let only = match &target {
+                    Some(t) => Some(
+                        p.function_containing(resolve(&p, t, lang)?)
+                            .ok_or_else(|| anyhow!("no function at {t}"))?,
+                    ),
+                    None => None,
+                };
+                let style = bunkai_service::decompile::style_for(&p, Some(&types))
+                    .map_err(anyhow::Error::msg)?;
+                let c = bunkai_service::decompile::standalone(&p, only, style, &[])
+                    .map_err(anyhow::Error::msg)?;
+                print!("{c}");
+                return Ok(());
+            }
             if all {
                 let (mut ok, mut failed, mut with_goto, mut lines, mut broken) = (0, 0, 0, 0, 0);
                 for f in p.functions.values().filter(|f| f.thunk_of.is_none()) {

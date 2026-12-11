@@ -737,6 +737,27 @@ impl Table {
         self.classes.get(class).map_or(&[], |c| &c.sites)
     }
 
+    /// The pointer type of a variable of `function`, if it points to a structure.
+    pub fn type_of(&self, function: u64, var: &str, edits: &[Edit]) -> Option<Ty> {
+        let k = self.class_of(function, var)?;
+        Some(Ty::Other(format!("struct {} *", self.names(edits)[k])))
+    }
+
+    /// The type `function` returns, if that is a pointer to a structure.
+    pub fn result_of(
+        &self,
+        function: u64,
+        declared: &Ty,
+        edits: &[Edit],
+        pointer: u32,
+    ) -> Option<Ty> {
+        let k = *self
+            .returns
+            .get(&function)
+            .filter(|_| candidate(declared, pointer))?;
+        Some(Ty::Other(format!("struct {} *", self.names(edits)[k])))
+    }
+
     /// The edit that speaks of each structure.
     fn edited<'a>(&self, edits: &'a [Edit]) -> HashMap<usize, &'a Edit> {
         let mut m = HashMap::new();
