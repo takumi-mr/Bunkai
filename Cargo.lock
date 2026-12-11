@@ -404,6 +404,7 @@ version = "0.1.0"
 dependencies = [
  "bunkai-core",
  "bunkai-llvm",
+ "serde",
 ]
 
 [[package]]

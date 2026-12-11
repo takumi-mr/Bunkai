@@ -1,11 +1,11 @@
-use bunkai_decomp::{Options, decompile, structs};
+use bunkai_decomp::{DataModel, Options, decompile, structs};
 
 /// The decompiled functions of an IR module, structures recovered.
 fn c(ir: &str) -> String {
     let mut fs = decompile(ir, &Options::default()).unwrap();
     fs.iter_mut()
         .map(|f| {
-            structs::recover(f, 64);
+            structs::recover(f, &DataModel::LP64);
             f.to_c()
         })
         .collect()
@@ -79,18 +79,16 @@ define i64 @f(i64 %rdi, i64 %rsi) {
   ret i64 %t
 }
 "#);
-    // two widths at one offset
+    // part of what is read as one is written on its own
     let widths = c(r#"
 define i64 @g(i64 %rdi) {
   %a = inttoptr i64 %rdi to ptr
   %x = load i64, ptr %a
-  %y = load i32, ptr %a
+  store i32 0, ptr %a
   %b = add i64 %rdi, 8
   %p = inttoptr i64 %b to ptr
   %z = load i64, ptr %p
-  %w = zext i32 %y to i64
-  %s = add i64 %x, %w
-  %t = add i64 %s, %z
+  %t = add i64 %x, %z
   ret i64 %t
 }
 "#);
@@ -146,4 +144,188 @@ define i64 @f(i64 %rdi) {
     // `wchar_t` is 32 bits here (no data model given)
     assert!(out.contains("wcslen(rdi + 2)"), "{out}");
     assert!(out.contains("wcslen((char *)rdi + 3)"), "{out}");
+}
+
+/// The functions of an IR module solved together, with `edits`.
+fn shared(ir: &str, edits: &[structs::Edit]) -> Vec<String> {
+    let model = DataModel::LP64;
+    let mut fs = decompile(ir, &Options::default()).unwrap();
+    let facts: Vec<_> = fs
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (i as u64, structs::facts(f, 64)))
+        .collect();
+    let names: Vec<String> = fs.iter().map(|f| f.name.clone()).collect();
+    let resolve = |n: &str| names.iter().position(|x| x == n).map(|i| i as u64);
+    let table = structs::solve(&facts, &resolve, 64);
+    for (i, f) in fs.iter_mut().enumerate() {
+        table.apply(f, i as u64, edits, &model);
+    }
+    fs.iter().map(|f| f.to_c()).collect()
+}
+
+/// `make` fills two fields, `sum` reads two others; `main` hands the one to the other.
+const PROGRAM: &str = r#"
+define i64 @make() {
+  %n = call i64 @malloc(i64 32)
+  %a = inttoptr i64 %n to ptr
+  store i32 1, ptr %a
+  %b = add i64 %n, 8
+  %p = inttoptr i64 %b to ptr
+  store i64 2, ptr %p
+  ret i64 %n
+}
+
+define i64 @sum(i64 %rdi) {
+  %b = add i64 %rdi, 16
+  %p = inttoptr i64 %b to ptr
+  %x = load i64, ptr %p
+  %c = add i64 %rdi, 24
+  %q = inttoptr i64 %c to ptr
+  %y = load i64, ptr %q
+  %s = add i64 %x, %y
+  ret i64 %s
+}
+
+define i64 @main() {
+  %n = call i64 @make()
+  %s = call i64 @sum(i64 %n)
+  ret i64 %s
+}
+"#;
+
+#[test]
+fn a_structure_is_the_same_in_caller_and_callee() {
+    let out = shared(PROGRAM, &[]);
+    // `main` only passes the result on and declares nothing
+    assert!(out[2].contains("sum(make())"), "{}", out[2]);
+    for f in &out[..2] {
+        for field in ["field_0;", "field_8;", "field_10;", "field_18;"] {
+            assert!(f.contains("struct s1 {") && f.contains(field), "{f}");
+        }
+    }
+    assert!(out[0].contains("struct s1 *make(void)"), "{}", out[0]);
+    assert!(out[1].contains("sum(struct s1 *rdi)"), "{}", out[1]);
+}
+
+#[test]
+fn edits_apply_wherever_the_structure_is() {
+    let edit = structs::Edit {
+        name: Some("Node".into()),
+        fields: [(
+            8,
+            structs::FieldEdit {
+                name: Some("name".into()),
+                ty: Some("char *".into()),
+            },
+        )]
+        .into(),
+        // one of the variables that point to it is enough
+        sites: [(1, "rdi".to_string())].into(),
+    };
+    let out = shared(PROGRAM, &[edit]);
+    for f in &out[..2] {
+        assert!(f.contains("struct Node {"), "{f}");
+        assert!(f.contains("char *name;"), "{f}");
+        assert!(!f.contains("field_8"), "{f}");
+    }
+    assert!(out[0].contains("->name = 2;"), "{}", out[0]);
+    assert!(out[1].contains("sum(struct Node *rdi)"), "{}", out[1]);
+}
+
+#[test]
+fn passing_pointers_on_does_not_join_their_types() {
+    let out = shared(
+        r#"
+define void @release(i64 %rdi) {
+  call void @free(i64 %rdi)
+  ret void
+}
+
+define void @first(i64 %rdi) {
+  %a = inttoptr i64 %rdi to ptr
+  store i64 1, ptr %a
+  %b = add i64 %rdi, 8
+  %p = inttoptr i64 %b to ptr
+  store i32 2, ptr %p
+  call void @release(i64 %rdi)
+  ret void
+}
+
+define void @second(i64 %rdi) {
+  %a = inttoptr i64 %rdi to ptr
+  store i64 1, ptr %a
+  %b = add i64 %rdi, 16
+  %p = inttoptr i64 %b to ptr
+  store i64 2, ptr %p
+  call void @release(i64 %rdi)
+  ret void
+}
+"#,
+        &[],
+    );
+    assert!(!out[0].contains("struct"), "{}", out[0]);
+    assert!(!out[1].contains("field_10"), "{}", out[1]);
+    assert!(!out[2].contains("field_8"), "{}", out[2]);
+}
+
+#[test]
+fn contradicting_layouts_stay_apart() {
+    let out = shared(
+        r#"
+define void @wide(i64 %rdi) {
+  %a = inttoptr i64 %rdi to ptr
+  store i64 1, ptr %a
+  %b = add i64 %rdi, 8
+  %p = inttoptr i64 %b to ptr
+  store i64 2, ptr %p
+  ret void
+}
+
+define void @narrow(i64 %rdi) {
+  %a = inttoptr i64 %rdi to ptr
+  store i32 1, ptr %a
+  %b = add i64 %rdi, 8
+  %p = inttoptr i64 %b to ptr
+  store i64 2, ptr %p
+  call void @wide(i64 %rdi)
+  ret void
+}
+"#,
+        &[],
+    );
+    assert!(out[0].contains("wide(struct s1 *rdi)"), "{}", out[0]);
+    assert!(out[1].contains("narrow(struct s2 *rdi)"), "{}", out[1]);
+}
+
+#[test]
+fn field_types_are_checked() {
+    let m = DataModel::LLP64;
+    let of = |t: &str| structs::field_type_of(t, &m);
+    assert_eq!(of("unsigned  int").unwrap().1, 32);
+    assert_eq!(of("long").unwrap().1, 32);
+    assert_eq!(of("struct Node*").unwrap().0, "struct Node *");
+    assert_eq!(of("char **").unwrap().1, 64);
+    assert!(of("HANDLE").is_err());
+    assert!(of("int[4]").is_err());
+    assert!(of("*").is_err());
+    assert!(of("int; int").is_err());
+}
+
+#[test]
+fn a_narrow_read_is_part_of_a_wider_field() {
+    let out = c(r#"
+define i64 @flags(i64 %rdi) {
+  %a = inttoptr i64 %rdi to ptr
+  store i32 1, ptr %a
+  %b = add i64 %rdi, 8
+  %p = inttoptr i64 %b to ptr
+  store i64 2, ptr %p
+  %f = load i8, ptr %a
+  %w = zext i8 %f to i64
+  ret i64 %w
+}
+"#);
+    assert!(out.contains("int32_t field_0;"), "{out}");
+    assert!(out.contains("(uint8_t)v1->field_0"), "{out}");
 }

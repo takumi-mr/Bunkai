@@ -3,6 +3,7 @@
 //! hand the same payloads to the React UI.
 
 use bunkai_core::{Arch, Binary, Function, LoadOptions, Program, XrefKind};
+use bunkai_decomp::structs;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -130,6 +131,112 @@ fn addr(s: &str) -> Result<u64> {
 /// Extension of the annotation file stored next to an analysed binary.
 pub const SIDECAR_EXT: &str = "bunkai.json";
 
+fn decompile_failed(e: String) -> Error {
+    Error::internal(format!(
+        "decompile failed: {}",
+        e.lines().next().unwrap_or("")
+    ))
+}
+
+/// Is `name` usable as the name of a structure or a field?
+fn identifier(name: &str) -> Result<()> {
+    const KEYWORDS: &[&str] = &[
+        "auto", "bool", "break", "case", "char", "const", "continue", "default", "do", "double",
+        "else", "enum", "extern", "float", "for", "goto", "if", "int", "long", "return", "short",
+        "signed", "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void",
+        "volatile", "while",
+    ];
+    let valid = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !valid || KEYWORDS.contains(&name) {
+        return Err(Error::bad(format!("`{name}` is not a C identifier")));
+    }
+    Ok(())
+}
+
+/// Is `name` one the decompiler makes up (`prefix` and a number)?
+fn generated(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// `names`: those of all structures; `own` is the one being renamed.
+fn set_struct_name(
+    edit: &mut structs::Edit,
+    name: Option<&str>,
+    names: &[String],
+    own: usize,
+) -> Result<()> {
+    let Some(name) = name.map(str::trim) else {
+        return Ok(());
+    };
+    if name.is_empty() || name == format!("s{}", own + 1) {
+        edit.name = None;
+        return Ok(());
+    }
+    identifier(name)?;
+    if generated(name, "s") {
+        return Err(Error::bad("names like `s1` are the decompiler's"));
+    }
+    if names.iter().enumerate().any(|(k, n)| k != own && n == name) {
+        return Err(Error::bad(format!("there is a struct {name} already")));
+    }
+    edit.name = Some(name.to_string());
+    Ok(())
+}
+
+fn edit_field(
+    edit: &mut structs::Edit,
+    shown: &bunkai_decomp::ast::Struct,
+    offset: u64,
+    name: Option<&str>,
+    ty: Option<&str>,
+    model: &bunkai_decomp::DataModel,
+) -> Result<()> {
+    let field = shown
+        .fields
+        .iter()
+        .find(|f| f.offset == offset)
+        .ok_or_else(|| Error::not_found(format!("no field at offset {offset:#x}")))?;
+    let mut said = edit.fields.remove(&offset).unwrap_or_default();
+    if let Some(name) = name.map(str::trim) {
+        if name.is_empty() || name == format!("field_{offset:x}") {
+            said.name = None;
+        } else {
+            identifier(name)?;
+            if generated(name, "field_") || generated(name, "gap_") {
+                return Err(Error::bad("names like `field_8` are the decompiler's"));
+            }
+            if shown
+                .fields
+                .iter()
+                .any(|f| f.offset != offset && f.name == name)
+            {
+                return Err(Error::bad(format!("there is a field {name} already")));
+            }
+            said.name = Some(name.to_string());
+        }
+    }
+    if let Some(ty) = ty.map(str::trim) {
+        if ty.is_empty() {
+            said.ty = None;
+        } else {
+            let (text, bits, _) = structs::field_type_of(ty, model).map_err(Error::bad)?;
+            if bits != field.bits {
+                return Err(Error::bad(format!(
+                    "`{text}` is {bits} bits wide, the field is {}",
+                    field.bits
+                )));
+            }
+            said.ty = Some(text);
+        }
+    }
+    if said != structs::FieldEdit::default() {
+        edit.fields.insert(offset, said);
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------------------ session
 
 #[derive(Default, Serialize, Deserialize)]
@@ -147,6 +254,9 @@ pub struct Annotations {
     /// names of stack variables set (or accepted) by the user: function -> slot -> name
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub var_names: BTreeMap<u64, BTreeMap<String, String>>,
+    /// names and field types the user gave to recovered structures
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structs: Vec<structs::Edit>,
     /// how the decompiler spells integer types: `fixed`, or a data model name; absent = detect
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_model: Option<String>,
@@ -707,6 +817,106 @@ impl Service {
         })
     }
 
+    /// Name a structure of the decompiled function at `at`, or with `offset` one of its
+    /// fields and that field's type. `None` leaves a value as it is and an empty one
+    /// restores it. The edit applies wherever the same structure shows up.
+    pub fn edit_struct(
+        &self,
+        at: &str,
+        structure: &str,
+        offset: Option<u64>,
+        name: Option<&str>,
+        ty: Option<&str>,
+    ) -> Result<Ack> {
+        let a = addr(at)?;
+        self.write(|s| {
+            let f = s
+                .prog
+                .function_containing(a)
+                .ok_or_else(|| Error::not_found(format!("no function at {at}")))?;
+            let lang = bunkai_lang::select(&s.prog, s.ann.lang.as_deref()).map_err(Error::bad)?;
+            let r = decompile::render(
+                &s.prog,
+                f,
+                lang,
+                Default::default(),
+                &|_| None,
+                &s.ann.structs,
+            )
+            .map_err(decompile_failed)?;
+            let shown = r
+                .functions
+                .iter()
+                .flat_map(|d| &d.structs)
+                .find(|st| st.name == structure)
+                .ok_or_else(|| Error::not_found(format!("no struct {structure} at {at}")))?;
+
+            // the edits that speak of this structure become one
+            let mut edit = structs::Edit::default();
+            let (about, others): (Vec<_>, Vec<_>) = std::mem::take(&mut s.ann.structs)
+                .into_iter()
+                .partition(|e| {
+                    e.sites
+                        .iter()
+                        .any(|(f, v)| r.structs.class_of(*f, v) == Some(shown.id))
+                });
+            let before = about.clone();
+            for e in about {
+                edit.name = edit.name.or(e.name);
+                for (o, field) in e.fields {
+                    edit.fields.entry(o).or_insert(field);
+                }
+                edit.sites.extend(e.sites);
+            }
+            edit.sites.extend(r.structs.sites(shown.id).iter().cloned());
+
+            let model = decompile::model_for(&s.prog);
+            let changed = match offset {
+                Some(offset) => edit_field(&mut edit, shown, offset, name, ty, &model),
+                None if ty.is_some() => Err(Error::bad("only fields have a type")),
+                None => {
+                    let names = r.structs.names(&others);
+                    set_struct_name(&mut edit, name, &names, shown.id)
+                }
+            };
+            s.ann.structs = others;
+            if let Err(e) = changed {
+                s.ann.structs.extend(before);
+                return Err(e);
+            }
+            let kept = edit.name.is_some() || !edit.fields.is_empty();
+            // pointer fields that name this structure follow its new name
+            if offset.is_none() {
+                let new = edit
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("s{}", shown.id + 1));
+                let (old, new) = (
+                    format!("struct {} *", shown.name),
+                    format!("struct {new} *"),
+                );
+                for field in s
+                    .ann
+                    .structs
+                    .iter_mut()
+                    .chain([&mut edit])
+                    .flat_map(|e| e.fields.values_mut())
+                {
+                    if let Some(t) = &mut field.ty
+                        && t.starts_with(&old)
+                    {
+                        *t = t.replacen(&old, &new, 1);
+                    }
+                }
+            }
+            if kept {
+                s.ann.structs.push(edit);
+            }
+            s.save()?;
+            Ok(Ack { ok: true })
+        })
+    }
+
     pub fn comment(&self, at: &str, comment: &str) -> Result<Ack> {
         let a = addr(at)?;
         self.write(|s| {
@@ -761,14 +971,11 @@ impl Service {
             };
             let decompile::Rendered {
                 functions: fs,
+                structs: _,
                 text: c,
                 lines,
-            } = decompile::render(&s.prog, f, lang, style, &renamed).map_err(|e| {
-                Error::internal(format!(
-                    "decompile failed: {}",
-                    e.lines().next().unwrap_or("")
-                ))
-            })?;
+            } = decompile::render(&s.prog, f, lang, style, &renamed, &s.ann.structs)
+                .map_err(decompile_failed)?;
             let java = decompile::is_java(&s.prog);
             // identifiers in the output that are functions of this binary
             let words: BTreeSet<&str> = c
@@ -885,8 +1092,27 @@ impl Service {
                     vars.insert(v.clone(), o);
                 }
             }
+            // the structures declared above the code, for the UI to edit
+            let structs = bunkai_decomp::with_style(style, || {
+                fs.iter()
+                    .flat_map(|d| &d.structs)
+                    .map(|st| StructRef {
+                        name: st.name.clone(),
+                        fields: st
+                            .fields
+                            .iter()
+                            .map(|f| FieldRef {
+                                offset: f.offset,
+                                name: f.name.clone(),
+                                ty: f.ty.c(true),
+                            })
+                            .collect(),
+                    })
+                    .collect()
+            });
             let (detected_lang, score) = bunkai_lang::detect(&s.prog);
             Ok(Decompiled {
+                structs,
                 addr: h(f.addr),
                 name: s.display_name(f.addr, lang).map(|(n, _)| n),
                 names,
@@ -1076,6 +1302,81 @@ mod tests {
     /// Responses are compared in the JSON form the UI receives.
     fn json<T: serde::Serialize>(r: Result<T>) -> serde_json::Value {
         serde_json::to_value(r.unwrap()).unwrap()
+    }
+
+    #[test]
+    fn structures_are_shared_and_edited() {
+        if bunkai_llvm::opt::backend().is_none() {
+            return;
+        }
+        let svc = Service::new();
+        let raw = RawOptions {
+            arch: Some("x86_64".into()),
+            base: Some("0x1000".into()),
+            big_endian: false,
+        };
+        // 0x1000: p->[0x10] = 5; callee(p)    0x100e: return p->[0] + p->[8]
+        let code = vec![
+            0x48, 0xc7, 0x47, 0x10, 0x05, 0, 0, 0, 0xe8, 0x01, 0, 0, 0, 0xc3, 0x48, 0x8b, 0x07,
+            0x48, 0x8b, 0x4f, 0x08, 0x48, 0x01, 0xc8, 0xc3,
+        ];
+        svc.open_bytes("t.bin", code, &raw).unwrap();
+        let c = |at: &str| svc.decompile(at).unwrap().c;
+        for at in ["0x1000", "0x100e"] {
+            let d = svc.decompile(at).unwrap();
+            assert_eq!(d.structs[0].name, "s1", "{}", d.c);
+            assert_eq!(d.structs[0].fields.len(), 3, "{}", d.c);
+        }
+
+        svc.edit_struct("0x100e", "s1", None, Some("Node"), None)
+            .unwrap();
+        svc.edit_struct(
+            "0x100e",
+            "Node",
+            Some(8),
+            Some("next"),
+            Some("struct Node*"),
+        )
+        .unwrap();
+        assert!(
+            c("0x1000").contains("struct Node *next;"),
+            "{}",
+            c("0x1000")
+        );
+
+        // nothing changes when an edit is refused
+        let before = serde_json::to_value(svc.project_export().unwrap()).unwrap();
+        for (offset, name, ty) in [
+            (None, Some("s7"), None),
+            (None, Some("int"), None),
+            (None, None, Some("int")),
+            (Some(8), Some("field_10"), None),
+            (Some(8), None, Some("int")),
+            (Some(4), Some("x"), None),
+        ] {
+            assert!(
+                svc.edit_struct("0x1000", "Node", offset, name, ty).is_err(),
+                "{offset:?} {name:?} {ty:?}"
+            );
+        }
+        assert_eq!(before, svc.project_export().unwrap());
+
+        // renaming the structure keeps the pointers to it right
+        svc.edit_struct("0x1000", "Node", None, Some("List"), None)
+            .unwrap();
+        assert!(
+            c("0x100e").contains("struct List *next;"),
+            "{}",
+            c("0x100e")
+        );
+
+        // empty values restore, and an edit with nothing left goes away
+        svc.edit_struct("0x1000", "List", Some(8), Some(""), Some(""))
+            .unwrap();
+        svc.edit_struct("0x1000", "List", None, Some(""), None)
+            .unwrap();
+        assert!(svc.project_export().unwrap().get("structs").is_none());
+        assert!(c("0x1000").contains("field_8;"));
     }
 
     #[test]
