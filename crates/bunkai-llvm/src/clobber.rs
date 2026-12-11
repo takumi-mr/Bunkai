@@ -16,10 +16,10 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// One bit per register, numbered like the lifter numbers them.
-pub(crate) type Set = u64;
+pub(crate) type Set = u128;
 
 fn bit(r: usize) -> Set {
-    1u64.checked_shl(r as u32).unwrap_or(0)
+    1u128.checked_shl(r as u32).unwrap_or(0)
 }
 
 const RAX: usize = 0;
@@ -289,13 +289,13 @@ fn effect_step(i: &Insn, sem: Option<&Semantics>, regs: Registers, blocks: &BTre
         }
     };
     let value = |v: Value| match v {
-        Value::Reg(r) | Value::Shift(r, ..) => reg(r),
+        Value::Reg(r) | Value::Shift(r, ..) | Value::Extend(r, ..) => reg(r),
         Value::Imm(_) => 0,
     };
     let address = |a: Address| match a {
         Address::Absolute(_) => 0,
         Address::Base(r, _) => reg(r),
-        Address::Indexed(a, b, _) => reg(a) | reg(b),
+        Address::Indexed(a, b, _) | Address::Extended(a, b, ..) => reg(a) | reg(b),
     };
     let condition = |c: Condition| match c {
         Condition::Compare(_, _, a, b) => value(a) | value(b),
@@ -327,13 +327,60 @@ fn effect_step(i: &Insn, sem: Option<&Semantics>, regs: Registers, blocks: &BTre
     // effects are in order: what an earlier one wrote is no input of the instruction
     for &effect in &sem.effects {
         let (reads, dst) = match effect {
-            Effect::Move(d, v) | Effect::Extend(d, v, ..) => (value(v), Some(d)),
+            Effect::Move(d, v)
+            | Effect::Extend(d, v, ..)
+            | Effect::Unary { dst: d, src: v, .. } => (value(v), Some(d)),
             Effect::Binary { dst, a, b, .. } => (value(a) | value(b), dst),
             Effect::MultiplyAdd(d, a, b, c, _) => (value(a) | value(b) | value(c), Some(d)),
+            Effect::Bitfield {
+                dst: d,
+                src,
+                keep_dst,
+                ..
+            } => (value(src) | if keep_dst { reg(d) } else { 0 }, Some(d)),
+            Effect::Extract { dst: d, hi, lo, .. } => (value(hi) | value(lo), Some(d)),
             Effect::Insert(d, ..) => (reg(d), Some(d)),
             Effect::Select(d, c, a, b) => (condition(c) | value(a) | value(b), Some(d)),
-            Effect::Load(d, a, ..) => (address(a), Some(d)),
+            Effect::Load(d, a, ..)
+            | Effect::AtomicLoad {
+                dst: d, addr: a, ..
+            } => (address(a), Some(d)),
             Effect::Store(v, a, _) => (value(v) | address(a), None),
+            Effect::FloatBinary { dst: d, a, b, .. }
+            | Effect::FloatCompare { dst: d, a, b, .. } => (value(a) | value(b), Some(d)),
+            Effect::FloatUnary { dst: d, src, .. }
+            | Effect::FloatConvert { dst: d, src, .. }
+            | Effect::IntToFloat { dst: d, src, .. }
+            | Effect::FloatToInt { dst: d, src, .. }
+            | Effect::SimdDup { dst: d, src, .. } => (value(src), Some(d)),
+            Effect::FloatMulAdd {
+                dst: d,
+                a,
+                b,
+                addend,
+                ..
+            } => (value(a) | value(b) | value(addend), Some(d)),
+            Effect::FloatCmpFlags { a, b, .. } => (value(a) | value(b), None),
+            Effect::SimdExtractLane { dst: d, src, .. }
+            | Effect::SimdCountBits { dst: d, src, .. }
+            | Effect::SimdAddAcross { dst: d, src, .. } => (reg(src), Some(d)),
+            Effect::SimdInsertLane { dst: d, src, .. } => (reg(d) | value(src), Some(d)),
+            Effect::SimdBinary { dst: d, a, b, .. } => (reg(a) | value(b), Some(d)),
+            Effect::SimdFloatBinary { dst: d, a, b, .. } => (reg(a) | reg(b), Some(d)),
+            Effect::AtomicStore {
+                status, val, addr, ..
+            } => (value(val) | address(addr), status),
+            Effect::AtomicRmw { dst, val, addr, .. } => (value(val) | address(addr), dst),
+            Effect::AtomicCas {
+                expected_dst,
+                desired,
+                addr,
+                ..
+            } => (
+                reg(expected_dst) | value(desired) | address(addr),
+                Some(expected_dst),
+            ),
+            Effect::Fence => (0, None),
         };
         s.reads |= reads & !s.kills;
         if let Some(d) = dst {

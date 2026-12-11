@@ -87,7 +87,7 @@ fn aarch64_does_not_reuse_flags_across_an_unlifted_comparison() {
         Arch::Arm64,
         &[
             0x1f, 0x00, 0x00, 0x71, // cmp w0, #0
-            0x00, 0x20, 0x60, 0x1e, // fcmp d0, d0
+            0x00, 0x42, 0x1b, 0xd5, // msr nzcv, x0 (unlifted system reg write)
             0x60, 0x00, 0x00, 0x54, // b.eq 0x1014
             0x20, 0x00, 0x80, 0x52, // mov w0, #1
             0xc0, 0x03, 0x5f, 0xd6, // ret
@@ -96,7 +96,7 @@ fn aarch64_does_not_reuse_flags_across_an_unlifted_comparison() {
         ],
     );
     let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
-    assert_eq!(l.unlifted_mnemonics, ["fcmp"]);
+    assert_eq!(l.unlifted_mnemonics, ["msr"]);
     if llvm() {
         let optimized = bunkai_llvm::optimize(&l.ir).unwrap();
         assert!(
@@ -643,5 +643,359 @@ fn go_stack_calls_transfer_narrow_arguments_and_multiple_results() {
         assert!(caller.contains("@__bunkai_ret1"), "{caller}");
         let callee = bunkai_llvm::optimize(&callee).unwrap();
         assert!(callee.contains("@__bunkai_go_return_2"), "{callee}");
+    }
+}
+
+fn words_le(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|w| w.to_le_bytes()).collect()
+}
+
+fn synthetic_go_elf(arch: Arch, code: Vec<u8>, syms: Vec<(u64, &str, u64)>) -> Program {
+    use bunkai_core::loader::{BinaryInfo, Endian, Format, Section, Symbol, SymbolKind};
+    let bin = Binary {
+        info: BinaryInfo {
+            path: "go_synth.elf".into(),
+            format: Format::Elf,
+            arch,
+            endian: Endian::Little,
+            bits: 64,
+            entry: 0x1000,
+            base: 0x1000,
+            file_size: code.len() as u64,
+            libraries: vec![],
+        },
+        arm_modes: vec![],
+        handlers: vec![],
+        jvm: None,
+        sections: vec![Section {
+            name: ".text".into(),
+            addr: 0x1000,
+            size: code.len() as u64,
+            file_offset: 0,
+            file_size: code.len() as u64,
+            read: true,
+            write: false,
+            exec: true,
+        }],
+        symbols: syms
+            .into_iter()
+            .map(|(addr, name, size)| Symbol {
+                name: name.into(),
+                addr,
+                size,
+                kind: SymbolKind::Function,
+            })
+            .collect(),
+        imports: vec![],
+        exports: vec![],
+        data: code,
+    };
+    Program::analyze(bin).unwrap()
+}
+
+#[test]
+fn aarch64_lifts_bitfields_and_bitmanip() {
+    let code = words_le(&[
+        0xd344_2c00, // ubfx x0, x0, #4, #8
+        0x9348_4c21, // sbfx x1, x1, #8, #12
+        0xb37c_1c20, // bfi x0, x1, #4, #8
+        0x93c1_2000, // extr x0, x0, x1, #8
+        0xdac0_0c00, // rev x0, x0
+        0xdac0_0000, // rbit x0, x0
+        0xdac0_1000, // clz x0, x0
+        0x9ac1_2c00, // ror x0, x0, x1
+        0xd65f_03c0, // ret
+    ]);
+    let p = raw_arch(Arch::Arm64, &code);
+    let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+    assert_eq!(l.unlifted, 0, "{:?}", l.unlifted_mnemonics);
+    assert!(l.ir.contains("@llvm.bswap.i64"), "{}", l.ir);
+    assert!(l.ir.contains("@llvm.bitreverse.i64"), "{}", l.ir);
+    assert!(l.ir.contains("@llvm.ctlz.i64"), "{}", l.ir);
+    assert!(l.ir.contains("@llvm.fshr.i64"), "{}", l.ir);
+    if llvm() {
+        let opt = bunkai_llvm::optimize(&l.ir).unwrap();
+        assert!(!opt.contains("alloca"), "{opt}");
+    }
+}
+
+#[test]
+fn aarch64_lifts_floating_point_and_neon() {
+    let code = words_le(&[
+        0x9e62_0000, // scvtf d0, x0
+        0x9e62_0021, // scvtf d1, x1
+        0x1e61_2800, // fadd d0, d0, d1
+        0x1f41_0800, // fmadd d0, d0, d1, d2
+        0x1e61_2000, // fcmp d0, d1
+        0x5400_004c, // b.gt +8 (skip fcvtzs)
+        0x9e78_0000, // fcvtzs x0, d0
+        0x6f00_e402, // movi v2.2d, #0
+        0x6e22_1c00, // eor v0.16b, v0.16b, v2.16b
+        0x0e20_5800, // cnt v0.8b, v0.8b
+        0x0e31_b800, // addv b0, v0.8b
+        0x0e01_3c00, // umov w0, v0.b[0]
+        0xd65f_03c0, // ret
+    ]);
+    let p = raw_arch(Arch::Arm64, &code);
+    let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+    assert_eq!(l.unlifted, 0, "{:?}", l.unlifted_mnemonics);
+    assert!(l.ir.contains("sitofp i64"), "{}", l.ir);
+    assert!(l.ir.contains("fadd double"), "{}", l.ir);
+    assert!(l.ir.contains("call double @llvm.fma.double"), "{}", l.ir);
+    assert!(l.ir.contains("fcmp ogt double"), "{}", l.ir);
+    assert!(l.ir.contains("@llvm.ctpop.i8"), "{}", l.ir);
+    assert!(l.ir.contains("add i8"), "{}", l.ir);
+    if llvm() {
+        let opt = bunkai_llvm::optimize(&l.ir).unwrap();
+        assert!(!opt.contains("alloca"), "{opt}");
+    }
+}
+
+#[test]
+fn aarch64_lifts_atomics_and_fences() {
+    let code = words_le(&[
+        0xd503_3bbf, // dmb ish
+        0xf8e1_0002, // ldaddal x1, x2, [x0]
+        0xf8e1_8003, // swpal x1, x3, [x0]
+        0xc8e1_fc04, // casal x1, x4, [x0]
+        0xc85f_fc05, // ldaxr x5, [x0]
+        0xc806_fc04, // stlxr w6, x4, [x0]
+        0xaa02_03e0, // mov x0, x2
+        0xd65f_03c0, // ret
+    ]);
+    let p = raw_arch(Arch::Arm64, &code);
+    let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+    assert_eq!(l.unlifted, 0, "{:?}", l.unlifted_mnemonics);
+    assert!(l.ir.contains("fence seq_cst"), "{}", l.ir);
+    assert!(l.ir.contains("atomicrmw add ptr"), "{}", l.ir);
+    assert!(l.ir.contains("atomicrmw xchg ptr"), "{}", l.ir);
+    assert!(l.ir.contains("cmpxchg ptr"), "{}", l.ir);
+    assert!(l.ir.contains("load atomic i64, ptr"), "{}", l.ir);
+    assert!(l.ir.contains("store atomic i64"), "{}", l.ir);
+    if llvm() {
+        let opt = bunkai_llvm::optimize(&l.ir).unwrap();
+        assert!(!opt.contains("alloca"), "{opt}");
+    }
+}
+
+#[test]
+fn aarch64_recovers_stack_arguments_for_caller_and_callee() {
+    // 0x1000 caller -> calls 0x1028 callee which takes stack args at [sp], [sp, #8]
+    let code = words_le(&[
+        0xd100_83ff, // sub sp, sp, #0x20
+        0xf900_0bfe, // str x30, [sp, #0x10]
+        0xd280_0228, // mov x8, #0x11
+        0xf900_03e8, // str x8, [sp]
+        0xd280_0449, // mov x9, #0x22
+        0xf900_07e9, // str x9, [sp, #8]
+        0x9400_0004, // bl 0x1028
+        0xf940_0bfe, // ldr x30, [sp, #0x10]
+        0x9100_83ff, // add sp, sp, #0x20
+        0xd65f_03c0, // ret
+        // 0x1028 callee:
+        0xf940_03e0, // ldr x0, [sp]
+        0xf940_07e1, // ldr x1, [sp, #8]
+        0x8b01_0000, // add x0, x0, x1
+        0xd65f_03c0, // ret
+    ]);
+    let p = raw_arch(Arch::Arm64, &code);
+    let callee = bunkai_llvm::lift(&p, &p.functions[&0x1028]).unwrap();
+    assert!(
+        callee.ir.contains("i64 %arg_a9, i64 %arg_a10"),
+        "{}",
+        callee.ir
+    );
+    let caller = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+    if llvm() {
+        let cal_opt = bunkai_llvm::optimize(&callee.ir).unwrap();
+        assert!(
+            cal_opt.contains("add i64 %arg_a10, %arg_a9")
+                || cal_opt.contains("add i64 %arg_a9, %arg_a10"),
+            "{cal_opt}"
+        );
+        let clr_opt = bunkai_llvm::optimize(&caller.ir).unwrap();
+        assert!(clr_opt.contains(", i64 17, i64 34)"), "{clr_opt}");
+    }
+}
+
+#[test]
+fn riscv64_lifts_m_extension() {
+    let code = words_le(&[
+        0x02b5_0533, // mul a0, a0, a1
+        0x02b5_1633, // mulh a2, a0, a1
+        0x02b5_36b3, // mulhu a3, a0, a1
+        0x02b5_4533, // div a0, a0, a1
+        0x02b5_5733, // divu a4, a0, a1
+        0x02b5_6533, // rem a0, a0, a1
+        0x02b5_7633, // remu a2, a0, a1
+        0x02b5_453b, // divw a0, a0, a1
+        0x02b5_653b, // remw a0, a0, a1
+        0x00b6_0533, // add a0, a2, a1 (keeps divu/mul results used)
+        0x00c6_8533, // add a0, a3, a2
+        0x00e5_0533, // add a0, a0, a4
+        0x0000_8067, // ret
+    ]);
+    let p = raw_arch(Arch::RiscV64, &code);
+    let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+    assert_eq!(l.unlifted, 0, "{:?}", l.unlifted_mnemonics);
+    assert!(l.ir.contains("sdiv i64"), "{}", l.ir);
+    assert!(l.ir.contains("udiv i64"), "{}", l.ir);
+    assert!(l.ir.contains("srem i64"), "{}", l.ir);
+    assert!(l.ir.contains("urem i64"), "{}", l.ir);
+    assert!(l.ir.contains("sdiv i32"), "{}", l.ir);
+    assert!(l.ir.contains("srem i32"), "{}", l.ir);
+    assert!(l.ir.contains("sext i64"), "{}", l.ir);
+    assert!(l.ir.contains("zext i64"), "{}", l.ir);
+    if llvm() {
+        let opt = bunkai_llvm::optimize(&l.ir).unwrap();
+        assert!(!opt.contains("alloca"), "{opt}");
+    }
+}
+
+#[test]
+fn riscv64_lifts_floating_point_and_atomics() {
+    let code = words_le(&[
+        0xf205_0553, // fmv.d.x fa0, a0
+        0xd225_85d3, // fcvt.d.l fa1, a1, rne
+        0x02b5_7553, // fadd.d fa0, fa0, fa1
+        0xa2b5_1553, // flt.d a0, fa0, fa1
+        0xc225_1653, // fcvt.l.d a2, fa0, rtz
+        0x0ff0_000f, // fence iorw, iorw
+        0x06c5_35af, // amoadd.d.aqrl a1, a2, (a0)
+        0x08c5_25af, // amoswap.w a1, a2, (a0)
+        0x1405_35af, // lr.d.aq a1, (a0)
+        0x1ac5_35af, // sc.d.rl a1, a2, (a0)
+        0x0000_8067, // ret
+    ]);
+    let p = raw_arch(Arch::RiscV64, &code);
+    let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+    assert_eq!(l.unlifted, 0, "{:?}", l.unlifted_mnemonics);
+    assert!(l.ir.contains("sitofp i64"), "{}", l.ir);
+    assert!(l.ir.contains("fadd double"), "{}", l.ir);
+    assert!(l.ir.contains("fcmp olt double"), "{}", l.ir);
+    assert!(l.ir.contains("fptosi double"), "{}", l.ir);
+    assert!(l.ir.contains("fence seq_cst"), "{}", l.ir);
+    assert!(l.ir.contains("atomicrmw add ptr"), "{}", l.ir);
+    assert!(l.ir.contains("atomicrmw xchg ptr"), "{}", l.ir);
+    assert!(l.ir.contains("load atomic i64, ptr"), "{}", l.ir);
+    assert!(l.ir.contains("store atomic i64"), "{}", l.ir);
+    if llvm() {
+        let opt = bunkai_llvm::optimize(&l.ir).unwrap();
+        assert!(!opt.contains("alloca"), "{opt}");
+    }
+}
+
+#[test]
+fn riscv64_recovers_stack_arguments_for_caller_and_callee() {
+    // 0x1000 caller -> jal 0x1028 callee (10 words * 4 = 0x28 -> callee at 0x1028)
+    let code = words_le(&[
+        0xfe01_0113, // addi sp, sp, -32
+        0x0011_3823, // sd ra, 16(sp)
+        0x0110_0293, // addi t0, zero, 17
+        0x0051_3023, // sd t0, 0(sp)
+        0x0220_0313, // addi t1, zero, 34
+        0x0061_3423, // sd t1, 8(sp)
+        0x0100_00ef, // jal ra, 0x1028
+        0x0101_3083, // ld ra, 16(sp)
+        0x0201_0113, // addi sp, sp, 32
+        0x0000_8067, // ret
+        // 0x1028 callee:
+        0x0001_3503, // ld a0, 0(sp)
+        0x0081_3583, // ld a1, 8(sp)
+        0x00b5_0533, // add a0, a0, a1
+        0x0000_8067, // ret
+    ]);
+    let p = raw_arch(Arch::RiscV64, &code);
+    let callee = bunkai_llvm::lift(&p, &p.functions[&0x1028]).unwrap();
+    assert!(
+        callee.ir.contains("i64 %arg_a9, i64 %arg_a10"),
+        "{}",
+        callee.ir
+    );
+    let caller = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+    if llvm() {
+        let cal_opt = bunkai_llvm::optimize(&callee.ir).unwrap();
+        assert!(
+            cal_opt.contains("add i64 %arg_a10, %arg_a9")
+                || cal_opt.contains("add i64 %arg_a9, %arg_a10"),
+            "{cal_opt}"
+        );
+        let clr_opt = bunkai_llvm::optimize(&caller.ir).unwrap();
+        assert!(clr_opt.contains(", i64 17, i64 34)"), "{clr_opt}");
+    }
+}
+
+#[test]
+fn go_arm64_and_go_riscv64_abis_wire_regs_stack_and_write_barrier() {
+    // Go arm64: uses x15 (16th reg arg), x28 (goroutine), [sp, #8] (stack arg), preserves x0 across gcWriteBarrier1.
+    let arm_code = words_le(&[
+        0xf940_07e1, // ldr x1, [sp, #8]
+        0xf940_0b82, // ldr x2, [x28, #0x10]
+        0x8b0f_0000, // add x0, x0, x15
+        0x8b01_0000, // add x0, x0, x1
+        0x8b02_0000, // add x0, x0, x2
+        0x9400_0002, // bl 0x101c (runtime.gcWriteBarrier1)
+        0xd65f_03c0, // ret (0x1018)
+        0xd65f_03c0, // 0x101c: ret
+    ]);
+    let p_arm = synthetic_go_elf(
+        Arch::Arm64,
+        arm_code,
+        vec![
+            (0x1000, "main.f", 0x1c),
+            (0x101c, "runtime.gcWriteBarrier1", 4),
+        ],
+    );
+    let l_arm = bunkai_llvm::lift_abi(
+        &p_arm,
+        &p_arm.functions[&0x1000],
+        false,
+        &bunkai_llvm::Abi::go_arm64(),
+    )
+    .unwrap();
+    assert!(
+        l_arm.ir.contains("i64 %arg_x15, i64 %arg_a17"),
+        "{}",
+        l_arm.ir
+    );
+    assert!(l_arm.ir.contains("@__bunkai_reg_x28()"), "{}", l_arm.ir);
+    if llvm() {
+        let opt = bunkai_llvm::optimize(&l_arm.ir).unwrap();
+        assert!(opt.contains("call i64 @runtime.gcWriteBarrier1("), "{opt}");
+        assert!(!opt.contains("ret i64 undef"), "{opt}");
+    }
+
+    // Go riscv64: uses s7 (16th reg arg), s11 (goroutine), 8(sp) (stack arg), preserves a0 across gcWriteBarrier1.
+    let rv_code = words_le(&[
+        0x0081_3583, // ld a1, 8(sp)
+        0x010d_b603, // ld a2, 16(s11)
+        0x0175_0533, // add a0, a0, s7
+        0x00b5_0533, // add a0, a0, a1
+        0x00c5_0533, // add a0, a0, a2
+        0x0080_00ef, // jal ra, 0x101c (runtime.gcWriteBarrier1)
+        0x0000_8067, // ret (0x1018)
+        0x0000_8067, // 0x101c: ret
+    ]);
+    let p_rv = synthetic_go_elf(
+        Arch::RiscV64,
+        rv_code,
+        vec![
+            (0x1000, "main.f", 0x1c),
+            (0x101c, "runtime.gcWriteBarrier1", 4),
+        ],
+    );
+    let l_rv = bunkai_llvm::lift_abi(
+        &p_rv,
+        &p_rv.functions[&0x1000],
+        false,
+        &bunkai_llvm::Abi::go_riscv64(),
+    )
+    .unwrap();
+    assert!(l_rv.ir.contains("i64 %arg_s7, i64 %arg_a17"), "{}", l_rv.ir);
+    assert!(l_rv.ir.contains("@__bunkai_reg_s11()"), "{}", l_rv.ir);
+    if llvm() {
+        let opt = bunkai_llvm::optimize(&l_rv.ir).unwrap();
+        assert!(opt.contains("call i64 @runtime.gcWriteBarrier1("), "{opt}");
+        assert!(!opt.contains("ret i64 undef"), "{opt}");
     }
 }

@@ -131,7 +131,7 @@ LLVM は WASM プラグインの中では動かせないため、ネイティブ
 - [ ] 🟢 対応づけの精度：phi の代入（`v1 = rdi` など）と、定数に畳まれた命令（`lea rdi, [rip+…]`）にもアドレスを付ける。複数アドレスの範囲を持たせる
 - [ ] 🟢 AST を `naming_context` に渡し、AI の仮ラベルの精度を上げる
 - [x] 🟡 AArch64 / RISC-V のリフト（各 `ArchPlugin` に整数命令の意味を書き、共通の LLVM IR 生成で使う）
-- [ ] 🟡 AArch64 / RISC-V のリフトを拡張する（ビットフィールド、浮動小数点・SIMD、アトミック命令、スタック引数、Go のレジスタ ABI）
+- [x] 🟡 AArch64 / RISC-V のリフトを拡張する（ビットフィールド、浮動小数点・SIMD、アトミック命令、スタック引数、Go のレジスタ ABI）
 - [x] 🟡 `DataModel`：`int` / `long` / ポインタ / `wchar_t` の幅と `char` の符号を持ち、フォーマット・アーキテクチャから自動判定（64 ビット Windows は LLP64、他の 64 ビットは LP64、32 ビットは ILP32。`char` は ARM Linux・PowerPC・RISC-V で unsigned）。表記は `TypeStyle`（`fixed` = `int32_t` / `native` = `int`・`long`）で切り替え、画面のセレクタと CLI `--types` で上書き（サイドカーに保存）
 - [x] 🟢 インポート関数のプロトタイプの適用（`proto.rs`: 引数の数・戻り値/引数の型を `DataModel` で解決、`main(int argc, char **argv)`、`argv[i]` の添字化、ポインタ宣言 `char *v`）
 - [x] 🟢 型の推定の続き：構造体の復元（同じポインタの 2 か所以上の固定オフセットを `p->field_8` にする。`structs.rs`）、符号の推定（符号付き／なしの比較・除算・右シフト、`movsx`/`movzx`）、プロトタイプ表の拡充（POSIX、Windows の CRT・API、UCRT の `_o_` 接頭辞）、IAT / GOT 経由の呼び出しへの名前付け

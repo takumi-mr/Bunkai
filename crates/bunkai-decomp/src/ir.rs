@@ -8,6 +8,7 @@ use crate::ast::Ty;
 pub enum Value {
     Local(String),
     Int(i128),
+    Float(String),
     Bool(bool),
     Global(String),
     GlobalOff(String, i64),
@@ -24,6 +25,11 @@ pub enum Op {
         b: Value,
     },
     Icmp {
+        pred: String,
+        a: Value,
+        b: Value,
+    },
+    Fcmp {
         pred: String,
         a: Value,
         b: Value,
@@ -131,7 +137,7 @@ impl Op {
     /// Every value an operation reads (phi incoming values included).
     pub fn values(&self) -> Vec<&Value> {
         match self {
-            Op::Bin { a, b, .. } | Op::Icmp { a, b, .. } => vec![a, b],
+            Op::Bin { a, b, .. } | Op::Icmp { a, b, .. } | Op::Fcmp { a, b, .. } => vec![a, b],
             Op::Cast { v, .. } | Op::Copy(v) => vec![v],
             Op::Select { c, a, b } => vec![c, a, b],
             Op::Load { ptr } => vec![ptr],
@@ -211,6 +217,25 @@ fn strip_flags(mut s: &str) -> &str {
     }
 }
 
+fn format_float(v: f64) -> String {
+    if v.is_nan() {
+        "NAN".into()
+    } else if v.is_infinite() {
+        if v.is_sign_negative() {
+            "-INFINITY".into()
+        } else {
+            "INFINITY".into()
+        }
+    } else {
+        let s = format!("{v}");
+        if !s.contains('.') && !s.contains('e') && !s.contains('E') {
+            format!("{s}.0")
+        } else {
+            s
+        }
+    }
+}
+
 fn parse_value(s: &str) -> Value {
     let s = s.trim();
     if let Some(r) = s.strip_prefix('%') {
@@ -228,6 +253,20 @@ fn parse_value(s: &str) -> Value {
     }
     if let Ok(v) = s.parse::<i128>() {
         return Value::Int(v);
+    }
+    if s.starts_with("0x")
+        && s.len() == 18
+        && let Ok(bits) = u64::from_str_radix(&s[2..], 16)
+    {
+        return Value::Float(format_float(f64::from_bits(bits)));
+    }
+    if (s.contains('.')
+        || s.contains("e+")
+        || s.contains("e-")
+        || matches!(s, "inf" | "-inf" | "nan"))
+        && let Ok(v) = s.parse::<f64>()
+    {
+        return Value::Float(format_float(v));
     }
     // constant expressions on globals
     for pre in ["ptrtoint", "inttoptr", "bitcast", "addrspacecast"] {
@@ -275,10 +314,52 @@ fn parse_value(s: &str) -> Value {
     Value::Raw(s.to_string())
 }
 
+fn split_type(s: &str) -> (&str, &str) {
+    let s = s.trim_start();
+    if s.starts_with('<')
+        && let Some(end) = s.find('>')
+    {
+        return (&s[..end + 1], s[end + 1..].trim_start());
+    }
+    split_word(s)
+}
+
 /// `i32 %x` -> (i32, %x)
 fn typed(s: &str) -> (Ty, Value) {
-    let (t, v) = split_word(s);
+    let (t, v) = split_type(s);
     (Ty::parse(t), parse_value(v))
+}
+
+fn strip_atomic_ptr_suffix(s: &str) -> &str {
+    let mut s = s.trim();
+    loop {
+        let before = s;
+        for ord in [
+            "unordered",
+            "monotonic",
+            "acquire",
+            "release",
+            "acq_rel",
+            "seq_cst",
+        ] {
+            if let Some(rest) = s.strip_suffix(ord)
+                && (rest.is_empty() || rest.ends_with(char::is_whitespace))
+            {
+                s = rest.trim_end();
+                break;
+            }
+        }
+        if s.ends_with(')')
+            && let Some(i) = s.rfind("syncscope(")
+            && (i == 0 || s.as_bytes()[i - 1].is_ascii_whitespace())
+        {
+            s = s[..i].trim_end();
+        }
+        if s == before {
+            break;
+        }
+    }
+    s
 }
 
 fn label(s: &str) -> String {
@@ -473,6 +554,7 @@ pub fn parse_module(src: &str) -> Result<Vec<Func>, String> {
     }
     for f in &mut funcs {
         lower_overflow(f);
+        lower_cmpxchg(f);
     }
     Ok(funcs)
 }
@@ -555,6 +637,92 @@ fn lower_overflow(f: &mut Func) {
     }
 }
 
+/// `cmpxchg ptr %p, iN %cmp, iN %new ...` + `extractvalue`: rewrite into atomic compare-exchange calls.
+fn lower_cmpxchg(f: &mut Func) {
+    use std::collections::{HashMap, HashSet};
+    let mut pairs: HashMap<String, (Ty, Vec<Value>)> = HashMap::new();
+    let mut referenced: HashSet<String> = HashSet::new();
+    for i in f.blocks.iter_mut().flat_map(|b| b.insts.iter_mut()) {
+        if let Op::Other(t) = &i.op
+            && let Some(rest) = t.strip_prefix("cmpxchg ")
+            && let Some(d) = &i.dest
+        {
+            let rest = rest
+                .trim_start()
+                .strip_prefix("weak ")
+                .unwrap_or(rest.trim_start())
+                .trim_start();
+            let rest = rest.strip_prefix("volatile ").unwrap_or(rest).trim_start();
+            let p = split_top(rest, ',');
+            if p.len() >= 3 {
+                let ptr = typed(p[0]).1;
+                let (ty, cmp) = typed(p[1]);
+                let new_v = typed(strip_atomic_ptr_suffix(p[2])).1;
+                pairs.insert(d.clone(), (ty, vec![ptr, cmp, new_v]));
+            }
+        }
+    }
+    if pairs.is_empty() {
+        return;
+    }
+    for i in f.blocks.iter_mut().flat_map(|b| b.insts.iter_mut()) {
+        if let Op::Other(t) = &i.op
+            && let Some(t) = t.strip_prefix("extractvalue ")
+            && let Some((head, idx)) = t.rsplit_once(',')
+            && let Some(name) = head
+                .rsplit_once(' ')
+                .map(|(_, n)| n.trim().trim_start_matches('%'))
+        {
+            let clean = unquote(name);
+            if let Some((ty, args)) = pairs.get(&clean).cloned() {
+                referenced.insert(clean);
+                match idx.trim() {
+                    "0" => {
+                        i.ty = ty.clone();
+                        i.opty = ty;
+                        i.op = Op::Call {
+                            callee: Value::Global("__atomic_compare_exchange".into()),
+                            args,
+                        };
+                    }
+                    "1" => {
+                        i.ty = Ty::Int(1);
+                        i.opty = Ty::Int(1);
+                        i.op = Op::Call {
+                            callee: Value::Global("__atomic_compare_exchange_ok".into()),
+                            args,
+                        };
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    for i in f.blocks.iter_mut().flat_map(|b| b.insts.iter_mut()) {
+        if let Op::Other(t) = &i.op
+            && t.starts_with("cmpxchg ")
+            && let Some(d) = i.dest.clone()
+            && let Some((ty, args)) = pairs.get(&d).cloned()
+        {
+            if referenced.contains(&d) {
+                i.dest = None;
+                i.ty = Ty::Void;
+                i.op = Op::Dbg {
+                    var: String::new(),
+                    v: Value::Undef,
+                };
+            } else {
+                i.ty = ty.clone();
+                i.opty = ty;
+                i.op = Op::Call {
+                    callee: Value::Global("__atomic_compare_exchange".into()),
+                    args,
+                };
+            }
+        }
+    }
+}
+
 fn inst(dest: Option<String>, ty: Ty, opty: Ty, op: Op) -> Result<Item, String> {
     Ok(Item::Inst(Inst {
         dest,
@@ -625,8 +793,8 @@ fn parse_line(line: &str) -> Result<Item, String> {
     let rest = strip_flags(rest);
     match opc {
         "add" | "sub" | "mul" | "and" | "or" | "xor" | "shl" | "lshr" | "ashr" | "sdiv"
-        | "udiv" | "srem" | "urem" => {
-            let (t, r) = split_word(rest);
+        | "udiv" | "srem" | "urem" | "fadd" | "fsub" | "fmul" | "fdiv" | "frem" => {
+            let (t, r) = split_type(rest);
             let p = split_top(r, ',');
             let [a, b] = p.as_slice() else {
                 return Err("bad binary operation".into());
@@ -643,25 +811,43 @@ fn parse_line(line: &str) -> Result<Item, String> {
                 },
             )
         }
-        "icmp" => {
-            let (pred, r) = split_word(rest);
-            let (t, r) = split_word(r);
-            let p = split_top(r, ',');
-            let [a, b] = p.as_slice() else {
-                return Err("bad icmp".into());
-            };
+        "fneg" => {
+            let (ty, v) = typed(rest);
             inst(
                 dest,
-                Ty::Bool,
-                Ty::parse(t),
+                ty.clone(),
+                ty,
+                Op::Bin {
+                    op: "fsub".into(),
+                    a: Value::Float("0.0".into()),
+                    b: v,
+                },
+            )
+        }
+        "icmp" | "fcmp" => {
+            let (pred, r) = split_word(rest);
+            let (t, r) = split_type(r);
+            let p = split_top(r, ',');
+            let [a, b] = p.as_slice() else {
+                return Err("bad cmp".into());
+            };
+            let op = if opc == "fcmp" {
+                Op::Fcmp {
+                    pred: pred.into(),
+                    a: parse_value(a),
+                    b: parse_value(b),
+                }
+            } else {
                 Op::Icmp {
                     pred: pred.into(),
                     a: parse_value(a),
                     b: parse_value(b),
-                },
-            )
+                }
+            };
+            inst(dest, Ty::Bool, Ty::parse(t), op)
         }
-        "zext" | "sext" | "trunc" | "ptrtoint" | "inttoptr" | "bitcast" | "addrspacecast" => {
+        "zext" | "sext" | "trunc" | "ptrtoint" | "inttoptr" | "bitcast" | "addrspacecast"
+        | "fpext" | "fptrunc" | "fptosi" | "fptoui" | "sitofp" | "uitofp" => {
             let (l, to) = rest.rsplit_once(" to ").ok_or("cast without `to`")?;
             let (from, v) = typed(l);
             inst(dest, Ty::parse(to), from, Op::Cast { op: opc.into(), v })
@@ -690,7 +876,7 @@ fn parse_line(line: &str) -> Result<Item, String> {
         "load" => {
             let p = split_top(rest, ',');
             let ty = Ty::parse(p.first().copied().unwrap_or("i64"));
-            let ptr = typed(p.get(1).ok_or("bad load")?).1;
+            let ptr = typed(strip_atomic_ptr_suffix(p.get(1).ok_or("bad load")?)).1;
             inst(dest, ty.clone(), ty, Op::Load { ptr })
         }
         "store" => {
@@ -705,9 +891,46 @@ fn parse_line(line: &str) -> Result<Item, String> {
                 ty,
                 Op::Store {
                     val,
-                    ptr: typed(ptr).1,
+                    ptr: typed(strip_atomic_ptr_suffix(ptr)).1,
                 },
             )
+        }
+        "fence" => inst(
+            None,
+            Ty::Void,
+            Ty::Void,
+            Op::Dbg {
+                var: String::new(),
+                v: Value::Undef,
+            },
+        ),
+        "atomicrmw" => {
+            let (op_word, tail) = split_word(rest);
+            let p = split_top(tail, ',');
+            if p.len() >= 2 {
+                let ptr = typed(p[0]).1;
+                let (ty, val) = typed(strip_atomic_ptr_suffix(p[1]));
+                let callee = match op_word {
+                    "xchg" => "__atomic_exchange".to_string(),
+                    other => format!("__atomic_fetch_{other}"),
+                };
+                inst(
+                    dest,
+                    ty.clone(),
+                    ty,
+                    Op::Call {
+                        callee: Value::Global(callee),
+                        args: vec![ptr, val],
+                    },
+                )
+            } else {
+                inst(
+                    dest,
+                    Ty::Other("?".into()),
+                    Ty::Other("?".into()),
+                    Op::Other(body.to_string()),
+                )
+            }
         }
         "getelementptr" => {
             let p = split_top(rest, ',');
@@ -747,12 +970,6 @@ fn parse_line(line: &str) -> Result<Item, String> {
     }
 }
 
-fn is_type_word(w: &str) -> bool {
-    w == "void"
-        || w == "ptr"
-        || (w.len() > 1 && w.starts_with('i') && w[1..].bytes().all(|c| c.is_ascii_digit()))
-}
-
 const ARG_ATTRS: &[&str] = &[
     "noundef",
     "signext",
@@ -768,30 +985,130 @@ const ARG_ATTRS: &[&str] = &[
     "nofree",
 ];
 
-fn parse_call(dest: Option<String>, body: &str) -> Result<Item, String> {
-    // the first `(` outside quotes: a Go symbol like `@"fmt.(*pp).doPrintln"` holds some
+fn matching_open_quote(s: &str, close_idx: usize) -> Option<usize> {
+    s[..close_idx].rfind('"')
+}
+
+fn matching_open_delim(s: &str, close_idx: usize, open_ch: char, close_ch: char) -> Option<usize> {
+    let mut depth = 0i32;
     let mut quoted = false;
-    let open = body
-        .char_indices()
-        .find(|(_, c)| {
-            if *c == '"' {
-                quoted = !quoted;
+    for (i, c) in s[..=close_idx].char_indices().rev() {
+        if c == '"' {
+            quoted = !quoted;
+            continue;
+        }
+        if quoted {
+            continue;
+        }
+        if c == close_ch {
+            depth += 1;
+        } else if c == open_ch {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
             }
-            *c == '(' && !quoted
-        })
-        .map(|(i, _)| i)
-        .ok_or("call without arguments")?;
-    // the callee is the last word before the argument list; its constant-expression
-    // forms (`bitcast (...)`) are not produced by the lifter
-    let prefix = &body[..open];
+        }
+    }
+    None
+}
+
+fn prefix_ends_with_callee(prefix: &str) -> bool {
+    if prefix.ends_with(')') {
+        return true;
+    }
+    if prefix.ends_with('"')
+        && let Some(q) = matching_open_quote(prefix, prefix.len() - 1)
+    {
+        return q > 0 && matches!(prefix.as_bytes()[q - 1], b'@' | b'%');
+    }
+    let tok = prefix.split_whitespace().next_back().unwrap_or("");
+    tok.starts_with('@') || tok.starts_with('%') || matches!(tok, "null" | "undef" | "poison")
+}
+
+fn split_call_prefix(prefix: &str) -> Result<(&str, &str), String> {
+    let prefix = prefix.trim_end();
+    if prefix.ends_with('"')
+        && let Some(q) = matching_open_quote(prefix, prefix.len() - 1)
+    {
+        let start = if q > 0 && matches!(prefix.as_bytes()[q - 1], b'@' | b'%') {
+            q - 1
+        } else {
+            q
+        };
+        return Ok((prefix[..start].trim_end(), &prefix[start..]));
+    }
+    if prefix.ends_with(')')
+        && let Some(lp) = matching_open_delim(prefix, prefix.len() - 1, '(', ')')
+    {
+        let before = prefix[..lp].trim_end();
+        let start = before.rfind(char::is_whitespace).map_or(0, |k| k + 1);
+        return Ok((prefix[..start].trim_end(), &prefix[start..]));
+    }
     let (head, callee) = prefix
-        .trim_end()
         .rsplit_once(char::is_whitespace)
         .ok_or("call without callee")?;
-    let ret = head
-        .split_whitespace()
-        .find(|w| is_type_word(w))
-        .ok_or("call without return type")?;
+    Ok((head.trim_end(), callee))
+}
+
+fn call_return_type(mut head: &str) -> Result<&str, String> {
+    head = head.trim_end();
+    if head.ends_with(')')
+        && let Some(lp) = matching_open_delim(head, head.len() - 1, '(', ')')
+    {
+        let before = head[..lp].trim_end();
+        let prev_word = before.split_whitespace().next_back().unwrap_or("");
+        if !matches!(
+            prev_word,
+            "range" | "dereferenceable" | "dereferenceable_or_null" | "align"
+        ) {
+            head = before;
+        }
+    }
+    if head.ends_with('}')
+        && let Some(lb) = matching_open_delim(head, head.len() - 1, '{', '}')
+    {
+        return Ok(&head[lb..]);
+    }
+    if head.ends_with('>')
+        && let Some(la) = matching_open_delim(head, head.len() - 1, '<', '>')
+    {
+        return Ok(&head[la..]);
+    }
+    head.split_whitespace()
+        .next_back()
+        .ok_or_else(|| "call without return type".to_string())
+}
+
+fn parse_call(dest: Option<String>, body: &str) -> Result<Item, String> {
+    // Find the `(` of the call argument list, skipping attribute parens such as `range(...)`
+    // and constant-expression parens inside `inttoptr (...)(...)` / `bitcast (...)(...)`.
+    let mut quoted = false;
+    let mut depth = 0i32;
+    let mut open = None;
+    for (i, c) in body.char_indices() {
+        if c == '"' {
+            quoted = !quoted;
+            continue;
+        }
+        if quoted {
+            continue;
+        }
+        match c {
+            '(' if depth == 0 => {
+                if prefix_ends_with_callee(body[..i].trim_end()) {
+                    open = Some(i);
+                    break;
+                }
+                depth += 1;
+            }
+            '(' => depth += 1,
+            ')' if depth > 0 => depth -= 1,
+            _ => {}
+        }
+    }
+    let open = open.ok_or("call without arguments")?;
+    let (head, callee) = split_call_prefix(&body[..open])?;
+    let ret = call_return_type(head)?;
     let mut depth = 0;
     let mut close = body.len();
     let mut quoted = false;
@@ -920,5 +1237,34 @@ bb_120a:
             panic!()
         };
         assert_eq!(incoming[1], (Value::Local("x".into()), "bb_11c5".into()));
+    }
+
+    #[test]
+    fn parses_float_atomic_cmpxchg_range_and_inttoptr_calls() {
+        let ir = r#"
+declare i64 @llvm.ctpop.i64(i64)
+define i64 @test(ptr %p, i32 %old, i32 %new, i64 %x) {
+entry:
+  %d0 = sitofp i64 %x to double
+  %d1 = fadd double %d0, 0x3FF8000000000000
+  %cmp = fcmp olt double %d1, 2.500000e+00
+  %n = fptosi double %d1 to i64
+  %pop = call range(i64 0, 65) i64 @llvm.ctpop.i64(i64 %n)
+  %old_rmw = atomicrmw add ptr %p, i64 1 seq_cst, align 8
+  %cas = cmpxchg ptr %p, i32 %old, i32 %new seq_cst seq_cst, align 4
+  %ok = extractvalue { i32, i1 } %cas, 1
+  %ind = call i64 inttoptr (i64 491392 to ptr)(i64 %pop)
+  %res = select i1 %cmp, i64 %ind, i64 %old_rmw
+  %ok_z = zext i1 %ok to i64
+  %out = add i64 %res, %ok_z
+  ret i64 %out
+}
+"#;
+        let funcs = crate::decompile(ir, &Default::default()).unwrap();
+        assert_eq!(funcs.len(), 1);
+        let c = funcs[0].to_c();
+        assert!(crate::undefined_vars(&funcs[0]).is_empty(), "{c}");
+        assert!(c.contains("__atomic_fetch_add"), "{c}");
+        assert!(c.contains("__atomic_compare_exchange_ok"), "{c}");
     }
 }

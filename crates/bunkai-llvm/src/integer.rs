@@ -1,17 +1,61 @@
-//! Lower integer effects from an architecture plugin to LLVM IR.
+//! Lower semantics effects from architecture plugins to LLVM IR.
 
-use super::{Abi, Flags, Lifted, Lifter, Stack, ty};
+use super::{Abi, Flags, Lifted, Lifter, MAX_STACK_ARGS, Stack, ty};
 use crate::clobber;
 use bunkai_core::lift::{
-    Address, Binary, Compare, Condition, Effect, Reg, Registers, Semantics, Value,
+    Address, AtomicOp, Binary, Compare, Condition, Effect, FloatCompare, FloatOp, FloatUnary, Reg,
+    Registers, Semantics, Unary, Value,
 };
 use bunkai_core::{Arch, Endian, Flow, Function, Insn, Program};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write;
 
 const NZCV: [&str; 4] = ["nf", "zf", "cf", "vf"];
 const MAX_FRAME_OFFSET: i64 = 1024 * 1024;
 type StackOffsets = [Option<i64>; 32];
+
+fn effective_abi(arch: Arch, abi: &Abi) -> Abi {
+    match (arch, abi.name) {
+        (Arch::Arm64, "go") => Abi::go_arm64(),
+        (Arch::RiscV64, "go") => Abi::go_riscv64(),
+        (Arch::Arm64, "sysv" | "win64") => Abi {
+            never_returns: abi.never_returns,
+            custom_clobbers: abi.custom_clobbers,
+            ..Abi::aapcs64()
+        },
+        (Arch::RiscV32 | Arch::RiscV64, "sysv" | "win64") => Abi {
+            never_returns: abi.never_returns,
+            custom_clobbers: abi.custom_clobbers,
+            ..Abi::riscv()
+        },
+        _ => abi.clone(),
+    }
+}
+
+fn mask_imm(n: i128, bits: u32) -> i128 {
+    if bits >= 128 {
+        n
+    } else {
+        ((n as u128) & ((1u128 << bits) - 1)) as i128
+    }
+}
+
+fn slot_bits(id: u8, regs: Registers) -> u32 {
+    if id >= regs.vec_base {
+        regs.vec_bits
+    } else {
+        regs.bits
+    }
+}
+
+fn fp_ty(bits: u32) -> &'static str {
+    match bits {
+        16 => "half",
+        32 => "float",
+        64 => "double",
+        _ => "fp128",
+    }
+}
 
 fn stack_offset(stack: &StackOffsets, value: Value) -> Option<i64> {
     match value {
@@ -30,7 +74,9 @@ fn displaced(stack: &StackOffsets, address: Address) -> Option<i64> {
 
 fn track(stack: &mut StackOffsets, effect: Effect, regs: Registers) {
     let (dst, off) = match effect {
-        Effect::Move(dst, v) if dst.bits == regs.bits => (dst, stack_offset(stack, v)),
+        Effect::Move(dst, v) if dst.bits == regs.bits && dst.id < regs.vec_base => {
+            (dst, stack_offset(stack, v))
+        }
         Effect::Binary {
             dst: Some(dst),
             op: op @ (Binary::Add | Binary::Sub),
@@ -38,7 +84,7 @@ fn track(stack: &mut StackOffsets, effect: Effect, regs: Registers) {
             a,
             b: Value::Imm(n),
             ..
-        } if bits == regs.bits => {
+        } if bits == regs.bits && dst.id < regs.vec_base => {
             let off = stack_offset(stack, a).and_then(|off| {
                 let n: i64 = n.try_into().ok()?;
                 if matches!(op, Binary::Add) {
@@ -51,31 +97,66 @@ fn track(stack: &mut StackOffsets, effect: Effect, regs: Registers) {
         }
         Effect::Move(dst, _)
         | Effect::Extend(dst, ..)
+        | Effect::Unary { dst, .. }
+        | Effect::Bitfield { dst, .. }
+        | Effect::Extract { dst, .. }
         | Effect::Insert(dst, ..)
         | Effect::Select(dst, ..)
         | Effect::MultiplyAdd(dst, ..)
         | Effect::Load(dst, ..)
-        | Effect::Binary { dst: Some(dst), .. } => (dst, None),
+        | Effect::FloatBinary { dst, .. }
+        | Effect::FloatUnary { dst, .. }
+        | Effect::FloatMulAdd { dst, .. }
+        | Effect::FloatConvert { dst, .. }
+        | Effect::IntToFloat { dst, .. }
+        | Effect::FloatToInt { dst, .. }
+        | Effect::FloatCompare { dst, .. }
+        | Effect::SimdDup { dst, .. }
+        | Effect::SimdExtractLane { dst, .. }
+        | Effect::SimdInsertLane { dst, .. }
+        | Effect::SimdBinary { dst, .. }
+        | Effect::SimdFloatBinary { dst, .. }
+        | Effect::SimdCountBits { dst, .. }
+        | Effect::SimdAddAcross { dst, .. }
+        | Effect::AtomicLoad { dst, .. }
+        | Effect::AtomicCas {
+            expected_dst: dst, ..
+        }
+        | Effect::Binary { dst: Some(dst), .. }
+        | Effect::AtomicStore {
+            status: Some(dst), ..
+        }
+        | Effect::AtomicRmw { dst: Some(dst), .. } => (dst, None),
         _ => return,
     };
-    if dst.id != regs.zero {
-        stack[usize::from(dst.id)] = off;
+    if dst.id != regs.zero
+        && let Some(slot) = stack.get_mut(usize::from(dst.id))
+    {
+        *slot = off;
     }
 }
 
-fn track_call(stack: &mut StackOffsets, regs: Registers) {
-    for &r in regs.clobbered {
-        stack[usize::from(r)] = None;
+fn track_call(stack: &mut StackOffsets, abi: &Abi) {
+    for &r in &abi.clobbered {
+        if let Some(slot) = stack.get_mut(r) {
+            *slot = None;
+        }
     }
 }
 
-fn track_instruction(stack: &mut StackOffsets, i: &Insn, sem: Option<&Semantics>, regs: Registers) {
+fn track_instruction(
+    stack: &mut StackOffsets,
+    i: &Insn,
+    sem: Option<&Semantics>,
+    abi: &Abi,
+    regs: Registers,
+) {
     if let Some(sem) = sem {
         for &effect in &sem.effects {
             track(stack, effect, regs);
         }
         if matches!(i.flow, Flow::Call | Flow::IndirectCall) {
-            track_call(stack, regs);
+            track_call(stack, abi);
         }
     } else {
         stack.fill(None);
@@ -86,6 +167,7 @@ fn stack_entries(
     f: &Function,
     first: u64,
     lowered: &[Vec<Option<Semantics>>],
+    abi: &Abi,
     regs: Registers,
 ) -> HashMap<u64, StackOffsets> {
     let blocks: HashMap<_, _> = f
@@ -103,7 +185,7 @@ fn stack_entries(
         let mut next = entries[&addr];
         let block = &f.blocks[k];
         for (i, sem) in block.insns.iter().zip(&lowered[k]) {
-            track_instruction(&mut next, i, sem.as_ref(), regs);
+            track_instruction(&mut next, i, sem.as_ref(), abi, regs);
         }
         for &succ in block.succs.iter().filter(|s| blocks.contains_key(s)) {
             match entries.entry(succ) {
@@ -126,13 +208,169 @@ fn stack_entries(
     entries
 }
 
+fn infer_stack_params(
+    f: &Function,
+    lowered: &[Vec<Option<Semantics>>],
+    entries: &HashMap<u64, StackOffsets>,
+    abi: &Abi,
+    regs: Registers,
+) -> usize {
+    let Some(first_off) = abi.stack_args else {
+        return 0;
+    };
+    let step = i64::from((regs.bits / 8).max(1));
+    let mut entry_written = HashSet::new();
+    let mut highest = 0usize;
+    let first_addr = f
+        .blocks
+        .iter()
+        .find(|b| b.start == f.addr)
+        .or(f.blocks.first())
+        .map_or(f.addr, |b| b.start);
+
+    for (block, block_sem) in f.blocks.iter().zip(lowered) {
+        let mut stack = entries.get(&block.start).copied().unwrap_or_default();
+        let in_entry = block.start == first_addr;
+        let mut block_written = entry_written.clone();
+        for (i, sem) in block.insns.iter().zip(block_sem) {
+            let Some(sem) = sem else {
+                stack.fill(None);
+                continue;
+            };
+            for &effect in &sem.effects {
+                match effect {
+                    Effect::Load(_, addr, ..) | Effect::AtomicLoad { addr, .. } => {
+                        if let Some(off) = displaced(&stack, addr)
+                            && off >= first_off
+                            && !block_written.contains(&off)
+                        {
+                            let slot = usize::try_from((off - first_off) / step + 1).unwrap_or(0);
+                            if (1..=MAX_STACK_ARGS as usize).contains(&slot) {
+                                highest = highest.max(slot);
+                            }
+                        }
+                    }
+                    Effect::Store(_, addr, _) | Effect::AtomicStore { addr, .. } => {
+                        if let Some(off) = displaced(&stack, addr)
+                            && off >= first_off
+                        {
+                            block_written.insert(off);
+                            if in_entry {
+                                entry_written.insert(off);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                track(&mut stack, effect, regs);
+            }
+            if matches!(i.flow, Flow::Call | Flow::IndirectCall) {
+                track_call(&mut stack, abi);
+            }
+        }
+    }
+    highest
+}
+
+pub(super) fn callee_stack_params(
+    prog: &Program,
+    f: &Function,
+    abi: &Abi,
+    regs: Registers,
+) -> usize {
+    let eff = effective_abi(prog.bin.info.arch, abi);
+    if eff.stack_args.is_none() || f.blocks.is_empty() {
+        return 0;
+    }
+    let first = f
+        .blocks
+        .iter()
+        .find(|b| b.start == f.addr)
+        .or(f.blocks.first())
+        .unwrap()
+        .start;
+    let plugin = prog.arch_plugin();
+    let lowered: Vec<_> = f
+        .blocks
+        .iter()
+        .map(|b| plugin.lift_block(prog.bin.info.arch, &b.insns))
+        .collect();
+    if f.blocks
+        .iter()
+        .zip(&lowered)
+        .any(|(b, l)| b.insns.len() != l.len())
+    {
+        return 0;
+    }
+    let entries = stack_entries(f, first, &lowered, &eff, regs);
+    infer_stack_params(f, &lowered, &entries, &eff, regs)
+}
+
+fn infer_read_slots(
+    f: &Function,
+    lowered: &[Vec<Option<Semantics>>],
+    entries: &HashMap<u64, StackOffsets>,
+    abi: &Abi,
+    regs: Registers,
+) -> BTreeSet<i64> {
+    let mut read = BTreeSet::new();
+    for (block, block_sem) in f.blocks.iter().zip(lowered) {
+        let mut stack = entries.get(&block.start).copied().unwrap_or_default();
+        for (i, sem) in block.insns.iter().zip(block_sem) {
+            let Some(sem) = sem else {
+                stack.fill(None);
+                continue;
+            };
+            for &effect in &sem.effects {
+                match effect {
+                    Effect::Load(_, addr, bits, _) | Effect::AtomicLoad { addr, bits, .. } => {
+                        if let Some(off) = displaced(&stack, addr) {
+                            let step = i64::from((regs.bits / 8).max(1));
+                            let mut cur = 0i64;
+                            while cur < i64::from((bits / 8).max(1)) {
+                                read.insert(off + cur);
+                                cur += step;
+                            }
+                        }
+                    }
+                    Effect::Binary {
+                        dst: Some(dst),
+                        op: op @ (Binary::Add | Binary::Sub),
+                        bits,
+                        a,
+                        b: Value::Imm(n),
+                        ..
+                    } if bits == regs.bits && dst.id != regs.sp && dst.id != regs.zero => {
+                        if let (Some(base), Ok(n)) = (stack_offset(&stack, a), i64::try_from(n)) {
+                            let off = if matches!(op, Binary::Add) {
+                                base.wrapping_add(n)
+                            } else {
+                                base.wrapping_sub(n)
+                            };
+                            read.insert(off);
+                        }
+                    }
+                    _ => {}
+                }
+                track(&mut stack, effect, regs);
+            }
+            if matches!(i.flow, Flow::Call | Flow::IndirectCall) {
+                track_call(&mut stack, abi);
+            }
+        }
+    }
+    read
+}
+
 fn frame_bounds(
     f: &Function,
     lowered: &[Vec<Option<Semantics>>],
     entries: &HashMap<u64, StackOffsets>,
+    abi: &Abi,
     regs: Registers,
+    min_high: i64,
 ) -> (i64, i64) {
-    let (mut low, mut high) = (-16, 64);
+    let (mut low, mut high) = (-16, min_high.max(64));
     for (block, lowered) in f.blocks.iter().zip(lowered) {
         let mut stack = entries.get(&block.start).copied().unwrap_or_default();
         for (i, sem) in block.insns.iter().zip(lowered) {
@@ -141,7 +379,28 @@ fn frame_bounds(
                 continue;
             };
             for &effect in &sem.effects {
-                if let Effect::Load(_, address, bits, _) | Effect::Store(_, address, bits) = effect
+                if let Effect::Load(_, address, bits, _)
+                | Effect::Store(_, address, bits)
+                | Effect::AtomicLoad {
+                    addr: address,
+                    bits,
+                    ..
+                }
+                | Effect::AtomicStore {
+                    addr: address,
+                    bits,
+                    ..
+                }
+                | Effect::AtomicRmw {
+                    addr: address,
+                    bits,
+                    ..
+                }
+                | Effect::AtomicCas {
+                    addr: address,
+                    bits,
+                    ..
+                } = effect
                     && let Some(off) = displaced(&stack, address)
                     && (-MAX_FRAME_OFFSET..=MAX_FRAME_OFFSET).contains(&off)
                 {
@@ -151,7 +410,7 @@ fn frame_bounds(
                 track(&mut stack, effect, regs);
             }
             if matches!(i.flow, Flow::Call | Flow::IndirectCall) {
-                track_call(&mut stack, regs);
+                track_call(&mut stack, abi);
             }
         }
     }
@@ -163,12 +422,23 @@ fn bin_name(op: Binary) -> &'static str {
         Binary::Add => "add",
         Binary::Sub => "sub",
         Binary::Mul => "mul",
+        Binary::UDiv => "udiv",
+        Binary::SDiv => "sdiv",
+        Binary::URem => "urem",
+        Binary::SRem => "srem",
         Binary::And => "and",
         Binary::Or => "or",
         Binary::Xor => "xor",
         Binary::Shl => "shl",
         Binary::Shr => "lshr",
         Binary::Sar => "ashr",
+        Binary::Ror => "fshr",
+        Binary::Rol => "fshl",
+        Binary::SMulH | Binary::UMulH | Binary::MulHSU => "mul",
+        Binary::Min => "smin",
+        Binary::Max => "smax",
+        Binary::UMin => "umin",
+        Binary::UMax => "umax",
     }
 }
 
@@ -205,34 +475,66 @@ impl Lifter<'_> {
 
     fn int_value(&mut self, v: Value, bits: u32, regs: Registers) -> String {
         match v {
-            Value::Imm(n) => (n & ((1i128 << bits) - 1)).to_string(),
+            Value::Imm(n) => mask_imm(n, bits).to_string(),
             Value::Reg(r) if r.id == regs.zero => "0".into(),
             Value::Reg(r) => {
-                let word = regs.bits;
+                let sb = slot_bits(r.id, regs);
                 let raw = self.calc(format!(
-                    "load i{word}, ptr %{}",
+                    "load i{sb}, ptr %{}",
                     regs.names[usize::from(r.id)]
                 ));
-                let narrowed = self.resize(raw, word, r.bits, false);
+                let narrowed = self.resize(raw, sb, r.bits, false);
                 self.resize(narrowed, r.bits, bits, false)
             }
             Value::Shift(r, op, amount) => {
                 let v = self.int_value(Value::Reg(r), r.bits, regs);
-                let shifted = self.calc(format!("{} i{} {v}, {amount}", bin_name(op), r.bits));
+                let shifted = if matches!(op, Binary::Ror | Binary::Rol) {
+                    let f = if matches!(op, Binary::Rol) {
+                        "fshl"
+                    } else {
+                        "fshr"
+                    };
+                    let it = ty(r.bits);
+                    self.decls
+                        .entry(format!("llvm.{f}.{it}"))
+                        .or_insert_with(|| {
+                            format!("declare {it} @llvm.{f}.{it}({it}, {it}, {it})")
+                        });
+                    self.calc(format!(
+                        "call {it} @llvm.{f}.{it}({it} {v}, {it} {v}, {it} {amount})"
+                    ))
+                } else {
+                    self.calc(format!("{} i{} {v}, {amount}", bin_name(op), r.bits))
+                };
                 self.resize(shifted, r.bits, bits, false)
             }
+            Value::Extend(r, width, signed, shift) => {
+                let v = self.int_value(Value::Reg(r), width, regs);
+                let ext = self.resize(v, width, bits, signed);
+                if shift > 0 {
+                    self.calc(format!("shl i{bits} {ext}, {shift}"))
+                } else {
+                    ext
+                }
+            }
         }
+    }
+
+    fn fp_value(&mut self, v: Value, bits: u32, regs: Registers) -> String {
+        let iv = self.int_value(v, bits, regs);
+        let ft = fp_ty(bits);
+        self.calc(format!("bitcast i{bits} {iv} to {ft}"))
     }
 
     fn int_write(&mut self, reg: Reg, v: String, bits: u32, signed: bool, regs: Registers) {
         if reg.id == regs.zero {
             return;
         }
-        let word = regs.bits;
+        let sb = slot_bits(reg.id, regs);
         let v = self.resize(v, bits, reg.bits, signed);
-        let v = self.resize(v, reg.bits, word, false);
+        let v = self.resize(v, reg.bits, sb, false);
         self.emit(format!(
-            "store i{word} {v}, ptr %{}",
+            "store i{sb} {v}, ptr %{}",
             regs.names[usize::from(reg.id)]
         ));
     }
@@ -251,9 +553,13 @@ impl Lifter<'_> {
         let bits = regs.bits;
         let (base, disp) = match addr {
             Address::Absolute(a) => return (self.global(a), None),
-            Address::Base(r, off) => (r, (off as i128 & ((1i128 << bits) - 1)).to_string()),
+            Address::Base(r, off) => (r, mask_imm(i128::from(off), bits).to_string()),
             Address::Indexed(r, index, shift) => {
                 let v = self.int_value(Value::Shift(index, Binary::Shl, shift), bits, regs);
+                (r, v)
+            }
+            Address::Extended(r, index, width, signed, shift) => {
+                let v = self.int_value(Value::Extend(index, width, signed, shift), bits, regs);
                 (r, v)
             }
         };
@@ -339,13 +645,23 @@ impl Lifter<'_> {
                     "eq", "ne", "uge", "ult", "", "", "", "", "ugt", "ule", "sge", "slt", "sgt",
                     "sle",
                 ];
+                let fpred = [
+                    "oeq", "une", "uge", "olt", "olt", "uge", "uno", "ord", "ugt", "ole", "oge",
+                    "ult", "ogt", "ule",
+                ];
                 if code >= 14 {
                     return "true".into();
                 }
-                if let Some(Flags::Sub { ty, a, b, .. }) = self.flags.clone()
-                    && !pred[usize::from(code)].is_empty()
-                {
-                    return self.calc(format!("icmp {} {ty} {a}, {b}", pred[usize::from(code)]));
+                match self.flags.clone() {
+                    Some(Flags::Sub { ty, a, b, .. }) if !pred[usize::from(code)].is_empty() => {
+                        return self
+                            .calc(format!("icmp {} {ty} {a}, {b}", pred[usize::from(code)]));
+                    }
+                    Some(Flags::FCmp { ty, a, b }) => {
+                        return self
+                            .calc(format!("fcmp {} {ty} {a}, {b}", fpred[usize::from(code)]));
+                    }
+                    _ => {}
                 }
                 let mut load = |flag: &str| self.calc(format!("load i1, ptr %{flag}"));
                 let cond = match code / 2 {
@@ -381,6 +697,265 @@ impl Lifter<'_> {
         }
     }
 
+    fn unary_ir(&mut self, op: Unary, bits: u32, src: &str) -> String {
+        let it = ty(bits);
+        match op {
+            Unary::Not => self.calc(format!("xor {it} {src}, -1")),
+            Unary::Clz => {
+                self.decls
+                    .entry(format!("llvm.ctlz.{it}"))
+                    .or_insert_with(|| format!("declare {it} @llvm.ctlz.{it}({it}, i1)"));
+                self.calc(format!("call {it} @llvm.ctlz.{it}({it} {src}, i1 false)"))
+            }
+            Unary::Ctz => {
+                self.decls
+                    .entry(format!("llvm.cttz.{it}"))
+                    .or_insert_with(|| format!("declare {it} @llvm.cttz.{it}({it}, i1)"));
+                self.calc(format!("call {it} @llvm.cttz.{it}({it} {src}, i1 false)"))
+            }
+            Unary::Cls => {
+                let shifted = self.calc(format!("ashr {it} {src}, {}", bits - 1));
+                let x = self.calc(format!("xor {it} {src}, {shifted}"));
+                self.decls
+                    .entry(format!("llvm.ctlz.{it}"))
+                    .or_insert_with(|| format!("declare {it} @llvm.ctlz.{it}({it}, i1)"));
+                let c = self.calc(format!("call {it} @llvm.ctlz.{it}({it} {x}, i1 false)"));
+                self.calc(format!("sub {it} {c}, 1"))
+            }
+            Unary::Popcnt => {
+                self.decls
+                    .entry(format!("llvm.ctpop.{it}"))
+                    .or_insert_with(|| format!("declare {it} @llvm.ctpop.{it}({it})"));
+                self.calc(format!("call {it} @llvm.ctpop.{it}({it} {src})"))
+            }
+            Unary::Bswap if bits >= 16 => {
+                self.decls
+                    .entry(format!("llvm.bswap.{it}"))
+                    .or_insert_with(|| format!("declare {it} @llvm.bswap.{it}({it})"));
+                self.calc(format!("call {it} @llvm.bswap.{it}({it} {src})"))
+            }
+            Unary::Bswap => src.to_string(),
+            Unary::BitReverse => {
+                self.decls
+                    .entry(format!("llvm.bitreverse.{it}"))
+                    .or_insert_with(|| format!("declare {it} @llvm.bitreverse.{it}({it})"));
+                self.calc(format!("call {it} @llvm.bitreverse.{it}({it} {src})"))
+            }
+            Unary::Rev16 => {
+                let mut acc: Option<String> = None;
+                for half in 0..bits / 16 {
+                    let sh = half * 16;
+                    let part = if sh == 0 {
+                        src.to_string()
+                    } else {
+                        self.calc(format!("lshr {it} {src}, {sh}"))
+                    };
+                    let h = self.calc(format!("trunc {it} {part} to i16"));
+                    self.decls
+                        .entry("llvm.bswap.i16".into())
+                        .or_insert_with(|| "declare i16 @llvm.bswap.i16(i16)".into());
+                    let sw = self.calc(format!("call i16 @llvm.bswap.i16(i16 {h})"));
+                    let ext = self.calc(format!("zext i16 {sw} to {it}"));
+                    let pos = if sh == 0 {
+                        ext
+                    } else {
+                        self.calc(format!("shl {it} {ext}, {sh}"))
+                    };
+                    acc = Some(match acc {
+                        None => pos,
+                        Some(a) => self.calc(format!("or {it} {a}, {pos}")),
+                    });
+                }
+                acc.unwrap_or_else(|| src.to_string())
+            }
+            Unary::Rev32 if bits == 64 => {
+                let lo = self.calc(format!("trunc i64 {src} to i32"));
+                let hi_s = self.calc(format!("lshr i64 {src}, 32"));
+                let hi = self.calc(format!("trunc i64 {hi_s} to i32"));
+                self.decls
+                    .entry("llvm.bswap.i32".into())
+                    .or_insert_with(|| "declare i32 @llvm.bswap.i32(i32)".into());
+                let lo_sw = self.calc(format!("call i32 @llvm.bswap.i32(i32 {lo})"));
+                let hi_sw = self.calc(format!("call i32 @llvm.bswap.i32(i32 {hi})"));
+                let lo_64 = self.calc(format!("zext i32 {lo_sw} to i64"));
+                let hi_64 = self.calc(format!("zext i32 {hi_sw} to i64"));
+                let hi_sh = self.calc(format!("shl i64 {hi_64}, 32"));
+                self.calc(format!("or i64 {hi_sh}, {lo_64}"))
+            }
+            Unary::Rev32 => self.unary_ir(Unary::Bswap, bits, src),
+            Unary::OrcB => {
+                let mut acc: Option<String> = None;
+                for byte in 0..bits / 8 {
+                    let sh = byte * 8;
+                    let part = if sh == 0 {
+                        src.to_string()
+                    } else {
+                        self.calc(format!("lshr {it} {src}, {sh}"))
+                    };
+                    let b = self.calc(format!("trunc {it} {part} to i8"));
+                    let nz = self.calc(format!("icmp ne i8 {b}, 0"));
+                    let ff = self.calc(format!("select i1 {nz}, {it} 255, {it} 0"));
+                    let pos = if sh == 0 {
+                        ff
+                    } else {
+                        self.calc(format!("shl {it} {ff}, {sh}"))
+                    };
+                    acc = Some(match acc {
+                        None => pos,
+                        Some(a) => self.calc(format!("or {it} {a}, {pos}")),
+                    });
+                }
+                acc.unwrap_or_else(|| "0".into())
+            }
+        }
+    }
+
+    fn bin_ir(&mut self, op: Binary, bits: u32, a: &str, mut b: String) -> String {
+        let it = ty(bits);
+        match op {
+            Binary::Ror | Binary::Rol => {
+                b = self.calc(format!("and {it} {b}, {}", bits - 1));
+                let f = if matches!(op, Binary::Rol) {
+                    "fshl"
+                } else {
+                    "fshr"
+                };
+                self.decls
+                    .entry(format!("llvm.{f}.{it}"))
+                    .or_insert_with(|| format!("declare {it} @llvm.{f}.{it}({it}, {it}, {it})"));
+                self.calc(format!(
+                    "call {it} @llvm.{f}.{it}({it} {a}, {it} {a}, {it} {b})"
+                ))
+            }
+            Binary::SMulH | Binary::UMulH | Binary::MulHSU => {
+                let wide = ty(bits * 2);
+                let ext_a = if matches!(op, Binary::UMulH) {
+                    "zext"
+                } else {
+                    "sext"
+                };
+                let ext_b = if matches!(op, Binary::SMulH) {
+                    "sext"
+                } else {
+                    "zext"
+                };
+                let wa = self.calc(format!("{ext_a} {it} {a} to {wide}"));
+                let wb = self.calc(format!("{ext_b} {it} {b} to {wide}"));
+                let prod = self.calc(format!("mul {wide} {wa}, {wb}"));
+                let hi = self.calc(format!("lshr {wide} {prod}, {bits}"));
+                self.calc(format!("trunc {wide} {hi} to {it}"))
+            }
+            Binary::Min | Binary::Max | Binary::UMin | Binary::UMax => {
+                let f = bin_name(op);
+                self.decls
+                    .entry(format!("llvm.{f}.{it}"))
+                    .or_insert_with(|| format!("declare {it} @llvm.{f}.{it}({it}, {it})"));
+                self.calc(format!("call {it} @llvm.{f}.{it}({it} {a}, {it} {b})"))
+            }
+            Binary::UDiv | Binary::URem | Binary::SDiv | Binary::SRem => {
+                // Guard division by zero or leave direct? Direct sdiv/udiv matches C `/` and `%`.
+                self.calc(format!("{} {it} {a}, {b}", bin_name(op)))
+            }
+            _ => {
+                if matches!(op, Binary::Shl | Binary::Shr | Binary::Sar) {
+                    b = self.calc(format!("and {it} {b}, {}", bits - 1));
+                }
+                self.calc(format!("{} {it} {a}, {b}", bin_name(op)))
+            }
+        }
+    }
+
+    fn float_unary_ir(&mut self, op: FloatUnary, bits: u32, fval: &str) -> String {
+        let ft = fp_ty(bits);
+        match op {
+            FloatUnary::Neg => self.calc(format!("fneg {ft} {fval}")),
+            op => {
+                let intr = match op {
+                    FloatUnary::Abs => "fabs",
+                    FloatUnary::Sqrt => "sqrt",
+                    FloatUnary::RintN => "rint",
+                    FloatUnary::RintZ => "trunc",
+                    FloatUnary::RintM => "floor",
+                    FloatUnary::RintP => "ceil",
+                    FloatUnary::RintA => "round",
+                    FloatUnary::Neg => unreachable!(),
+                };
+                let key = format!("llvm.{intr}.{ft}");
+                self.decls
+                    .entry(key.clone())
+                    .or_insert_with(|| format!("declare {ft} @{key}({ft})"));
+                self.calc(format!("call {ft} @{key}({ft} {fval})"))
+            }
+        }
+    }
+
+    fn float_bin_ir(&mut self, op: FloatOp, bits: u32, a: &str, b: &str) -> String {
+        let ft = fp_ty(bits);
+        match op {
+            FloatOp::Add => self.calc(format!("fadd {ft} {a}, {b}")),
+            FloatOp::Sub => self.calc(format!("fsub {ft} {a}, {b}")),
+            FloatOp::Mul => self.calc(format!("fmul {ft} {a}, {b}")),
+            FloatOp::Div => self.calc(format!("fdiv {ft} {a}, {b}")),
+            FloatOp::Min | FloatOp::Max => {
+                let intr = if matches!(op, FloatOp::Min) {
+                    "minnum"
+                } else {
+                    "maxnum"
+                };
+                let key = format!("llvm.{intr}.{ft}");
+                self.decls
+                    .entry(key.clone())
+                    .or_insert_with(|| format!("declare {ft} @{key}({ft}, {ft})"));
+                self.calc(format!("call {ft} @{key}({ft} {a}, {ft} {b})"))
+            }
+            FloatOp::CopySign | FloatOp::CopySignNeg | FloatOp::CopySignXor => {
+                let sign = match op {
+                    FloatOp::CopySign => b.to_string(),
+                    FloatOp::CopySignNeg => self.calc(format!("fneg {ft} {b}")),
+                    FloatOp::CopySignXor => {
+                        let ia = self.calc(format!("bitcast {ft} {a} to i{bits}"));
+                        let ib = self.calc(format!("bitcast {ft} {b} to i{bits}"));
+                        let msb = 1u64 << (bits - 1);
+                        let s = self.calc(format!("xor i{bits} {ia}, {ib}"));
+                        let masked = self.calc(format!("and i{bits} {s}, {msb}"));
+                        let a_abs = self.calc(format!("and i{bits} {ia}, {}", msb - 1));
+                        let combined = self.calc(format!("or i{bits} {a_abs}, {masked}"));
+                        return self.calc(format!("bitcast i{bits} {combined} to {ft}"));
+                    }
+                    _ => unreachable!(),
+                };
+                let key = format!("llvm.copysign.{ft}");
+                self.decls
+                    .entry(key.clone())
+                    .or_insert_with(|| format!("declare {ft} @{key}({ft}, {ft})"));
+                self.calc(format!("call {ft} @{key}({ft} {a}, {ft} {sign})"))
+            }
+        }
+    }
+
+    fn simd_get_lane(&mut self, src: Reg, lane_bits: u32, lane: u32, regs: Registers) -> String {
+        let sb = slot_bits(src.id, regs);
+        let vec = self.int_value(
+            Value::Reg(Reg {
+                id: src.id,
+                bits: sb,
+            }),
+            sb,
+            regs,
+        );
+        let shift = lane * lane_bits;
+        let shifted = if shift == 0 {
+            vec
+        } else {
+            self.calc(format!("lshr i{sb} {vec}, {shift}"))
+        };
+        if lane_bits == sb {
+            shifted
+        } else {
+            self.calc(format!("trunc i{sb} {shifted} to i{lane_bits}"))
+        }
+    }
+
     fn effect(&mut self, effect: Effect, stack: &StackOffsets, regs: Registers) {
         match effect {
             Effect::Move(dst, v) => {
@@ -391,6 +966,17 @@ impl Lifter<'_> {
                 let v = self.int_value(v, width, regs);
                 self.int_write(dst, v, width, signed, regs);
             }
+            Effect::Unary {
+                dst,
+                op,
+                bits,
+                src,
+                signed,
+            } => {
+                let v = self.int_value(src, bits, regs);
+                let r = self.unary_ir(op, bits, &v);
+                self.int_write(dst, r, bits, signed, regs);
+            }
             Effect::Binary {
                 dst,
                 op,
@@ -400,17 +986,14 @@ impl Lifter<'_> {
                 flags,
                 signed,
             } => {
-                let (a, mut b) = if matches!((a, b), (Value::Reg(a), Value::Reg(b)) if a == b)
+                let (a, b) = if matches!((a, b), (Value::Reg(a), Value::Reg(b)) if a == b)
                     && matches!(op, Binary::Xor | Binary::Sub)
                 {
                     ("0".into(), "0".into())
                 } else {
                     (self.int_value(a, bits, regs), self.int_value(b, bits, regs))
                 };
-                if matches!(op, Binary::Shl | Binary::Shr | Binary::Sar) {
-                    b = self.calc(format!("and i{bits} {b}, {}", bits - 1));
-                }
-                let r = self.calc(format!("{} i{bits} {a}, {b}", bin_name(op)));
+                let r = self.bin_ir(op, bits, &a, b.clone());
                 if flags {
                     self.nzcv(op, bits, &a, &b, &r);
                 }
@@ -430,6 +1013,72 @@ impl Lifter<'_> {
                 ));
                 self.int_write(dst, r, bits, false, regs);
             }
+            Effect::Bitfield {
+                dst,
+                src,
+                src_lsb,
+                dst_lsb,
+                width,
+                signed,
+                keep_dst,
+            } => {
+                let bits = dst.bits;
+                let width = width.min(bits);
+                let it = ty(bits);
+                let s = self.int_value(src, bits, regs);
+                let shifted = if src_lsb == 0 {
+                    s
+                } else {
+                    self.calc(format!("lshr {it} {s}, {src_lsb}"))
+                };
+                let mask: u128 = if width >= 128 {
+                    u128::MAX
+                } else {
+                    (1u128 << width) - 1
+                };
+                let extracted = if width == bits {
+                    shifted
+                } else {
+                    self.calc(format!("and {it} {shifted}, {mask}"))
+                };
+                let placed = if keep_dst {
+                    let old = self.int_value(Value::Reg(dst), bits, regs);
+                    let dst_mask = !mask_imm((mask << dst_lsb) as i128, bits);
+                    let cleared = self.calc(format!("and {it} {old}, {dst_mask}"));
+                    let ins = if dst_lsb == 0 {
+                        extracted
+                    } else {
+                        self.calc(format!("shl {it} {extracted}, {dst_lsb}"))
+                    };
+                    self.calc(format!("or {it} {cleared}, {ins}"))
+                } else if signed && width < bits {
+                    let w = self.calc(format!("trunc {it} {extracted} to i{width}"));
+                    let se = self.calc(format!("sext i{width} {w} to {it}"));
+                    if dst_lsb == 0 {
+                        se
+                    } else {
+                        self.calc(format!("shl {it} {se}, {dst_lsb}"))
+                    }
+                } else if dst_lsb == 0 {
+                    extracted
+                } else {
+                    self.calc(format!("shl {it} {extracted}, {dst_lsb}"))
+                };
+                self.int_write(dst, placed, bits, false, regs);
+            }
+            Effect::Extract { dst, hi, lo, lsb } => {
+                let bits = dst.bits;
+                let it = ty(bits);
+                let hv = self.int_value(hi, bits, regs);
+                let lv = self.int_value(lo, bits, regs);
+                self.decls
+                    .entry(format!("llvm.fshr.{it}"))
+                    .or_insert_with(|| format!("declare {it} @llvm.fshr.{it}({it}, {it}, {it})"));
+                let r = self.calc(format!(
+                    "call {it} @llvm.fshr.{it}({it} {hv}, {it} {lv}, {it} {lsb})"
+                ));
+                self.int_write(dst, r, bits, false, regs);
+            }
             Effect::Insert(dst, imm, shift) => {
                 let bits = dst.bits;
                 let old = self.int_value(Value::Reg(dst), bits, regs);
@@ -441,10 +1090,19 @@ impl Lifter<'_> {
             Effect::Select(dst, cond, a, b) => {
                 let bits = dst.bits;
                 let c = self.int_condition(cond, regs);
-                let a = self.int_value(a, bits, regs);
-                let b = self.int_value(b, bits, regs);
-                let v = self.calc(format!("select i1 {c}, i{bits} {a}, i{bits} {b}"));
-                self.int_write(dst, v, bits, false, regs);
+                if dst.id >= regs.vec_base {
+                    let ft = fp_ty(bits);
+                    let fa = self.fp_value(a, bits, regs);
+                    let fb = self.fp_value(b, bits, regs);
+                    let fv = self.calc(format!("select i1 {c}, {ft} {fa}, {ft} {fb}"));
+                    let iv = self.calc(format!("bitcast {ft} {fv} to i{bits}"));
+                    self.int_write(dst, iv, bits, false, regs);
+                } else {
+                    let a = self.int_value(a, bits, regs);
+                    let b = self.int_value(b, bits, regs);
+                    let v = self.calc(format!("select i1 {c}, i{bits} {a}, i{bits} {b}"));
+                    self.int_write(dst, v, bits, false, regs);
+                }
             }
             Effect::Load(dst, addr, bits, signed) => {
                 let (ptr, _) = self.int_address(addr, stack, regs);
@@ -455,17 +1113,405 @@ impl Lifter<'_> {
                 let v = self.int_value(value, bits, regs);
                 let (ptr, slot) = self.int_address(addr, stack, regs);
                 self.emit(format!("store i{bits} {v}, ptr {ptr}, align 1"));
-                if self.locs
-                    && let Some(off) = slot
-                {
-                    let key = format!(
-                        "{}{sign}0x{:x}",
-                        regs.names[usize::from(regs.sp)],
-                        off.unsigned_abs(),
-                        sign = if off < 0 { '-' } else { '+' }
-                    );
-                    self.slot_value(&key, bits, &v);
+                if let Some(off) = slot {
+                    self.outgoing.insert(off, bits);
+                    if self.locs {
+                        let key = format!(
+                            "{}{sign}0x{:x}",
+                            regs.names[usize::from(regs.sp)],
+                            off.unsigned_abs(),
+                            sign = if off < 0 { '-' } else { '+' }
+                        );
+                        self.slot_value(&key, bits, &v);
+                    }
                 }
+            }
+            Effect::FloatBinary {
+                dst,
+                op,
+                bits,
+                a,
+                b,
+            } => {
+                let fa = self.fp_value(a, bits, regs);
+                let fb = self.fp_value(b, bits, regs);
+                let res = self.float_bin_ir(op, bits, &fa, &fb);
+                let iv = self.calc(format!("bitcast {} {res} to i{bits}", fp_ty(bits)));
+                self.int_write(dst, iv, bits, false, regs);
+            }
+            Effect::FloatUnary { dst, op, bits, src } => {
+                let fv = self.fp_value(src, bits, regs);
+                let res = self.float_unary_ir(op, bits, &fv);
+                let iv = self.calc(format!("bitcast {} {res} to i{bits}", fp_ty(bits)));
+                self.int_write(dst, iv, bits, false, regs);
+            }
+            Effect::FloatMulAdd {
+                dst,
+                bits,
+                a,
+                b,
+                addend,
+                neg_mul,
+                neg_acc,
+            } => {
+                let ft = fp_ty(bits);
+                let mut fa = self.fp_value(a, bits, regs);
+                let fb = self.fp_value(b, bits, regs);
+                let mut fc = self.fp_value(addend, bits, regs);
+                if neg_mul {
+                    fa = self.calc(format!("fneg {ft} {fa}"));
+                }
+                if neg_acc {
+                    fc = self.calc(format!("fneg {ft} {fc}"));
+                }
+                let key = format!("llvm.fma.{ft}");
+                self.decls
+                    .entry(key.clone())
+                    .or_insert_with(|| format!("declare {ft} @{key}({ft}, {ft}, {ft})"));
+                let res = self.calc(format!("call {ft} @{key}({ft} {fa}, {ft} {fb}, {ft} {fc})"));
+                let iv = self.calc(format!("bitcast {ft} {res} to i{bits}"));
+                self.int_write(dst, iv, bits, false, regs);
+            }
+            Effect::FloatConvert {
+                dst,
+                src,
+                src_bits,
+                dst_bits,
+            } => {
+                let fv = self.fp_value(src, src_bits, regs);
+                let op = if dst_bits > src_bits {
+                    "fpext"
+                } else {
+                    "fptrunc"
+                };
+                let (sft, dft) = (fp_ty(src_bits), fp_ty(dst_bits));
+                let res = self.calc(format!("{op} {sft} {fv} to {dft}"));
+                let iv = self.calc(format!("bitcast {dft} {res} to i{dst_bits}"));
+                self.int_write(dst, iv, dst_bits, false, regs);
+            }
+            Effect::IntToFloat {
+                dst,
+                src,
+                src_bits,
+                dst_bits,
+                signed,
+            } => {
+                let iv = self.int_value(src, src_bits, regs);
+                let op = if signed { "sitofp" } else { "uitofp" };
+                let dft = fp_ty(dst_bits);
+                let res = self.calc(format!("{op} i{src_bits} {iv} to {dft}"));
+                let out = self.calc(format!("bitcast {dft} {res} to i{dst_bits}"));
+                self.int_write(dst, out, dst_bits, false, regs);
+            }
+            Effect::FloatToInt {
+                dst,
+                src,
+                src_bits,
+                dst_bits,
+                signed,
+            } => {
+                let fv = self.fp_value(src, src_bits, regs);
+                let op = if signed { "fptosi" } else { "fptoui" };
+                let sft = fp_ty(src_bits);
+                let iv = self.calc(format!("{op} {sft} {fv} to i{dst_bits}"));
+                // On RV64, 32-bit `fcvt.w.*` and `fcvt.wu.*` sign-extend into 64 bits.
+                let sext_to_reg = self.prog.bin.info.arch == Arch::RiscV64 && dst_bits == 32;
+                self.int_write(dst, iv, dst_bits, sext_to_reg, regs);
+            }
+            Effect::FloatCompare {
+                dst,
+                pred,
+                bits,
+                a,
+                b,
+            } => {
+                let fa = self.fp_value(a, bits, regs);
+                let fb = self.fp_value(b, bits, regs);
+                let p = match pred {
+                    FloatCompare::Eq => "oeq",
+                    FloatCompare::Lt => "olt",
+                    FloatCompare::Le => "ole",
+                };
+                let c = self.calc(format!("fcmp {p} {} {fa}, {fb}", fp_ty(bits)));
+                self.int_write(dst, c, 1, false, regs);
+            }
+            Effect::FloatCmpFlags { bits, a, b } => {
+                let ft = fp_ty(bits);
+                let fa = self.fp_value(a, bits, regs);
+                let fb = self.fp_value(b, bits, regs);
+                let n = self.calc(format!("fcmp olt {ft} {fa}, {fb}"));
+                let z = self.calc(format!("fcmp oeq {ft} {fa}, {fb}"));
+                let c = self.calc(format!("fcmp uge {ft} {fa}, {fb}"));
+                let v = self.calc(format!("fcmp uno {ft} {fa}, {fb}"));
+                for (flag, val) in NZCV.into_iter().zip([n, z, c, v]) {
+                    self.emit(format!("store i1 {val}, ptr %{flag}"));
+                }
+                self.flags = Some(Flags::FCmp {
+                    ty: ft.into(),
+                    a: fa,
+                    b: fb,
+                });
+            }
+            Effect::SimdDup {
+                dst,
+                lane_bits,
+                lanes,
+                src,
+            } => {
+                let val = self.int_value(src, lane_bits, regs);
+                let total = dst.bits;
+                let ext = self.resize(val, lane_bits, total, false);
+                let mut acc = ext.clone();
+                for lane in 1..lanes {
+                    let s = self.calc(format!("shl i{total} {ext}, {}", lane * lane_bits));
+                    acc = self.calc(format!("or i{total} {acc}, {s}"));
+                }
+                self.int_write(dst, acc, total, false, regs);
+            }
+            Effect::SimdExtractLane {
+                dst,
+                src,
+                lane_bits,
+                lane,
+                signed,
+            } => {
+                let v = self.simd_get_lane(src, lane_bits, lane, regs);
+                self.int_write(dst, v, lane_bits, signed, regs);
+            }
+            Effect::SimdInsertLane {
+                dst,
+                lane_bits,
+                lane,
+                src,
+            } => {
+                let sb = slot_bits(dst.id, regs);
+                let old = self.int_value(
+                    Value::Reg(Reg {
+                        id: dst.id,
+                        bits: sb,
+                    }),
+                    sb,
+                    regs,
+                );
+                let v = self.int_value(src, lane_bits, regs);
+                let lane_mask = if lane_bits >= 64 {
+                    u64::MAX as u128
+                } else {
+                    (1u128 << lane_bits) - 1
+                };
+                let clear = !mask_imm((lane_mask << (lane * lane_bits)) as i128, sb);
+                let kept = self.calc(format!("and i{sb} {old}, {clear}"));
+                let ext = self.resize(v, lane_bits, sb, false);
+                let shift = lane * lane_bits;
+                let placed = if shift == 0 {
+                    ext
+                } else {
+                    self.calc(format!("shl i{sb} {ext}, {shift}"))
+                };
+                let next = self.calc(format!("or i{sb} {kept}, {placed}"));
+                self.int_write(
+                    Reg {
+                        id: dst.id,
+                        bits: sb,
+                    },
+                    next,
+                    sb,
+                    false,
+                    regs,
+                );
+            }
+            Effect::SimdBinary {
+                dst,
+                op,
+                lane_bits,
+                lanes,
+                a,
+                b,
+            } => {
+                let total = dst.bits;
+                let br = match b {
+                    Value::Reg(r) => r,
+                    _ => return,
+                };
+                let mut acc: Option<String> = None;
+                for lane in 0..lanes {
+                    let la = self.simd_get_lane(a, lane_bits, lane, regs);
+                    let lb = self.simd_get_lane(br, lane_bits, lane, regs);
+                    let lr = self.bin_ir(op, lane_bits, &la, lb);
+                    let ext = self.resize(lr, lane_bits, total, false);
+                    let shift = lane * lane_bits;
+                    let pos = if shift == 0 {
+                        ext
+                    } else {
+                        self.calc(format!("shl i{total} {ext}, {shift}"))
+                    };
+                    acc = Some(match acc {
+                        None => pos,
+                        Some(p) => self.calc(format!("or i{total} {p}, {pos}")),
+                    });
+                }
+                if let Some(res) = acc {
+                    self.int_write(dst, res, total, false, regs);
+                }
+            }
+            Effect::SimdFloatBinary {
+                dst,
+                op,
+                lane_bits,
+                lanes,
+                a,
+                b,
+            } => {
+                let total = dst.bits;
+                let ft = fp_ty(lane_bits);
+                let mut acc: Option<String> = None;
+                for lane in 0..lanes {
+                    let ia = self.simd_get_lane(a, lane_bits, lane, regs);
+                    let ib = self.simd_get_lane(b, lane_bits, lane, regs);
+                    let fa = self.calc(format!("bitcast i{lane_bits} {ia} to {ft}"));
+                    let fb = self.calc(format!("bitcast i{lane_bits} {ib} to {ft}"));
+                    let fr = self.float_bin_ir(op, lane_bits, &fa, &fb);
+                    let ir = self.calc(format!("bitcast {ft} {fr} to i{lane_bits}"));
+                    let ext = self.resize(ir, lane_bits, total, false);
+                    let shift = lane * lane_bits;
+                    let pos = if shift == 0 {
+                        ext
+                    } else {
+                        self.calc(format!("shl i{total} {ext}, {shift}"))
+                    };
+                    acc = Some(match acc {
+                        None => pos,
+                        Some(p) => self.calc(format!("or i{total} {p}, {pos}")),
+                    });
+                }
+                if let Some(res) = acc {
+                    self.int_write(dst, res, total, false, regs);
+                }
+            }
+            Effect::SimdCountBits { dst, lanes, src } => {
+                let total = dst.bits;
+                self.decls
+                    .entry("llvm.ctpop.i8".into())
+                    .or_insert_with(|| "declare i8 @llvm.ctpop.i8(i8)".into());
+                let mut acc: Option<String> = None;
+                for lane in 0..lanes {
+                    let b = self.simd_get_lane(src, 8, lane, regs);
+                    let c = self.calc(format!("call i8 @llvm.ctpop.i8(i8 {b})"));
+                    let ext = self.resize(c, 8, total, false);
+                    let shift = lane * 8;
+                    let pos = if shift == 0 {
+                        ext
+                    } else {
+                        self.calc(format!("shl i{total} {ext}, {shift}"))
+                    };
+                    acc = Some(match acc {
+                        None => pos,
+                        Some(p) => self.calc(format!("or i{total} {p}, {pos}")),
+                    });
+                }
+                if let Some(res) = acc {
+                    self.int_write(dst, res, total, false, regs);
+                }
+            }
+            Effect::SimdAddAcross {
+                dst,
+                lane_bits,
+                lanes,
+                src,
+                widen_bits,
+            } => {
+                let wt = ty(widen_bits);
+                let mut sum = self.simd_get_lane(src, lane_bits, 0, regs);
+                sum = self.resize(sum, lane_bits, widen_bits, false);
+                for lane in 1..lanes {
+                    let v = self.simd_get_lane(src, lane_bits, lane, regs);
+                    let v = self.resize(v, lane_bits, widen_bits, false);
+                    sum = self.calc(format!("add {wt} {sum}, {v}"));
+                }
+                self.int_write(dst, sum, widen_bits, false, regs);
+            }
+            Effect::AtomicLoad {
+                dst,
+                addr,
+                bits,
+                signed,
+            } => {
+                let (ptr, _) = self.int_address(addr, stack, regs);
+                let align = (bits / 8).max(1);
+                let val = self.calc(format!(
+                    "load atomic i{bits}, ptr {ptr} seq_cst, align {align}"
+                ));
+                self.int_write(dst, val, bits, signed, regs);
+            }
+            Effect::AtomicStore {
+                status,
+                val,
+                addr,
+                bits,
+            } => {
+                let v = self.int_value(val, bits, regs);
+                let (ptr, _) = self.int_address(addr, stack, regs);
+                let align = (bits / 8).max(1);
+                self.emit(format!(
+                    "store atomic i{bits} {v}, ptr {ptr} seq_cst, align {align}"
+                ));
+                if let Some(st) = status {
+                    self.int_write(st, "0".into(), st.bits, false, regs);
+                }
+            }
+            Effect::AtomicRmw {
+                dst,
+                op,
+                val,
+                addr,
+                bits,
+                signed,
+            } => {
+                let mut iv = self.int_value(val, bits, regs);
+                let (ptr, _) = self.int_address(addr, stack, regs);
+                let align = (bits / 8).max(1);
+                let op_name = match op {
+                    AtomicOp::Xchg => "xchg",
+                    AtomicOp::Add => "add",
+                    AtomicOp::Sub => "sub",
+                    AtomicOp::And => "and",
+                    AtomicOp::Nand => "nand",
+                    AtomicOp::AndNot => {
+                        iv = self.calc(format!("xor i{bits} {iv}, -1"));
+                        "and"
+                    }
+                    AtomicOp::Or => "or",
+                    AtomicOp::Xor => "xor",
+                    AtomicOp::Max => "max",
+                    AtomicOp::Min => "min",
+                    AtomicOp::UMax => "umax",
+                    AtomicOp::UMin => "umin",
+                };
+                let old = self.calc(format!(
+                    "atomicrmw {op_name} ptr {ptr}, i{bits} {iv} seq_cst, align {align}"
+                ));
+                if let Some(d) = dst {
+                    self.int_write(d, old, bits, signed, regs);
+                }
+            }
+            Effect::AtomicCas {
+                expected_dst,
+                desired,
+                addr,
+                bits,
+            } => {
+                let exp = self.int_value(Value::Reg(expected_dst), bits, regs);
+                let des = self.int_value(desired, bits, regs);
+                let (ptr, _) = self.int_address(addr, stack, regs);
+                let align = (bits / 8).max(1);
+                let pair = self.calc(format!(
+                    "cmpxchg ptr {ptr}, i{bits} {exp}, i{bits} {des} seq_cst seq_cst, align {align}"
+                ));
+                let old = self.calc(format!("extractvalue {{ i{bits}, i1 }} {pair}, 0"));
+                self.int_write(expected_dst, old, bits, false, regs);
+            }
+            Effect::Fence => {
+                self.emit("fence seq_cst");
             }
         }
     }
@@ -523,19 +1569,23 @@ impl Lifter<'_> {
                 true
             }
             Flow::Jump if let Some(target) = i.target => {
+                self.st.rsp = stack[usize::from(regs.sp)];
                 let to = self.edge(target);
                 self.emit(format!("br label {to}"));
                 true
             }
             Flow::CondJump if let (Some(target), Some(cond)) = (i.target, sem.condition) => {
                 let cond = self.int_condition(cond, regs);
+                self.st.rsp = stack[usize::from(regs.sp)];
                 let yes = self.edge(target);
                 let no = fall.map_or_else(|| self.dead_block(i.end()), Self::label);
                 self.emit(format!("br i1 {cond}, label {yes}, label {no}"));
                 true
             }
             Flow::Call | Flow::IndirectCall => {
-                let callee = if let Some(target) = i.target {
+                self.st.rsp = stack[usize::from(regs.sp)];
+                let target = i.target.filter(|_| i.flow == Flow::Call);
+                let callee = if let Some(target) = target {
                     self.func_ref(target)
                 } else if let Some(address) = sem.indirect {
                     self.indirect(address, regs)
@@ -543,14 +1593,12 @@ impl Lifter<'_> {
                     self.unlifted(i);
                     return false;
                 };
-                self.call(callee, None, false);
-                track_call(stack, regs);
+                self.call(callee, target, false);
+                track_call(stack, &self.abi);
                 if self.prog.bin.info.arch == Arch::Arm64 {
                     self.unknown_nzcv(i.addr);
                 }
-                let never = i
-                    .target
-                    .is_some_and(|t| (self.abi.never_returns)(&self.name_of(t)));
+                let never = target.is_some_and(|t| (self.abi.never_returns)(&self.name_of(t)));
                 if never || last_noreturn {
                     self.emit("unreachable");
                 }
@@ -580,6 +1628,7 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
     let regs = plugin
         .lift_registers(arch)
         .ok_or_else(|| format!("lifting {arch} is not supported"))?;
+    let eff_abi = effective_abi(arch, abi);
     let big = prog.bin.info.endian == Endian::Big;
     let (triple, layout) = match (arch, big) {
         (Arch::Arm64, false) => (
@@ -616,24 +1665,21 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
     {
         return Err("architecture plugin returned a truncated lift block".into());
     }
-    let entries = stack_entries(f, first, &lowered, regs);
-    let (low, high) = frame_bounds(f, &lowered, &entries, regs);
+    let entries = stack_entries(f, first, &lowered, &eff_abi, regs);
+    let n_stack_params = infer_stack_params(f, &lowered, &entries, &eff_abi, regs);
+    let step = i64::from((regs.bits / 8).max(1));
+    let min_high = eff_abi
+        .stack_args
+        .map_or(64, |first| first + step * n_stack_params as i64);
+    let (low, high) = frame_bounds(f, &lowered, &entries, &eff_abi, regs, min_high);
+    let read_slots = infer_read_slots(f, &lowered, &entries, &eff_abi, regs);
     let mut lf = Lifter {
         prog,
         f,
         frame_size: high - low,
         frame_low: low,
         locs,
-        abi: Abi {
-            name: abi.name_for_arch(arch).unwrap_or(abi.name),
-            args: regs.args.iter().map(|&r| usize::from(r)).collect(),
-            clobbered: regs.clobbered.iter().map(|&r| usize::from(r)).collect(),
-            results: vec![],
-            never_returns: abi.never_returns,
-            stack_args: None,
-            live_in: vec![],
-            custom_clobbers: abi.custom_clobbers,
-        },
+        abi: eff_abi.clone(),
         registers: Some(regs),
         blocks: f.blocks.iter().map(|b| b.start).collect(),
         base: f.blocks.iter().map(|b| b.start).min().unwrap_or(first),
@@ -652,17 +1698,22 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
         kept: Default::default(),
         used: Default::default(),
         slot_vars: Default::default(),
-        read_slots: Default::default(),
+        read_slots,
         outgoing: Default::default(),
         stack_params: Default::default(),
         go_stack: None,
     };
     lf.kept = clobber::kept(prog, f, &lf.abi, usize::from(regs.args[0]));
     let word = lf.word();
-    let params = regs
+    let stack_names: Vec<String> = (0..n_stack_params)
+        .map(|k| format!("a{}", eff_abi.args.len() + 1 + k))
+        .collect();
+    let params = eff_abi
         .args
         .iter()
-        .map(|&r| format!("{word} %arg_{}", regs.names[usize::from(r)]))
+        .map(|&r| regs.names[r])
+        .chain(stack_names.iter().map(String::as_str))
+        .map(|n| format!("{word} %arg_{n}"))
         .collect::<Vec<_>>()
         .join(", ");
     let name = lf.func_ref(f.addr);
@@ -675,16 +1726,48 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
         -low
     );
     let _ = writeln!(head, "  %sp_bits = ptrtoint ptr %sp_entry to {word}");
-    for (r, name) in regs.names.iter().enumerate() {
+    for (r, rname) in regs.names.iter().enumerate() {
         let id = r as u8;
         if id == regs.zero {
             continue;
         }
-        let _ = writeln!(head, "  %{name} = alloca {word}");
-        if regs.args.contains(&id) {
-            let _ = writeln!(head, "  store {word} %arg_{name}, ptr %{name}");
+        let sb = slot_bits(id, regs);
+        let st = ty(sb);
+        let _ = writeln!(head, "  %{rname} = alloca {st}");
+        if eff_abi.args.contains(&r) {
+            let _ = writeln!(head, "  store {st} %arg_{rname}, ptr %{rname}");
+        } else if eff_abi.live_in.contains(&r) {
+            let rt = ty(regs.bits);
+            lf.decls
+                .entry(format!("__bunkai_reg_{rname}"))
+                .or_insert_with(|| {
+                    format!("declare {rt} @__bunkai_reg_{rname}() memory(none) nounwind willreturn")
+                });
+            let _ = writeln!(head, "  %init_{rname} = call {rt} @__bunkai_reg_{rname}()");
+            if sb > regs.bits {
+                let _ = writeln!(head, "  %init_{rname}_w = zext {rt} %init_{rname} to {st}");
+                let _ = writeln!(head, "  store {st} %init_{rname}_w, ptr %{rname}");
+            } else {
+                let _ = writeln!(head, "  store {st} %init_{rname}, ptr %{rname}");
+            }
         } else if id == regs.sp {
-            let _ = writeln!(head, "  store {word} %sp_bits, ptr %{name}");
+            let _ = writeln!(head, "  store {st} %sp_bits, ptr %{rname}");
+        } else {
+            let _ = writeln!(head, "  store {st} undef, ptr %{rname}");
+        }
+    }
+    if let Some(first_off) = eff_abi.stack_args {
+        for (k, sname) in stack_names.iter().enumerate() {
+            let off = first_off + step * k as i64;
+            let _ = writeln!(
+                head,
+                "  %arg_{sname}_p = getelementptr inbounds i8, ptr %frame, i64 {}",
+                off - low
+            );
+            let _ = writeln!(
+                head,
+                "  store {word} %arg_{sname}, ptr %arg_{sname}_p, align 1"
+            );
         }
     }
     if arch == Arch::Arm64 {
