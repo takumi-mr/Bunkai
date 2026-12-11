@@ -21,7 +21,7 @@ pub struct Abi {
     /// non-argument registers carrying an incoming runtime/context value on entry (indices into [`GPRS`])
     pub live_in: Vec<usize>,
     /// runtime helpers that preserve general registers except the returned slice (index 0 receives
-    /// the call return value; any remaining indices receive `poison`)
+    /// the call return value; any remaining indices receive `undef`)
     pub custom_clobbers: fn(&str) -> Option<&'static [usize]>,
 }
 

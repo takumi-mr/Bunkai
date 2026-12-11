@@ -1,10 +1,12 @@
 //! Decompilation of one function: lift → LLVM → structure (the glue shared by the CLI and the UI).
 
 use bunkai_core::{Function, Program};
-use bunkai_decomp::{DataModel, Options, TypeStyle, ast, ir};
+use bunkai_decomp::{DataModel, Options, TypeStyle, ast, ir, legalize, proto, structs, unit};
 use bunkai_lang::Lang;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::collections::{HashMap, HashSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 type ParsedModule = Arc<[ir::Func]>;
 type ModuleSlot = Arc<Mutex<Option<ParsedModule>>>;
@@ -15,6 +17,19 @@ struct Analysis {
     caps: HashMap<u64, usize>,
     modules: Mutex<HashMap<u64, ModuleSlot>>,
     arities: Mutex<HashMap<String, usize>>,
+    /// what all functions say together (`None`: too large to look at as one)
+    whole: OnceLock<Option<Arc<Whole>>>,
+    /// see [`call_targets`]
+    targets: OnceLock<HashMap<String, Option<u64>>>,
+}
+
+/// What is learnt by decompiling every function of a program.
+struct Whole {
+    structs: Arc<structs::Table>,
+    /// result and parameters of each function, before structures
+    signatures: HashMap<u64, (ast::Ty, Vec<(String, ast::Ty)>)>,
+    /// functions that look as if they returned nothing, but whose result is used
+    valued: HashSet<u64>,
 }
 
 fn analysis(p: &Program, lang: &dyn Lang) -> Arc<Analysis> {
@@ -29,6 +44,8 @@ fn analysis(p: &Program, lang: &dyn Lang) -> Arc<Analysis> {
             caps: lang.max_params(p),
             modules: Mutex::default(),
             arities: Mutex::default(),
+            whole: OnceLock::new(),
+            targets: OnceLock::new(),
         })
 }
 
@@ -102,6 +119,126 @@ pub fn optimized(p: &Program, f: &Function, locs: bool, lang: &dyn Lang) -> Resu
 
 /// Decompile the function into AST form (statements carry `Stmt::Loc` markers, see [`line_addrs`]).
 pub fn decompile(p: &Program, f: &Function, lang: &dyn Lang) -> Result<Vec<ast::Function>, String> {
+    Ok(with_structs(p, f, lang, &[])?.0)
+}
+
+/// [`decompile`] with the user's structure edits, and the structures it chose from.
+fn with_structs(
+    p: &Program,
+    f: &Function,
+    lang: &dyn Lang,
+    edits: &[structs::Edit],
+) -> Result<(Vec<ast::Function>, Arc<structs::Table>), String> {
+    // first, so that argument counts are worked out in the same order every time
+    let whole = program(p, lang);
+    let mut fs = plain(p, f, lang)?;
+    let model = model_for(p);
+    let table = match &whole {
+        Some(w) => Arc::clone(&w.structs),
+        None => {
+            let facts: Vec<_> = fs
+                .iter()
+                .take(1)
+                .map(|d| (f.addr, structs::facts(d, model.pointer)))
+                .collect();
+            Arc::new(structs::solve(&facts, &|_| None, model.pointer))
+        }
+    };
+    for d in fs.iter_mut().take(1) {
+        if whole.as_ref().is_some_and(|w| w.valued.contains(&f.addr)) {
+            d.ret = ast::Ty::Int(64);
+        }
+        table.apply(d, f.addr, edits, &model);
+    }
+    // the output of the other profiles is only like their language, not C
+    if lang.id() == "c" {
+        let analysis = analysis(p, lang);
+        let targets = analysis.targets.get_or_init(|| call_targets(p, lang));
+        let env = legalize::Env {
+            signature: &|name| signature(whole.as_deref(), targets, edits, &model, name),
+            is_function: &|name| {
+                targets.contains_key(name) || proto::lookup(name, &model).is_some()
+            },
+            model,
+        };
+        for d in &mut fs {
+            legalize::legalize(d, &env);
+        }
+    }
+    Ok((fs, table))
+}
+
+/// The types of the function a call names: its own, or a library's.
+fn signature(
+    whole: Option<&Whole>,
+    targets: &HashMap<String, Option<u64>>,
+    edits: &[structs::Edit],
+    model: &DataModel,
+    name: &str,
+) -> Option<proto::Proto> {
+    let own = whole.and_then(|w| {
+        let addr = targets.get(name).copied().flatten()?;
+        let (ret, params) = w.signatures.get(&addr)?;
+        Some(proto::Proto {
+            ret: w
+                .structs
+                .result_of(addr, ret, edits, model.pointer)
+                .unwrap_or_else(|| ret.clone()),
+            params: params
+                .iter()
+                .map(|(n, t)| {
+                    w.structs
+                        .type_of(addr, n, edits)
+                        .unwrap_or_else(|| t.clone())
+                })
+                .collect(),
+            variadic: false,
+        })
+    });
+    own.or_else(|| proto::lookup(name, model))
+}
+
+/// One C file that compiles on its own: the functions of the program, or `only` one.
+pub fn standalone(
+    p: &Program,
+    only: Option<&Function>,
+    style: TypeStyle,
+    edits: &[structs::Edit],
+) -> Result<String, String> {
+    // the other profiles write what is only like their language
+    let lang = bunkai_lang::by_id("c").ok_or("no C profile")?;
+    let chosen: Vec<&Function> = match only {
+        Some(f) => vec![f],
+        None => p
+            .functions
+            .values()
+            .filter(|g| g.thunk_of.is_none())
+            .collect(),
+    };
+    let mut functions = vec![];
+    for f in chosen {
+        let done = catch_unwind(AssertUnwindSafe(|| with_structs(p, f, lang, edits)));
+        match done {
+            Ok(Ok((fs, _))) => functions.extend(fs),
+            _ if only.is_some() => return Err(format!("cannot decompile {}", f.name)),
+            _ => {}
+        }
+    }
+    let model = model_for(p);
+    let whole = program(p, lang);
+    let analysis = analysis(p, lang);
+    let targets = analysis.targets.get_or_init(|| call_targets(p, lang));
+    Ok(unit::emit(
+        functions,
+        &|name| signature(whole.as_deref(), targets, edits, &model, name),
+        &|name| targets.contains_key(name) || proto::lookup(name, &model).is_some(),
+        &model,
+        style,
+    ))
+}
+
+/// Everything but the structures, which are decided from this form.
+fn plain(p: &Program, f: &Function, lang: &dyn Lang) -> Result<Vec<ast::Function>, String> {
     let module = analysis(p, lang).module(p, f, lang)?;
     let o = options(p, &module, lang);
     Ok(finish(
@@ -112,6 +249,166 @@ pub fn decompile(p: &Program, f: &Function, lang: &dyn Lang) -> Result<Vec<ast::
             .map(|m| bunkai_decomp::decompile_func(m, &o))
             .collect(),
     ))
+}
+
+/// Structures are shared between functions in programs of at most this many; beyond,
+/// each function has its own, since all of them have to be decompiled to share them.
+const SHARE_LIMIT: usize = 4000;
+
+/// What the whole program says, worked out once from all of its functions.
+fn program(p: &Program, lang: &dyn Lang) -> Option<Arc<Whole>> {
+    let analysis = analysis(p, lang);
+    let whole = analysis.whole.get_or_init(|| {
+        let functions: Vec<&Function> = p
+            .functions
+            .values()
+            .filter(|g| g.thunk_of.is_none())
+            .collect();
+        if functions.len() > SHARE_LIMIT {
+            return None;
+        }
+        // LLVM takes most of the time and each function is independent: all cores
+        let next = AtomicUsize::new(0);
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        std::thread::scope(|s| {
+            for _ in 0..threads.min(functions.len()) {
+                s.spawn(|| {
+                    while let Some(f) = functions.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let _ = catch_unwind(AssertUnwindSafe(|| analysis.module(p, f, lang)));
+                    }
+                });
+            }
+        });
+        let pointer = model_for(p).pointer;
+        let mut signatures = HashMap::new();
+        let mut facts = vec![];
+        let mut used = HashSet::new();
+        for f in &functions {
+            let Ok(Ok(fs)) = catch_unwind(AssertUnwindSafe(|| plain(p, f, lang))) else {
+                continue;
+            };
+            let Some(d) = fs.first() else { continue };
+            signatures.insert(f.addr, (d.ret.clone(), d.params.clone()));
+            facts.push((f.addr, structs::facts(d, pointer)));
+            used_results(d, &mut used);
+        }
+        let targets = analysis.targets.get_or_init(|| call_targets(p, lang));
+        let mut valued = HashSet::new();
+        for addr in used
+            .iter()
+            .filter_map(|n| targets.get(n).copied().flatten())
+        {
+            if let Some((ret, _)) = signatures.get_mut(&addr)
+                && *ret == ast::Ty::Void
+            {
+                *ret = ast::Ty::Int(64);
+                valued.insert(addr);
+            }
+        }
+        Some(Arc::new(Whole {
+            structs: Arc::new(structs::solve(
+                &facts,
+                &|name| targets.get(name).copied().flatten(),
+                pointer,
+            )),
+            signatures,
+            valued,
+        }))
+    });
+    whole.clone()
+}
+
+/// The functions `d` calls for their result.
+fn used_results(d: &ast::Function, used: &mut HashSet<String>) {
+    for s in &d.body {
+        s.walk(&mut |x| {
+            x.each_expr_shallow(&mut |e| {
+                // a call that is a statement of its own drops what it returns
+                let dropped = matches!(x, ast::Stmt::Expr(_) | ast::Stmt::Defer(_))
+                    .then_some(e as *const ast::Expr);
+                e.walk(&mut |y| {
+                    if let ast::Expr::Call { callee, .. } = y
+                        && let ast::Expr::Global(g) = &**callee
+                        && dropped != Some(y as *const ast::Expr)
+                    {
+                        used.insert(g.clone());
+                    }
+                })
+            })
+        });
+    }
+}
+
+/// The name a call is printed with -> the function it reaches (`None`: more than one).
+fn call_targets(p: &Program, lang: &dyn Lang) -> HashMap<String, Option<u64>> {
+    let analysis = analysis(p, lang);
+    let names = demangled(p, lang);
+    let mut targets: HashMap<String, Option<u64>> = HashMap::new();
+    for g in p.functions.values() {
+        // the structurer writes every other character of a symbol as `_`
+        let printed = c_ident(&g.name);
+        let reaches = match &g.thunk_of {
+            // a jump to a function of this binary
+            Some(t) => analysis.by_name.get(&bunkai_llvm::ident(t)).copied(),
+            None => Some(g.addr),
+        };
+        let Some(reaches) = reaches else { continue };
+        let printed = names.get(&printed).cloned().unwrap_or(printed);
+        targets
+            .entry(printed)
+            .and_modify(|a| *a = a.filter(|&a| a == reaches))
+            .or_insert(Some(reaches));
+    }
+    targets
+}
+
+/// A decompiled function as text.
+pub struct Rendered {
+    pub functions: Vec<ast::Function>,
+    /// the structures the output's are among
+    pub structs: Arc<structs::Table>,
+    pub text: String,
+    /// the machine address each line was made from
+    pub lines: Vec<Option<u64>>,
+}
+
+/// Is this a program of JVM bytecode, which has its own decompiler?
+pub fn is_java(p: &Program) -> bool {
+    p.bin.info.arch == bunkai_core::Arch::Jvm
+}
+
+/// Decompile and print: pseudo-C in `style`, or Java for bytecode. `renamed` gives
+/// the user's names, which only the Java output needs here (the UI maps those of C),
+/// and `edits` what the user said about structures.
+pub fn render(
+    p: &Program,
+    f: &Function,
+    lang: &dyn Lang,
+    style: TypeStyle,
+    renamed: &dyn Fn(u64) -> Option<String>,
+    edits: &[structs::Edit],
+) -> Result<Rendered, String> {
+    if is_java(p) {
+        let method = bunkai_java::decompile(p, f, renamed)?;
+        let (text, lines) = bunkai_java::print(&method);
+        return Ok(Rendered {
+            structs: Arc::default(),
+            functions: vec![method.function],
+            text,
+            lines: lines
+                .into_iter()
+                .map(|l| l.map(|l| f.addr + u64::from(l) - 1))
+                .collect(),
+        });
+    }
+    let (functions, structs) = with_structs(p, f, lang, edits)?;
+    let (text, lines) = line_addrs(f, &functions, style);
+    Ok(Rendered {
+        structs,
+        functions,
+        text,
+        lines,
+    })
 }
 
 /// What a language adds to the structured output: readable symbol names, then its idioms.
@@ -135,8 +432,6 @@ pub fn finish(p: &Program, lang: &dyn Lang, mut fs: Vec<ast::Function>) -> Vec<a
             }
         }
         lang.rewrite(p, d);
-        // last: the idioms above read plain offsets
-        bunkai_decomp::structs::recover(d, model_for(p).pointer);
     }
     fs
 }
@@ -306,6 +601,19 @@ impl Arities<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calls_are_found_by_the_name_they_are_printed_with() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/hello_x64.elf");
+        let mut p = crate::analyze_file(file, &bunkai_core::LoadOptions::default()).unwrap();
+        let lang = bunkai_lang::by_id("c").unwrap();
+        let mut fib = p.functions[&analysis(&p, lang).by_name["fib"]].clone();
+        fib.name = "fib.constprop.0".into();
+        let addr = fib.addr;
+        p.add_function(fib);
+        let targets = call_targets(&p, lang);
+        assert_eq!(targets.get("fib_constprop_0"), Some(&Some(addr)));
+    }
 
     #[test]
     fn a_callee_module_is_reused_with_locations_within_one_program() {

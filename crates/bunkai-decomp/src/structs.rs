@@ -2,23 +2,40 @@
 //!
 //! A variable that is dereferenced at several constant offsets (`*(p + 8)`,
 //! `*(p + 0x10)`) most likely points to a structure. Such a variable gets a
-//! synthesized `struct` type and its accesses become `p->field_8`. Only what one
-//! function does with the pointer is known, so the fields are those it touches.
+//! synthesized `struct` type and its accesses become `p->field_8`.
+//!
+//! Functions share structures: a pointer handed to a function that reaches into
+//! it, or received from a function that returns such a pointer, has the same type
+//! there, with the fields of both. The work is in three steps, so that a caller
+//! can collect the evidence of a whole program before deciding:
+//!
+//! 1. [`facts`]: what one function does with its pointers,
+//! 2. [`solve`]: which of them point to the same structure,
+//! 3. [`Table::apply`]: rewrite a function, with the user's names and types ([`Edit`]).
 //!
 //! The pass is conservative: anything that looks like an array (a variable
-//! index, a run of bytes or words) or contradicts a layout (two widths at one
-//! offset, overlapping or misaligned fields) leaves the code as it was.
+//! index, a run of bytes or words) or contradicts a layout (writes of two widths
+//! at one offset, overlapping or misaligned fields) leaves the code as it was.
+//! A narrower read at a field's offset is taken as its low part, which is how
+//! compilers test the flags of a wider field (all lifted targets are little-endian). A type
+//! only travels through a call whose callee reaches into the pointer, so that
+//! functions which merely pass pointers on do not bring unrelated types together.
 //!
 //! It runs last, after the language idioms, which expect plain offsets.
 
-use crate::ast::{BinOp, Expr, Function, Stmt, Struct, Ty};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use crate::ast::{BinOp, Expr, Field, Function, Stmt, Struct, Ty};
+use crate::datamodel::DataModel;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Offsets beyond this are more likely addresses than field offsets.
 const MAX_OFFSET: i128 = 0x1000;
 
-/// Offset -> (width in bits, is any read of it signed).
-type Layout = BTreeMap<u64, (u32, Option<bool>)>;
+/// Offset -> (width in bits, signed).
+type Layout = BTreeMap<u64, (u32, bool)>;
+
+/// (offset, width, signedness of a read)
+type Access = (i128, u32, Option<bool>);
 
 /// `v`, `v + k`: the variable and the constant offset an address is made of.
 fn split(e: &Expr) -> Option<(&str, i128)> {
@@ -32,19 +49,67 @@ fn split(e: &Expr) -> Option<(&str, i128)> {
     }
 }
 
-/// The variable, offset and declared type of the field an address points to.
-type Found<'a> = dyn Fn(&Expr) -> Option<(String, u64, Ty)> + 'a;
+fn uncast(e: &Expr) -> &Expr {
+    match e {
+        Expr::Cast { e, .. } => uncast(e),
+        e => e,
+    }
+}
 
-/// What the function does with its pointer-sized variables.
+/// The function a call names.
+fn called(e: &Expr) -> Option<(&str, &[Expr])> {
+    match uncast(e) {
+        Expr::Call { callee, args } => match &**callee {
+            Expr::Global(g) => Some((g, args)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+// ------------------------------------------------------------------ facts
+
+/// Where a pointer handed to a call comes from.
+#[derive(Debug, Clone)]
+enum Source {
+    /// a group of variables
+    Group(usize),
+    /// read from a field of the structure a group points to
+    Field(usize, u64),
+}
+
+/// What one function does with its pointer-sized variables. Variables copied into
+/// each other form a group, and the rest speaks of groups.
+#[derive(Debug, Clone, Default)]
+pub struct Facts {
+    /// candidate variables and their group, in declaration order
+    vars: Vec<(String, usize)>,
+    groups: usize,
+    /// the group of each parameter (`None`: not a candidate)
+    params: Vec<Option<usize>>,
+    accesses: Vec<(usize, Access)>,
+    /// groups that are indexed or computed with, so no structure pointers
+    other: HashSet<usize>,
+    /// (callee, argument index, what is handed over)
+    args: Vec<(String, usize, Source)>,
+    /// (group, callee whose result it receives)
+    results: Vec<(usize, String)>,
+    /// groups the function returns
+    returned: Vec<usize>,
+    /// callees whose result the function returns
+    returned_calls: Vec<String>,
+    /// (group, offset, group): the field holds a pointer of that group
+    links: Vec<(usize, u64, usize)>,
+}
+
+/// Collects the accesses by variable, before the groups are known.
 #[derive(Default)]
 struct Uses {
-    /// variable -> the group it belongs to (variables copied into each other share one)
-    group: HashMap<String, usize>,
+    /// variable -> its index
+    var: HashMap<String, usize>,
     parent: Vec<usize>,
-    /// (variable, offset, width, signedness of a read)
-    accesses: Vec<(String, i128, u32, Option<bool>)>,
-    /// variables that are indexed or computed with, so no structure pointers
-    other: HashSet<String>,
+    accesses: Vec<(usize, Access)>,
+    other: HashSet<usize>,
 }
 
 impl Uses {
@@ -56,16 +121,11 @@ impl Uses {
         x
     }
 
-    fn root(&mut self, v: &str) -> Option<usize> {
-        let x = *self.group.get(v)?;
-        Some(self.find(x))
-    }
-
     fn access(&mut self, ptr: &Expr, bits: u32, signed: Option<bool>) {
         if let Some((v, k)) = split(ptr)
-            && self.group.contains_key(v)
+            && let Some(&x) = self.var.get(v)
         {
-            self.accesses.push((v.to_string(), k, bits, signed));
+            self.accesses.push((x, (k, bits, signed)));
         }
     }
 
@@ -103,68 +163,27 @@ impl Uses {
     }
 
     fn computed(&mut self, e: &Expr) {
-        match e {
-            Expr::Var(v) => {
-                self.other.insert(v.clone());
-            }
-            Expr::Cast { e, .. } => self.computed(e),
-            _ => {}
-        }
-    }
-}
-
-/// The layout the accesses of a group agree on, if they describe a structure.
-fn layout(accesses: &[(i128, u32, Option<bool>)]) -> Option<Layout> {
-    let mut fields = Layout::new();
-    for &(offset, bits, signed) in accesses {
-        let bytes = i128::from(bits / 8);
-        if !matches!(bits, 8 | 16 | 32 | 64)
-            || !(0..MAX_OFFSET).contains(&offset)
-            || offset % bytes != 0
+        if let Expr::Var(v) = uncast(e)
+            && let Some(&x) = self.var.get(v)
         {
-            return None;
+            self.other.insert(x);
         }
-        let f = fields.entry(offset as u64).or_insert((bits, None));
-        if f.0 != bits {
-            return None;
-        }
-        if let Some(s) = signed {
-            f.1 = Some(f.1.unwrap_or(false) | s);
-        }
-    }
-    let mut end = 0;
-    for (&offset, &(bits, _)) in &fields {
-        if offset < end {
-            return None;
-        }
-        end = offset + u64::from(bits / 8);
-    }
-    // a few characters of a string are no structure
-    let first = fields.values().next()?.0;
-    let text = first <= 16 && fields.values().all(|f| f.0 == first);
-    // settle the signedness, so that structures that read alike compare equal
-    for f in fields.values_mut() {
-        f.1 = Some(f.1.unwrap_or(f.0 > 8));
-    }
-    (fields.len() >= 2 && !text).then_some(fields)
-}
-
-fn field_type((bits, signed): (u32, Option<bool>)) -> Ty {
-    if signed.unwrap_or(bits > 8) {
-        Ty::Int(bits)
-    } else {
-        Ty::UInt(bits)
     }
 }
 
-/// Give the structure pointers of `f` a type, and name the fields they reach.
-/// `pointer` is the width of an address in bits.
-pub fn recover(f: &mut Function, pointer: u32) {
+fn candidate(t: &Ty, pointer: u32) -> bool {
+    matches!(t, Ty::Ptr) || matches!(t, Ty::Int(b) | Ty::UInt(b) if *b == pointer)
+}
+
+/// What `f` does with its pointers. `pointer` is the width of an address in bits.
+pub fn facts(f: &Function, pointer: u32) -> Facts {
     let mut uses = Uses::default();
+    let mut names = vec![];
     for (n, t) in f.params.iter().chain(&f.locals) {
-        if matches!(t, Ty::Ptr) || matches!(t, Ty::Int(b) | Ty::UInt(b) if *b == pointer) {
-            uses.group.insert(n.clone(), uses.parent.len());
-            uses.parent.push(uses.parent.len());
+        if candidate(t, pointer) && !uses.var.contains_key(n) {
+            uses.var.insert(n.clone(), names.len());
+            uses.parent.push(names.len());
+            names.push(n.clone());
         }
     }
     let mut statements = vec![];
@@ -177,155 +196,752 @@ pub fn recover(f: &mut Function, pointer: u32) {
         }
         s.each_expr_shallow(&mut |e| uses.expr(e));
     }
-    // A copy joins two variables only if one of them is dereferenced itself: a chain of
-    // plain copies (a merged result) often brings unrelated pointers together.
-    let dereferenced: HashSet<String> = uses.accesses.iter().map(|a| a.0.clone()).collect();
+    // A copy joins two variables only if one of them is dereferenced or meets a call:
+    // a chain of plain copies (a merged result) often brings unrelated pointers together.
+    let mut anchored: HashSet<usize> = uses.accesses.iter().map(|a| a.0).collect();
+    for s in &statements {
+        if let Stmt::Assign(v, e) = s
+            && called(e).is_some()
+            && let Some(&x) = uses.var.get(v)
+        {
+            anchored.insert(x);
+        }
+        s.each_expr_shallow(&mut |e| {
+            e.walk(&mut |y| {
+                if let Some((_, args)) = called(y) {
+                    for a in args {
+                        if let Expr::Var(v) = uncast(a)
+                            && let Some(&x) = uses.var.get(v)
+                        {
+                            anchored.insert(x);
+                        }
+                    }
+                }
+            })
+        });
+    }
     for s in &statements {
         if let Stmt::Assign(a, Expr::Var(b)) = s
-            && (dereferenced.contains(a) || dereferenced.contains(b))
-            && let (Some(x), Some(y)) = (uses.root(a), uses.root(b))
+            && let (Some(&x), Some(&y)) = (uses.var.get(a), uses.var.get(b))
+            && (anchored.contains(&x) || anchored.contains(&y))
         {
+            let (x, y) = (uses.find(x), uses.find(y));
             uses.parent[x] = y;
         }
     }
 
-    let mut accesses: HashMap<usize, Vec<(i128, u32, Option<bool>)>> = HashMap::new();
-    for (v, offset, bits, signed) in std::mem::take(&mut uses.accesses) {
-        if let Some(r) = uses.root(&v) {
-            accesses.entry(r).or_default().push((offset, bits, signed));
+    // number the groups in the order their first variable is declared
+    let mut number: HashMap<usize, usize> = HashMap::new();
+    let group: Vec<usize> = (0..names.len())
+        .map(|x| {
+            let root = uses.find(x);
+            let next = number.len();
+            *number.entry(root).or_insert(next)
+        })
+        .collect();
+    let var = std::mem::take(&mut uses.var);
+    let of = |v: &str| var.get(v).map(|&x| group[x]);
+    let source = |e: &Expr| match uncast(e) {
+        Expr::Var(v) => of(v).map(Source::Group),
+        Expr::Deref { ty, ptr, .. } if ty.bits() == pointer => {
+            let (v, offset) = split(ptr)?;
+            Some(Source::Field(of(v)?, u64::try_from(offset).ok()?))
         }
-    }
-    for v in std::mem::take(&mut uses.other) {
-        if let Some(r) = uses.root(&v) {
-            accesses.remove(&r);
-        }
-    }
+        _ => None,
+    };
 
-    // name the structures in the order their variables are declared
-    let mut named: HashMap<usize, usize> = HashMap::new();
-    let mut structs: Vec<Layout> = vec![];
-    let mut of_var: HashMap<String, usize> = HashMap::new();
-    for (n, _) in f.params.iter().chain(&f.locals) {
-        let Some(r) = uses.root(n) else { continue };
-        let Some(l) = accesses.get(&r).and_then(|a| layout(a)) else {
-            continue;
-        };
-        let k = *named.entry(r).or_insert_with(|| {
-            // two pointers used alike point to the same kind of thing
-            structs.iter().position(|s| *s == l).unwrap_or_else(|| {
-                structs.push(l);
-                structs.len() - 1
+    let mut out = Facts {
+        groups: number.len(),
+        params: f.params.iter().map(|(n, _)| of(n)).collect(),
+        accesses: uses.accesses.iter().map(|&(x, a)| (group[x], a)).collect(),
+        other: uses.other.iter().map(|&x| group[x]).collect(),
+        vars: names
+            .into_iter()
+            .zip(group.iter().copied())
+            .collect::<Vec<_>>(),
+        ..Facts::default()
+    };
+    for s in &statements {
+        s.each_expr_shallow(&mut |e| {
+            e.walk(&mut |y| {
+                if let Expr::Call { .. } = y
+                    && let Some((callee, args)) = called(y)
+                {
+                    for (i, a) in args.iter().enumerate() {
+                        // `f(g())`: the result is a pointer of its own, with no variable
+                        let from = source(a).or_else(|| {
+                            let (inner, _) = called(a)?;
+                            let g = out.groups;
+                            out.groups += 1;
+                            out.results.push((g, inner.to_string()));
+                            Some(Source::Group(g))
+                        });
+                        if let Some(from) = from {
+                            out.args.push((callee.to_string(), i, from));
+                        }
+                    }
+                }
             })
         });
-        of_var.insert(n.clone(), k);
-    }
-    if structs.is_empty() {
-        return;
-    }
-    let pointer_to = |k: usize| Ty::Other(format!("struct s{} *", k + 1));
-
-    // a pointer-sized field that holds one of these pointers points to that structure
-    let mut links: HashMap<(usize, u64), usize> = HashMap::new();
-    for s in &statements {
-        let (field, value) = match s {
+        match s {
+            Stmt::Assign(v, e) => {
+                if let Some(g) = of(v) {
+                    if let Some((callee, _)) = called(e) {
+                        out.results.push((g, callee.to_string()));
+                    } else if let Expr::Deref { ptr, .. } = e
+                        && let Some((base, offset)) = split(ptr)
+                        && let (Some(owner), Ok(offset)) = (of(base), u64::try_from(offset))
+                    {
+                        out.links.push((owner, offset, g));
+                    }
+                }
+            }
             Stmt::Store {
                 ptr,
                 val: Expr::Var(v),
                 ..
-            } => (split(ptr), of_var.get(v)),
-            Stmt::Assign(v, Expr::Deref { ptr, .. }) => (split(ptr), of_var.get(v)),
-            _ => continue,
-        };
-        if let Some((base, offset)) = field
-            && let (Some(&owner), Some(&target)) = (of_var.get(base), value)
-            && structs[owner]
-                .get(&(offset as u64))
-                .is_some_and(|f| f.0 == pointer)
-        {
-            links.insert((owner, offset as u64), target);
+            } => {
+                if let Some((base, offset)) = split(ptr)
+                    && let (Some(owner), Some(g)) = (of(base), of(v))
+                    && let Ok(offset) = u64::try_from(offset)
+                {
+                    out.links.push((owner, offset, g));
+                }
+            }
+            Stmt::Return(Some(e)) => match uncast(e) {
+                Expr::Var(v) => out.returned.extend(of(v)),
+                e => out
+                    .returned_calls
+                    .extend(called(e).map(|(c, _)| c.to_string())),
+            },
+            _ => {}
         }
+    }
+    out
+}
+
+// ------------------------------------------------------------------ solve
+
+/// The accesses at one offset.
+#[derive(Debug, Clone, Copy)]
+struct Seen {
+    /// the widest of them
+    bits: u32,
+    /// is any read of that width signed (`None`: none seen)
+    signed: Option<bool>,
+    /// the narrowest write
+    written: Option<u32>,
+}
+
+impl Seen {
+    fn join(&mut self, other: Seen) {
+        if other.bits > self.bits {
+            self.bits = other.bits;
+            self.signed = other.signed;
+        } else if other.bits == self.bits
+            && let Some(s) = other.signed
+        {
+            self.signed = Some(self.signed.unwrap_or(false) | s);
+        }
+        self.written = match (self.written, other.written) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+    }
+}
+
+/// What is known about the thing a set of pointers points to.
+#[derive(Debug, Clone, Default)]
+struct Shape {
+    fields: BTreeMap<u64, Seen>,
+    /// the accesses contradict each other, or the pointer is computed with
+    broken: bool,
+}
+
+impl Shape {
+    /// `signed` is `None` for a write.
+    fn add(&mut self, (offset, bits, signed): Access) {
+        let Some(bytes) = matches!(bits, 8 | 16 | 32 | 64).then(|| i128::from(bits / 8)) else {
+            self.broken = true;
+            return;
+        };
+        if !(0..MAX_OFFSET).contains(&offset) || offset % bytes != 0 {
+            self.broken = true;
+            return;
+        }
+        let seen = Seen {
+            bits,
+            signed,
+            written: signed.is_none().then_some(bits),
+        };
+        self.fields
+            .entry(offset as u64)
+            .and_modify(|f| f.join(seen))
+            .or_insert(seen);
     }
 
-    for (n, t) in f.params.iter_mut().chain(&mut f.locals) {
-        if let Some(&k) = of_var.get(n) {
-            *t = pointer_to(k);
+    /// Fields overlap, or part of one is written on its own.
+    fn contradicts(fields: &BTreeMap<u64, Seen>) -> bool {
+        let mut end = 0;
+        fields.iter().any(|(&offset, f)| {
+            let bad = offset < end || f.written.is_some_and(|w| w != f.bits);
+            end = offset + u64::from(f.bits / 8);
+            bad
+        })
+    }
+
+    /// Both together, if they can describe one thing.
+    fn merged(&self, other: &Shape) -> Option<Shape> {
+        if self.broken || other.broken {
+            return None;
+        }
+        let mut s = self.clone();
+        for (&offset, &seen) in &other.fields {
+            s.fields
+                .entry(offset)
+                .and_modify(|f| f.join(seen))
+                .or_insert(seen);
+        }
+        (!Shape::contradicts(&s.fields)).then_some(s)
+    }
+
+    /// Says more than "points to a value": worth handing on to a caller.
+    fn reaches_in(&self) -> bool {
+        !self.broken && (self.fields.len() >= 2 || self.fields.keys().any(|&o| o > 0))
+    }
+
+    /// The layout, if this is a structure.
+    fn layout(&self) -> Option<Layout> {
+        if self.broken || self.fields.len() < 2 || Shape::contradicts(&self.fields) {
+            return None;
+        }
+        // a few characters of a string are no structure
+        let first = self.fields.values().next()?.bits;
+        if first <= 16 && self.fields.values().all(|f| f.bits == first) {
+            return None;
+        }
+        // settle the signedness, so that structures that read alike compare equal
+        Some(
+            self.fields
+                .iter()
+                .map(|(&o, f)| (o, (f.bits, f.signed.unwrap_or(f.bits > 8))))
+                .collect(),
+        )
+    }
+}
+
+struct Sets {
+    parent: Vec<usize>,
+    shape: Vec<Shape>,
+}
+
+impl Sets {
+    fn find(&mut self, mut x: usize) -> usize {
+        while self.parent[x] != x {
+            self.parent[x] = self.parent[self.parent[x]];
+            x = self.parent[x];
+        }
+        x
+    }
+
+    fn unite(&mut self, a: usize, b: usize) {
+        let (a, b) = (self.find(a), self.find(b));
+        if a != b
+            && let Some(s) = self.shape[a].merged(&self.shape[b])
+        {
+            self.parent[b] = a;
+            self.shape[a] = s;
         }
     }
-    let field = |ptr: &Expr| {
-        let (v, offset) = split(ptr)?;
-        let k = *of_var.get(v)?;
-        let spec = *structs[k].get(&u64::try_from(offset).ok()?)?;
-        Some((v.to_string(), offset as u64, field_type(spec)))
+}
+
+#[derive(Debug, Clone)]
+struct Class {
+    layout: Layout,
+    /// offset of a pointer field -> the structure it points to
+    links: BTreeMap<u64, usize>,
+    /// the variables that point to it
+    sites: Vec<Site>,
+}
+
+/// A variable of a function: its address and the C name of the variable.
+pub type Site = (u64, String);
+
+/// The structures of the functions that were solved together.
+#[derive(Debug, Clone, Default)]
+pub struct Table {
+    classes: Vec<Class>,
+    vars: HashMap<u64, HashMap<String, usize>>,
+    returns: HashMap<u64, usize>,
+}
+
+/// Decide which pointers of `functions` (address, facts) point to the same structure.
+/// `resolve` gives the address of the function a call names.
+pub fn solve(
+    functions: &[(u64, Facts)],
+    resolve: &dyn Fn(&str) -> Option<u64>,
+    pointer: u32,
+) -> Table {
+    let mut functions: Vec<&(u64, Facts)> = functions.iter().collect();
+    functions.sort_by_key(|f| f.0);
+    functions.dedup_by_key(|f| f.0);
+    // nodes: the groups of each function, then its return value
+    let mut base = HashMap::new();
+    let mut count = 0;
+    for (k, (addr, f)) in functions.iter().enumerate() {
+        base.insert(*addr, (count, k));
+        count += f.groups + 1;
+    }
+    let mut sets = Sets {
+        parent: (0..count).collect(),
+        shape: vec![Shape::default(); count],
     };
-    let rewrite = |e: &mut Expr| match e {
-        Expr::Deref { ty, signed, ptr } => {
-            if let Some((v, offset, declared)) = field(ptr) {
-                let (bits, signed) = (ty.bits(), *signed);
-                **ptr = Expr::Field(Box::new(Expr::Var(v)), offset);
-                // a read that extends differently from the others says so
-                if bits < pointer && signed != matches!(declared, Ty::Int(_)) {
-                    *e = Expr::Cast {
-                        ty: Ty::Int(bits),
-                        signed,
-                        e: Box::new(e.clone()),
-                    };
+    for (addr, f) in &functions {
+        let b = base[addr].0;
+        for &(g, a) in &f.accesses {
+            sets.shape[b + g].add(a);
+        }
+        for &g in &f.other {
+            sets.shape[b + g].broken = true;
+        }
+    }
+    for s in &mut sets.shape {
+        s.broken |= Shape::contradicts(&s.fields);
+    }
+
+    // callee side of a call: a parameter's group, or the return value
+    let callee = |name: &str| {
+        let (b, k) = *base.get(&resolve(name)?)?;
+        Some((b, &functions[k].1))
+    };
+    // (user, definer): the user's pointer has the definer's type
+    let mut edges: Vec<(usize, usize)> = vec![];
+    let mut field_args: Vec<(usize, u64, usize)> = vec![];
+    for (addr, f) in &functions {
+        let b = base[addr].0;
+        let ret = b + f.groups;
+        for (name, i, from) in &f.args {
+            if let Some((cb, c)) = callee(name)
+                && let Some(Some(p)) = c.params.get(*i)
+            {
+                match *from {
+                    Source::Group(g) => edges.push((b + g, cb + p)),
+                    Source::Field(g, offset) => field_args.push((b + g, offset, cb + p)),
                 }
             }
         }
-        // `p + 8` outside an access: the address of a field, or arithmetic in bytes
-        Expr::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) => {
-            let Expr::Var(v) = &**a else { return };
-            if !of_var.contains_key(v) {
-                return;
-            }
-            if *op == BinOp::Add
-                && let Expr::Int(k) = **b
-                && k != 0
-                && let Some((v, offset, _)) = field(&Expr::Bin(*op, a.clone(), b.clone()))
-            {
-                *e = Expr::Field(Box::new(Expr::Var(v)), offset);
-            } else {
-                **a = Expr::Cast {
-                    ty: Ty::Other("char *".into()),
-                    signed: true,
-                    e: a.clone(),
-                };
+        for (g, name) in &f.results {
+            if let Some((cb, c)) = callee(name) {
+                edges.push((b + g, cb + c.groups));
             }
         }
-        _ => {}
-    };
-    // stores first need their address, which is not wrapped in a `Deref`
-    fn stores(body: &mut [Stmt], field: &Found<'_>) {
-        for s in body {
-            if let Stmt::Store { ptr, .. } = s
-                && let Some((v, offset, _)) = field(ptr)
-            {
-                *ptr = Expr::Field(Box::new(Expr::Var(v)), offset);
-            }
-            for b in s.blocks_mut() {
-                stores(b, field);
+        edges.extend(f.returned.iter().map(|g| (ret, b + g)));
+        for name in &f.returned_calls {
+            if let Some((cb, c)) = callee(name) {
+                edges.push((ret, cb + c.groups));
             }
         }
-    }
-    stores(&mut f.body, &field);
-    for s in &mut f.body {
-        s.each_expr_mut(&mut |e| e.walk_mut(&mut |x| rewrite(x)));
     }
 
-    f.structs = structs
-        .iter()
-        .enumerate()
-        .map(|(k, l)| Struct {
-            name: format!("s{}", k + 1),
-            fields: l
-                .iter()
-                .map(|(&offset, &spec)| {
-                    let ty = links
-                        .get(&(k, offset))
-                        .map_or_else(|| field_type(spec), |&t| pointer_to(t));
-                    (offset, ty)
-                })
-                .collect(),
-        })
+    // which pointers lead to a function that reaches into them
+    let mut typed: Vec<bool> = sets.shape.iter().map(Shape::reaches_in).collect();
+    let mut users: Vec<Vec<usize>> = vec![vec![]; count];
+    for &(u, d) in &edges {
+        users[d].push(u);
+    }
+    let mut queue: Vec<usize> = (0..count).filter(|&n| typed[n]).collect();
+    while let Some(d) = queue.pop() {
+        for &u in &users[d] {
+            if !typed[u] && !sets.shape[u].broken {
+                typed[u] = true;
+                queue.push(u);
+            }
+        }
+    }
+    for &(u, d) in &edges {
+        if typed[d] {
+            sets.unite(u, d);
+        }
+    }
+    // two pointers of one function used alike point to the same kind of thing
+    for (addr, f) in &functions {
+        let b = base[addr].0;
+        let mut seen: Vec<(Layout, usize)> = vec![];
+        for g in 0..f.groups {
+            let root = sets.find(b + g);
+            let Some(l) = sets.shape[root].layout() else {
+                continue;
+            };
+            match seen.iter().find(|s| s.0 == l) {
+                Some(&(_, first)) => sets.unite(first, root),
+                None => seen.push((l, root)),
+            }
+        }
+    }
+
+    // name the structures in the order their variables appear
+    let mut table = Table::default();
+    let mut class_of: HashMap<usize, usize> = HashMap::new();
+    for (addr, f) in &functions {
+        let b = base[addr].0;
+        for (name, g) in &f.vars {
+            let root = sets.find(b + g);
+            let Some(layout) = sets.shape[root].layout() else {
+                continue;
+            };
+            let k = *class_of.entry(root).or_insert_with(|| {
+                table.classes.push(Class {
+                    layout,
+                    links: BTreeMap::new(),
+                    sites: vec![],
+                });
+                table.classes.len() - 1
+            });
+            table.classes[k].sites.push((*addr, name.clone()));
+            table.vars.entry(*addr).or_default().insert(name.clone(), k);
+        }
+    }
+    for (addr, f) in &functions {
+        let root = sets.find(base[addr].0 + f.groups);
+        if let Some(&k) = class_of.get(&root) {
+            table.returns.insert(*addr, k);
+        }
+    }
+
+    // a pointer-sized field that holds one of these pointers points to that structure
+    let stored = functions.iter().flat_map(|(addr, f)| {
+        let b = base[addr].0;
+        f.links.iter().map(move |&(o, at, g)| (b + o, at, b + g))
+    });
+    let mut targets: BTreeMap<(usize, u64), BTreeSet<usize>> = BTreeMap::new();
+    for (owner, offset, value) in stored.chain(field_args) {
+        let (owner, value) = (sets.find(owner), sets.find(value));
+        if let (Some(&o), Some(&v)) = (class_of.get(&owner), class_of.get(&value))
+            && table.classes[o]
+                .layout
+                .get(&offset)
+                .is_some_and(|f| f.0 == pointer)
+        {
+            targets.entry((o, offset)).or_default().insert(v);
+        }
+    }
+    for ((owner, offset), t) in targets {
+        // a field that holds different things has no one type
+        if t.len() == 1 {
+            table.classes[owner]
+                .links
+                .extend(t.first().map(|&v| (offset, v)));
+        }
+    }
+    table
+}
+
+// ------------------------------------------------------------------ edits
+
+/// What the user says about one structure.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Edit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// by offset
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fields: BTreeMap<u64, FieldEdit>,
+    /// the variables that pointed to it: how the structure is found again
+    pub sites: BTreeSet<Site>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FieldEdit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub ty: Option<String>,
+}
+
+/// A field type as the user wrote it: its tidied spelling, width in bits, and
+/// signedness (`None`: not an integer).
+pub fn field_type_of(text: &str, model: &DataModel) -> Result<(String, u32, Option<bool>), String> {
+    let stars = text.matches('*').count();
+    let words: Vec<&str> = text
+        .split(|c: char| c == '*' || c.is_whitespace())
+        .filter(|w| !w.is_empty())
         .collect();
+    let identifier = |w: &&str| {
+        w.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+            && !w.starts_with(|c: char| c.is_ascii_digit())
+    };
+    if words.is_empty() || !words.iter().all(identifier) {
+        return Err(format!("not a type: `{text}`"));
+    }
+    let joined = words.join(" ");
+    if stars > 0 {
+        if !text.trim_end().ends_with('*') {
+            return Err(format!("not a type: `{text}`"));
+        }
+        return Ok((
+            format!("{joined} {}", "*".repeat(stars)),
+            model.pointer,
+            None,
+        ));
+    }
+    let (bits, signed) = match joined.strip_prefix("const ").unwrap_or(&joined) {
+        "bool" => (8, Some(false)),
+        "char" => (8, Some(model.char_signed)),
+        "signed char" | "int8_t" => (8, Some(true)),
+        "unsigned char" | "uint8_t" => (8, Some(false)),
+        "short" | "int16_t" => (16, Some(true)),
+        "unsigned short" | "uint16_t" => (16, Some(false)),
+        "wchar_t" => (model.wchar * 8, Some(false)),
+        "int" => (model.int, Some(true)),
+        "unsigned" | "unsigned int" => (model.int, Some(false)),
+        "long" => (model.long, Some(true)),
+        "unsigned long" => (model.long, Some(false)),
+        "long long" => (model.long_long, Some(true)),
+        "unsigned long long" => (model.long_long, Some(false)),
+        "int32_t" => (32, Some(true)),
+        "uint32_t" => (32, Some(false)),
+        "int64_t" => (64, Some(true)),
+        "uint64_t" => (64, Some(false)),
+        "size_t" | "uintptr_t" => (model.pointer, Some(false)),
+        "ssize_t" | "intptr_t" => (model.pointer, Some(true)),
+        "float" => (32, None),
+        "double" => (64, None),
+        _ => {
+            return Err(format!(
+                "unknown type `{text}` (use a C number type or a pointer)"
+            ));
+        }
+    };
+    Ok((joined, bits, signed))
+}
+
+// ------------------------------------------------------------------ apply
+
+/// The variable of the field an address points to, with the field's name, the
+/// signedness of its declared type (`None`: not an integer) and its width.
+type Found<'a> = dyn Fn(&Expr) -> Option<(String, String, Option<bool>, u32)> + 'a;
+
+fn default_field(offset: u64) -> String {
+    format!("field_{offset:x}")
+}
+
+impl Table {
+    /// The structure a variable of `function` points to.
+    pub fn class_of(&self, function: u64, var: &str) -> Option<usize> {
+        self.vars.get(&function)?.get(var).copied()
+    }
+
+    /// The variables that point to structure `class`.
+    pub fn sites(&self, class: usize) -> &[Site] {
+        self.classes.get(class).map_or(&[], |c| &c.sites)
+    }
+
+    /// The pointer type of a variable of `function`, if it points to a structure.
+    pub fn type_of(&self, function: u64, var: &str, edits: &[Edit]) -> Option<Ty> {
+        let k = self.class_of(function, var)?;
+        Some(Ty::Other(format!("struct {} *", self.names(edits)[k])))
+    }
+
+    /// The type `function` returns, if that is a pointer to a structure.
+    pub fn result_of(
+        &self,
+        function: u64,
+        declared: &Ty,
+        edits: &[Edit],
+        pointer: u32,
+    ) -> Option<Ty> {
+        let k = *self
+            .returns
+            .get(&function)
+            .filter(|_| candidate(declared, pointer))?;
+        Some(Ty::Other(format!("struct {} *", self.names(edits)[k])))
+    }
+
+    /// The edit that speaks of each structure.
+    fn edited<'a>(&self, edits: &'a [Edit]) -> HashMap<usize, &'a Edit> {
+        let mut m = HashMap::new();
+        for e in edits {
+            for (function, var) in &e.sites {
+                if let Some(k) = self.class_of(*function, var) {
+                    m.entry(k).or_insert(e);
+                }
+            }
+        }
+        m
+    }
+
+    /// The name of every structure, the user's where there is one.
+    pub fn names(&self, edits: &[Edit]) -> Vec<String> {
+        let edited = self.edited(edits);
+        let mut used: HashMap<&str, usize> = HashMap::new();
+        (0..self.classes.len())
+            .map(|k| match edited.get(&k).and_then(|e| e.name.as_deref()) {
+                // two structures that took one edit apart keep different names
+                Some(n) => {
+                    let seen = used.entry(n).or_insert(0);
+                    *seen += 1;
+                    match *seen {
+                        1 => n.to_string(),
+                        i => format!("{n}_{i}"),
+                    }
+                }
+                None => format!("s{}", k + 1),
+            })
+            .collect()
+    }
+
+    /// Give the structure pointers of `f` (at `function`) their type, and name the
+    /// fields they reach. `model` says how wide the user's field types are.
+    pub fn apply(&self, f: &mut Function, function: u64, edits: &[Edit], model: &DataModel) {
+        let pointer = model.pointer;
+        let none = HashMap::new();
+        let of_var = self.vars.get(&function).unwrap_or(&none);
+        let returns = self
+            .returns
+            .get(&function)
+            .copied()
+            .filter(|_| candidate(&f.ret, pointer));
+        // those of the variables in declaration order, then of the result
+        let mut used: Vec<usize> = vec![];
+        let declared = f.params.iter().chain(&f.locals);
+        for k in declared
+            .filter_map(|(n, _)| of_var.get(n).copied())
+            .chain(returns)
+        {
+            if !used.contains(&k) {
+                used.push(k);
+            }
+        }
+        if used.is_empty() {
+            return;
+        }
+        let names = self.names(edits);
+        let edited = self.edited(edits);
+        let pointer_to = |k: usize| Ty::Other(format!("struct {} *", names[k]));
+
+        // offset -> (field, signedness of its declared type)
+        let describe = |k: usize| -> BTreeMap<u64, (Field, Option<bool>)> {
+            let class = &self.classes[k];
+            let user = edited.get(&k);
+            let mut taken = HashSet::new();
+            class
+                .layout
+                .iter()
+                .map(|(&offset, &(bits, signed))| {
+                    let said = user.and_then(|e| e.fields.get(&offset));
+                    let mut name = said
+                        .and_then(|s| s.name.clone())
+                        .unwrap_or_else(|| default_field(offset));
+                    if !taken.insert(name.clone()) {
+                        name = default_field(offset);
+                    }
+                    let (ty, signed) = said
+                        .and_then(|s| field_type_of(s.ty.as_deref()?, model).ok())
+                        .filter(|t| t.1 == bits)
+                        .map(|(text, _, signed)| (Ty::Other(text), signed))
+                        .unwrap_or_else(|| match class.links.get(&offset) {
+                            Some(&t) => (pointer_to(t), None),
+                            None if signed => (Ty::Int(bits), Some(true)),
+                            None => (Ty::UInt(bits), Some(false)),
+                        });
+                    let field = Field {
+                        offset,
+                        bits,
+                        name,
+                        ty,
+                    };
+                    (offset, (field, signed))
+                })
+                .collect()
+        };
+        let described: HashMap<usize, BTreeMap<u64, (Field, Option<bool>)>> =
+            used.iter().map(|&k| (k, describe(k))).collect();
+
+        for (n, t) in f.params.iter_mut().chain(&mut f.locals) {
+            if let Some(&k) = of_var.get(n) {
+                *t = pointer_to(k);
+            }
+        }
+        if let Some(k) = returns {
+            f.ret = pointer_to(k);
+        }
+        let field = |ptr: &Expr| {
+            let (v, offset) = split(ptr)?;
+            let k = of_var.get(v)?;
+            let (field, signed) = described[k].get(&u64::try_from(offset).ok()?)?;
+            Some((v.to_string(), field.name.clone(), *signed, field.bits))
+        };
+        let at = |v: String, name: String| Expr::Field(Box::new(Expr::Var(v)), name);
+        let rewrite = |e: &mut Expr| match e {
+            Expr::Deref { ty, signed, ptr } => {
+                if let Some((v, name, declared, width)) = field(ptr) {
+                    let (bits, signed) = (ty.bits(), *signed);
+                    **ptr = at(v, name);
+                    // a read of part of the field, or one that extends differently
+                    // from the others, says so
+                    if bits < width || (bits < pointer && declared.is_some_and(|d| d != signed)) {
+                        *e = Expr::Cast {
+                            ty: Ty::Int(bits),
+                            signed,
+                            e: Box::new(e.clone()),
+                        };
+                    }
+                }
+            }
+            // `p + 8` outside an access: the address of a field, or arithmetic in bytes
+            Expr::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) => {
+                let Expr::Var(v) = &**a else { return };
+                if !of_var.contains_key(v) {
+                    return;
+                }
+                if *op == BinOp::Add
+                    && let Expr::Int(k) = **b
+                    && k != 0
+                    && let Some((v, name, ..)) = field(&Expr::Bin(*op, a.clone(), b.clone()))
+                {
+                    *e = at(v, name);
+                } else {
+                    **a = Expr::Cast {
+                        ty: Ty::Other("char *".into()),
+                        signed: true,
+                        e: a.clone(),
+                    };
+                }
+            }
+            _ => {}
+        };
+        // stores first need their address, which is not wrapped in a `Deref`
+        fn stores(body: &mut [Stmt], field: &Found<'_>) {
+            for s in body {
+                if let Stmt::Store { ptr, .. } = s
+                    && let Some((v, name, ..)) = field(ptr)
+                {
+                    *ptr = Expr::Field(Box::new(Expr::Var(v)), name);
+                }
+                for b in s.blocks_mut() {
+                    stores(b, field);
+                }
+            }
+        }
+        stores(&mut f.body, &field);
+        for s in &mut f.body {
+            s.each_expr_mut(&mut |e| e.walk_mut(&mut |x| rewrite(x)));
+        }
+
+        f.structs = used
+            .iter()
+            .map(|&k| Struct {
+                id: k,
+                name: names[k].clone(),
+                fields: described[&k].values().map(|f| f.0.clone()).collect(),
+            })
+            .collect();
+    }
+}
+
+/// Recover the structures of one function on its own.
+pub fn recover(f: &mut Function, model: &DataModel) {
+    let table = solve(&[(0, facts(f, model.pointer))], &|_| None, model.pointer);
+    table.apply(f, 0, &[], model);
 }

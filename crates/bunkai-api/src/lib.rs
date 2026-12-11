@@ -131,6 +131,24 @@ struct RenameVarRequest {
     name: String,
 }
 
+/// A change to a recovered structure. A value left out stays, an empty one is restored.
+#[derive(Deserialize, ToSchema)]
+struct StructRequest {
+    /// a function whose pseudo-C declares the structure
+    addr: String,
+    /// the structure's current name
+    #[serde(rename = "struct")]
+    structure: String,
+    /// offset of the field to change; left out: the structure itself
+    #[serde(default)]
+    offset: Option<u64>,
+    #[serde(default)]
+    name: Option<String>,
+    /// field type: a C number type or a pointer, of the field's width
+    #[serde(default, rename = "type")]
+    ty: Option<String>,
+}
+
 #[derive(Deserialize, ToSchema)]
 struct ChoiceRequest {
     name: String,
@@ -246,6 +264,21 @@ async fn rename(State(s): State<St>, Json(r): Json<RenameRequest>) -> Reply<Ack>
     responses((status = 200, body = Ack), (status = "default", body = ErrorBody)))]
 async fn rename_var(State(s): State<St>, Json(r): Json<RenameVarRequest>) -> Reply<Ack> {
     reply(s.svc.rename_var(&r.addr, &r.slot, &r.name))
+}
+
+#[utoipa::path(post, path = "/api/struct", operation_id = "editStruct", request_body = StructRequest,
+    responses((status = 200, body = Ack), (status = "default", body = ErrorBody)))]
+async fn edit_struct(State(s): State<St>, Json(r): Json<StructRequest>) -> Reply<Ack> {
+    blocking(move || {
+        s.svc.edit_struct(
+            &r.addr,
+            &r.structure,
+            r.offset,
+            r.name.as_deref(),
+            r.ty.as_deref(),
+        )
+    })
+    .await
 }
 
 #[utoipa::path(post, path = "/api/comment", operation_id = "comment", request_body = CommentRequest,
@@ -382,6 +415,7 @@ fn routes(desktop: bool) -> OpenApiRouter<St> {
         .routes(routes!(resolve))
         .routes(routes!(rename))
         .routes(routes!(rename_var))
+        .routes(routes!(edit_struct))
         .routes(routes!(comment))
         .routes(routes!(data_model))
         .routes(routes!(lang))

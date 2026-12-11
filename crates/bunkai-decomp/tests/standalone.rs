@@ -1,0 +1,71 @@
+use bunkai_decomp::legalize::{Env, legalize};
+use bunkai_decomp::{DataModel, Options, TypeStyle, decompile, proto, unit};
+
+/// The C file of an IR module, as `--standalone` writes it.
+fn standalone(ir: &str) -> String {
+    let model = DataModel::LP64;
+    let mut fs = decompile(ir, &Options::default()).unwrap();
+    let signature = |name: &str| proto::lookup(name, &model);
+    let is_function = |name: &str| proto::lookup(name, &model).is_some();
+    let env = Env {
+        signature: &signature,
+        is_function: &is_function,
+        model,
+    };
+    for f in &mut fs {
+        legalize(f, &env);
+    }
+    unit::emit(fs, &signature, &is_function, &model, TypeStyle::Fixed)
+}
+
+#[test]
+fn numbers_used_as_pointers_are_cast() {
+    let out = standalone(
+        r#"
+define i64 @f(i64 %rdi) {
+  %k = mul i64 %rdi, 3
+  %n = call i64 @strlen(i64 %k)
+  %p = call i64 @malloc(i64 %n)
+  %masked = and i64 %p, -16
+  ret i64 %masked
+}
+"#,
+    );
+    // the declaration of `strlen` takes a string
+    assert!(out.contains("strlen((const char *)(rdi * 3))"), "{out}");
+    // a pointer is no operand of `&`
+    assert!(out.contains("(int64_t)malloc("), "{out}");
+}
+
+#[test]
+fn an_address_plus_a_constant_is_not_zero() {
+    let out = standalone(
+        r#"
+define i8 @f() {
+  %v = load i8, ptr inttoptr (i64 add (i64 ptrtoint (ptr @table to i64), i64 6) to ptr)
+  ret i8 %v
+}
+"#,
+    );
+    assert!(out.contains("&table + 6"), "{out}");
+}
+
+#[test]
+fn what_is_named_is_declared() {
+    let out = standalone(
+        r#"
+define i64 @f(i64 %a, i64 %b) {
+  %m = call i64 @llvm.smin.i64(i64 %a, i64 %b)
+  call void @helper(i64 %m)
+  %v = load i64, ptr @completed.0
+  ret i64 %v
+}
+"#,
+    );
+    assert!(out.contains("#include <stdint.h>"), "{out}");
+    assert!(out.contains("static inline int64_t smin_i64("), "{out}");
+    assert!(out.contains("int64_t helper();"), "{out}");
+    assert!(out.contains("extern char completed_0;"), "{out}");
+    assert!(out.contains("&completed_0"), "{out}");
+    assert!(out.contains("int64_t f(int64_t, int64_t);"), "{out}");
+}

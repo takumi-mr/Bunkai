@@ -22,7 +22,8 @@ use crate::cfg::Cfg;
 use crate::datamodel::DataModel;
 use crate::ir::{self, Inst, Op, Term, Value};
 use crate::proto;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use crate::structurize::{Exit, Source, Structurizer};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Default, Clone, Debug)]
 pub struct Options {
@@ -115,23 +116,6 @@ pub fn arity_in(f: &ir::Func, env: &ArityEnv) -> usize {
         .map_or(0, |i| i + 1)
 }
 
-struct LoopCtx {
-    header: usize,
-    exit: Option<usize>,
-    body: Vec<bool>,
-    /// inside a `switch` of this loop: `break` would leave the switch
-    switch_depth: usize,
-}
-
-#[derive(PartialEq, Clone, Copy, Debug)]
-enum Go {
-    Fall,
-    Continue,
-    Break,
-    Goto,
-    Inline,
-}
-
 struct Phi {
     dest: String,
     inc: Vec<(Value, usize)>,
@@ -140,7 +124,6 @@ struct Phi {
 struct S<'a> {
     f: &'a ir::Func,
     o: &'a Options,
-    cfg: Cfg,
     index: HashMap<String, usize>,
     uses: HashMap<String, Vec<usize>>,
     local_ty: HashMap<String, Ty>,
@@ -155,10 +138,6 @@ struct S<'a> {
     deferred: HashMap<String, Expr>,
     /// deferred values that read memory or call, in definition order
     pending: Vec<String>,
-    emitted: Vec<bool>,
-    need_label: BTreeSet<usize>,
-    open: Vec<LoopCtx>,
-    stops: Vec<usize>,
     self_arity: usize,
     /// lowest source location among the values folded into the statement being built
     min_loc: Option<u32>,
@@ -318,7 +297,6 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
     let mut s = S {
         f,
         o,
-        cfg,
         index,
         uses,
         local_ty,
@@ -331,10 +309,6 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
         next_tmp: 0,
         deferred: HashMap::new(),
         pending: vec![],
-        emitted: vec![false; f.blocks.len()],
-        need_label: BTreeSet::new(),
-        open: vec![],
-        stops: vec![],
         self_arity: arity_in(
             f,
             &ArityEnv {
@@ -353,28 +327,7 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
         model,
         slots: vec![],
     };
-    let mut body = if f.blocks.is_empty() {
-        vec![]
-    } else {
-        s.seq(0, false)
-    };
-    // blocks that gotos lead to but nothing fell into
-    loop {
-        let missing: Vec<usize> = s
-            .need_label
-            .iter()
-            .copied()
-            .filter(|b| !s.emitted[*b])
-            .collect();
-        if missing.is_empty() {
-            break;
-        }
-        for b in missing {
-            if !s.emitted[b] {
-                body.extend(s.seq(b, false));
-            }
-        }
-    }
+    let body = Structurizer::new(cfg).run(&mut s, 0);
     let mut body = opt(body);
     remove_dead(&mut body);
     // labels nobody jumps to
@@ -718,6 +671,16 @@ fn has_continue(b: &[Stmt]) -> bool {
         Stmt::Continue => true,
         Stmt::If { then, els, .. } => has_continue(then) || has_continue(els),
         Stmt::Switch { cases, .. } => cases.iter().any(|c| has_continue(&c.body)),
+        Stmt::Try {
+            body,
+            catches,
+            finally,
+        } => {
+            has_continue(body)
+                || catches.iter().any(|c| has_continue(&c.body))
+                || has_continue(finally)
+        }
+        Stmt::Synchronized { body, .. } => has_continue(body),
         _ => false,
     })
 }
@@ -737,7 +700,8 @@ fn clean_locs(b: Vec<Stmt>) -> Vec<Stmt> {
     out
 }
 
-fn opt(body: Vec<Stmt>) -> Vec<Stmt> {
+/// Turn the raw control structure into the usual `while`, `else if`, ... forms.
+pub fn opt(body: Vec<Stmt>) -> Vec<Stmt> {
     let mut out = vec![];
     for s in clean_locs(body) {
         match s {
@@ -819,6 +783,12 @@ fn opt(body: Vec<Stmt>) -> Vec<Stmt> {
                     })
                     .collect(),
             }),
+            mut s @ (Stmt::Try { .. } | Stmt::Synchronized { .. }) => {
+                for b in s.blocks_mut() {
+                    *b = opt(std::mem::take(b));
+                }
+                out.push(s);
+            }
             s => out.push(s),
         }
     }
@@ -910,7 +880,8 @@ fn drop_assigns(b: &mut Vec<Stmt>, read: &HashSet<String>, changed: &mut bool) {
     *b = clean_locs(std::mem::take(b));
 }
 
-fn prune_labels(b: &mut Vec<Stmt>, used: &HashSet<String>) {
+/// Remove the labels that no `goto` leads to.
+pub fn prune_labels(b: &mut Vec<Stmt>, used: &HashSet<String>) {
     b.retain(|s| !matches!(s, Stmt::Label(l) if !used.contains(l)));
     for s in b.iter_mut() {
         match s {
@@ -924,6 +895,11 @@ fn prune_labels(b: &mut Vec<Stmt>, used: &HashSet<String>) {
             Stmt::Switch { cases, .. } => cases
                 .iter_mut()
                 .for_each(|c| prune_labels(&mut c.body, used)),
+            s @ (Stmt::Try { .. } | Stmt::Synchronized { .. }) => {
+                s.blocks_mut()
+                    .into_iter()
+                    .for_each(|b| prune_labels(b, used));
+            }
             _ => {}
         }
     }
@@ -1135,6 +1111,11 @@ fn intrinsic(n: &str, args: &mut Vec<Expr>) -> String {
     let (base, width) = rest.rsplit_once(".i").map_or((rest, ""), |(b, w)| (b, w));
     match base {
         "bswap" => format!("__builtin_bswap{width}"),
+        // the second argument only says what the optimizer may assume of zero or the minimum
+        "abs" | "ctlz" | "cttz" => {
+            args.truncate(1);
+            rest.replace('.', "_")
+        }
         "fshl" | "fshr" if args.len() == 3 && args[0] == args[1] => {
             args.remove(1);
             format!(
@@ -1550,47 +1531,55 @@ impl<'a> S<'a> {
         }
         out
     }
+}
 
-    // ---- control flow
-
-    fn classify(&self, t: usize) -> Go {
-        if self.stops.last() == Some(&t) {
-            return Go::Fall;
-        }
-        if let Some(l) = self.open.last() {
-            if t == l.header {
-                return Go::Continue;
-            }
-            if Some(t) == l.exit {
-                return if l.switch_depth > 0 {
-                    Go::Goto
-                } else {
-                    Go::Break
-                };
-            }
-            if !l.body[t] {
-                return Go::Goto;
-            }
-        }
-        if self.emitted[t] {
-            Go::Goto
-        } else {
-            Go::Inline
-        }
+impl Source for S<'_> {
+    fn label(&self, b: usize) -> String {
+        S::label(self, b)
     }
 
-    /// Where the two arms of a branch in `b` meet again, if inside the current region.
-    fn merge_of(&self, b: usize) -> Option<usize> {
-        let m = self.cfg.ipdom[b]?;
-        if let Some(l) = self.open.last() {
-            if !l.body[m] {
-                return None;
+    fn block(&mut self, b: usize) -> Vec<Stmt> {
+        self.emit_block(b)
+    }
+
+    fn edge(&mut self, from: usize, to: usize) -> Vec<Stmt> {
+        S::edge(self, from, to)
+    }
+
+    fn exit(&mut self, b: usize) -> (Option<u32>, Exit) {
+        let f = self.f;
+        self.min_loc = f.blocks[b].term_loc;
+        match &f.blocks[b].term {
+            Term::Ret(v) => {
+                let e = v.as_ref().map(|v| self.val(v));
+                let e = if self.void_ret { None } else { e };
+                (self.min_loc, Exit::End(Stmt::Return(e)))
             }
-            if m == l.header {
-                return Some(m);
+            Term::Unreachable => (None, Exit::End(Stmt::Unreachable)),
+            Term::Br(t) => (self.min_loc, Exit::Jump(self.idx(t))),
+            Term::CondBr(c, t, e) => {
+                let cond = self.val(c);
+                let (then, els) = (self.idx(t), self.idx(e));
+                (self.min_loc, Exit::Branch { cond, then, els })
+            }
+            Term::Switch { v, default, cases } => {
+                let value = self.val(v);
+                let mut groups: Vec<(usize, Vec<i128>, bool)> = vec![];
+                for (n, l) in cases {
+                    let t = self.idx(l);
+                    match groups.iter_mut().find(|g| g.0 == t) {
+                        Some(g) => g.1.push(*n),
+                        None => groups.push((t, vec![*n], false)),
+                    }
+                }
+                let d = self.idx(default);
+                match groups.iter_mut().find(|g| g.0 == d) {
+                    Some(g) => g.2 = true,
+                    None => groups.push((d, vec![], true)),
+                }
+                (self.min_loc, Exit::Switch { value, groups })
             }
         }
-        (!self.emitted[m]).then_some(m)
     }
 
     /// A block that only returns (after its phis): repeating it beats a goto.
@@ -1616,184 +1605,6 @@ impl<'a> S<'a> {
             }
             _ => None,
         }
-    }
-
-    fn push_stop(&mut self, m: Option<usize>) -> bool {
-        match m {
-            Some(m) if self.stops.last() != Some(&m) => {
-                self.stops.push(m);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// Statements from `start` until control leaves the current region.
-    fn seq(&mut self, start: usize, force: bool) -> Vec<Stmt> {
-        let f = self.f;
-        let mut out = vec![];
-        let mut cur = start;
-        let mut forced = force;
-        loop {
-            if !forced {
-                match self.classify(cur) {
-                    Go::Fall => return out,
-                    Go::Continue => {
-                        out.push(Stmt::Continue);
-                        return out;
-                    }
-                    Go::Break => {
-                        out.push(Stmt::Break);
-                        return out;
-                    }
-                    Go::Goto => {
-                        if let Some(r) = self.tiny_exit(cur) {
-                            out.push(r);
-                            return out;
-                        }
-                        self.need_label.insert(cur);
-                        out.push(Stmt::Goto(self.label(cur)));
-                        return out;
-                    }
-                    Go::Inline => {}
-                }
-                if self.cfg.loops.contains_key(&cur) && !self.open.iter().any(|l| l.header == cur) {
-                    out.push(Stmt::Label(self.label(cur)));
-                    let (st, next) = self.emit_loop(cur);
-                    out.push(st);
-                    match next {
-                        Some(n) => {
-                            cur = n;
-                            continue;
-                        }
-                        None => return out,
-                    }
-                }
-                out.push(Stmt::Label(self.label(cur)));
-            }
-            forced = false;
-            self.emitted[cur] = true;
-            let stmts = self.emit_block(cur);
-            out.extend(stmts);
-            self.min_loc = f.blocks[cur].term_loc;
-            match &f.blocks[cur].term {
-                Term::Ret(v) => {
-                    let e = v.as_ref().map(|v| self.val(v));
-                    self.mark(&mut out);
-                    out.push(Stmt::Return(if self.void_ret { None } else { e }));
-                    return out;
-                }
-                Term::Unreachable => {
-                    out.push(Stmt::Unreachable);
-                    return out;
-                }
-                Term::Br(t) => {
-                    self.mark(&mut out);
-                    let t = self.idx(t);
-                    out.extend(self.edge(cur, t));
-                    cur = t;
-                }
-                Term::CondBr(c, t, e) => {
-                    let cond = self.val(c);
-                    self.mark(&mut out);
-                    let (t, e) = (self.idx(t), self.idx(e));
-                    let merge = self.merge_of(cur);
-                    // both edges are evaluated before either arm, while this block's pending values are known
-                    let (ct, ce) = (self.edge(cur, t), self.edge(cur, e));
-                    let pushed = self.push_stop(merge);
-                    let mut then = ct;
-                    then.extend(self.seq(t, false));
-                    let mut els = ce;
-                    els.extend(self.seq(e, false));
-                    if pushed {
-                        self.stops.pop();
-                    }
-                    out.push(Stmt::If { cond, then, els });
-                    match merge {
-                        Some(m) => cur = m,
-                        None => return out,
-                    }
-                }
-                Term::Switch { v, default, cases } => {
-                    let value = self.val(v);
-                    self.mark(&mut out);
-                    let merge = self.merge_of(cur);
-                    let mut groups: Vec<(usize, Vec<i128>, bool)> = vec![];
-                    for (n, l) in cases {
-                        let t = self.idx(l);
-                        match groups.iter_mut().find(|g| g.0 == t) {
-                            Some(g) => g.1.push(*n),
-                            None => groups.push((t, vec![*n], false)),
-                        }
-                    }
-                    let d = self.idx(default);
-                    match groups.iter_mut().find(|g| g.0 == d) {
-                        Some(g) => g.2 = true,
-                        None => groups.push((d, vec![], true)),
-                    }
-                    let copies: Vec<Vec<Stmt>> =
-                        groups.iter().map(|g| self.edge(cur, g.0)).collect();
-                    let pushed = self.push_stop(merge);
-                    if let Some(l) = self.open.last_mut() {
-                        l.switch_depth += 1;
-                    }
-                    let mut out_cases = vec![];
-                    for ((t, values, default), mut body) in groups.into_iter().zip(copies) {
-                        body.extend(self.seq(t, false));
-                        out_cases.push(Case {
-                            values,
-                            default,
-                            body,
-                        });
-                    }
-                    if let Some(l) = self.open.last_mut() {
-                        l.switch_depth -= 1;
-                    }
-                    if pushed {
-                        self.stops.pop();
-                    }
-                    out.push(Stmt::Switch {
-                        value,
-                        cases: out_cases,
-                    });
-                    match merge {
-                        Some(m) => cur = m,
-                        None => return out,
-                    }
-                }
-            }
-        }
-    }
-
-    fn emit_loop(&mut self, h: usize) -> (Stmt, Option<usize>) {
-        let body = self.cfg.loops[&h].clone();
-        let mut exits: Vec<usize> = vec![];
-        for b in 0..self.cfg.n {
-            if body[b] {
-                for &s in &self.cfg.succs[b] {
-                    if !body[s] && !exits.contains(&s) {
-                        exits.push(s);
-                    }
-                }
-            }
-        }
-        // the primary exit is the one the header leaves through; other exits become gotos
-        let exit = self.cfg.succs[h]
-            .iter()
-            .copied()
-            .find(|s| exits.contains(s))
-            .or_else(|| exits.iter().copied().min_by_key(|&e| self.cfg.rpo_idx[e]));
-        self.open.push(LoopCtx {
-            header: h,
-            exit,
-            body,
-            switch_depth: 0,
-        });
-        let saved = std::mem::take(&mut self.stops);
-        let stmts = self.seq(h, true);
-        self.stops = saved;
-        self.open.pop();
-        (Stmt::Loop(stmts), exit)
     }
 }
 

@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { api } from "./api";
 import i18n from "./i18n";
 import { findInsn } from "./insn";
-import type { Func, FuncSummary, Info, StringEntry, Symbols } from "./types";
+import type { FieldRef, Func, FuncSummary, Info, StringEntry, Symbols } from "./types";
 import { hex } from "./util";
 
 export type LeftTab = "functions" | "imports" | "exports" | "strings" | "sections";
@@ -41,6 +41,8 @@ interface State {
   renameAt(): Promise<void>;
   /** name the variable kept in a stack slot of the current function */
   renameVar(slot: string, current: string): Promise<void>;
+  /** name a recovered structure of the current function, or one of its fields, or retype a field */
+  editStruct(struct: string, what: "name" | "type", field?: FieldRef): Promise<void>;
   commentAt(): Promise<void>;
   gotoPrompt(): Promise<void>;
   setBusy(msg: string | null): void;
@@ -143,6 +145,18 @@ export const useStore = create<State>((set, get) => ({
     const v = await get().ask(i18n.t("prompt.renameVariable", { slot }), current, i18n.t("prompt.restoreHint"));
     if (v === null) return;
     try { await api.renameVar(func.addr, slot, v); } catch (e) { get().showToast((e as Error).message); return; }
+    await get().refresh();
+  },
+  async editStruct(struct, what, field) {
+    const { func } = get();
+    if (!func) return;
+    const current = !field ? struct : what === "type" ? field.type : field.name;
+    const title = !field ? i18n.t("prompt.renameStruct", { name: struct })
+      : i18n.t(what === "type" ? "prompt.fieldType" : "prompt.renameField", { name: struct, field: field.name });
+    const v = await get().ask(title, current, i18n.t(what === "type" ? "prompt.fieldTypeHint" : "prompt.restoreHint"));
+    if (v === null || v === current) return;
+    try { await api.editStruct(func.addr, { struct, offset: field?.offset, [what]: v }); }
+    catch (e) { get().showToast((e as Error).message); return; }
     await get().refresh();
   },
   async commentAt() {

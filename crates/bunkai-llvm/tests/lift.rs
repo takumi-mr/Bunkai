@@ -473,6 +473,7 @@ fn go_abi_handles_abi0_suffixes_live_in_context_and_write_barriers() {
     let mut p = raw(&wb);
     p.labels.insert(0x1020, "runtime.gcWriteBarrier1".into());
     let l = bunkai_llvm::lift_abi(&p, &p.functions[&0x1000], false, &go).unwrap();
+    assert!(!l.ir.contains("store i64 undef, ptr %rax"), "{}", l.ir);
     assert!(!l.ir.contains("store i64 poison, ptr %rax"), "{}", l.ir);
     if llvm() {
         let opt = bunkai_llvm::optimize(&l.ir).unwrap();
@@ -491,4 +492,85 @@ fn calls_through_the_import_table_are_named() {
     assert!(l.ir.contains("call i64 @\"ExitProcess\""), "{}", l.ir);
     assert!(!l.ir.contains("__imp_"), "{}", l.ir);
     assert!(!l.ir.contains("__bunkai_indirect_jump"), "{}", l.ir);
+}
+
+#[test]
+fn a_byte_written_into_an_unknown_register_survives() {
+    if !llvm() {
+        return;
+    }
+    // cmp rdi, rsi; setl al; movzx eax, al; ret
+    let p = raw(&[0x48, 0x39, 0xf7, 0x0f, 0x9c, 0xc0, 0x0f, 0xb6, 0xc0, 0xc3]);
+    let f = p.functions.values().next().unwrap();
+    let ir = bunkai_llvm::optimize(&bunkai_llvm::lift(&p, f).unwrap().ir).unwrap();
+    assert!(ir.contains("icmp slt"), "{ir}");
+}
+
+/// The registers the first call of the function at 0x1000 leaves unknown.
+fn lost_by_the_first_call(p: &Program) -> Vec<String> {
+    let ir = bunkai_llvm::lift(p, &p.functions[&0x1000]).unwrap().ir;
+    ir.lines()
+        .skip_while(|l| !l.contains("= call i64 @\""))
+        .skip(1)
+        .map_while(|l| l.trim().strip_prefix("store i64 undef, ptr %"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// `mov esi, 3; call first; call second; ret`, where `second` reads esi.
+fn two_calls(first: &[u8]) -> Program {
+    let second = 0x10 + first.len() as u8;
+    let mut code = vec![0xbe, 3, 0, 0, 0, 0xe8, 6, 0, 0, 0];
+    code.extend([0xe8, second - 0x0f, 0, 0, 0, 0xc3]);
+    code.extend(first);
+    code.extend([0x89, 0xf0, 0xc3]); // mov eax, esi; ret
+    raw(&code)
+}
+
+#[test]
+fn a_register_the_callee_leaves_alone_survives_if_it_is_read_later() {
+    // add dword ptr [rdi], 1; ret
+    let lost = lost_by_the_first_call(&two_calls(&[0x83, 0x07, 0x01, 0xc3]));
+    assert!(!lost.contains(&"rsi".to_string()), "{lost:?}");
+    // nobody reads rdx: it is unknown, as the calling convention says
+    assert!(lost.contains(&"rdx".to_string()), "{lost:?}");
+
+    // mov esi, 1; ret
+    let lost = lost_by_the_first_call(&two_calls(&[0xbe, 1, 0, 0, 0, 0xc3]));
+    assert!(lost.contains(&"rsi".to_string()), "{lost:?}");
+
+    // jmp rax: what it ends up changing is unknown
+    let lost = lost_by_the_first_call(&two_calls(&[0xff, 0xe0]));
+    assert!(lost.contains(&"rsi".to_string()), "{lost:?}");
+}
+
+#[test]
+fn aarch64_keeps_an_argument_across_a_call_that_leaves_it_alone() {
+    let words: [u32; 7] = [
+        0x5280_0061, // mov w1, #3
+        0x9400_0003, // bl first
+        0x9400_0003, // bl second
+        0xd65f_03c0, // ret
+        0xd65f_03c0, // first: ret
+        0x2a01_03e0, // second: mov w0, w1
+        0xd65f_03c0, // ret
+    ];
+    let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let lost = lost_by_the_first_call(&raw_arch(Arch::Arm64, &code));
+    assert!(!lost.contains(&"x1".to_string()), "{lost:?}");
+    assert!(lost.contains(&"x2".to_string()), "{lost:?}");
+}
+
+#[test]
+fn a_value_stays_in_rax_across_a_call_that_does_not_write_it() {
+    if !llvm() {
+        return;
+    }
+    // mov eax, 7; call f; ret; f: add dword ptr [rdi], 1; ret
+    let p = raw(&[
+        0xb8, 7, 0, 0, 0, 0xe8, 1, 0, 0, 0, 0xc3, 0x83, 0x07, 0x01, 0xc3,
+    ]);
+    let lifted = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+    let ir = bunkai_llvm::optimize(&lifted.ir).unwrap();
+    assert!(ir.contains("ret i64 7"), "{ir}");
 }

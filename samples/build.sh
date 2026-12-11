@@ -16,4 +16,7 @@ clang -O1 --target=arm64-apple-macos11 -w -c hello_nohdr.c -o hello_macho.o
 ld64.lld -arch arm64 -platform_version macos 11.0 11.0 -undefined dynamic_lookup -o hello_arm64.macho hello_macho.o -e _main
 # Java (needs a JDK)
 javac --release 17 -encoding utf-8 -d java java/Hello.java
+javac --release 17 -d java java/Flow.java
+javac --release 17 -d java java/Throws.java
+javac --release 17 -d java java/Opaque.java
 jar --create --file java/hello.jar --main-class Hello -C java Hello.class

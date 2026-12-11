@@ -34,6 +34,7 @@ Bunkai は Rust 製の解析エンジンと React + TypeScript 製の GUI（Taur
 - **回帰確認**
   - 解析エンジン（`bunkai-core`）の変更時：変更の前後で `task regress:core OUT=<dir>`（`samples/` の全バイナリの `funcs` / `disasm` / `export`）を実行して比較し、検出される関数数や名前が悪化していないこと（リファクタリングでは出力が完全一致すること）を確認する。
   - デコンパイラ（`bunkai-llvm` / `bunkai-decomp`）の変更時：大きいバイナリに対して `task regress:decomp -- <binary>`（`lift --all` / `decompile --all`）を実行し、失敗数や未定義変数を読む関数が 0 であること、未リフト命令や `goto` の割合が悪化していないことを確認する。
+  - Java のデコンパイラ（`bunkai-java`）や共通の構造化（`structurize.rs`）の変更時：大きい JAR に対して `bunkai decompile --all <jar>`（Java は `lift` 非対応）を実行し、失敗（`jsr` / `ret` を除く）や未定義変数を読むメソッドがなく、`goto` が増えていないことを確認する。
   - AI 名前推測の材料（`naming_context`）の変更時：`bunkai label --eval` で精度を比較する。
 
 ### Git・PR 運用
@@ -43,7 +44,7 @@ Bunkai は Rust 製の解析エンジンと React + TypeScript 製の GUI（Taur
 - リリース管理に `release-please` を使用するため、コミットメッセージ（および PR タイトル）は Conventional Commits 形式（`<type>(<scope>): <summary>`、破壊的変更がある場合は `<type>(<scope>)!: <summary>`）にする。
 - バージョン番号は release-please が更新するので手で変えない。内部クレートの依存を追加するときは、行末に `# x-release-please-version` を付け、そのファイルや新しいクレートを `release-please-config.json` の `extra-files` に追加する。
   - `<type>`：`feat` / `fix` / `docs` / `refactor` / `test` / `ci` / `chore` など
-  - `<scope>`：変更対象のクレート名（`bunkai-core` / `bunkai-service` / `bunkai-api` / `bunkai-debug` / `bunkai-mcp` / `bunkai-ai` / `bunkai-llvm` / `bunkai-decomp` / `bunkai-lang` / `bunkai` / `bunkai-app`）またはフロントエンド（`app`）のいずれかを指定する（リポジトリ横断の `docs` / `ci` 等を除く）
+  - `<scope>`：変更対象のクレート名（`bunkai-core` / `bunkai-service` / `bunkai-api` / `bunkai-debug` / `bunkai-mcp` / `bunkai-ai` / `bunkai-llvm` / `bunkai-decomp` / `bunkai-java` / `bunkai-lang` / `bunkai` / `bunkai-app`）またはフロントエンド（`app`）のいずれかを指定する（リポジトリ横断の `docs` / `ci` 等を除く）
 
 ### コーディング・ドキュメント規約
 

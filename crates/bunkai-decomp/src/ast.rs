@@ -80,6 +80,11 @@ pub enum BinOp {
     ULe,
     UGt,
     UGe,
+    /// floating point `<`, `<=`, `>`, `>=`: no opposite, because of NaN
+    FLt,
+    FLe,
+    FGt,
+    FGe,
     LAnd,
     LOr,
 }
@@ -100,21 +105,21 @@ impl BinOp {
             LShr | AShr => ">>",
             Eq => "==",
             Ne => "!=",
-            SLt | ULt => "<",
-            SLe | ULe => "<=",
-            SGt | UGt => ">",
-            SGe | UGe => ">=",
+            SLt | ULt | FLt => "<",
+            SLe | ULe | FLe => "<=",
+            SGt | UGt | FGt => ">",
+            SGe | UGe | FGe => ">=",
             LAnd => "&&",
             LOr => "||",
         }
     }
-    fn prec(self) -> u8 {
+    pub fn prec(self) -> u8 {
         use BinOp::*;
         match self {
             Mul | SDiv | UDiv | SRem | URem => 13,
             Add | Sub => 12,
             Shl | LShr | AShr => 11,
-            SLt | SLe | SGt | SGe | ULt | ULe | UGt | UGe => 10,
+            SLt | SLe | SGt | SGe | ULt | ULe | UGt | UGe | FLt | FLe | FGt | FGe => 10,
             Eq | Ne => 9,
             And => 8,
             Xor => 7,
@@ -171,9 +176,9 @@ pub enum Expr {
         signed: bool,
         ptr: Box<Expr>,
     },
-    /// the address of the field at a byte offset of the structure a pointer points to
-    /// (read or written, it prints as `p->field_8`)
-    Field(Box<Expr>, u64),
+    /// the address of a named field of the structure a pointer points to
+    /// (read or written, it prints as `p->name`)
+    Field(Box<Expr>, String),
     /// pointer plus a byte offset
     PtrAdd(Box<Expr>, Box<Expr>),
     /// `base[index]` (the base is a typed pointer, the index counts elements)
@@ -183,6 +188,12 @@ pub enum Expr {
         args: Vec<Expr>,
     },
     Cond(Box<Expr>, Box<Expr>, Box<Expr>),
+    /// a name printed as it is: a class, a static member, `this`
+    Name(String),
+    /// `object.field`; as the callee of a call, `object.method(..)`
+    Member(Box<Expr>, String),
+    /// `value instanceof Type`
+    InstanceOf(Box<Expr>, String),
 }
 
 impl Expr {
@@ -196,6 +207,8 @@ impl Expr {
             Expr::Un(_, a)
             | Expr::Cast { e: a, .. }
             | Expr::Deref { ptr: a, .. }
+            | Expr::Member(a, _)
+            | Expr::InstanceOf(a, _)
             | Expr::Field(a, _) => a.walk(f),
             Expr::Bin(_, a, b) | Expr::PtrAdd(a, b) | Expr::Index(a, b) => {
                 a.walk(f);
@@ -219,6 +232,8 @@ impl Expr {
             Expr::Un(_, a)
             | Expr::Cast { e: a, .. }
             | Expr::Deref { ptr: a, .. }
+            | Expr::Member(a, _)
+            | Expr::InstanceOf(a, _)
             | Expr::Field(a, _) => a.walk_mut(f),
             Expr::Bin(_, a, b) | Expr::PtrAdd(a, b) | Expr::Index(a, b) => {
                 a.walk_mut(f);
@@ -300,15 +315,34 @@ pub enum Stmt {
         value: Expr,
         cases: Vec<Case>,
     },
+    /// exception handling (managed languages only)
+    Try {
+        body: Vec<Stmt>,
+        catches: Vec<Catch>,
+        finally: Vec<Stmt>,
+    },
+    Synchronized {
+        lock: Expr,
+        body: Vec<Stmt>,
+    },
     Break,
     Continue,
     Return(Option<Expr>),
+    Throw(Expr),
     Goto(String),
     Label(String),
     Unreachable,
     Comment(String),
     /// the statements that follow come from this source location (a marker; prints nothing)
     Loc(u32),
+}
+
+/// A `catch` clause: the exception types it takes and the name it gives them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Catch {
+    pub types: Vec<String>,
+    pub var: String,
+    pub body: Vec<Stmt>,
 }
 
 impl Stmt {
@@ -326,7 +360,12 @@ impl Stmt {
     pub fn is_terminator(&self) -> bool {
         matches!(
             self,
-            Stmt::Return(_) | Stmt::Break | Stmt::Continue | Stmt::Goto(_) | Stmt::Unreachable
+            Stmt::Return(_)
+                | Stmt::Throw(_)
+                | Stmt::Break
+                | Stmt::Continue
+                | Stmt::Goto(_)
+                | Stmt::Unreachable
         )
     }
     /// The expressions of this statement itself (not of nested statements).
@@ -341,7 +380,8 @@ impl Stmt {
                 f(cond)
             }
             Stmt::Switch { value, .. } => f(value),
-            Stmt::Return(Some(e)) => f(e),
+            Stmt::Synchronized { lock, .. } => f(lock),
+            Stmt::Return(Some(e)) | Stmt::Throw(e) => f(e),
             _ => {}
         }
     }
@@ -369,7 +409,22 @@ impl Stmt {
                     .flat_map(|c| &c.body)
                     .for_each(|s| s.each_expr(f));
             }
-            Stmt::Return(Some(e)) => f(e),
+            Stmt::Try {
+                body,
+                catches,
+                finally,
+            } => {
+                let arms = catches.iter().flat_map(|c| &c.body);
+                body.iter()
+                    .chain(arms)
+                    .chain(finally)
+                    .for_each(|s| s.each_expr(f));
+            }
+            Stmt::Synchronized { lock, body } => {
+                f(lock);
+                body.iter().for_each(|s| s.each_expr(f));
+            }
+            Stmt::Return(Some(e)) | Stmt::Throw(e) => f(e),
             _ => {}
         }
     }
@@ -379,6 +434,15 @@ impl Stmt {
             Stmt::If { then, els, .. } => vec![then, els],
             Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Loop(body) => vec![body],
             Stmt::Switch { cases, .. } => cases.iter_mut().map(|c| &mut c.body).collect(),
+            Stmt::Try {
+                body,
+                catches,
+                finally,
+            } => std::iter::once(body)
+                .chain(catches.iter_mut().map(|c| &mut c.body))
+                .chain([finally])
+                .collect(),
+            Stmt::Synchronized { body, .. } => vec![body],
             _ => vec![],
         }
     }
@@ -406,7 +470,22 @@ impl Stmt {
                     .flat_map(|c| &mut c.body)
                     .for_each(|s| s.each_expr_mut(f));
             }
-            Stmt::Return(Some(e)) => f(e),
+            Stmt::Try {
+                body,
+                catches,
+                finally,
+            } => {
+                let arms = catches.iter_mut().flat_map(|c| &mut c.body);
+                body.iter_mut()
+                    .chain(arms)
+                    .chain(finally)
+                    .for_each(|s| s.each_expr_mut(f));
+            }
+            Stmt::Synchronized { lock, body } => {
+                f(lock);
+                body.iter_mut().for_each(|s| s.each_expr_mut(f));
+            }
+            Stmt::Return(Some(e)) | Stmt::Throw(e) => f(e),
             _ => {}
         }
     }
@@ -421,6 +500,18 @@ impl Stmt {
             Stmt::Switch { cases, .. } => {
                 cases.iter().flat_map(|c| &c.body).for_each(|s| s.walk(f))
             }
+            Stmt::Try {
+                body,
+                catches,
+                finally,
+            } => {
+                let arms = catches.iter().flat_map(|c| &c.body);
+                body.iter()
+                    .chain(arms)
+                    .chain(finally)
+                    .for_each(|s| s.walk(f))
+            }
+            Stmt::Synchronized { body, .. } => body.iter().for_each(|s| s.walk(f)),
             _ => {}
         }
     }
@@ -439,18 +530,34 @@ pub struct Function {
     pub structs: Vec<Struct>,
 }
 
-/// A structure as far as a function shows it: what it accesses, at which offsets.
+/// A structure as far as the code shows it: what is accessed, at which offsets.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Struct {
+    /// which structure of the [`crate::structs::Table`] it is
+    pub id: usize,
     pub name: String,
-    pub fields: Vec<(u64, Ty)>,
+    pub fields: Vec<Field>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Field {
+    pub offset: u64,
+    /// width of the accesses
+    pub bits: u32,
+    pub name: String,
+    pub ty: Ty,
 }
 
 // ---------------------------------------------------------------- printing
 
 fn prec(e: &Expr) -> u8 {
     match e {
-        Expr::Var(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Undef | Expr::Raw(_) => 20,
+        Expr::Var(_)
+        | Expr::Bool(_)
+        | Expr::Str(_)
+        | Expr::Undef
+        | Expr::Raw(_)
+        | Expr::Name(_) => 20,
         Expr::Int(v) => {
             if *v < 0 {
                 14
@@ -458,7 +565,8 @@ fn prec(e: &Expr) -> u8 {
                 20
             }
         }
-        Expr::Call { .. } | Expr::Index(..) => 16,
+        Expr::Call { .. } | Expr::Index(..) | Expr::Member(..) => 16,
+        Expr::InstanceOf(..) => 10,
         Expr::Global(_)
         | Expr::Un(..)
         | Expr::Cast { .. }
@@ -506,19 +614,56 @@ fn escape(s: &str) -> String {
 
 /// C name of a block label (`bb_11da` is shown as `loc_11da`, like the listing).
 pub fn label_name(l: &str) -> String {
-    match l.strip_prefix("bb_") {
+    // LLVM names the blocks it adds like `bb_11da.bb_11f0_crit_edge`
+    let name = global_name(l);
+    match name.strip_prefix("bb_") {
         Some(r) => format!("loc_{r}"),
-        None => l
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect(),
+        None => name,
     }
+}
+
+/// A symbol as an identifier: `completed.0` is `completed_0`, `go:itab` is
+/// `go_itab`. The `::` of the qualified names some languages show stays.
+pub fn global_name(g: &str) -> String {
+    g.split("::")
+        .map(|part| {
+            part.chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '_' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("::")
+}
+
+/// `struct s1 { ... };`, with the gaps between the known fields filled.
+pub fn struct_declaration(s: &Struct) -> String {
+    let mut o = String::new();
+    let _ = writeln!(o, "struct {} {{", s.name);
+    let mut end = 0;
+    for Field {
+        offset,
+        bits,
+        name,
+        ty,
+    } in &s.fields
+    {
+        if *offset > end {
+            let gap = Ty::Int(8).c(true);
+            let _ = writeln!(o, "    {gap} gap_{end:x}[{:#x}];", offset - end);
+        }
+        let t = ty.c(true);
+        let space = if t.ends_with('*') { "" } else { " " };
+        let _ = writeln!(o, "    {t}{space}{name};");
+        end = offset + u64::from(bits / 8);
+    }
+    o.push_str("};\n");
+    o
 }
 
 pub fn expr(e: &Expr, min: u8) -> String {
@@ -526,7 +671,7 @@ pub fn expr(e: &Expr, min: u8) -> String {
         Expr::Var(v) => v.clone(),
         Expr::Int(v) => int(*v),
         Expr::Bool(b) => b.to_string(),
-        Expr::Global(g) => format!("&{g}"),
+        Expr::Global(g) => format!("&{}", global_name(g)),
         Expr::Str(s) => escape(s),
         Expr::Undef => "/*undef*/0".into(),
         Expr::Raw(r) => format!("/*{r}*/0"),
@@ -536,7 +681,13 @@ pub fn expr(e: &Expr, min: u8) -> String {
                 UnOp::Not => "~",
                 UnOp::LNot => "!",
             };
-            format!("{o}{}", expr(a, 14))
+            let a = expr(a, 14);
+            // `--x` would be a decrement
+            if o == "-" && a.starts_with('-') {
+                format!("-({a})")
+            } else {
+                format!("{o}{a}")
+            }
         }
         Expr::Bin(op, a, b) => {
             let p = op.prec();
@@ -544,21 +695,25 @@ pub fn expr(e: &Expr, min: u8) -> String {
         }
         Expr::Cast { ty, signed, e } => format!("({}){}", ty.c(*signed), expr(e, 14)),
         Expr::Deref { ty, signed, ptr } => match &**ptr {
-            Expr::Field(base, offset) => format!("{}->field_{offset:x}", expr(base, 16)),
+            Expr::Field(base, name) => format!("{}->{name}", expr(base, 16)),
             _ => format!("*({} *){}", ty.c(*signed), expr(ptr, 14)),
         },
-        Expr::Field(base, offset) => format!("&{}->field_{offset:x}", expr(base, 16)),
+        Expr::Field(base, name) => format!("&{}->{name}", expr(base, 16)),
         Expr::PtrAdd(p, o) => format!("(char *){} + {}", expr(p, 14), expr(o, 13)),
         Expr::Index(p, i) => format!("{}[{}]", expr(p, 16), expr(i, 0)),
         Expr::Call { callee, args } => {
             let a: Vec<String> = args.iter().map(|a| expr(a, 4)).collect();
             let c = match &**callee {
                 Expr::Global(g) => g.clone(),
+                Expr::Name(_) | Expr::Member(..) => expr(callee, 16),
                 other => format!("(({} (*)()){})", Ty::Int(64).c(true), expr(other, 14)),
             };
             format!("{c}({})", a.join(", "))
         }
         Expr::Cond(c, a, b) => format!("{} ? {} : {}", expr(c, 4), expr(a, 4), expr(b, 3)),
+        Expr::Name(n) => n.clone(),
+        Expr::Member(base, name) => format!("{}.{name}", expr(base, 16)),
+        Expr::InstanceOf(e, ty) => format!("{} instanceof {ty}", expr(e, 11)),
     };
     if prec(e) < min { format!("({s})") } else { s }
 }
@@ -605,6 +760,32 @@ fn stmt(out: &mut String, s: &Stmt, ind: usize, last: bool) {
         Stmt::Continue => line(out, "continue;".into()),
         Stmt::Return(None) => line(out, "return;".into()),
         Stmt::Return(Some(e)) => line(out, format!("return {};", expr(e, 0))),
+        Stmt::Throw(e) => line(out, format!("throw {};", expr(e, 0))),
+        Stmt::Try {
+            body,
+            catches,
+            finally,
+        } => {
+            line(out, "try {".into());
+            block(out, body, ind + 1);
+            for c in catches {
+                line(
+                    out,
+                    format!("}} catch ({} {}) {{", c.types.join(" | "), c.var),
+                );
+                block(out, &c.body, ind + 1);
+            }
+            if !finally.is_empty() {
+                line(out, "} finally {".into());
+                block(out, finally, ind + 1);
+            }
+            line(out, "}".into());
+        }
+        Stmt::Synchronized { lock, body } => {
+            line(out, format!("synchronized ({}) {{", expr(lock, 0)));
+            block(out, body, ind + 1);
+            line(out, "}".into());
+        }
         Stmt::Goto(l) => line(out, format!("goto {};", label_name(l))),
         Stmt::Label(l) => {
             pad(out, ind.saturating_sub(1));
@@ -714,19 +895,7 @@ impl Function {
     fn print(&self) -> String {
         let mut o = String::new();
         for s in &self.structs {
-            let _ = writeln!(o, "struct {} {{", s.name);
-            let mut end = 0;
-            for (offset, ty) in &s.fields {
-                if *offset > end {
-                    let gap = Ty::Int(8).c(true);
-                    let _ = writeln!(o, "    {gap} gap_{end:x}[{:#x}];", offset - end);
-                }
-                let t = ty.c(true);
-                let space = if t.ends_with('*') { "" } else { " " };
-                let _ = writeln!(o, "    {t}{space}field_{offset:x};");
-                end = offset + u64::from(ty.bits() / 8);
-            }
-            o.push_str("};\n\n");
+            let _ = writeln!(o, "{}", struct_declaration(s));
         }
         let params: Vec<String> = self
             .params
@@ -740,10 +909,11 @@ impl Function {
                 }
             })
             .collect();
+        let ret = self.ret.c(true);
+        let space = if ret.ends_with('*') { "" } else { " " };
         let _ = writeln!(
             o,
-            "{} {}({}) {{",
-            self.ret.c(true),
+            "{ret}{space}{}({}) {{",
             self.name,
             if params.is_empty() {
                 "void".to_string()

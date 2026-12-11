@@ -309,6 +309,22 @@ pub struct NameRef {
     pub prov: bool,
 }
 
+/// A structure recovered by the decompiler, shared by the functions that use it.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct StructRef {
+    pub name: String,
+    pub fields: Vec<FieldRef>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct FieldRef {
+    /// offset in bytes
+    pub offset: u64,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub ty: String,
+}
+
 /// A variable that lived in a stack slot, and the name given to it, if any.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct VarRef {
@@ -347,6 +363,8 @@ pub struct Decompiled {
     pub names: BTreeMap<String, NameRef>,
     /// C variable name -> stack slot
     pub vars: BTreeMap<String, VarRef>,
+    /// the structures declared at the top of `c`
+    pub structs: Vec<StructRef>,
     /// type spelling in force: auto, fixed, or a data model name
     pub types: String,
     /// what auto detects
