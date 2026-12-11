@@ -6,7 +6,7 @@
 //! (`.imports`) that is referred to. [`Binary::data`] is that image.
 
 use super::empty;
-use crate::arch::jvm::{Constant, JvmImage, Method};
+use crate::arch::jvm::{self, Bootstrap, BootstrapArg, Constant, JvmImage, Local, Method, Value};
 use crate::loader::*;
 use crate::plugin::{LoaderPlugin, PluginInfo, PluginKind};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -160,7 +160,7 @@ fn modified_utf8(b: &[u8]) -> String {
 
 enum Pool {
     Utf8(String),
-    Number(String),
+    Number(Value),
     Class(u16),
     Str(u16),
     /// field or (interface) method: class, name and type
@@ -170,7 +170,10 @@ enum Pool {
         name_and_type: u16,
     },
     NameAndType(u16, u16),
-    InvokeDynamic(u16),
+    /// bootstrap method index, name and type
+    InvokeDynamic(u16, u16),
+    /// kind, member
+    MethodHandle(u8, u16),
     Other,
 }
 
@@ -185,6 +188,8 @@ struct Code {
     bytes: Vec<u8>,
     /// start, end, handler offsets and the pool index of the caught class
     handlers: Vec<(u16, u16, u16, u16)>,
+    /// start, length, name, descriptor, slot of the `LocalVariableTable`
+    locals: Vec<(u16, u16, u16, u16, u16)>,
 }
 
 struct Class {
@@ -194,6 +199,8 @@ struct Class {
     parents: Vec<u16>,
     fields: Vec<Member>,
     methods: Vec<Member>,
+    /// method handle and arguments (pool indices) of each bootstrap method
+    bootstraps: Vec<(u16, Vec<u16>)>,
 }
 
 impl Class {
@@ -211,15 +218,15 @@ impl Class {
                     let n = r.u16()?;
                     Pool::Utf8(modified_utf8(r.bytes(n.into())?))
                 }
-                3 => Pool::Number((r.u32()? as i32).to_string()),
-                4 => Pool::Number(format!("{:?}f", f32::from_bits(r.u32()?))),
+                3 => Pool::Number(Value::Int(r.u32()? as i32)),
+                4 => Pool::Number(Value::Float(f32::from_bits(r.u32()?))),
                 5 => {
                     wide = true;
-                    Pool::Number(format!("{}L", r.u64()? as i64))
+                    Pool::Number(Value::Long(r.u64()? as i64))
                 }
                 6 => {
                     wide = true;
-                    Pool::Number(format!("{:?}", f64::from_bits(r.u64()?)))
+                    Pool::Number(Value::Double(f64::from_bits(r.u64()?)))
                 }
                 7 => Pool::Class(r.u16()?),
                 8 => Pool::Str(r.u16()?),
@@ -229,10 +236,7 @@ impl Class {
                     name_and_type: r.u16()?,
                 },
                 12 => Pool::NameAndType(r.u16()?, r.u16()?),
-                15 => {
-                    r.bytes(3)?;
-                    Pool::Other
-                }
+                15 => Pool::MethodHandle(r.u8()?, r.u16()?),
                 16 | 19 | 20 => {
                     r.u16()?;
                     Pool::Other
@@ -241,10 +245,7 @@ impl Class {
                     r.u32()?;
                     Pool::Other
                 }
-                18 => {
-                    r.u16()?;
-                    Pool::InvokeDynamic(r.u16()?)
-                }
+                18 => Pool::InvokeDynamic(r.u16()?, r.u16()?),
                 tag => return Err(LoadError(format!("unknown constant pool tag {tag}"))),
             };
             pool.push(entry);
@@ -266,9 +267,26 @@ impl Class {
             parents,
             fields: vec![],
             methods: vec![],
+            bootstraps: vec![],
         };
         class.fields = class.members(&mut r)?;
         class.methods = class.members(&mut r)?;
+        for _ in 0..r.u16()? {
+            let name = r.u16()?;
+            let len = r.u32()?;
+            let body = r.bytes(len as usize)?;
+            if class.utf8(name) == "BootstrapMethods" {
+                let mut r = Reader { data: body };
+                for _ in 0..r.u16()? {
+                    let handle = r.u16()?;
+                    let mut args = vec![];
+                    for _ in 0..r.u16()? {
+                        args.push(r.u16()?);
+                    }
+                    class.bootstraps.push((handle, args));
+                }
+            }
+        }
         Ok(class)
     }
 
@@ -286,7 +304,7 @@ impl Class {
                 let len = r.u32()?;
                 let body = r.bytes(len as usize)?;
                 if self.utf8(name) == "Code" {
-                    member.code = Some(Code::parse(body)?);
+                    member.code = Some(self.code(body)?);
                 }
             }
             out.push(member);
@@ -319,10 +337,46 @@ impl Class {
     fn name(&self) -> &str {
         self.class_name(self.this).unwrap_or("?")
     }
-}
 
-impl Code {
-    fn parse(body: &[u8]) -> Result<Code, LoadError> {
+    fn member(&self, i: u16) -> Option<jvm::Member> {
+        let Some(Pool::Member {
+            class,
+            name_and_type,
+            ..
+        }) = self.pool.get(usize::from(i))
+        else {
+            return None;
+        };
+        let (name, descriptor) = self.name_and_type(*name_and_type);
+        Some(jvm::Member {
+            class: self.class_name(*class)?.to_string(),
+            name: name.to_string(),
+            descriptor: descriptor.to_string(),
+        })
+    }
+
+    fn bootstrap(&self, i: u16) -> Option<Bootstrap> {
+        /// `REF_newInvokeSpecial`
+        const NEW: u8 = 8;
+        let handle = |i: u16| match self.pool.get(usize::from(i)) {
+            Some(Pool::MethodHandle(kind, member)) => Some((self.member(*member)?, *kind == NEW)),
+            _ => None,
+        };
+        let (method, args) = self.bootstraps.get(usize::from(i))?;
+        Some(Bootstrap {
+            method: handle(*method)?.0,
+            args: args
+                .iter()
+                .map(|&a| match self.pool.get(usize::from(a)) {
+                    Some(Pool::Str(s)) => BootstrapArg::String(self.utf8(*s).to_string()),
+                    _ => handle(a)
+                        .map_or(BootstrapArg::Other, |(m, new)| BootstrapArg::Handle(m, new)),
+                })
+                .collect(),
+        })
+    }
+
+    fn code(&self, body: &[u8]) -> Result<Code, LoadError> {
         let mut r = Reader { data: body };
         r.u32()?; // max stack and locals
         let len = r.u32()?;
@@ -331,7 +385,23 @@ impl Code {
         for _ in 0..r.u16()? {
             handlers.push((r.u16()?, r.u16()?, r.u16()?, r.u16()?));
         }
-        Ok(Code { bytes, handlers })
+        let mut locals = vec![];
+        for _ in 0..r.u16()? {
+            let name = r.u16()?;
+            let len = r.u32()?;
+            let body = r.bytes(len as usize)?;
+            if self.utf8(name) == "LocalVariableTable" {
+                let mut r = Reader { data: body };
+                for _ in 0..r.u16()? {
+                    locals.push((r.u16()?, r.u16()?, r.u16()?, r.u16()?, r.u16()?));
+                }
+            }
+        }
+        Ok(Code {
+            bytes,
+            handlers,
+            locals,
+        })
     }
 }
 
@@ -509,6 +579,26 @@ fn build(
                 start,
                 end,
                 pool: k,
+                class: c.name().to_string(),
+                super_class: c
+                    .parents
+                    .first()
+                    .and_then(|&p| c.class_name(p))
+                    .map(str::to_string),
+                name: m.name.clone(),
+                descriptor: m.descriptor.clone(),
+                flags: m.access,
+                locals: code
+                    .locals
+                    .iter()
+                    .map(|&(start, length, name, descriptor, slot)| Local {
+                        start,
+                        length,
+                        slot,
+                        name: c.utf8(name).to_string(),
+                        descriptor: c.utf8(descriptor).to_string(),
+                    })
+                    .collect(),
             });
             let name = overloads.method(c.name(), &m.name, &m.descriptor);
             builder
@@ -572,18 +662,27 @@ fn build(
         for (i, p) in c.pool.iter().enumerate() {
             let constant = match p {
                 Pool::Number(n) => Constant {
-                    text: n.clone(),
+                    text: match n {
+                        Value::Int(v) => v.to_string(),
+                        Value::Long(v) => format!("{v}L"),
+                        Value::Float(v) => format!("{v:?}f"),
+                        Value::Double(v) => format!("{v:?}"),
+                        _ => String::new(),
+                    },
                     addr: None,
+                    value: n.clone(),
                 },
                 Pool::Str(s) => Constant {
                     text: String::new(),
                     addr: string_at.get(c.utf8(*s)).copied(),
+                    value: Value::String(c.utf8(*s).to_string()),
                 },
                 Pool::Class(n) => {
                     let name = dotted(c.utf8(*n));
                     Constant {
                         text: String::new(),
                         addr: Some(types.get(&name.clone(), || name)),
+                        value: Value::Class(c.utf8(*n).to_string()),
                     }
                 }
                 Pool::Member {
@@ -630,16 +729,31 @@ fn build(
                             }
                         }
                     };
+                    let member = jvm::Member {
+                        class: owner.to_string(),
+                        name: name.to_string(),
+                        descriptor: descriptor.to_string(),
+                    };
                     Constant {
                         text: String::new(),
                         addr: Some(addr),
+                        value: if *field {
+                            Value::Field(member)
+                        } else {
+                            Value::Method(member)
+                        },
                     }
                 }
-                Pool::InvokeDynamic(nt) => {
+                Pool::InvokeDynamic(bootstrap, nt) => {
                     let (name, descriptor) = c.name_and_type(*nt);
                     Constant {
                         text: format!("{name}({})", parameters(descriptor)),
                         addr: None,
+                        value: Value::Dynamic {
+                            name: name.to_string(),
+                            descriptor: descriptor.to_string(),
+                            bootstrap: c.bootstrap(*bootstrap),
+                        },
                     }
                 }
                 _ => continue,

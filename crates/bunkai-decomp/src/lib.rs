@@ -15,7 +15,8 @@ pub mod datamodel;
 pub mod ir;
 pub mod proto;
 pub mod structs;
-mod structure;
+pub mod structure;
+pub mod structurize;
 
 pub use datamodel::{DataModel, TypeStyle, with_style};
 pub use structure::{ArityEnv, Options, arity, arity_in, decompile_func};

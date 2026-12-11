@@ -95,7 +95,7 @@ enum Cmd {
         #[arg(long, default_value = "auto")]
         lang: String,
     },
-    /// Decompile a function to pseudo-C (x86-64, AArch64, RISC-V)
+    /// Decompile a function to pseudo-C (x86-64, AArch64, RISC-V) or Java
     Decompile {
         file: String,
         /// function name or address (default: entry point)
@@ -422,12 +422,13 @@ fn main() -> Result<()> {
                 let (mut ok, mut failed, mut with_goto, mut lines, mut broken) = (0, 0, 0, 0, 0);
                 for f in p.functions.values().filter(|f| f.thunk_of.is_none()) {
                     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        bunkai_service::decompile::decompile(&p, f, lang)
+                        let style = Default::default();
+                        bunkai_service::decompile::render(&p, f, lang, style, &|_| None)
                     }));
                     match r {
-                        Ok(Ok(fs)) => {
+                        Ok(Ok(r)) => {
                             ok += 1;
-                            let c: String = fs.iter().map(|d| d.to_c()).collect();
+                            let (fs, c) = (r.functions, r.text);
                             lines += c.lines().count();
                             with_goto += c.contains("goto ") as usize;
                             if fs
@@ -457,7 +458,7 @@ fn main() -> Result<()> {
                     }
                 }
                 println!(
-                    "{ok} functions decompiled, {failed} failed; {broken} read undefined variables; {with_goto} still use goto; {lines} lines of C"
+                    "{ok} functions decompiled, {failed} failed; {broken} read undefined variables; {with_goto} still use goto; {lines} lines"
                 );
                 return Ok(());
             }
@@ -468,25 +469,23 @@ fn main() -> Result<()> {
             let f = p
                 .function_containing(addr)
                 .ok_or_else(|| anyhow!("no function at 0x{addr:x}"))?;
-            let fs =
-                bunkai_service::decompile::decompile(&p, f, lang).map_err(anyhow::Error::msg)?;
-            for d in &fs {
-                let style = bunkai_service::decompile::style_for(&p, Some(&types))
-                    .map_err(anyhow::Error::msg)?;
-                if ast {
+            let style = bunkai_service::decompile::style_for(&p, Some(&types))
+                .map_err(anyhow::Error::msg)?;
+            let r = bunkai_service::decompile::render(&p, f, lang, style, &|_| None)
+                .map_err(anyhow::Error::msg)?;
+            if ast {
+                for d in &r.functions {
                     println!("{d:#?}");
-                } else if addrs {
-                    let (c, map) = bunkai_decomp::with_style(style, || d.to_c_mapped());
-                    let base = f.blocks.iter().map(|b| b.start).min().unwrap_or(f.addr);
-                    for (l, a) in c.lines().zip(map) {
-                        match a {
-                            Some(a) => println!("{:>8x}  {l}", base + a as u64 - 1),
-                            None => println!("          {l}"),
-                        }
-                    }
-                } else {
-                    print!("{}", d.to_c_styled(style));
                 }
+            } else if addrs {
+                for (l, a) in r.text.lines().zip(&r.lines) {
+                    match a {
+                        Some(a) => println!("{a:>8x}  {l}"),
+                        None => println!("          {l}"),
+                    }
+                }
+            } else {
+                print!("{}", r.text);
             }
         }
         Cmd::Plugins => {

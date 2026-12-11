@@ -142,12 +142,15 @@ LLVM は WASM プラグインの中では動かせないため、ネイティブ
 ## Java（JVM バイトコード）
 
 - [x] 🟡 class / JAR の読み込みと逆アセンブル（メソッド一覧、`switch` と例外ハンドラを含む CFG、呼び出し・フィールド・文字列の xref。例外の辺は関数グラフに破線で表示）
-- [ ] 🟡 Java 風のコードへのデコンパイル。LLVM は通さない（ゼロ除算や null 参照の例外、型の情報が失われるため）。スタック操作を式に戻し、`bunkai-decomp` の支配木の解析と AST を共有する（`structure.rs` から制御構造の復元を切り出す）
+- [x] 🟡 Java 風のコードへのデコンパイル（`bunkai-java`。LLVM は通さない。`if` / ループ / `switch` / `&&` / `||` / 三項演算子、文字列の連結、ラムダ、デバッグ情報の変数名、名前変更の反映。制御構造の復元は `structurize.rs` をネイティブと共有）
 - [ ] 🟡 `try` / `catch` / `finally` の復元
-- [ ] 🟢 `invokedynamic`：ラムダの実体（`lambda$..`）への呼び出し / 参照の xref、文字列連結の復元
-- [ ] 🟢 `BootstrapMethods`・`LineNumberTable`・`LocalVariableTable` の読み込み（行番号と変数名の表示）
+- [ ] 🟢 `invokedynamic`：ラムダの実体（`lambda$..`）を参照の xref にする（逆アセンブルとコールグラフ。デコンパイル結果には実体の名前が出る）
+- [ ] 🟢 `LineNumberTable`（元の行番号の表示）、`Signature`（ジェネリクスの型）、`MethodParameters`、チェック例外の `throws`
 - [ ] 🟢 クラス単位の一覧（継承、フィールド、メソッドのシグネチャ）と、GUI のクラスツリー。仮想呼び出しの実装候補の表示
-- [ ] 🟢 Java では使えない表示の整理（言語プロファイルとデータモデルのセレクタ、デコンパイルのタブ）
+- [ ] 🟢 読みやすさ：`synchronized` ブロック（今は `monitorenter` のコメント）、`for` 文、拡張 `for`、文字列と enum の `switch`、`StringBuilder` の連結、`switch` 式
+- [ ] 🟢 クラス単位の出力（フィールド宣言、継承、全メソッド）と、`import` にする完全修飾名（今は単純名なので、同じ名前のクラスを区別できない）
+- [ ] 🟢 古いクラスファイルの `jsr` / `ret`（`gradle-api` で 29 万メソッド中 24 件がデコンパイルできない）
+- [ ] 🟢 AI の仮の名前（`naming_context`）に Java のデコンパイル結果を渡す
 - [ ] 🟢 jmod、ネストした JAR（fat JAR）、Android の DEX
 
 ## アプリ / UI

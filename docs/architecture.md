@@ -14,7 +14,7 @@ UI・HTTP や、LLVM などの巨大な外部依存を持たない純粋な解�
   - `analysis.rs` / `strings.rs`：解析結果 `Program`（関数、xref、ラベル、成果物）と文字列抽出
 - **Java（class / JAR）**
   - アドレス空間が無いので、`loaders/java.rs` がイメージを組み立てます：全メソッドのバイトコード（`.text`）、文字列定数（`.strings`）、参照されるフィールド（`.fields`）・クラス（`.classes`）・外部のメンバ（`.imports`）の 4 バイトのスロット。`Binary::data` はファイルそのものではなくこのイメージです（ローダが `data` を設定した場合、レジストリは上書きしません）。
-  - 参照先はネイティブと同じくイメージ上のアドレスで表すので、xref・名前変更・GUI の移動はそのまま動きます。定数プールの解決とメソッドの範囲は `Binary::jvm`（`arch/jvm.rs` の `JvmImage`）がデコーダに渡します。
+  - 参照先はネイティブと同じくイメージ上のアドレスで表すので、xref・名前変更・GUI の移動はそのまま動きます。定数プールの解決とメソッドの範囲は `Binary::jvm`（`arch/jvm.rs` の `JvmImage`）がデコーダに渡します。デコンパイラが使う定数の中身、メソッドの型、`LocalVariableTable`、`BootstrapMethods` もここに持ちます。
   - メソッド名は `パッケージ.クラス.メソッド` で、オーバーロードがあるときだけ引数の型を付けます。
   - `CAFEBABE` は Mach-O の Fat バイナリと同じなので、続く 4 バイト（スライス数かクラスのバージョンか）で区別します。
   - 解析対象は信頼できない入力です。壊れたファイルで panic させず、JAR の展開量には上限を設けます。
@@ -30,7 +30,7 @@ UI・HTTP や、LLVM などの巨大な外部依存を持たない純粋な解�
   - 複数命令によるアドレス構築（ARM64 の `adrp+add`、RISC-V の `auipc+addi` など）は `ArchPlugin::block_refs` に実装します。
   - ARM / Thumb の切り替え判定は ELF マッピングシンボル（`$a` / `$t`）に基づく `Binary::is_thumb_at` を使います。
 
-## デコンパイラ（`bunkai-llvm` / `bunkai-decomp` / `bunkai-lang`）
+## デコンパイラ（`bunkai-llvm` / `bunkai-decomp` / `bunkai-lang` / `bunkai-java`）
 
 ### リフトと最適化（`crates/bunkai-llvm`）
 
@@ -40,7 +40,7 @@ UI・HTTP や、LLVM などの巨大な外部依存を持たない純粋な解�
 
 ### 構造化と疑似 C 出力（`crates/bunkai-decomp`）
 
-- **構成**：`ir.rs`（IR パーサ）、`cfg.rs`（支配木・後支配木・ループ検出）、`structure.rs`（制御構造と式の復元）、`structs.rs`（構造体の復元）、`ast.rs`（AST と出力）、`datamodel.rs`（データモデルと型表記）、`proto.rs`（ライブラリ関数と Windows API のプロトタイプ表）。
+- **構成**：`ir.rs`（IR パーサ）、`cfg.rs`（支配木・後支配木・ループ検出）、`structurize.rs`（制御構造の復元。フロントエンドは `Source` トレイトでブロックを渡す）、`structure.rs`（LLVM IR から式と文の復元）、`structs.rs`（構造体の復元）、`ast.rs`（AST と出力）、`datamodel.rs`（データモデルと型表記）、`proto.rs`（ライブラリ関数と Windows API のプロトタイプ表）。
 - **独立性**：入力は IR テキストのみで、LLVM にも `bunkai-core` にも依存しません（テスト用の `dev-dependencies` のみ）。
 - **全域性と評価順**
   - どのような CFG でも失敗させずに出力し、構造化できない辺は `goto` とラベルに落とします。
@@ -58,6 +58,16 @@ UI・HTTP や、LLVM などの巨大な外部依存を持たない純粋な解�
   - プロトタイプ：`proto.rs` の表は 1 行 1 宣言の C です。IAT / GOT のスロットを読んで呼ぶ命令は、リフタがインポート名の直接呼び出しにするので表が適用されます。UCRT の `_o_` 接頭辞は外して引きます。
   - 符号（`signedness`）：符号なしの比較・除算・論理右シフトだけがあり、符号付きの根拠がない変数を `Ty::UInt` にします。メモリ読み出しの符号は、`sext` / `zext`（8・16 ビットのみ。32 ビットの `mov` は常にゼロ拡張するため）と比較から決めます。
   - 構造体（`structs::recover`）：言語プロファイルの書き換え（固定オフセットの形を読む）の後に適用します。添字アクセス、同じオフセットの幅違い、重なり、文字列らしい並びがあるポインタは変えません。
+
+### Java（`crates/bunkai-java`）
+
+JVM バイトコードは LLVM を通しません。Java ではゼロ除算や `null` 参照が例外になるので、LLVM IR にすると意味が変わるうえ、型の情報も失われるためです。
+
+- **構成**：`simulate.rs`（ブロックごとにオペランドスタックを記号実行して式と文にする）、`cleanup.rs`（構造化前後の CFG・`goto` の整理）、`print.rs`（Java の出力）、`types.rs`（ディスクリプタ）。制御構造は `bunkai-decomp` の `structurize.rs`、AST は同じ `ast.rs` を使います。
+- **評価順と例外**：スタック上の値は式のまま持ち、文を出力する前に、変化しうる値や例外を投げうる値を一時変数に退避します。結果が使われない呼び出しやフィールド参照も削除しません。
+- **ブロックをまたぐ値**は、スタックの深さごとの変数（`s0`）に入れます。
+- **浮動小数点の比較**は NaN で結果が変わるので、`BinOp::FLt` などの反転できない演算子にします。
+- 入力は信頼できないので、不正なバイトコードは panic ではなくエラーにします。
 
 ### 言語プロファイル（`crates/bunkai-lang`）
 

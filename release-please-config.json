@@ -26,6 +26,10 @@
         },
         {
           "type": "generic",
+          "path": "crates/bunkai-java/Cargo.toml"
+        },
+        {
+          "type": "generic",
           "path": "crates/bunkai-lang/Cargo.toml"
         },
         {
@@ -78,6 +82,11 @@
           "type": "toml",
           "path": "Cargo.lock",
           "jsonpath": "$.package[?(@.name.value=='bunkai-decomp')].version"
+        },
+        {
+          "type": "toml",
+          "path": "Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='bunkai-java')].version"
         },
         {
           "type": "toml",

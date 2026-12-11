@@ -114,6 +114,49 @@ pub fn decompile(p: &Program, f: &Function, lang: &dyn Lang) -> Result<Vec<ast::
     ))
 }
 
+/// A decompiled function as text.
+pub struct Rendered {
+    pub functions: Vec<ast::Function>,
+    pub text: String,
+    /// the machine address each line was made from
+    pub lines: Vec<Option<u64>>,
+}
+
+/// Is this a program of JVM bytecode, which has its own decompiler?
+pub fn is_java(p: &Program) -> bool {
+    p.bin.info.arch == bunkai_core::Arch::Jvm
+}
+
+/// Decompile and print: pseudo-C in `style`, or Java for bytecode. `renamed` gives
+/// the user's names, which only the Java output needs here (the UI maps those of C).
+pub fn render(
+    p: &Program,
+    f: &Function,
+    lang: &dyn Lang,
+    style: TypeStyle,
+    renamed: &dyn Fn(u64) -> Option<String>,
+) -> Result<Rendered, String> {
+    if is_java(p) {
+        let method = bunkai_java::decompile(p, f, renamed)?;
+        let (text, lines) = bunkai_java::print(&method);
+        return Ok(Rendered {
+            functions: vec![method.function],
+            text,
+            lines: lines
+                .into_iter()
+                .map(|l| l.map(|l| f.addr + u64::from(l) - 1))
+                .collect(),
+        });
+    }
+    let functions = decompile(p, f, lang)?;
+    let (text, lines) = line_addrs(f, &functions, style);
+    Ok(Rendered {
+        functions,
+        text,
+        lines,
+    })
+}
+
 /// What a language adds to the structured output: readable symbol names, then its idioms.
 pub fn finish(p: &Program, lang: &dyn Lang, mut fs: Vec<ast::Function>) -> Vec<ast::Function> {
     let names = demangled(p, lang);

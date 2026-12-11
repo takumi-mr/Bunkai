@@ -407,6 +407,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bunkai-java"
+version = "0.1.0"
+dependencies = [
+ "bunkai-core",
+ "bunkai-decomp",
+]
+
+[[package]]
 name = "bunkai-lang"
 version = "0.1.0"
 dependencies = [
@@ -440,6 +448,7 @@ version = "0.1.0"
 dependencies = [
  "bunkai-core",
  "bunkai-decomp",
+ "bunkai-java",
  "bunkai-lang",
  "bunkai-llvm",
  "regex",
