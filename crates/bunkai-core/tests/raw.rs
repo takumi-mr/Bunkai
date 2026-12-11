@@ -45,3 +45,22 @@ fn riscv_jal_is_call() {
     let p = raw(Arch::RiscV64, 0x100, &code);
     assert_eq!(p.functions[&0x100].calls, vec![0x108]);
 }
+
+#[test]
+fn a_landing_pad_before_an_aligned_frame_setup_is_part_of_the_function() {
+    for (arch, endbr, mov) in [
+        (Arch::X86_64, 0xfa, &[0x48, 0x89, 0xe5][..]),
+        (Arch::X86, 0xfb, &[0x89, 0xe5][..]),
+    ] {
+        // ret ; padding up to 0x100c: endbr ; at 0x1010: push rbp ; mov rbp,rsp ; pop rbp ; ret
+        let mut code = vec![0xc3];
+        code.resize(0xc, 0x90);
+        code.extend([0xf3, 0x0f, 0x1e, endbr, 0x55]);
+        code.extend(mov);
+        code.extend([0x5d, 0xc3]);
+        let p = raw(arch, 0x1000, &code);
+        assert!(!p.functions.contains_key(&0x1010), "{arch}: split in two");
+        let f = &p.functions[&0x100c];
+        assert_eq!(f.insn_count(), 5, "{arch}: {:#?}", f.blocks);
+    }
+}

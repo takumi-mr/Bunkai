@@ -187,7 +187,7 @@ fn recompiled_functions_behave_like_the_originals() {
         .unwrap();
         run(Command::new("gcc")
             .args(*flags)
-            .args(["-fno-inline", "-fno-pie", "-no-pie", "-fcf-protection=none"])
+            .args(["-fno-inline", "-fno-pie", "-no-pie", "-fcf-protection=full"])
             .args(["orig.c", "-o", "orig"])
             .current_dir(&dir));
 

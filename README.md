@@ -226,7 +226,7 @@ tools/openapi/         API の定義から TypeScript の型を作る
 samples/               テスト用バイナリ（build.sh で再生成：gcc / clang / lld / llvm-dlltool と JDK が必要）
 ```
 
-React の UI は 1 つのコードで、デスクトップ版とブラウザ版の両方に対応しています。どちらも同じ HTTP API（`bunkai-api`）を呼びます（デスクトップ版はポートを開かず、プロセス内で処理します）。内部設計や拡張手順の詳細は [docs/architecture.md](docs/architecture.md) を参照してください。
+React の UI は 1 つのコードで、デスクトップ版とブラウザ版の両方に対応しています。どちらも同じ HTTP API（`bunkai-api`）を呼びます（デスクトップ版はポートを開かず、プロセス内で処理します）。バイナリの読み込みからコードを復元するまでの流れと、各クレートの実装ガイドは [アーキテクチャ概要](docs/architecture.md) を参照してください。
 
 ## 性能の目安
 
