@@ -50,3 +50,6 @@ F long relayed(long *c, long x) { relay(c); relay(c); return *c + x; }
 F long counted(long *c, long n) { long x = n * 7; count(c, n & 7); return x + *c; }
 F long then_scale(long *c, long a, long b) { tick(c); return scale(a, b) + *c; }
 F long last_scale(long *c, long a, long b) { relay(c); return scale(a, b); }
+
+F long signed_bytes(const signed char *s, long n) { long r = 0; for (long i = 0; i < (n & 15); i++) r = r * 3 + (s[i] < 0 ? -s[i] : s[i] / 2); return r; }
+F long unsigned_bytes(const unsigned char *s, long n) { long r = 0; for (long i = 0; i < (n & 15); i++) r = r * 3 + (s[i] > 127 ? s[i] - 128 : s[i] / 2); return r; }

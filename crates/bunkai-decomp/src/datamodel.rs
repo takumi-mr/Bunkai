@@ -12,6 +12,9 @@ pub struct DataModel {
     pub name: &'static str,
     /// is plain `char` signed (x86: yes, ARM / PowerPC / RISC-V Linux: no)
     pub char_signed: bool,
+    /// write `signed char` / `unsigned char` for numbers, so that they do not depend on
+    /// what plain `char` is for the compiler that reads them
+    pub explicit_char: bool,
     pub short: u32,
     pub int: u32,
     pub long: u32,
@@ -26,6 +29,7 @@ impl DataModel {
     pub const ILP32: DataModel = DataModel {
         name: "ilp32",
         char_signed: true,
+        explicit_char: false,
         short: 16,
         int: 32,
         long: 32,
@@ -37,6 +41,7 @@ impl DataModel {
     pub const LP64: DataModel = DataModel {
         name: "lp64",
         char_signed: true,
+        explicit_char: false,
         short: 16,
         int: 32,
         long: 64,
@@ -48,6 +53,7 @@ impl DataModel {
     pub const LLP64: DataModel = DataModel {
         name: "llp64",
         char_signed: true,
+        explicit_char: false,
         short: 16,
         int: 32,
         long: 32,
@@ -59,6 +65,7 @@ impl DataModel {
     pub const IP16L32: DataModel = DataModel {
         name: "ip16l32",
         char_signed: true,
+        explicit_char: false,
         short: 16,
         int: 16,
         long: 32,
@@ -81,6 +88,14 @@ impl DataModel {
         }
     }
 
+    /// For code that is compiled for another target than the one it was read from.
+    pub fn with_explicit_char(self) -> DataModel {
+        DataModel {
+            explicit_char: true,
+            ..self
+        }
+    }
+
     /// C spelling of an integer type of `bits` width.
     pub fn int_name(&self, bits: u32, signed: bool) -> String {
         let u = if signed { "" } else { "unsigned " };
@@ -88,9 +103,9 @@ impl DataModel {
             8 => {
                 // `char` is its own type: plain `char` only when it has the requested signedness
                 return match (signed, self.char_signed) {
-                    (true, true) | (false, false) => "char".into(),
-                    (true, false) => "signed char".into(),
-                    (false, true) => "unsigned char".into(),
+                    (true, true) | (false, false) if !self.explicit_char => "char".into(),
+                    (true, _) => "signed char".into(),
+                    (false, _) => "unsigned char".into(),
                 };
             }
             128 => return format!("{u}__int128"),
@@ -193,6 +208,9 @@ mod tests {
         let arm = DataModel::LP64.with_char_signed(false);
         assert_eq!(arm.int_name(8, false), "char");
         assert_eq!(arm.int_name(8, true), "signed char");
+        let portable = arm.with_explicit_char();
+        assert_eq!(portable.int_name(8, false), "unsigned char");
+        assert_eq!(portable.int_name(8, true), "signed char");
     }
 
     #[test]

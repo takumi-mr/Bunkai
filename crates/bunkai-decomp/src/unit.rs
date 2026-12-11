@@ -148,6 +148,11 @@ pub fn emit(
         }
     }
 
+    // the file may be built for a target whose plain `char` has the other signedness
+    let style = match style {
+        TypeStyle::Native(m) => TypeStyle::Native(m.with_explicit_char()),
+        fixed => fixed,
+    };
     with_style(style, || {
         let mut body = String::new();
         for s in structs.values() {
