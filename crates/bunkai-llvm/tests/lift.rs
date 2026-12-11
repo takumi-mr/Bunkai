@@ -419,6 +419,70 @@ fn win64_guesses_the_stack_arguments_of_an_indirect_call() {
 }
 
 #[test]
+fn go_abi_handles_abi0_suffixes_live_in_context_and_write_barriers() {
+    use bunkai_llvm::Abi;
+
+    let go = Abi::go();
+    assert!((go.never_returns)("runtime.morestack_noctxt.abi0"));
+    assert!((go.never_returns)("runtime.morestack.abi0"));
+    assert!((go.never_returns)("runtime.morestack.abiinternal"));
+
+    // Defer wrapper prologue + closure capture load:
+    //   mov r12, [r14+0x20]; test r12, r12; jne skip; mov rax, [rdx+8]; call target; ret
+    //   skip: ...; ret; morestack: call runtime.morestack.abi0; jmp entry
+    // Simplified:
+    // 0x1000: mov r12, [r14+0x20] (4d 8b 66 20)
+    // 0x1004: test r12, r12       (4d 85 e4)
+    // 0x1007: jne 0x1013          (75 0a) -> at 0x1009 + 0x0a = 0x1013
+    // 0x1009: mov rax, [rdx+8]    (48 8b 42 08)
+    // 0x100d: call 0x1020         (e8 0e 00 00 00) -> 0x1012 + 0xe = 0x1020
+    // 0x1012: ret                 (c3)
+    // 0x1013: call 0x1030         (e8 18 00 00 00) -> 0x1018 + 0x18 = 0x1030 (morestack.abi0)
+    // 0x1018: jmp 0x1000          (eb e6)
+    let mut code = vec![
+        0x4d, 0x8b, 0x66, 0x20, 0x4d, 0x85, 0xe4, 0x75, 0x0a, 0x48, 0x8b, 0x42, 0x08, 0xe8, 0x0e,
+        0x00, 0x00, 0x00, 0xc3, 0xe8, 0x18, 0x00, 0x00, 0x00, 0xeb, 0xe6,
+    ];
+    code.resize(0x30, 0x90);
+    // 0x1020: target; 0x1030: morestack stub
+    code.extend([0xc3]);
+    code.resize(0x30 + 0x10, 0x90);
+    code.extend([0xc3]);
+    let mut p = raw(&code);
+    p.labels.insert(0x1020, "main.one".into());
+    p.labels.insert(0x1030, "runtime.morestack.abi0".into());
+
+    let l = bunkai_llvm::lift_abi(&p, &p.functions[&0x1000], false, &go).unwrap();
+    assert!(l.ir.contains("call i64 @__bunkai_reg_r14()"), "{}", l.ir);
+    assert!(l.ir.contains("call i64 @__bunkai_reg_rdx()"), "{}", l.ir);
+    assert!(l.ir.contains("unreachable"), "{}", l.ir);
+
+    if llvm() {
+        let opt = bunkai_llvm::optimize(&l.ir).unwrap();
+        assert!(opt.contains("call i64 @main.one("), "{opt}");
+        assert!(!opt.contains("entry:\n  unreachable"), "{opt}");
+    }
+
+    // Write barrier: call runtime.gcWriteBarrier1 preserves rax and writes r11
+    // 0x1000: mov rax, rdi (48 89 f8); call 0x1020 (e8 18 00 00 00); mov [r11], rbx (49 89 1b); ret (c3)
+    let mut wb = vec![
+        0x48, 0x89, 0xf8, 0xe8, 0x18, 0x00, 0x00, 0x00, 0x49, 0x89, 0x1b, 0xc3,
+    ];
+    wb.resize(0x20, 0x90);
+    wb.extend([0xc3]);
+    let mut p = raw(&wb);
+    p.labels.insert(0x1020, "runtime.gcWriteBarrier1".into());
+    let l = bunkai_llvm::lift_abi(&p, &p.functions[&0x1000], false, &go).unwrap();
+    assert!(!l.ir.contains("store i64 poison, ptr %rax"), "{}", l.ir);
+    if llvm() {
+        let opt = bunkai_llvm::optimize(&l.ir).unwrap();
+        assert!(opt.contains("inttoptr i64 %"), "{opt}");
+        assert!(opt.contains("store i64 %arg_rbx, ptr"), "{opt}");
+        assert!(opt.contains("ret i64 %arg_rdi"), "{opt}");
+    }
+}
+
+#[test]
 fn calls_through_the_import_table_are_named() {
     let p = sample("hello.exe");
     let l = bunkai_llvm::lift(&p, func(&p, "entry")).unwrap();

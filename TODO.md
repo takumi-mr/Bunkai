@@ -96,7 +96,7 @@ LLVM は WASM プラグインの中では動かせないため、ネイティブ
 - [ ] 🟡 LLVM 19 以降の `opt` を使うと、`call range(...) i64 @llvm.ctpop.i64` のような戻り値の属性を IR パーサが読めず、デコンパイルに失敗する（Go 1.25 の amd64 バイナリで 1685 関数中 7 関数）
 - [x] 🟢 Go: 文字列の連結（`runtime.concatstring2〜4` → `a + b`）、比較（`runtime.memequal` → `memcmp(..) == 0`、`runtime.cmpstring` の引数を文字列に）の書き換え
 - [ ] 🟢 Go: 文字列の連結 5 個以上（引数がレジスタに収まらずスタック渡し）と `runtime.concatstrings`（スライス渡し）、長さ・先頭バイトのインライン比較（`a == "magic"`）の復元
-- [ ] 🟢 Go: `defer` の復元。open-coded（フレームのビットと終了時の `call` で、`deferwrapN` のクロージャ）、`deferprocStack`（レコードの +0x18 に関数）、`deferproc`（ループ内。`newobject` のクロージャ）の 3 形を `defer f(..)` に直す。最適化済み IR（`opt`）で形を確かめてから実装する
+- [x] 🟢 Go: `defer` の復元。open-coded（フレームのビットと終了時の `call` で、`deferwrapN` のクロージャ）、`deferprocStack`（レコードの +0x18 に関数）、`deferproc`（ループ内。`newobject` のクロージャ）の 3 形を `defer f(..)` に直す。最適化済み IR（`opt`）で形を確かめてから実装する
 - [ ] 🟢 Go: インライン展開された `WriteString` などに由来する `runtime.panicunsafeslice*` 呼び出しの整理
 - [ ] 🟢 Go: 1.2〜1.15 の古い `.gopclntab` 形式、PE（`runtime.pclntab` シンボル経由）、ビッグエンディアン
 - [x] 🟢 `bunkai lift` と `bunkai lift --all` で言語プロファイルの ABI を使う（既定は自動判定、`--lang` で上書き）

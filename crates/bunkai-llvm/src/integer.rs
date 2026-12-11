@@ -634,6 +634,8 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
             results: vec![],
             never_returns: abi.never_returns,
             stack_args: None,
+            live_in: vec![],
+            custom_clobbers: abi.custom_clobbers,
         },
         registers: Some(regs),
         blocks: f.blocks.iter().map(|b| b.start).collect(),

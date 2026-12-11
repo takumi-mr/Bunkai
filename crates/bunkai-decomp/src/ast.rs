@@ -279,6 +279,8 @@ pub enum Stmt {
         val: Expr,
     },
     Expr(Expr),
+    /// `defer f(a, b);` (Go deferred call, emitted by `bunkai-lang`)
+    Defer(Expr),
     If {
         cond: Expr,
         then: Vec<Stmt>,
@@ -330,7 +332,7 @@ impl Stmt {
     /// The expressions of this statement itself (not of nested statements).
     pub fn each_expr_shallow(&self, f: &mut dyn FnMut(&Expr)) {
         match self {
-            Stmt::Assign(_, e) | Stmt::Results(_, e) | Stmt::Expr(e) => f(e),
+            Stmt::Assign(_, e) | Stmt::Results(_, e) | Stmt::Expr(e) | Stmt::Defer(e) => f(e),
             Stmt::Store { ptr, val, .. } => {
                 f(ptr);
                 f(val);
@@ -346,7 +348,7 @@ impl Stmt {
     /// Visit every expression directly contained in this statement and its children.
     pub fn each_expr(&self, f: &mut dyn FnMut(&Expr)) {
         match self {
-            Stmt::Assign(_, e) | Stmt::Results(_, e) | Stmt::Expr(e) => f(e),
+            Stmt::Assign(_, e) | Stmt::Results(_, e) | Stmt::Expr(e) | Stmt::Defer(e) => f(e),
             Stmt::Store { ptr, val, .. } => {
                 f(ptr);
                 f(val);
@@ -383,7 +385,7 @@ impl Stmt {
     /// Visit every expression (mutably) of this statement and the nested ones.
     pub fn each_expr_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
         match self {
-            Stmt::Assign(_, e) | Stmt::Results(_, e) | Stmt::Expr(e) => f(e),
+            Stmt::Assign(_, e) | Stmt::Results(_, e) | Stmt::Expr(e) | Stmt::Defer(e) => f(e),
             Stmt::Store { ptr, val, .. } => {
                 f(ptr);
                 f(val);
@@ -598,6 +600,7 @@ fn stmt(out: &mut String, s: &Stmt, ind: usize, last: bool) {
             ),
         ),
         Stmt::Expr(e) => line(out, format!("{};", expr(e, 0))),
+        Stmt::Defer(e) => line(out, format!("defer {};", expr(e, 0))),
         Stmt::Break => line(out, "break;".into()),
         Stmt::Continue => line(out, "continue;".into()),
         Stmt::Return(None) => line(out, "return;".into()),
