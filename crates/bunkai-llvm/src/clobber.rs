@@ -116,7 +116,8 @@ impl Summaries {
 
 // ---- x86-64
 
-fn x86_step(i: &Insn, blocks: &BTreeSet<u64>) -> Step {
+/// `got` is the function an indirect `call` / `jmp` reaches through the GOT.
+fn x86_step(i: &Insn, got: Option<u64>, blocks: &BTreeSet<u64>) -> Step {
     let mut s = Step::new(i.addr);
     let mnemonic = i.mnemonic.as_str();
     let (prefix, m) = match mnemonic.split_once(' ') {
@@ -145,7 +146,7 @@ fn x86_step(i: &Insn, blocks: &BTreeSet<u64>) -> Step {
         Flow::Call | Flow::IndirectCall => {
             all(&mut s);
             s.transfer = Transfer::Call;
-            s.target = i.target.filter(|_| i.flow == Flow::Call);
+            s.target = i.target.filter(|_| i.flow == Flow::Call).or(got);
             return s;
         }
         Flow::Jump if leaves.is_some() => {
@@ -167,6 +168,10 @@ fn x86_step(i: &Insn, blocks: &BTreeSet<u64>) -> Step {
         Flow::Jump => return s,
         Flow::IndirectJump => {
             all(&mut s);
+            if got.is_some() {
+                s.transfer = Transfer::Tail;
+                s.target = got;
+            }
             return s;
         }
         _ => {}
@@ -366,12 +371,17 @@ fn blocks_of(prog: &Program, f: &Function) -> Vec<Block> {
                         .map(|(i, sem)| effect_step(i, sem.as_ref(), regs, &starts))
                         .collect()
                 }
-                None => b.insns.iter().map(|i| x86_step(i, &starts)).collect(),
+                None => b
+                    .insns
+                    .iter()
+                    .map(|i| x86_step(i, crate::through_got(prog, i), &starts))
+                    .collect(),
             };
             // code that goes somewhere the analysis does not follow may do anything
             if let (Some(i), Some(s)) = (b.insns.last(), steps.last_mut())
                 && b.succs.is_empty()
                 && matches!(i.flow, Flow::Seq | Flow::IndirectJump)
+                && s.target.is_none()
             {
                 s.writes = Set::MAX;
             }

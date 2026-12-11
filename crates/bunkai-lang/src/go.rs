@@ -2775,6 +2775,7 @@ mod tests {
             ],
             symbols: vec![],
             imports: vec![],
+            got: Default::default(),
             exports: vec![],
             data,
         };
@@ -3832,6 +3833,7 @@ done:
                 })
                 .collect(),
             imports: vec![],
+            got: Default::default(),
             exports: vec![],
             data,
         };

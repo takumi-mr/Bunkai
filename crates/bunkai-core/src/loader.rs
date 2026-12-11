@@ -148,6 +148,9 @@ pub struct Binary {
     pub sections: Vec<Section>,
     pub symbols: Vec<Symbol>,
     pub imports: Vec<Import>,
+    /// GOT slots that the dynamic loader fills with an address of this binary:
+    /// slot address -> that address (PIE calls its own functions through them)
+    pub got: std::collections::BTreeMap<u64, u64>,
     pub exports: Vec<Export>,
     /// the bytes sections point into: the file, or the image a loader built from it
     pub data: Vec<u8>,

@@ -1171,7 +1171,10 @@ impl Lifter<'_> {
                 self.emit(format!("store i64 {v}, ptr %rbp"));
             }
             "call" => {
-                let target = i.target.filter(|_| i.flow == Flow::Call);
+                let target = i
+                    .target
+                    .filter(|_| i.flow == Flow::Call)
+                    .or_else(|| crate::through_got(self.prog, i));
                 let import = match target {
                     None => self.imported(&ops[0], i),
                     Some(_) => None,
@@ -1197,7 +1200,7 @@ impl Lifter<'_> {
                 self.ret();
                 return Some(true);
             }
-            "jmp" => match i.target {
+            "jmp" => match i.target.or_else(|| crate::through_got(self.prog, i)) {
                 Some(tg) if self.blocks.contains(&tg) => {
                     self.emit(format!("br label {}", Self::label(tg)));
                     return Some(true);

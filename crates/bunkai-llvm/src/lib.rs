@@ -13,12 +13,25 @@ pub mod lift;
 pub mod operand;
 pub mod opt;
 
+use bunkai_core::disasm::{Flow, Insn};
 use bunkai_core::{AnalysisPass, PluginInfo, PluginKind, PluginRegistry, Program};
 use std::collections::BTreeMap;
 
 pub use abi::Abi;
 pub use lift::{Lifted, ident, lift, lift_abi, lift_with};
 pub use opt::optimize;
+
+/// The function of this binary that the x86-64 `call` or `jmp` `i` reaches through
+/// a GOT slot, which makes it as good as a direct one.
+fn through_got(p: &Program, i: &Insn) -> Option<u64> {
+    if !matches!(i.flow, Flow::IndirectCall | Flow::IndirectJump)
+        || !i.op_str.starts_with("qword ptr [rip")
+    {
+        return None;
+    }
+    let target = *p.bin.got.get(&i.mem_ref?)?;
+    p.functions.contains_key(&target).then_some(target)
+}
 
 /// Artifact `ir.llvm` / `ir.llvm.opt`: IR text per function address.
 #[derive(Debug, Default, Clone)]

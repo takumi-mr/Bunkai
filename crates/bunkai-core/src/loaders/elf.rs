@@ -278,6 +278,28 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
             stub: None,
         });
     }
+    // GOT slots that lead to this binary itself. Only `.got`: a pointer in
+    // `.data` can change while the program runs.
+    if arch == Arch::X86_64
+        && let Some(got) = b.sections.iter().find(|s| s.name == ".got")
+    {
+        use elf::reloc::{R_X86_64_64, R_X86_64_GLOB_DAT, R_X86_64_RELATIVE};
+        for r in e.dynrelas.iter().filter(|r| got.contains(r.r_offset)) {
+            let addend = r.r_addend.unwrap_or(0);
+            let target = match r.r_type {
+                R_X86_64_RELATIVE => Some(addend as u64),
+                R_X86_64_GLOB_DAT | R_X86_64_64 => e
+                    .dynsyms
+                    .get(r.r_sym)
+                    .filter(|sym| r.r_sym != 0 && sym.st_shndx != 0)
+                    .map(|sym| sym.st_value.wrapping_add_signed(addend)),
+                _ => None,
+            };
+            if let Some(target) = target {
+                b.got.insert(r.r_offset, target);
+            }
+        }
+    }
     // Relocatable objects: call targets are resolved through relocations
     if relocatable {
         for (shidx, rs) in &e.shdr_relocs {
