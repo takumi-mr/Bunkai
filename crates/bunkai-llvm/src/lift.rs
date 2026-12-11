@@ -810,8 +810,10 @@ impl Lifter<'_> {
         }
         self.outgoing.clear();
         let r = self.calc(format!("call {word} {callee}({})", args.join(", ")));
+        // `undef`, not `poison`: `sete al` keeps the other bits of the register, and
+        // poison among them would spoil the byte that was written
         for r in self.abi.clobbered.clone() {
-            self.emit(format!("store {word} poison, ptr %{}", self.names()[r]));
+            self.emit(format!("store {word} undef, ptr %{}", self.names()[r]));
         }
         self.emit(format!("store {word} {r}, ptr %{}", self.return_reg()));
         // further result registers: values the callee produced, known only through the call
@@ -1497,7 +1499,7 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         let init = if lf.abi.args.iter().any(|a| GPRS[*a] == r) {
             format!("%arg_{r}")
         } else {
-            "poison".into()
+            "undef".into()
         };
         let _ = writeln!(head, "  store i64 {init}, ptr %{r}");
     }

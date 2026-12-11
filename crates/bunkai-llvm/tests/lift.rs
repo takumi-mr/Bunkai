@@ -428,3 +428,15 @@ fn calls_through_the_import_table_are_named() {
     assert!(!l.ir.contains("__imp_"), "{}", l.ir);
     assert!(!l.ir.contains("__bunkai_indirect_jump"), "{}", l.ir);
 }
+
+#[test]
+fn a_byte_written_into_an_unknown_register_survives() {
+    if !llvm() {
+        return;
+    }
+    // cmp rdi, rsi; setl al; movzx eax, al; ret
+    let p = raw(&[0x48, 0x39, 0xf7, 0x0f, 0x9c, 0xc0, 0x0f, 0xb6, 0xc0, 0xc3]);
+    let f = p.functions.values().next().unwrap();
+    let ir = bunkai_llvm::optimize(&bunkai_llvm::lift(&p, f).unwrap().ir).unwrap();
+    assert!(ir.contains("icmp slt"), "{ir}");
+}

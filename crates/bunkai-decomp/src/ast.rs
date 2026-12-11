@@ -612,19 +612,31 @@ fn escape(s: &str) -> String {
 
 /// C name of a block label (`bb_11da` is shown as `loc_11da`, like the listing).
 pub fn label_name(l: &str) -> String {
-    match l.strip_prefix("bb_") {
+    // LLVM names the blocks it adds like `bb_11da.bb_11f0_crit_edge`
+    let name = global_name(l);
+    match name.strip_prefix("bb_") {
         Some(r) => format!("loc_{r}"),
-        None => l
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect(),
+        None => name,
     }
+}
+
+/// A symbol as an identifier: `completed.0` is `completed_0`, `go:itab` is
+/// `go_itab`. The `::` of the qualified names some languages show stays.
+pub fn global_name(g: &str) -> String {
+    g.split("::")
+        .map(|part| {
+            part.chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '_' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("::")
 }
 
 pub fn expr(e: &Expr, min: u8) -> String {
@@ -632,7 +644,7 @@ pub fn expr(e: &Expr, min: u8) -> String {
         Expr::Var(v) => v.clone(),
         Expr::Int(v) => int(*v),
         Expr::Bool(b) => b.to_string(),
-        Expr::Global(g) => format!("&{g}"),
+        Expr::Global(g) => format!("&{}", global_name(g)),
         Expr::Str(s) => escape(s),
         Expr::Undef => "/*undef*/0".into(),
         Expr::Raw(r) => format!("/*{r}*/0"),

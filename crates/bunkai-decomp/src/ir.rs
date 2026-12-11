@@ -251,6 +251,27 @@ fn parse_value(s: &str) -> Value {
             return Value::GlobalOff(g, o as i64);
         }
     }
+    // an address plus a constant: `add (i64 ptrtoint (ptr @g to i64), i64 6)`
+    let (op, rest) = split_word(s);
+    if matches!(op, "add" | "sub")
+        && let Some(a) = rest.find('(')
+        && let Some(inner) = rest[a + 1..].strip_suffix(')')
+        && let [x, y] = split_top(inner, ',')[..]
+    {
+        let side = |s: &str| parse_value(split_word(s.trim()).1);
+        let (mut x, mut y) = (side(x), side(y));
+        if op == "add" && matches!(x, Value::Int(_)) {
+            std::mem::swap(&mut x, &mut y);
+        }
+        if let Value::Int(k) = y {
+            let k = if op == "sub" { -k } else { k } as i64;
+            match x {
+                Value::Global(g) => return Value::GlobalOff(g, k),
+                Value::GlobalOff(g, o) => return Value::GlobalOff(g, o.wrapping_add(k)),
+                _ => {}
+            }
+        }
+    }
     Value::Raw(s.to_string())
 }
 
