@@ -31,6 +31,7 @@ Bunkai は Rust 製の解析エンジンと React + TypeScript 製の GUI（Taur
 - API を変えたら `task api` で `app/openapi.json` と型を作り直す。
 - **Rust**：edition 2024。clippy は警告ゼロ。
 - **フロントエンド**（`app/`）：TypeScript strict。UI を変更した場合は `task serve -- <binary>` で動作確認する。
+- **LLVM がない環境**（Windows / macOS など）：Docker があれば、`task docker:test`（LLVM ありのテスト）、`task docker:equiv`（x86-64 / AArch64 / RISC-V の差分テスト）、`task docker:regress DIR=<バイナリのフォルダ>`（大きいバイナリの `lift --all` / `decompile --all`）で確認する。環境は [docker/dev.Dockerfile](docker/dev.Dockerfile)、任意のコマンドは `task docker:run -- <command>`。
 - **回帰確認**
   - 解析エンジン（`bunkai-core`）の変更時：変更の前後で `task regress:core OUT=<dir>`（`samples/` の全バイナリの `funcs` / `disasm` / `export`）を実行して比較し、検出される関数数や名前が悪化していないこと（リファクタリングでは出力が完全一致すること）を確認する。
   - デコンパイラ（`bunkai-llvm` / `bunkai-decomp`）の変更時：大きいバイナリに対して `task regress:decomp -- <binary>`（`lift --all` / `decompile --all`）を実行し、失敗数や未定義変数を読む関数が 0 であること、未リフト命令や `goto` の割合が悪化していないことを確認する。
