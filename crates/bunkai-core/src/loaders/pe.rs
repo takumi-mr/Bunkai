@@ -16,13 +16,13 @@ impl LoaderPlugin for PeLoader {
     }
     fn load(&self, path: &str, data: &[u8]) -> Result<Binary, LoadError> {
         let p = pe::PE::parse(data)?;
-        Ok(load_pe(path, &p))
+        Ok(load_pe(path, &p, data))
     }
 }
 
 // ---------------------------------------------------------------- PE
 
-fn load_pe(path: &str, p: &pe::PE) -> Binary {
+fn load_pe(path: &str, p: &pe::PE, data: &[u8]) -> Binary {
     use pe::header::*;
     use pe::section_table::*;
     let arch = match p.header.coff_header.machine {
@@ -118,5 +118,81 @@ fn load_pe(path: &str, p: &pe::PE) -> Binary {
             kind: SymbolKind::Function,
         });
     }
+    add_go_table_symbols(&mut b, &p.header.coff_header, data);
     b
+}
+
+/// Go stores its runtime table inside a regular PE section and marks it with COFF symbols.
+/// Keep these markers without changing the function seeds for other PE executables.
+fn add_go_table_symbols(bin: &mut Binary, coff: &pe::header::CoffHeader, data: &[u8]) {
+    let Ok(Some(symbols)) = coff.symbols(data) else {
+        return;
+    };
+    let strings = coff.strings(data).ok().flatten();
+    let mut markers = Vec::new();
+    for (_, inline, symbol) in symbols.iter() {
+        let Ok(section_index) = usize::try_from(i32::from(symbol.section_number) - 1) else {
+            continue;
+        };
+        if section_index >= bin.sections.len() {
+            continue;
+        }
+        let name = inline.or_else(|| {
+            if symbol.name[..4] != [0; 4] {
+                return None;
+            }
+            let offset = u32::from_le_bytes(symbol.name[4..].try_into().ok()?);
+            // A COFF name offset includes the four-byte string table length.
+            strings.as_ref()?.get_at(offset.checked_sub(4)? as usize)
+        });
+        let Some(name @ ("runtime.pclntab" | "runtime.epclntab" | "pclntab" | "epclntab")) = name
+        else {
+            continue;
+        };
+        markers.push((name, section_index, u64::from(symbol.value)));
+    }
+
+    // Early Go PE linkers wrote the old pair as file positions. Use the table
+    // header to distinguish that encoding from ordinary COFF section offsets.
+    let file_position_section = markers.iter().find_map(|&(name, i, value)| {
+        if name != "pclntab" {
+            return None;
+        }
+        let section = &bin.sections[i];
+        let raw_offset = value.checked_sub(section.file_offset)?;
+        let legacy_header = |at: u64| {
+            usize::try_from(at)
+                .ok()
+                .and_then(|at| data.get(at..))
+                .is_some_and(|bytes| bytes.starts_with(&[0xfb, 0xff, 0xff, 0xff, 0, 0]))
+        };
+        (raw_offset < section.file_size
+            && legacy_header(value)
+            && !section
+                .file_offset
+                .checked_add(value)
+                .is_some_and(legacy_header))
+        .then_some(i)
+    });
+    for (name, i, value) in markers {
+        let section = &bin.sections[i];
+        let offset = if Some(i) == file_position_section && matches!(name, "pclntab" | "epclntab") {
+            let Some(offset) = value.checked_sub(section.file_offset) else {
+                continue;
+            };
+            offset
+        } else {
+            value
+        };
+        if offset <= section.file_size
+            && let Some(addr) = section.addr.checked_add(offset)
+        {
+            bin.symbols.push(Symbol {
+                name: name.to_string(),
+                addr,
+                size: 0,
+                kind: SymbolKind::Object,
+            });
+        }
+    }
 }
