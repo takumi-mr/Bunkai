@@ -16,6 +16,61 @@ pub struct Constant {
     /// printed when the constant has no address (numbers, `invokedynamic` names)
     pub text: String,
     pub addr: Option<u64>,
+    pub value: Value,
+}
+
+/// A constant pool entry as the class file states it (names are internal ones, `java/lang/String`).
+#[derive(Debug, Clone, Default)]
+pub enum Value {
+    #[default]
+    Other,
+    Int(i32),
+    Long(i64),
+    Float(f32),
+    Double(f64),
+    String(String),
+    Class(String),
+    Field(Member),
+    Method(Member),
+    /// the call site of an `invokedynamic`
+    Dynamic {
+        name: String,
+        descriptor: String,
+        bootstrap: Option<Bootstrap>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct Member {
+    pub class: String,
+    pub name: String,
+    pub descriptor: String,
+}
+
+/// The method that links a call site, and its static arguments.
+#[derive(Debug, Clone)]
+pub struct Bootstrap {
+    pub method: Member,
+    pub args: Vec<BootstrapArg>,
+}
+
+#[derive(Debug, Clone)]
+pub enum BootstrapArg {
+    String(String),
+    /// a method handle, and whether it makes an object (`Foo::new`)
+    Handle(Member, bool),
+    Other,
+}
+
+/// A local variable as compilers with debug information (`javac -g`) record it.
+#[derive(Debug, Clone)]
+pub struct Local {
+    /// the part of the method (offsets of the code) the name is valid in
+    pub start: u16,
+    pub length: u16,
+    pub slot: u16,
+    pub name: String,
+    pub descriptor: String,
 }
 
 #[derive(Debug, Clone)]
@@ -24,6 +79,13 @@ pub struct Method {
     pub end: u64,
     /// index into [`JvmImage::pools`]
     pub pool: usize,
+    pub class: String,
+    pub super_class: Option<String>,
+    pub name: String,
+    pub descriptor: String,
+    /// access flags
+    pub flags: u16,
+    pub locals: Vec<Local>,
 }
 
 #[derive(Debug, Default)]
@@ -35,7 +97,8 @@ pub struct JvmImage {
 }
 
 impl JvmImage {
-    fn method_at(&self, addr: u64) -> Option<&Method> {
+    /// The method whose code contains `addr`.
+    pub fn method_at(&self, addr: u64) -> Option<&Method> {
         let i = self.methods.partition_point(|m| m.start <= addr);
         self.methods[..i].last().filter(|m| addr < m.end)
     }
@@ -205,6 +268,52 @@ fn i32_at(code: &[u8], at: usize) -> Option<i32> {
     Some(i32::from_be_bytes(code.get(at..at + 4)?.try_into().ok()?))
 }
 
+/// The cases of a `tableswitch` / `lookupswitch` at the start of `code`.
+pub struct Switch {
+    /// (value, target), in the order of the table
+    pub cases: Vec<(i64, u64)>,
+    pub default: u64,
+    pub size: usize,
+}
+
+pub fn switch(code: &[u8], addr: u64, method_start: u64) -> Option<Switch> {
+    let relative = |offset: i32| addr.checked_add_signed(i64::from(offset));
+    // the table is aligned to four bytes from the start of the method
+    let mut at = 1 + (3 - (addr.checked_sub(method_start)? % 4) as usize);
+    let default = relative(i32_at(code, at)?)?;
+    at += 4;
+    let mut cases = vec![];
+    if *code.first()? == 0xaa {
+        let (low, high) = (i32_at(code, at)?, i32_at(code, at + 4)?);
+        at += 8;
+        let count = i64::from(high) - i64::from(low) + 1;
+        // every entry takes four bytes of the method
+        if count < 0 || count > code.len() as i64 / 4 {
+            return None;
+        }
+        for k in 0..count {
+            cases.push((i64::from(low) + k, relative(i32_at(code, at)?)?));
+            at += 4;
+        }
+    } else {
+        let count = i32_at(code, at)?;
+        at += 4;
+        if count < 0 || count as usize > code.len() / 8 {
+            return None;
+        }
+        for _ in 0..count {
+            let key = i64::from(i32_at(code, at)?);
+            cases.push((key, relative(i32_at(code, at + 4)?)?));
+            at += 8;
+        }
+    }
+    Some(Switch {
+        cases,
+        default,
+        size: at,
+    })
+}
+
 /// Decode the instruction at the start of `code`, which ends where the method ends.
 fn decode(image: &JvmImage, method: &Method, code: &[u8], addr: u64) -> Option<Insn> {
     let op = *code.first()?;
@@ -290,36 +399,12 @@ fn decode(image: &JvmImage, method: &Method, code: &[u8], addr: u64) -> Option<I
             size = 5;
         }
         Operands::TableSwitch | Operands::LookupSwitch => {
-            // the table is aligned to four bytes from the start of the method
-            let mut at = 1 + (3 - (addr - method.start) as usize % 4);
-            let default = relative(i32_at(code, at)?)?;
-            at += 4;
-            let mut cases = vec![];
-            if matches!(operands, Operands::TableSwitch) {
-                let (low, high) = (i32_at(code, at)?, i32_at(code, at + 4)?);
-                at += 8;
-                let count = i64::from(high) - i64::from(low) + 1;
-                // every entry takes four bytes of the method
-                if count < 0 || count > code.len() as i64 / 4 {
-                    return None;
-                }
-                for k in 0..count {
-                    cases.push((i64::from(low) + k, relative(i32_at(code, at)?)?));
-                    at += 4;
-                }
-            } else {
-                let count = i32_at(code, at)?;
-                at += 4;
-                if count < 0 || count as usize > code.len() / 8 {
-                    return None;
-                }
-                for _ in 0..count {
-                    let key = i64::from(i32_at(code, at)?);
-                    cases.push((key, relative(i32_at(code, at + 4)?)?));
-                    at += 8;
-                }
-            }
-            size = at;
+            let Switch {
+                cases,
+                default,
+                size: n,
+            } = switch(code, addr, method.start)?;
+            size = n;
             let mut parts: Vec<String> =
                 cases.iter().map(|(k, t)| format!("{k}: 0x{t:x}")).collect();
             parts.push(format!("default: 0x{default:x}"));

@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 bunkai-core = { version = "0.1.0", path = "../bunkai-core" } # x-release-please-version
 bunkai-decomp = { version = "0.1.0", path = "../bunkai-decomp" } # x-release-please-version
+bunkai-java = { version = "0.1.0", path = "../bunkai-java" } # x-release-please-version
 bunkai-lang = { version = "0.1.0", path = "../bunkai-lang" } # x-release-please-version
 bunkai-llvm = { version = "0.1.0", path = "../bunkai-llvm" } # x-release-please-version
 regex = "1.13.2"

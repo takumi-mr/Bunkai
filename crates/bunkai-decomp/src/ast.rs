@@ -80,6 +80,11 @@ pub enum BinOp {
     ULe,
     UGt,
     UGe,
+    /// floating point `<`, `<=`, `>`, `>=`: no opposite, because of NaN
+    FLt,
+    FLe,
+    FGt,
+    FGe,
     LAnd,
     LOr,
 }
@@ -100,21 +105,21 @@ impl BinOp {
             LShr | AShr => ">>",
             Eq => "==",
             Ne => "!=",
-            SLt | ULt => "<",
-            SLe | ULe => "<=",
-            SGt | UGt => ">",
-            SGe | UGe => ">=",
+            SLt | ULt | FLt => "<",
+            SLe | ULe | FLe => "<=",
+            SGt | UGt | FGt => ">",
+            SGe | UGe | FGe => ">=",
             LAnd => "&&",
             LOr => "||",
         }
     }
-    fn prec(self) -> u8 {
+    pub fn prec(self) -> u8 {
         use BinOp::*;
         match self {
             Mul | SDiv | UDiv | SRem | URem => 13,
             Add | Sub => 12,
             Shl | LShr | AShr => 11,
-            SLt | SLe | SGt | SGe | ULt | ULe | UGt | UGe => 10,
+            SLt | SLe | SGt | SGe | ULt | ULe | UGt | UGe | FLt | FLe | FGt | FGe => 10,
             Eq | Ne => 9,
             And => 8,
             Xor => 7,
@@ -183,6 +188,12 @@ pub enum Expr {
         args: Vec<Expr>,
     },
     Cond(Box<Expr>, Box<Expr>, Box<Expr>),
+    /// a name printed as it is: a class, a static member, `this`
+    Name(String),
+    /// `object.field`; as the callee of a call, `object.method(..)`
+    Member(Box<Expr>, String),
+    /// `value instanceof Type`
+    InstanceOf(Box<Expr>, String),
 }
 
 impl Expr {
@@ -196,6 +207,8 @@ impl Expr {
             Expr::Un(_, a)
             | Expr::Cast { e: a, .. }
             | Expr::Deref { ptr: a, .. }
+            | Expr::Member(a, _)
+            | Expr::InstanceOf(a, _)
             | Expr::Field(a, _) => a.walk(f),
             Expr::Bin(_, a, b) | Expr::PtrAdd(a, b) | Expr::Index(a, b) => {
                 a.walk(f);
@@ -219,6 +232,8 @@ impl Expr {
             Expr::Un(_, a)
             | Expr::Cast { e: a, .. }
             | Expr::Deref { ptr: a, .. }
+            | Expr::Member(a, _)
+            | Expr::InstanceOf(a, _)
             | Expr::Field(a, _) => a.walk_mut(f),
             Expr::Bin(_, a, b) | Expr::PtrAdd(a, b) | Expr::Index(a, b) => {
                 a.walk_mut(f);
@@ -301,6 +316,7 @@ pub enum Stmt {
     Break,
     Continue,
     Return(Option<Expr>),
+    Throw(Expr),
     Goto(String),
     Label(String),
     Unreachable,
@@ -324,7 +340,12 @@ impl Stmt {
     pub fn is_terminator(&self) -> bool {
         matches!(
             self,
-            Stmt::Return(_) | Stmt::Break | Stmt::Continue | Stmt::Goto(_) | Stmt::Unreachable
+            Stmt::Return(_)
+                | Stmt::Throw(_)
+                | Stmt::Break
+                | Stmt::Continue
+                | Stmt::Goto(_)
+                | Stmt::Unreachable
         )
     }
     /// The expressions of this statement itself (not of nested statements).
@@ -339,7 +360,7 @@ impl Stmt {
                 f(cond)
             }
             Stmt::Switch { value, .. } => f(value),
-            Stmt::Return(Some(e)) => f(e),
+            Stmt::Return(Some(e)) | Stmt::Throw(e) => f(e),
             _ => {}
         }
     }
@@ -367,7 +388,7 @@ impl Stmt {
                     .flat_map(|c| &c.body)
                     .for_each(|s| s.each_expr(f));
             }
-            Stmt::Return(Some(e)) => f(e),
+            Stmt::Return(Some(e)) | Stmt::Throw(e) => f(e),
             _ => {}
         }
     }
@@ -404,7 +425,7 @@ impl Stmt {
                     .flat_map(|c| &mut c.body)
                     .for_each(|s| s.each_expr_mut(f));
             }
-            Stmt::Return(Some(e)) => f(e),
+            Stmt::Return(Some(e)) | Stmt::Throw(e) => f(e),
             _ => {}
         }
     }
@@ -448,7 +469,12 @@ pub struct Struct {
 
 fn prec(e: &Expr) -> u8 {
     match e {
-        Expr::Var(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Undef | Expr::Raw(_) => 20,
+        Expr::Var(_)
+        | Expr::Bool(_)
+        | Expr::Str(_)
+        | Expr::Undef
+        | Expr::Raw(_)
+        | Expr::Name(_) => 20,
         Expr::Int(v) => {
             if *v < 0 {
                 14
@@ -456,7 +482,8 @@ fn prec(e: &Expr) -> u8 {
                 20
             }
         }
-        Expr::Call { .. } | Expr::Index(..) => 16,
+        Expr::Call { .. } | Expr::Index(..) | Expr::Member(..) => 16,
+        Expr::InstanceOf(..) => 10,
         Expr::Global(_)
         | Expr::Un(..)
         | Expr::Cast { .. }
@@ -552,11 +579,15 @@ pub fn expr(e: &Expr, min: u8) -> String {
             let a: Vec<String> = args.iter().map(|a| expr(a, 4)).collect();
             let c = match &**callee {
                 Expr::Global(g) => g.clone(),
+                Expr::Name(_) | Expr::Member(..) => expr(callee, 16),
                 other => format!("(({} (*)()){})", Ty::Int(64).c(true), expr(other, 14)),
             };
             format!("{c}({})", a.join(", "))
         }
         Expr::Cond(c, a, b) => format!("{} ? {} : {}", expr(c, 4), expr(a, 4), expr(b, 3)),
+        Expr::Name(n) => n.clone(),
+        Expr::Member(base, name) => format!("{}.{name}", expr(base, 16)),
+        Expr::InstanceOf(e, ty) => format!("{} instanceof {ty}", expr(e, 11)),
     };
     if prec(e) < min { format!("({s})") } else { s }
 }
@@ -602,6 +633,7 @@ fn stmt(out: &mut String, s: &Stmt, ind: usize, last: bool) {
         Stmt::Continue => line(out, "continue;".into()),
         Stmt::Return(None) => line(out, "return;".into()),
         Stmt::Return(Some(e)) => line(out, format!("return {};", expr(e, 0))),
+        Stmt::Throw(e) => line(out, format!("throw {};", expr(e, 0))),
         Stmt::Goto(l) => line(out, format!("goto {};", label_name(l))),
         Stmt::Label(l) => {
             pad(out, ind.saturating_sub(1));

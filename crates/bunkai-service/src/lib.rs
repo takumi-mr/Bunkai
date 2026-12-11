@@ -750,15 +750,26 @@ impl Service {
                 return Err(Error::bad("a thunk has nothing to decompile"));
             }
             let lang = bunkai_lang::select(&s.prog, s.ann.lang.as_deref()).map_err(Error::bad)?;
-            let fs = decompile::decompile(&s.prog, f, lang).map_err(|e| {
+            let style =
+                decompile::style_for(&s.prog, s.ann.data_model.as_deref()).map_err(Error::bad)?;
+            let renamed = |a: u64| {
+                s.ann
+                    .names
+                    .get(&a)
+                    .cloned()
+                    .or_else(|| s.provisional(a).map(|g| g.name.clone()))
+            };
+            let decompile::Rendered {
+                functions: fs,
+                text: c,
+                lines,
+            } = decompile::render(&s.prog, f, lang, style, &renamed).map_err(|e| {
                 Error::internal(format!(
                     "decompile failed: {}",
                     e.lines().next().unwrap_or("")
                 ))
             })?;
-            let style =
-                decompile::style_for(&s.prog, s.ann.data_model.as_deref()).map_err(Error::bad)?;
-            let (c, lines) = decompile::line_addrs(f, &fs, style);
+            let java = decompile::is_java(&s.prog);
             // identifiers in the output that are functions of this binary
             let words: BTreeSet<&str> = c
                 .split(|ch: char| {
@@ -770,7 +781,22 @@ impl Service {
                 .filter(|w| !w.is_empty())
                 .collect();
             let mut links: BTreeMap<String, String> = BTreeMap::new();
-            for g in s.prog.functions.values() {
+            // Java output writes members by their simple names, with renames applied
+            if java {
+                let callees = f.calls.iter().filter_map(|a| s.prog.functions.get(a));
+                // overloads share a name, which then says nothing about the target
+                let mut ambiguous = BTreeSet::new();
+                for g in callees {
+                    let n = renamed(g.addr).unwrap_or_else(|| g.name.clone());
+                    let n = n.split('(').next().unwrap_or(&n);
+                    let n = n.rsplit('.').next().unwrap_or(n);
+                    if words.contains(n) && links.insert(n.to_string(), h(g.addr)).is_some() {
+                        ambiguous.insert(n.to_string());
+                    }
+                }
+                links.retain(|n, _| !ambiguous.contains(n));
+            }
+            for g in s.prog.functions.values().filter(|_| !java) {
                 let n = s
                     .prog
                     .labels
@@ -799,11 +825,15 @@ impl Service {
                     );
                 }
             };
-            for (id, a) in links.iter().filter_map(|(k, v)| Some((k, addr(v).ok()?))) {
+            for (id, a) in links
+                .iter()
+                .filter(|_| !java)
+                .filter_map(|(k, v)| Some((k, addr(v).ok()?)))
+            {
                 put(id, a);
             }
             let mut by_label: Option<BTreeMap<String, u64>> = None;
-            for w in &words {
+            for w in words.iter().filter(|_| !java) {
                 if let Some(a) = w
                     .strip_prefix("g_")
                     .and_then(|x| u64::from_str_radix(x, 16).ok())
@@ -866,7 +896,7 @@ impl Service {
                 detected: decompile::model_for(&s.prog).name.to_string(),
                 // the language profile in force, what detection would pick, and the choices
                 lang: s.ann.lang.clone().unwrap_or_else(|| "auto".into()),
-                lang_used: lang.id().to_string(),
+                lang_used: if java { "java" } else { lang.id() }.to_string(),
                 lang_detected: Detected {
                     id: detected_lang.id().to_string(),
                     score,

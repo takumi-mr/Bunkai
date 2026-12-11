@@ -5,9 +5,11 @@ import { api } from "../api";
 import { useStore } from "../store";
 import type { Decompiled } from "../types";
 
-const KEYWORDS = new Set(["if", "else", "while", "do", "for", "switch", "case", "default", "break", "continue", "return", "goto", "sizeof"]);
-const TYPES = new Set(["void", "char", "bool", "short", "int", "long", "signed", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "__int128", "unsigned"]);
-const TOKEN = /(\/\*.*?\*\/)|("(?:[^"\\]|\\.)*")|(\b0x[0-9a-fA-F]+\b|\b\d+\b)|([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)/g;
+const KEYWORDS = new Set(["if", "else", "while", "do", "for", "switch", "case", "default", "break", "continue", "return", "goto", "sizeof",
+  // Java
+  "new", "throw", "this", "super", "instanceof", "null", "true", "false", "public", "private", "protected", "static", "final", "synchronized"]);
+const TYPES = new Set(["void", "char", "bool", "short", "int", "long", "signed", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "__int128", "unsigned", "boolean", "byte", "float", "double"]);
+const TOKEN = /(\/\*.*?\*\/|\/\/.*)|("(?:[^"\\]|\\.)*")|(\b0x[0-9a-fA-F]+\b|\b\d+\b)|([A-Za-z_$][\w$]*(?:::[A-Za-z_$][\w$]*)*)/g;
 
 /** One line of pseudo-C as coloured spans; identifiers that are functions of the binary are links. */
 function Line({ text, d, go, rename }: { text: string; d: Decompiled; go: (a: string) => void; rename: (slot: string, current: string) => void }) {
@@ -90,14 +92,15 @@ export function DecompileView() {
         {d && <span className={d.gotos ? "warn" : "dim"}>{d.gotos ? `${d.gotos} goto` : t("decompile.structured")}</span>}
         {busy && <span className="dim">{t("decompile.busy")}</span>}
         <span className="grow" />
-        {d && (
+        {/* the language and data model choices are about native code */}
+        {d && d.lang_used !== "java" && (
           <select value={d.lang} title={t("decompile.langTitle", { id: d.lang_detected.id, score: d.lang_detected.score })}
             onChange={e => api.setLang(e.target.value).then(() => useStore.getState().refresh()).catch(x => showToast((x as Error).message))}>
             <option value="auto">{t("decompile.langAuto", { id: d.lang_detected.id })}</option>
             {d.langs.map(l => <option key={l.id} value={l.id}>{t("decompile.lang", { name: l.name })}</option>)}
           </select>
         )}
-        {d && (
+        {d && d.lang_used !== "java" && (
           <select value={d.types} title={t("decompile.typesTitle", { model: d.detected })}
             onChange={e => api.setDataModel(e.target.value).then(() => useStore.getState().refresh()).catch(x => showToast((x as Error).message))}>
             <option value="auto">{t("decompile.typesAuto", { model: d.detected })}</option>

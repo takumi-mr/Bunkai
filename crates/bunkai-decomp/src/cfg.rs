@@ -86,6 +86,11 @@ fn idoms(
 
 impl Cfg {
     pub fn new(succs: &[Vec<usize>]) -> Cfg {
+        Cfg::rooted(succs, 0)
+    }
+
+    /// Like [`Cfg::new`], with `root` as the entry: only what it reaches is analysed.
+    pub fn rooted(succs: &[Vec<usize>], root: usize) -> Cfg {
         let n = succs.len();
         let mut preds = vec![vec![]; n];
         for (u, ss) in succs.iter().enumerate() {
@@ -105,11 +110,11 @@ impl Cfg {
         if n == 0 {
             return c;
         }
-        let rpo = reverse_postorder(n, 0, &|b| succs[b].clone());
+        let rpo = reverse_postorder(n, root, &|b| succs[b].clone());
         for (i, &b) in rpo.iter().enumerate() {
             c.rpo_idx[b] = i;
         }
-        c.idom = idoms(n, 0, &rpo, &|b| {
+        c.idom = idoms(n, root, &rpo, &|b| {
             c.preds[b]
                 .iter()
                 .copied()

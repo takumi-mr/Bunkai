@@ -3,7 +3,7 @@
 Ghidra / IDA のようなバイナリ解析プラットフォームです。Rust 製の解析エンジンに、React 製の GUI を組み合わせています。GUI は Tauri のデスクトップアプリとしても、ブラウザ版としても使えます。
 
 - **動作環境**: Windows / macOS / Linux（x86_64・ARM64）。ブラウザ以外の依存はありません。
-- **読み込める形式**: ELF、PE (EXE/DLL)、Mach-O（Fat/Universal を含む）、Java の class / JAR（逆アセンブルまで。デコンパイルは未対応）、ヘッダの無い Raw バイナリ（ファームウェア・シェルコード）
+- **読み込める形式**: ELF、PE (EXE/DLL)、Mach-O（Fat/Universal を含む）、Java の class / JAR、ヘッダの無い Raw バイナリ（ファームウェア・シェルコード）
 - **対応アーキテクチャ**: x86, x86-64, ARM, Thumb（ARM/Thumb の混在に対応）, AArch64, MIPS32/64（遅延スロットに対応）, PowerPC 32/64, RISC-V 32/64（圧縮命令 C 拡張を含む）, JVM バイトコード
 
 ![listing](docs/screenshot-listing.png)
@@ -165,6 +165,19 @@ int64_t fib(int64_t rdi) {
 ```
 
 最適化には LLVM 18 を使います。`cargo build --features llvm` でプロセス内に組み込むか（`llvm-18-dev` が必要）、PATH に `opt` があればそれを呼びます。変換だけなら LLVM は要りません。
+
+### Java のデコンパイル
+
+class / JAR の `decompile` は、Java 風のコードを出力します（LLVM は不要です）。
+
+```sh
+bunkai decompile samples/java/hello.jar Hello.fib
+```
+
+- `if` / ループ / `switch`、`&&` / `||`、三項演算子、文字列の連結、ラムダ（`Hello::lambda$main$0`）を復元します。
+- `javac -g` などのデバッグ情報があれば、変数名を使います。
+- `try` / `catch` / `finally` はまだ復元しません。ハンドラのコードは本体の後に、対象の範囲を示すコメントを付けて出力します。
+- そのまま再コンパイルできるコードではありません（構造化できない箇所は `goto` になります）。
 
 ### AI に名前を推測させる（`bunkai label`）
 
