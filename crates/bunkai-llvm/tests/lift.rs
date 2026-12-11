@@ -574,3 +574,74 @@ fn a_value_stays_in_rax_across_a_call_that_does_not_write_it() {
     let ir = bunkai_llvm::optimize(&lifted.ir).unwrap();
     assert!(ir.contains("ret i64 7"), "{ir}");
 }
+
+#[test]
+fn go_stack_calls_transfer_narrow_arguments_and_multiple_results() {
+    use bunkai_core::loader::{Symbol, SymbolKind};
+    let bytes = [
+        // caller: write two byte arguments, call pair, add its two results.
+        0x48, 0x83, 0xec, 0x18, 0xc6, 0x04, 0x24, 0x02, 0xc6, 0x44, 0x24, 0x01, 0x05, 0xe8, 0x1e, 0,
+        0, 0, 0x0f, 0xb6, 0x44, 0x24, 0x08, 0x0f, 0xb6, 0x4c, 0x24, 0x09, 0x01, 0xc8, 0x48, 0x83,
+        0xc4, 0x18, 0x89, 0x44, 0x24, 0x08, 0xc3,
+    ];
+    let mut bytes = bytes.to_vec();
+    bytes.resize(0x30, 0xcc);
+    // pair: two byte arguments, two byte results. The first result is read
+    // after it is stored and must not be mistaken for an incoming argument.
+    bytes.extend([
+        0x8a, 0x44, 0x24, 0x08, // mov al, [rsp+8]
+        0x02, 0x44, 0x24, 0x09, // add al, [rsp+9]
+        0x88, 0x44, 0x24, 0x10, // mov [rsp+16], al
+        0x8a, 0x44, 0x24, 0x10, // mov al, [rsp+16]
+        0x04, 0x03, // add al, 3
+        0x88, 0x44, 0x24, 0x11, // mov [rsp+17], al
+        0xc3,
+    ]);
+    let mut bin = bunkai_core::Binary::load(
+        "stack-abi.raw",
+        bytes,
+        &bunkai_core::LoadOptions {
+            raw_arch: Some(bunkai_core::Arch::X86_64),
+            raw_base: 0x1000,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    bin.symbols.push(Symbol {
+        name: "pair".into(),
+        addr: 0x1030,
+        size: 0,
+        kind: SymbolKind::Function,
+    });
+    let p = bunkai_core::Program::analyze(bin).unwrap();
+    let abi = bunkai_llvm::Abi::go_stack();
+    let callee = bunkai_llvm::lift_abi(&p, &p.functions[&0x1030], false, &abi)
+        .unwrap()
+        .ir;
+    let caller = bunkai_llvm::lift_abi(&p, &p.functions[&0x1000], false, &abi)
+        .unwrap()
+        .ir;
+    assert!(
+        callee.contains("define i64 @\"pair\"(i64 %arg_a1, i64 %arg_a2)"),
+        "{callee}"
+    );
+    assert!(
+        callee.contains("call i64 @__bunkai_go_return_2"),
+        "{callee}"
+    );
+    assert!(
+        caller.contains("declare i64 @\"pair\"(i64, i64)"),
+        "{caller}"
+    );
+    assert!(caller.contains("call i64 @__bunkai_ret1"), "{caller}");
+    if bunkai_llvm::opt::backend().is_some() {
+        let caller = bunkai_llvm::optimize(&caller).unwrap();
+        assert!(
+            caller.contains("@pair(i64 2, i64 5)") || caller.contains("@\"pair\"(i64 2, i64 5)"),
+            "{caller}"
+        );
+        assert!(caller.contains("@__bunkai_ret1"), "{caller}");
+        let callee = bunkai_llvm::optimize(&callee).unwrap();
+        assert!(callee.contains("@__bunkai_go_return_2"), "{callee}");
+    }
+}

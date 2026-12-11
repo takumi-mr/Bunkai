@@ -14,26 +14,28 @@ pub(super) struct PcFunc {
     pub args: i32,
 }
 
-pub(super) fn read(bin: &Binary) -> Vec<PcFunc> {
-    let section = bin
+fn tables(bin: &Binary) -> impl Iterator<Item = &[u8]> {
+    let sections = bin
         .sections
         .iter()
-        .find(|s| is_pclntab_section(&s.name))
-        .and_then(|s| bin.bytes_at(s.addr));
-    if let Some(funcs) = section.and_then(parse) {
-        return funcs;
-    }
-    if bin.info.format == Format::Pe {
-        for (start, end) in [
-            ("runtime.pclntab", "runtime.epclntab"),
-            ("pclntab", "epclntab"),
-        ] {
-            if let Some(funcs) = pe_table(bin, start, end).and_then(parse) {
-                return funcs;
-            }
-        }
-    }
-    Vec::new()
+        .filter(|s| is_pclntab_section(&s.name))
+        .filter_map(|s| bin.bytes_at(s.addr));
+    let pe = [
+        ("runtime.pclntab", "runtime.epclntab"),
+        ("pclntab", "epclntab"),
+    ]
+    .into_iter()
+    .filter(move |_| bin.info.format == Format::Pe)
+    .filter_map(|(start, end)| pe_table(bin, start, end));
+    sections.chain(pe)
+}
+
+pub(super) fn read(bin: &Binary) -> Vec<PcFunc> {
+    tables(bin).find_map(parse).unwrap_or_default()
+}
+
+pub(super) fn magic(bin: &Binary) -> Option<u64> {
+    tables(bin).find_map(|data| header(data).map(|(magic, ..)| magic))
 }
 
 fn pe_table<'a>(bin: &'a Binary, start: &str, end: &str) -> Option<&'a [u8]> {
@@ -60,16 +62,23 @@ fn uint_at(data: &[u8], offset: usize, size: usize, big: bool) -> Option<u64> {
     }
 }
 
-fn parse(data: &[u8]) -> Option<Vec<PcFunc>> {
+fn header(data: &[u8]) -> Option<(u64, usize, bool)> {
     let big = *data.first()? == 0xff;
     let magic = uint_at(data, 0, 4, big)?;
     if data.get(4..6)? != [0, 0] || !matches!(data.get(6)?, 1 | 2 | 4) {
         return None;
     }
     let ptr = *data.get(7)? as usize;
-    if !matches!(ptr, 4 | 8) {
+    if !matches!(ptr, 4 | 8)
+        || !matches!(magic, 0xffff_fffb | 0xffff_fffa | 0xffff_fff0 | 0xffff_fff1)
+    {
         return None;
     }
+    Some((magic, ptr, big))
+}
+
+fn parse(data: &[u8]) -> Option<Vec<PcFunc>> {
+    let (magic, ptr, big) = header(data)?;
     let word = |i: usize| uint_at(data, 8 + i * ptr, ptr, big);
     let offset = |i| usize::try_from(word(i)?).ok();
     let count = offset(0)?;

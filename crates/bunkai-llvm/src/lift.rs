@@ -27,6 +27,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
 pub use crate::abi::Abi;
+mod go_stack;
 #[path = "integer.rs"]
 mod integer;
 /// Bytes above the entry rsp kept in the frame (return address, stack arguments).
@@ -266,6 +267,7 @@ struct Lifter<'a> {
     outgoing: BTreeMap<i64, u32>,
     /// [`stack_params`] of the functions of the binary asked about so far
     stack_params: HashMap<u64, usize>,
+    go_stack: Option<std::sync::Arc<go_stack::Layout>>,
 }
 
 /// Imports that never return. The analysis only sees this for direct calls.
@@ -311,6 +313,10 @@ impl Lifter<'_> {
     }
 
     fn ret(&mut self) {
+        if let Some(layout) = self.go_stack.clone() {
+            self.go_ret(&layout);
+            return;
+        }
         let word = self.word();
         let v = self.calc(format!("load {word}, ptr %{}", self.return_reg()));
         self.emit(format!("ret {word} {v}"));
@@ -364,6 +370,14 @@ impl Lifter<'_> {
             }
         }))
     }
+    fn go_callee(&self, addr: u64) -> Option<std::sync::Arc<go_stack::Layout>> {
+        if addr == self.f.addr {
+            self.go_stack.clone()
+        } else {
+            go_stack::for_callee(self.prog, addr)
+        }
+    }
+
     /// The name of the import whose pointer slot (IAT / GOT) `i` calls or jumps through.
     fn imported(&self, op: &Operand, i: &Insn) -> Option<String> {
         let Operand::Mem(m) = op else {
@@ -383,8 +397,13 @@ impl Lifter<'_> {
     }
     /// `@"name"` of an imported function
     fn import_ref(&mut self, name: &str) -> String {
-        let word = self.word();
-        let params = vec![word.as_str(); self.abi.args.len()].join(", ");
+        let (word, params) = if self.go_stack.is_some() {
+            ("void".to_owned(), "ptr".to_owned())
+        } else {
+            let word = self.word();
+            let params = vec![word.as_str(); self.abi.args.len()].join(", ");
+            (word, params)
+        };
         self.decls
             .entry(name.to_string())
             .or_insert_with(|| format!("declare {word} @\"{name}\"({params})"));
@@ -398,9 +417,30 @@ impl Lifter<'_> {
             if n == ident(&self.name_of(self.f.addr)) {
                 n = format!("{n}_{a:x}");
             }
-            let word = self.word();
-            let count = self.abi.args.len() + self.callee_stack_params(a).unwrap_or(0);
-            let params = vec![word.as_str(); count].join(", ");
+            let (word, params) = if self.go_stack.is_some() {
+                self.go_callee(a).map_or_else(
+                    || ("void".to_owned(), "ptr".to_owned()),
+                    |layout| {
+                        (
+                            layout.ret_ty().to_owned(),
+                            vec!["i64"; layout.args.len()].join(", "),
+                        )
+                    },
+                )
+            } else {
+                let word = self.word();
+                let count = self.abi.args.len() + self.callee_stack_params(a).unwrap_or(0);
+                let params = vec![word.as_str(); count].join(", ");
+                (word, params)
+            };
+            if self.go_stack.is_some()
+                && self
+                    .decls
+                    .get(&n)
+                    .is_some_and(|decl| decl != &format!("declare {word} @\"{n}\"({params})"))
+            {
+                n = format!("{n}_{a:x}");
+            }
             self.decls
                 .entry(n.clone())
                 .or_insert_with(|| format!("declare {word} @\"{n}\"({params})"));
@@ -806,6 +846,10 @@ impl Lifter<'_> {
     }
 
     fn call(&mut self, callee: String, target: Option<u64>, tail: bool) {
+        if self.go_stack.is_some() {
+            self.go_call(callee, target, tail);
+            return;
+        }
         let word = self.word();
         let mut args = vec![];
         for r in self.abi.args.clone() {
@@ -843,16 +887,19 @@ impl Lifter<'_> {
         }
         // further result registers: values the callee produced, known only through the call
         for (k, reg) in self.abi.results.clone().into_iter().enumerate() {
-            let n = k + 1;
-            self.decls
-                .entry(format!("__bunkai_ret{n}"))
-                .or_insert_with(|| {
-                    format!("declare i64 @__bunkai_ret{n}(i64) readnone nounwind willreturn")
-                });
-            let v = self.calc(format!("call i64 @__bunkai_ret{n}(i64 {r})"));
+            let v = self.extra_result(k + 1, &r);
             self.emit(format!("store i64 {v}, ptr %{}", GPRS[reg]));
         }
         self.flags = None;
+    }
+
+    fn extra_result(&mut self, n: usize, call: &str) -> String {
+        self.decls
+            .entry(format!("__bunkai_ret{n}"))
+            .or_insert_with(|| {
+                format!("declare i64 @__bunkai_ret{n}(i64) readnone nounwind willreturn")
+            });
+        self.calc(format!("call i64 @__bunkai_ret{n}(i64 {call})"))
     }
 
     /// A block that tail-calls `tg` (conditional jump out of the function).
@@ -1147,8 +1194,7 @@ impl Lifter<'_> {
                 }
             }
             "ret" => {
-                let v = self.calc("load i64, ptr %rax");
-                self.emit(format!("ret i64 {v}"));
+                self.ret();
                 return Some(true);
             }
             "jmp" => match i.target {
@@ -1443,19 +1489,38 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
     let heights = stack_heights(f);
     // frame bounds from every stack state seen
     let mut low = 0i64;
+    let mut above = ABOVE;
     for (st, i) in with_stack(f, &heights) {
         for o in [st.rsp, st.rbp].into_iter().flatten() {
             low = low.min(o);
         }
-        for (_, o, _) in slots(st, i) {
+        for (_, o, mem) in slots(st, i) {
             low = low.min(o);
+            if abi.uses_go_stack() {
+                above = above.max(o.saturating_add(i64::from(mem.size)));
+            }
         }
     }
     let low = (low - 16) & !15;
-    let nstack = stack_params(f, &heights, abi);
+    let go_stack = abi.uses_go_stack().then(|| {
+        if prog
+            .functions
+            .get(&f.addr)
+            .is_some_and(|original| std::ptr::eq(f, original))
+            && let Some(layout) = go_stack::for_callee(prog, f.addr)
+        {
+            layout
+        } else {
+            std::sync::Arc::new(go_stack::infer(f, &heights))
+        }
+    });
+    let nstack = go_stack.as_ref().map_or_else(
+        || stack_params(f, &heights, abi),
+        |layout| layout.args.len(),
+    );
     // offset from the entry rsp of the first stack parameter
     let first_param = abi.stack_args.map_or(0, |o| o + 8);
-    let size = -low + ABOVE.max(first_param + 8 * nstack as i64);
+    let size = -low + above.max(first_param + 8 * nstack as i64);
     let mut lf = Lifter {
         prog,
         f,
@@ -1484,6 +1549,7 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         read_slots: read_slots(f, &heights),
         outgoing: BTreeMap::new(),
         stack_params: HashMap::from([(f.addr, nstack)]),
+        go_stack,
     };
     let fname = lf.func_ref(f.addr);
     let mut head = String::new();
@@ -1491,9 +1557,10 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
     let stack_names: Vec<String> = (0..nstack)
         .map(|k| format!("a{}", lf.abi.args.len() + k + 1))
         .collect();
+    let ret = lf.go_stack.as_ref().map_or("i64", |layout| layout.ret_ty());
     let _ = writeln!(
         head,
-        "define i64 {fname}({}){} {{",
+        "define {ret} {fname}({}){} {{",
         lf.abi
             .args
             .iter()
@@ -1538,12 +1605,23 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         let _ = writeln!(head, "  store i64 {init}, ptr %{r}");
     }
     for (k, n) in stack_names.iter().enumerate() {
-        let idx = first_param + 8 * k as i64 - lf.frame_low;
+        let (offset, bits) = lf
+            .go_stack
+            .as_ref()
+            .map_or((first_param + 8 * k as i64, 64), |layout| {
+                (layout.args[k].offset, layout.args[k].bits)
+            });
+        let idx = offset - lf.frame_low;
         let _ = writeln!(
             head,
             "  %slot_{n} = getelementptr inbounds i8, ptr %frame, i64 {idx}"
         );
-        let _ = writeln!(head, "  store i64 %arg_{n}, ptr %slot_{n}");
+        if bits == 64 {
+            let _ = writeln!(head, "  store i64 %arg_{n}, ptr %slot_{n}");
+        } else {
+            let _ = writeln!(head, "  %narrow_{n} = trunc i64 %arg_{n} to i{bits}");
+            let _ = writeln!(head, "  store i{bits} %narrow_{n}, ptr %slot_{n}, align 1");
+        }
     }
     let first = f
         .blocks

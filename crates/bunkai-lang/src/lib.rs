@@ -8,9 +8,12 @@
 //! `c` is the default profile and changes nothing.
 
 mod c;
+mod catalog;
 mod go;
 pub mod rust;
 mod v0;
+
+pub use catalog::{CompilerMetadata, Version, VersionEvidence};
 
 use bunkai_core::Program;
 use bunkai_decomp::ast;
@@ -60,6 +63,10 @@ pub trait Lang: Sync {
     fn name(&self) -> &'static str;
     /// How sure the evidence makes us that the binary is of this language (0..=100).
     fn detect(&self, e: &Evidence) -> u8;
+    /// Compiler information recovered from the executable.
+    fn compiler_metadata(&self, _p: &Program) -> Option<CompilerMetadata> {
+        None
+    }
     /// The calling convention the lifter should assume.
     fn abi(&self, p: &Program) -> Abi {
         default_abi(p)

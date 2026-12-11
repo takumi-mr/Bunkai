@@ -1,12 +1,31 @@
-use crate::{Evidence, Lang};
-use bunkai_core::Program;
+use crate::catalog::{self, AbiRule};
+use crate::{CompilerMetadata, Evidence, Lang, Version};
 use bunkai_core::loader::{Binary, Section, Symbol, SymbolKind};
+use bunkai_core::{Arch, Program};
 use bunkai_decomp::{ast, ir};
 use bunkai_llvm::Abi;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 
 mod pclntab;
+mod version;
+
+const ABI_CATALOG: &[AbiRule] = &[
+    AbiRule {
+        arch: Arch::X86_64,
+        toolchain: version::TOOLCHAIN,
+        from: None,
+        before: Some(Version::new(1, 17, 0)),
+        abi: Abi::go_stack,
+    },
+    AbiRule {
+        arch: Arch::X86_64,
+        toolchain: version::TOOLCHAIN,
+        from: None,
+        before: None,
+        abi: Abi::go,
+    },
+];
 
 /// Go (gc toolchain): register-based calling convention since 1.17.
 pub struct Go;
@@ -65,6 +84,11 @@ impl Lang for Go {
         rewrite_defers(p, &named, f);
     }
     fn max_params(&self, p: &Program) -> std::collections::HashMap<u64, usize> {
+        if self.abi(p).uses_go_stack() {
+            // ABI0 can pack multiple scalar arguments into one word, and its
+            // lifted signature already contains only the inferred argument slots.
+            return HashMap::new();
+        }
         // a word of arguments per register at most: the table says how many bytes there are
         let word = (p.bin.info.bits / 8).max(1) as usize;
         pclntab::read(&p.bin)
@@ -72,13 +96,13 @@ impl Lang for Go {
             .filter_map(|f| Some((f.addr, usize::try_from(f.args).ok()? / word)))
             .collect()
     }
+    fn compiler_metadata(&self, p: &Program) -> Option<CompilerMetadata> {
+        Some(version::compiler_metadata(p))
+    }
+
     fn abi(&self, p: &Program) -> Abi {
-        // the register ABI only exists on amd64
-        if p.bin.info.arch == bunkai_core::Arch::X86_64 {
-            Abi::go()
-        } else {
-            crate::default_abi(p)
-        }
+        catalog::select_abi(ABI_CATALOG, p.bin.info.arch, version::compiler_metadata(p))
+            .unwrap_or_else(|| crate::default_abi(p))
     }
 }
 
