@@ -134,11 +134,24 @@ const CASES: &[(&str, &str)] = &[
         "last_scale",
         r#"a1[0] = a2[0] = rnd(); long a = rnd(), b = rnd(); CHECK(name, last_scale(a1, a, b), D(last_scale)(a2, a, b)); CHECK(name, a1[0], a2[0]);"#,
     ),
+    (
+        "signed_bytes",
+        r#"for (int k = 0; k < 16; k++) s1[k] = s2[k] = (char)rnd(); long n = rnd(); CHECK(name, signed_bytes((void *)s1, n), D(signed_bytes)(s2, n));"#,
+    ),
+    (
+        "unsigned_bytes",
+        r#"for (int k = 0; k < 16; k++) s1[k] = s2[k] = (char)rnd(); long n = rnd(); CHECK(name, unsigned_bytes((void *)s1, n), D(unsigned_bytes)(s2, n));"#,
+    ),
 ];
 
-/// gcc settings. `-O2` turns on `-fipa-ra`, which keeps values in registers that
-/// a call may change by the calling convention.
-const BUILDS: &[&[&str]] = &[&["-O0"], &["-O1"], &["-O2"]];
+/// gcc settings, and what plain `char` is for clang: the output must not depend on
+/// it. `-O2` turns on `-fipa-ra`, which keeps values in registers that a call may
+/// change by the calling convention.
+const BUILDS: &[(&[&str], &str)] = &[
+    (&["-O0"], "-funsigned-char"),
+    (&["-O1"], "-fsigned-char"),
+    (&["-O2"], "-funsigned-char"),
+];
 
 fn available(tool: &str) -> bool {
     Command::new(tool).arg("--version").output().is_ok()
@@ -161,7 +174,7 @@ fn recompiled_functions_behave_like_the_originals() {
         return;
     }
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/equiv");
-    for (k, flags) in BUILDS.iter().enumerate() {
+    for (k, (flags, char_flag)) in BUILDS.iter().enumerate() {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("equiv{k}"));
         std::fs::create_dir_all(&dir).unwrap();
         for file in ["funcs.c", "driver.c"] {
@@ -196,6 +209,7 @@ fn recompiled_functions_behave_like_the_originals() {
                     "-std=gnu11",
                     "-O1",
                     "-w",
+                    char_flag,
                     "-c",
                     &format!("-D{name}=d_{name}"),
                 ])
