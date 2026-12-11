@@ -517,7 +517,7 @@ fn summarize(prog: &Program, c: Convention) -> Summaries {
 pub(crate) fn kept(prog: &Program, f: &Function, abi: &Abi, result: usize) -> HashMap<u64, Set> {
     let mut kept = HashMap::new();
     // Go has its own convention and its compiler does not do this
-    if !abi.results.is_empty() {
+    if abi.uses_go_stack() || !abi.results.is_empty() {
         return kept;
     }
     let c = Convention::new(abi, result);

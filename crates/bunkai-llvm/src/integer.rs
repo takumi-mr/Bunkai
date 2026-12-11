@@ -659,6 +659,7 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
         read_slots: Default::default(),
         outgoing: Default::default(),
         stack_params: Default::default(),
+        go_stack: None,
     };
     lf.kept = clobber::kept(prog, f, &lf.abi, usize::from(regs.args[0]));
     let word = lf.word();

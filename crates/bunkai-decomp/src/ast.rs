@@ -759,6 +759,11 @@ fn stmt(out: &mut String, s: &Stmt, ind: usize, last: bool) {
         Stmt::Break => line(out, "break;".into()),
         Stmt::Continue => line(out, "continue;".into()),
         Stmt::Return(None) => line(out, "return;".into()),
+        Stmt::Return(Some(Expr::Call { callee, args })) if matches!(&**callee, Expr::Global(name) if name.starts_with("__bunkai_go_return_")) =>
+        {
+            let values = args.iter().map(|value| expr(value, 0)).collect::<Vec<_>>();
+            line(out, format!("return {};", values.join(", ")));
+        }
         Stmt::Return(Some(e)) => line(out, format!("return {};", expr(e, 0))),
         Stmt::Throw(e) => line(out, format!("throw {};", expr(e, 0))),
         Stmt::Try {

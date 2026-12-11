@@ -140,11 +140,32 @@ impl Abi {
         }
     }
 
+    /// Go's original amd64 ABI: arguments and results are in the caller's frame.
+    pub fn go_stack() -> Abi {
+        Abi {
+            name: "go-stack",
+            args: vec![],
+            clobbered: (0..GPRS.len())
+                .filter(|r| *r != crate::operand::RSP)
+                .collect(),
+            results: vec![],
+            never_returns: go_never_returns,
+            stack_args: None,
+            live_in: regs(&["rdx"]),
+            custom_clobbers: no_custom_clobbers,
+        }
+    }
+
+    pub fn uses_go_stack(&self) -> bool {
+        self.name == "go-stack"
+    }
+
     pub fn by_name(n: &str) -> Option<Abi> {
         match n {
             "sysv" => Some(Self::sysv()),
             "win64" => Some(Self::win64()),
             "go" => Some(Self::go()),
+            "go-stack" => Some(Self::go_stack()),
             _ => None,
         }
     }
