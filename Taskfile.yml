@@ -3,6 +3,13 @@ version: "3"
 
 vars:
   BIN: '{{.CARGO_TARGET_DIR | default "target" | toSlash}}/release/bunkai{{exeExt}}'
+  IMAGE: bunkai-dev
+  # build output and crates stay in volumes, apart from the host's target/
+  DOCKER_RUN: >-
+    docker run --rm
+    -v "{{.ROOT_DIR | toSlash}}:/work"
+    -v bunkai-dev-target:/target
+    -v bunkai-dev-cargo:/usr/local/cargo/registry
 
 tasks:
   default:
@@ -143,6 +150,14 @@ tasks:
     cmds:
       - cargo test -p bunkai-llvm --features llvm
 
+  test:equiv:
+    desc: "Differential test of the decompiled C (x86-64 Linux with gcc, clang and opt; CC=<cross gcc> for another CPU)"
+    deps: [ui]
+    env:
+      BUNKAI_EQUIV_CC: '{{.CC}}'
+    cmds:
+      - cargo test -p bunkai --test equiv
+
   check:
     desc: Format check, lint and test (what CI runs, except test:llvm)
     cmds:
@@ -172,6 +187,48 @@ tasks:
     cmds:
       - '"{{.BIN}}" lift --all {{.CLI_ARGS}}'
       - '"{{.BIN}}" decompile --all {{.CLI_ARGS}}'
+
+  # --- Linux container (docker/dev.Dockerfile) ---
+
+  docker:image:
+    desc: Build the Linux development image (LLVM 18, gcc, cross compilers, Rust)
+    run: once
+    cmds:
+      - docker build -t {{.IMAGE}} -f docker/dev.Dockerfile docker
+
+  docker:run:
+    desc: "Run a command in the image: task docker:run -- cargo test -p bunkai-llvm"
+    deps: [ui, "docker:image"]
+    cmds:
+      - '{{.DOCKER_RUN}} {{.IMAGE}} {{.CLI_ARGS}}'
+
+  docker:test:
+    desc: Run the tests with LLVM (all crates but the desktop app)
+    deps: [ui, "docker:image"]
+    cmds:
+      - '{{.DOCKER_RUN}} {{.IMAGE}} cargo test --locked --workspace --exclude bunkai-app'
+
+  docker:equiv:
+    desc: Differential test of the decompiled C for x86-64, AArch64 and RISC-V
+    deps: [ui, "docker:image"]
+    cmds:
+      - for: ["", aarch64-linux-gnu-gcc, riscv64-linux-gnu-gcc]
+        cmd: '{{.DOCKER_RUN}} -e BUNKAI_EQUIV_CC={{.ITEM}} {{.IMAGE}} cargo test --locked -p bunkai --test equiv'
+
+  docker:regress:
+    desc: "Lift and decompile every function of the binaries in a folder: task docker:regress DIR=<folder>"
+    deps: [ui, "docker:image"]
+    requires:
+      vars: [DIR]
+    cmds:
+      - >-
+        {{.DOCKER_RUN}} -v "{{.DIR | toSlash}}:/binaries:ro" {{.IMAGE}} bash -c
+        'cargo build --locked --release -q -p bunkai &&
+        for f in /binaries/*; do
+        echo "== $f";
+        /target/release/bunkai lift --all "$f" | grep -v "^not lifted" | tail -1;
+        /target/release/bunkai decompile --all "$f" | tail -1;
+        done'
 
   samples:
     desc: Rebuild samples/ (needs gcc, clang, lld, llvm-dlltool)

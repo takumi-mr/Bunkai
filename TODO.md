@@ -241,6 +241,8 @@ LLVM は WASM プラグインの中では動かせないため、ネイティブ
 
 ## CI / リリース
 
+- [x] LLVM がない開発機向けの Docker イメージと `task docker:*`（LLVM ありのテスト、3 CPU の差分テスト、回帰確認）
+- [ ] 🟢 CI でも AArch64 / RISC-V の差分テストを実行する
 - [x] 開発コマンドと CI の手順を Task（`Taskfile.yml`）にまとめる
 - [x] 🔴 CI を全ジョブ通す（Linux x86_64 / ARM64、Windows、macOS ARM64 / Intel）
 - [ ] 🟡 タグを付けたら GitHub Releases にインストーラを添付する

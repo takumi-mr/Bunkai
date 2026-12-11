@@ -1,6 +1,9 @@
 //! The decompiled C, compiled again, does what the original functions do.
 //!
 //! Needs x86-64 Linux with gcc, clang and LLVM's `opt`; skipped elsewhere.
+//! `BUNKAI_EQUIV_CC=aarch64-linux-gnu-gcc` (or the RISC-V one) builds the originals
+//! for that CPU instead; the decompiled C is built and run for x86-64 all the same
+//! (`task docker:equiv` runs all three).
 //! `equiv/funcs.c` is built with gcc, each function is decompiled with
 //! `--standalone` and built with clang, and `equiv/driver.c` runs both on the
 //! same random inputs.
@@ -157,6 +160,13 @@ const BUILDS: &[(&[&str], &str)] = &[
     (&["-O2"], "-funsigned-char"),
 ];
 
+/// Cross compilers: how many functions of a build may be left out as not lifted.
+const CROSS_SKIPPED: &[(&str, usize)] = &[("aarch64", 12), ("riscv64", 4)];
+
+/// Differences that are known (see TODO.md): CPU, optimization, function.
+/// `walk` has instructions that are not lifted, so what it changes is unknown.
+const KNOWN: &[(&str, &str, &str)] = &[("aarch64", "-O2", "walk_twice")];
+
 fn available(tool: &str) -> bool {
     Command::new(tool).arg("--version").output().is_ok()
 }
@@ -174,12 +184,23 @@ fn run(command: &mut Command) -> String {
 #[test]
 fn recompiled_functions_behave_like_the_originals() {
     let linux = cfg!(all(target_os = "linux", target_arch = "x86_64"));
-    if !linux || bunkai_llvm::opt::backend().is_none() || !available("gcc") || !available("clang") {
+    let cross = std::env::var("BUNKAI_EQUIV_CC")
+        .ok()
+        .filter(|c| !c.is_empty());
+    let cc = cross.as_deref().unwrap_or("gcc");
+    if !linux || bunkai_llvm::opt::backend().is_none() || !available(cc) || !available("clang") {
+        // asking for a CPU and testing nothing would look like success
+        assert!(cross.is_none(), "cannot test with {cc} here");
         return;
     }
+    let cpu = cc.split('-').next().unwrap_or(cc);
+    let may_skip = match &cross {
+        Some(_) => CROSS_SKIPPED.iter().find(|c| c.0 == cpu).map_or(0, |c| c.1),
+        None => 3,
+    };
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/equiv");
     for (k, (flags, char_flag)) in BUILDS.iter().enumerate() {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("equiv{k}"));
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("equiv-{cpu}{k}"));
         std::fs::create_dir_all(&dir).unwrap();
         for file in ["funcs.c", "driver.c"] {
             std::fs::copy(source.join(file), dir.join(file)).unwrap();
@@ -189,9 +210,11 @@ fn recompiled_functions_behave_like_the_originals() {
             "#include \"funcs.c\"\nint main(void) { return 0; }\n",
         )
         .unwrap();
-        run(Command::new("gcc")
+        run(Command::new(cc)
             .args(*flags)
-            .args(["-fno-inline", "-fno-pie", "-no-pie", "-fcf-protection=full"])
+            .args(["-fno-inline", "-fno-pie", "-no-pie"])
+            // CET landing pads are x86 only
+            .args(cross.is_none().then_some("-fcf-protection=full"))
             .args(["orig.c", "-o", "orig"])
             .current_dir(&dir));
 
@@ -224,7 +247,10 @@ fn recompiled_functions_behave_like_the_originals() {
                 "extern long d_{name}();\n{{ const char *name = \"{name}\"; TEST(\"{name}\", {body}); }}\n"
             ));
         }
-        assert!(skipped.len() <= 3, "{flags:?}: not lifted: {skipped:?}");
+        assert!(
+            skipped.len() <= may_skip,
+            "{flags:?}: not lifted: {skipped:?}"
+        );
         std::fs::write(dir.join("tests.inc"), tests).unwrap();
         run(Command::new("clang")
             .args(["-std=gnu11", "-O1", "-w", "-fno-pie", "-no-pie", "driver.c"])
@@ -232,6 +258,15 @@ fn recompiled_functions_behave_like_the_originals() {
             .args(["-o", "driver"])
             .current_dir(&dir));
         let out = run(&mut Command::new(dir.join("driver")));
-        assert!(out.contains("\n0 functions differ"), "{flags:?}:\n{out}");
+        assert!(out.contains(" functions differ"), "{flags:?}:\n{out}");
+        let unexpected: Vec<&str> = out
+            .lines()
+            .filter(|l| l.starts_with("DIFF "))
+            .filter(|l| {
+                let name = l.split_whitespace().nth(1).unwrap_or_default();
+                !KNOWN.contains(&(cpu, flags[0], name))
+            })
+            .collect();
+        assert!(unexpected.is_empty(), "{flags:?}:\n{out}");
     }
 }
