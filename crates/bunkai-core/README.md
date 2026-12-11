@@ -1,0 +1,36 @@
+# bunkai-core
+
+ファイルを読み込み、アドレスや命令を共通の型で表して、静的解析の結果を作ります。
+入力はファイルのバイト列と読み込みオプションで、出力は
+[Binary](src/loader.rs)（セクション、シンボル、インポートなど）と
+[Program](src/analysis.rs)（関数、基本ブロック、文字列、相互参照など）です。
+
+[全体の処理フロー](../../docs/architecture.md)
+
+## 実装をたどる
+
+1. [loader.rs](src/loader.rs) と [loaders/](src/loaders/) で形式を判定し、アドレスとファイル内の位置を対応づけます。Raw ではアーキテクチャやベースアドレスを指定します。
+2. [disasm.rs](src/disasm.rs) と [arch/](src/arch/) で命令をデコードし、各命令の制御フローや参照先を分類します。ネイティブは共通の Capstone デコーダを使い、JVM は独自のデコーダを使います。
+3. [functions.rs](src/passes/functions.rs) は入口・シンボル・スタブ・ポインタ表・プロローグなどを関数の開始候補にします。候補から分岐先をたどり、命令を基本ブロックにまとめて CFG を作ります。直接呼び出し先は次の関数候補に加えます。
+4. [thunks.rs](src/passes/thunks.rs) はインポートへ転送する短い関数を識別し、[xrefs.rs](src/passes/xrefs.rs) は呼び出し・分岐・データへの参照を索引化します。両者は関数発見の結果を使います。
+5. [plugin.rs](src/plugin.rs) はローダ・命令デコーダ・解析パスの境界を定義します。[strings.rs](src/strings.rs) は文字列を抽出します。
+
+## 設計上の要点
+
+- **Java（class / JAR）**
+  - アドレス空間が無いので、`loaders/java.rs` がイメージを組み立てます：全メソッドのバイトコード（`.text`）、文字列定数（`.strings`）、参照されるフィールド（`.fields`）・クラス（`.classes`）・外部のメンバ（`.imports`）の 4 バイトのスロット。`Binary::data` はファイルそのものではなくこのイメージです（ローダが `data` を設定した場合、レジストリは上書きしません）。
+  - 参照先はネイティブと同じくイメージ上のアドレスで表すので、xref・名前変更・GUI の移動はそのまま動きます。定数プールの解決とメソッドの範囲は `Binary::jvm`（`arch/jvm.rs` の `JvmImage`）がデコーダに渡します。デコンパイラが使う定数の中身、メソッドの型、`LocalVariableTable`、`BootstrapMethods` もここに持ちます。
+  - メソッド名は `パッケージ.クラス.メソッド` で、オーバーロードがあるときだけ引数の型を付けます。
+  - `CAFEBABE` は Mach-O の Fat バイナリと同じなので、続く 4 バイト（スライス数かクラスのバージョンか）で区別します。
+  - 解析対象は信頼できない入力です。壊れたファイルで panic させず、JAR の展開量には上限を設けます。
+- **分岐先が複数ある命令と例外**
+  - `switch` の分岐先は `Insn::targets`、例外ハンドラは形式に依存しない `Binary::handlers` に持ちます。例外の辺は通常の後続（`BasicBlock::succs`）と分けて `BasicBlock::handlers` に入れます。
+- **WASM プラグインを見据えた境界設計**
+  - 各プラグイン trait は将来 WIT に写して WASM コンポーネント化する前提です。参照や `Arc` ではなく、バイト列・命令配列・アドレスの組など単純なデータで受け渡しし、1 命令ごとではなくブロック単位などでまとめて呼び出します。
+- **宣言的パイプライン**
+  - パスの実行順はハードコードせず、各パスが `requires()` / `provides()` で成果物名（組み込みは `labels` `functions` `cfg` `thunks` `xrefs`）を宣言し、`PluginRegistry::pipeline` がトポロジカルソートで決定します。
+  - プラグイン固有の成果物は `Program::artifacts` に名前付きで格納します（例：`ir.llvm`）。
+- **アーキテクチャ実装の注意点**
+  - Capstone のオペランド表記はアーキテクチャごとに異なります（RISC-V の分岐先は PC 相対値、ARM の即値は `#` 付きなど）。必ず実バイナリで検証します。
+  - 複数命令によるアドレス構築（ARM64 の `adrp+add`、RISC-V の `auipc+addi` など）は `ArchPlugin::block_refs` に実装します。
+  - ARM / Thumb の切り替え判定は ELF マッピングシンボル（`$a` / `$t`）に基づく `Binary::is_thumb_at` を使います。
