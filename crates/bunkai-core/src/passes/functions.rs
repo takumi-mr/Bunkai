@@ -8,6 +8,8 @@ use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const MAX_INSNS_PER_FUNC: usize = 50_000;
+const ENDBR64: [u8; 4] = [0xf3, 0x0f, 0x1e, 0xfa];
+const ENDBR32: [u8; 4] = [0xf3, 0x0f, 0x1e, 0xfb];
 
 pub struct FunctionsPass;
 
@@ -168,7 +170,6 @@ fn landing_pads(p: &Program, covered: &HashSet<u64>, out: &mut BTreeSet<u64>) {
     if bin.info.arch != crate::Arch::X86_64 {
         return;
     }
-    const ENDBR64: [u8; 4] = [0xf3, 0x0f, 0x1e, 0xfa];
     for sec in bin
         .sections
         .iter()
@@ -206,7 +207,9 @@ fn prologue_scan(p: &Program, seeds: &mut BTreeSet<u64>) {
         while off < code.len() {
             let addr = sec.addr + off as u64;
             if addr.is_multiple_of(16) && pats.iter().any(|p| code[off..].starts_with(p)) {
-                seeds.insert(addr);
+                // with CET the function starts at the landing pad before the frame setup
+                let pad = [ENDBR64, ENDBR32].iter().any(|e| code[..off].ends_with(e));
+                seeds.insert(if pad { addr - 4 } else { addr });
             }
             off += 1;
         }
