@@ -38,3 +38,15 @@ F int push(struct vec *v, long x) { if (v->len >= v->cap) return -1; v->data[v->
 
 F long *at(long *a, long i) { return a + i; }
 F long third(long *a) { return *at(a, 2) + at(a, 5)[-1]; }
+
+// Callees that leave most registers alone: with -fipa-ra the callers keep values,
+// arguments and results in them across the calls.
+F void tick(long *c) { *c += 1; }
+F void relay(long *c) { tick(c); tick(c); }
+F void count(long *c, long n) { if (n > 0) { count(c, n - 1); *c += n; count(c, n - 2); } }
+F long scale(long a, long b) { return a * 3 + b; }
+F long keep(long *c, long a, long b, long d, long e) { long x = a * b + 1; tick(c); tick(c); return x + (d ^ e) + *c; }
+F long relayed(long *c, long x) { relay(c); relay(c); return *c + x; }
+F long counted(long *c, long n) { long x = n * 7; count(c, n & 7); return x + *c; }
+F long then_scale(long *c, long a, long b) { tick(c); return scale(a, b) + *c; }
+F long last_scale(long *c, long a, long b) { relay(c); return scale(a, b); }

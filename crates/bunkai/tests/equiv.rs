@@ -114,11 +114,31 @@ const CASES: &[(&str, &str)] = &[
         "third",
         r#"int n = 1 + (rnd() & 15); for (int k = 0; k < 16; k++) { a1[k] = a2[k] = rnd(); i1[k] = i2[k] = (int)rnd(); h[k] = (short)rnd(); }CHECK(name, third(a1), D(third)(a2));"#,
     ),
+    (
+        "keep",
+        r#"a1[0] = a2[0] = rnd(); long a = rnd(), b = rnd(); long d = rnd(), e = rnd(); CHECK(name, keep(a1, a, b, d, e), D(keep)(a2, a, b, d, e)); CHECK(name, a1[0], a2[0]);"#,
+    ),
+    (
+        "relayed",
+        r#"a1[0] = a2[0] = rnd(); long a = rnd(), b = rnd(); CHECK(name, relayed(a1, a), D(relayed)(a2, a)); CHECK(name, a1[0], a2[0]);"#,
+    ),
+    (
+        "counted",
+        r#"a1[0] = a2[0] = rnd(); long a = rnd(), b = rnd(); CHECK(name, counted(a1, a), D(counted)(a2, a)); CHECK(name, a1[0], a2[0]);"#,
+    ),
+    (
+        "then_scale",
+        r#"a1[0] = a2[0] = rnd(); long a = rnd(), b = rnd(); CHECK(name, then_scale(a1, a, b), D(then_scale)(a2, a, b)); CHECK(name, a1[0], a2[0]);"#,
+    ),
+    (
+        "last_scale",
+        r#"a1[0] = a2[0] = rnd(); long a = rnd(), b = rnd(); CHECK(name, last_scale(a1, a, b), D(last_scale)(a2, a, b)); CHECK(name, a1[0], a2[0]);"#,
+    ),
 ];
 
-/// gcc settings. `-fipa-ra` keeps values in registers that a call may change by
-/// the calling convention, which the lifter relies on (see TODO.md).
-const BUILDS: &[&[&str]] = &[&["-O0"], &["-O1", "-fno-ipa-ra"], &["-O2", "-fno-ipa-ra"]];
+/// gcc settings. `-O2` turns on `-fipa-ra`, which keeps values in registers that
+/// a call may change by the calling convention.
+const BUILDS: &[&[&str]] = &[&["-O0"], &["-O1"], &["-O2"]];
 
 fn available(tool: &str) -> bool {
     Command::new(tool).arg("--version").output().is_ok()

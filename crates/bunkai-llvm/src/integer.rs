@@ -1,6 +1,7 @@
 //! Lower integer effects from an architecture plugin to LLVM IR.
 
 use super::{Abi, Flags, Lifted, Lifter, Stack, ty};
+use crate::clobber;
 use bunkai_core::lift::{
     Address, Binary, Compare, Condition, Effect, Reg, Registers, Semantics, Value,
 };
@@ -650,12 +651,14 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
         unlifted_mn: Vec::new(),
         extra: String::new(),
         cur: None,
+        kept: Default::default(),
         used: Default::default(),
         slot_vars: Default::default(),
         read_slots: Default::default(),
         outgoing: Default::default(),
         stack_params: Default::default(),
     };
+    lf.kept = clobber::kept(prog, f, &lf.abi, usize::from(regs.args[0]));
     let word = lf.word();
     let params = regs
         .args
