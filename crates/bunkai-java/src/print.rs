@@ -201,6 +201,29 @@ impl Printer {
                 let text = format!("}} while ({});", expr(cond, 0));
                 self.line(indent, &text, self.loc);
             }
+            Stmt::Try {
+                body,
+                catches,
+                finally,
+            } => {
+                self.line(indent, "try {", None);
+                self.block(body, indent + 1);
+                for c in catches {
+                    let head = format!("}} catch ({} {}) {{", c.types.join(" | "), c.var);
+                    self.line(indent, &head, None);
+                    self.block(&c.body, indent + 1);
+                }
+                if !finally.is_empty() {
+                    self.line(indent, "} finally {", None);
+                    self.block(finally, indent + 1);
+                }
+                self.line(indent, "}", None);
+            }
+            Stmt::Synchronized { lock, body } => {
+                self.line(indent, &format!("synchronized ({}) {{", expr(lock, 0)), loc);
+                self.block(body, indent + 1);
+                self.line(indent, "}", None);
+            }
             Stmt::Switch { value, cases } => {
                 self.line(indent, &format!("switch ({}) {{", expr(value, 0)), loc);
                 for c in cases {

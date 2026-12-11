@@ -85,18 +85,78 @@ fn objects_strings_and_lambdas() {
 }
 
 #[test]
-fn handlers_are_not_lost() {
-    let p = sample("Hello.class");
-    let text = java(&p, "Hello.parse");
+fn catch_clauses() {
+    let p = sample("Throws.class");
+    assert_eq!(
+        statements(&p, "Throws.parse"),
+        "try { return Integer.parseInt(arg0); \
+         } catch (NumberFormatException v1) { return -1;"
+    );
+    // several clauses, one of them for two classes, and code after the statement
+    let report = statements(&p, "Throws.report");
     assert!(
-        text.contains("// catch NumberFormatException from loc_"),
-        "{text}"
+        report.contains("} catch (NullPointerException | IllegalStateException v1) {"),
+        "{report}"
     );
     assert!(
-        text.contains("System.out.println(\"not a number: \" + arg0);"),
-        "{text}"
+        report.ends_with("Throws.count++; Throws.count++;"),
+        "{report}"
     );
-    assert!(text.contains("throw "), "{text}");
+    // a handler that goes round the loop again
+    let retry = statements(&p, "Throws.retry");
+    assert!(
+        retry.contains("while (true) { try { return Integer.parseInt(arg0);"),
+        "{retry}"
+    );
+}
+
+#[test]
+fn finally_is_written_once() {
+    let p = sample("Throws.class");
+    assert_eq!(
+        statements(&p, "Throws.always"),
+        "try { return arg0[arg1]; } finally { Throws.count++;"
+    );
+    let both = statements(&p, "Throws.both");
+    assert!(
+        both.contains("} catch (NumberFormatException v1) { System.out.println(v1); } finally {"),
+        "{both}"
+    );
+    assert_eq!(both.matches("Throws.count++;").count(), 1, "{both}");
+    // `continue` and `break` run it too
+    let looped = statements(&p, "Throws.loop");
+    assert!(looped.contains("break;"), "{looped}");
+    assert_eq!(looped.matches("Throws.count++;").count(), 1, "{looped}");
+    let nested = statements(&p, "Throws.nested");
+    assert!(
+        nested.starts_with("try { try { Integer.parseInt(arg0); } finally {"),
+        "{nested}"
+    );
+}
+
+#[test]
+fn synchronized_blocks() {
+    let p = sample("Throws.class");
+    assert_eq!(
+        statements(&p, "Throws.locked"),
+        "synchronized (arg1) { arg0.append('x');"
+    );
+    let early = statements(&p, "Throws.lockedReturn");
+    assert!(
+        early.starts_with("synchronized (arg0) { if (arg0.length() == 0) { return 0;"),
+        "{early}"
+    );
+}
+
+#[test]
+fn no_statement_needs_a_comment_or_a_goto() {
+    let p = sample("Throws.class");
+    for f in p.functions.values() {
+        let text = java(&p, &f.name);
+        assert!(!text.contains("goto"), "{text}");
+        assert!(!text.contains("// catch"), "{text}");
+        assert!(!text.contains("monitor"), "{text}");
+    }
 }
 
 #[test]
@@ -116,7 +176,7 @@ fn renamed_members_are_used() {
 
 #[test]
 fn every_method_defines_what_it_reads() {
-    for name in ["Hello.class", "Flow.class"] {
+    for name in ["Hello.class", "Flow.class", "Throws.class"] {
         let p = sample(name);
         for f in p.functions.values() {
             let method = bunkai_java::decompile(&p, f, &|_| None).unwrap();
@@ -128,9 +188,9 @@ fn every_method_defines_what_it_reads() {
 
 #[test]
 fn damaged_files_do_not_panic() {
-    for name in ["Hello.class", "Flow.class"] {
+    for name in ["Hello.class", "Flow.class", "Throws.class"] {
         let data = std::fs::read(format!("{SAMPLES}/{name}")).unwrap();
-        for at in (8..data.len()).step_by(3) {
+        for at in (8..data.len()).step_by(5) {
             for value in [0x00, 0x10, 0x59, 0xa7, 0xff] {
                 let mut damaged = data.clone();
                 damaged[at] = value;

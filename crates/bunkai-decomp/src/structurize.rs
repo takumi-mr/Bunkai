@@ -5,7 +5,7 @@
 
 use crate::ast::{Case, Expr, Stmt};
 use crate::cfg::Cfg;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How control leaves a block.
 pub enum Exit {
@@ -22,6 +22,23 @@ pub enum Exit {
         value: Expr,
         groups: Vec<(usize, Vec<i128>, bool)>,
     },
+    /// A statement that encloses code, such as `try`: the node itself holds nothing.
+    /// `body` is what it encloses, `handlers` the other ways into it.
+    /// See [`Source::region`] and [`Source::wrap`].
+    Region {
+        body: usize,
+        handlers: Vec<usize>,
+    },
+    /// control reaches the end of the arm of a [`Exit::Region`] (a `finally`)
+    Leave,
+}
+
+/// The blocks of an [`Exit::Region`].
+pub struct Region {
+    /// inside the enclosed statement: what is not reachable otherwise follows it
+    pub covered: Vec<bool>,
+    /// may be written inside it (`covered`, and code that behaves the same either way)
+    pub allowed: Vec<bool>,
 }
 
 pub trait Source {
@@ -39,6 +56,15 @@ pub trait Source {
     /// The statement that can be repeated instead of jumping to a block that only leaves.
     fn tiny_exit(&mut self, _b: usize) -> Option<Stmt> {
         None
+    }
+    /// The extent of the [`Exit::Region`] at `b`, `None` for other blocks.
+    fn region(&self, _b: usize) -> Option<Region> {
+        None
+    }
+    /// The statement for the [`Exit::Region`] at `b`, with its structured parts
+    /// (`arms` in the order of the handlers).
+    fn wrap(&mut self, _b: usize, body: Vec<Stmt>, _arms: Vec<Vec<Stmt>>) -> Stmt {
+        Stmt::Loop(body)
     }
 }
 
@@ -65,6 +91,15 @@ pub struct Structurizer {
     need_label: BTreeSet<usize>,
     open: Vec<LoopCtx>,
     stops: Vec<usize>,
+    /// what may be written in the region being built
+    fence: Option<Vec<bool>>,
+    /// the regions whose body is being built, outermost first
+    inside: Vec<usize>,
+    placed: Vec<Vec<usize>>,
+    /// the first block of a region's body, written there wherever it lies
+    arm_entry: Option<usize>,
+    /// the handlers being built: what only they lead to belongs to them
+    handlers: Vec<usize>,
 }
 
 impl Structurizer {
@@ -75,6 +110,11 @@ impl Structurizer {
             need_label: BTreeSet::new(),
             open: vec![],
             stops: vec![],
+            fence: None,
+            inside: vec![],
+            placed: vec![],
+            arm_entry: None,
+            handlers: vec![],
         }
     }
 
@@ -109,6 +149,11 @@ impl Structurizer {
         self.emitted[b]
     }
 
+    /// The region nodes in whose body the emitted block `b` ended up.
+    pub fn regions_of(&self, b: usize) -> &[usize] {
+        self.placed.get(b).map_or(&[], |v| v)
+    }
+
     /// Continue with another analysis of the same blocks (code reached from another entry).
     pub fn set_cfg(&mut self, cfg: Cfg) {
         self.cfg = cfg;
@@ -129,15 +174,23 @@ impl Structurizer {
                     Go::Break
                 };
             }
-            if !l.body[t] {
+            if !l.body[t] && !self.belongs(t) {
                 return Go::Goto;
             }
+        }
+        if self.fence.as_ref().is_some_and(|f| !f[t]) && !self.belongs(t) {
+            return Go::Goto;
         }
         if self.emitted[t] {
             Go::Goto
         } else {
             Go::Inline
         }
+    }
+
+    /// `t` is part of the region part being built, though outside the loop around it.
+    fn belongs(&self, t: usize) -> bool {
+        self.arm_entry == Some(t) || self.handlers.iter().any(|&h| self.dominates(h, t))
     }
 
     /// Where the two arms of a branch in `b` meet again, if inside the current region.
@@ -151,7 +204,72 @@ impl Structurizer {
                 return Some(m);
             }
         }
+        if self.fence.as_ref().is_some_and(|f| !f[m]) && self.stops.last() != Some(&m) {
+            return None;
+        }
         (!self.emitted[m]).then_some(m)
+    }
+
+    fn dominates(&self, a: usize, mut b: usize) -> bool {
+        while a != b {
+            match self.cfg.idom[b] {
+                Some(d) if d != b => b = d,
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    /// Where control goes on after the region at `node`.
+    fn follow_of(
+        &self,
+        src: &mut impl Source,
+        node: usize,
+        region: &Region,
+        handlers: &[usize],
+    ) -> Option<usize> {
+        if let Some(m) = self.merge_of(node)
+            && !region.covered[m]
+        {
+            return Some(m);
+        }
+        // otherwise (a part returns or throws): where most edges out of the parts lead,
+        // rather than a mere exit, which can be repeated instead
+        let mut edges: BTreeMap<usize, usize> = BTreeMap::new();
+        for b in 0..self.cfg.n {
+            if self.cfg.rpo_idx[b] == usize::MAX {
+                continue;
+            }
+            for &s in &self.cfg.succs[b] {
+                let from_body = region.covered[b] && !region.covered[s] && !handlers.contains(&s);
+                let from_handler = handlers
+                    .iter()
+                    .any(|&h| self.dominates(h, b) && !self.dominates(h, s));
+                if from_body || from_handler {
+                    *edges.entry(s).or_default() += 1;
+                }
+            }
+        }
+        edges
+            .into_iter()
+            .filter(|&(s, _)| {
+                !self.emitted[s]
+                    && self.fence.as_ref().is_none_or(|f| f[s])
+                    && self.open.last().is_none_or(|l| l.body[s])
+            })
+            .max_by_key(|&(s, n)| {
+                let goes_on = src.tiny_exit(s).is_none();
+                (goes_on, n, std::cmp::Reverse(self.cfg.rpo_idx[s]))
+            })
+            .map(|(s, _)| s)
+    }
+
+    /// A handler of a region.
+    fn handler(&mut self, src: &mut impl Source, start: usize) -> Vec<Stmt> {
+        self.handlers.push(start);
+        let out = self.seq(src, start, false);
+        self.handlers.pop();
+        out
     }
 
     fn push_stop(&mut self, m: Option<usize>) -> bool {
@@ -171,7 +289,9 @@ impl Structurizer {
         let mut forced = force;
         loop {
             if !forced {
-                match self.classify(cur) {
+                let go = self.classify(cur);
+                self.arm_entry = None;
+                match go {
                     Go::Fall => return out,
                     Go::Continue => {
                         out.push(Stmt::Continue);
@@ -208,6 +328,8 @@ impl Structurizer {
             }
             forced = false;
             self.emitted[cur] = true;
+            self.placed.resize(self.cfg.n, vec![]);
+            self.placed[cur] = self.inside.clone();
             out.extend(src.block(cur));
             let (loc, exit) = src.exit(cur);
             out.extend(loc.map(Stmt::Loc));
@@ -219,6 +341,34 @@ impl Structurizer {
                 Exit::Jump(t) => {
                     out.extend(src.edge(cur, t));
                     cur = t;
+                }
+                Exit::Leave => return out,
+                Exit::Region { body, handlers } => {
+                    let Some(region) = src.region(cur) else {
+                        return out;
+                    };
+                    let follow = self.follow_of(src, cur, &region, &handlers);
+                    let pushed = self.push_stop(follow);
+                    let outer = self.fence.clone();
+                    let mut fence = region.allowed;
+                    if let Some(o) = &outer {
+                        fence.iter_mut().zip(o).for_each(|(a, b)| *a &= *b);
+                    }
+                    self.fence = Some(fence);
+                    self.inside.push(cur);
+                    self.arm_entry = Some(body);
+                    let enclosed = self.seq(src, body, false);
+                    self.inside.pop();
+                    self.fence = outer;
+                    let arms = handlers.into_iter().map(|h| self.handler(src, h)).collect();
+                    if pushed {
+                        self.stops.pop();
+                    }
+                    out.push(src.wrap(cur, enclosed, arms));
+                    match follow {
+                        Some(f) => cur = f,
+                        None => return out,
+                    }
                 }
                 Exit::Branch {
                     cond,
@@ -276,7 +426,17 @@ impl Structurizer {
     }
 
     fn emit_loop(&mut self, src: &mut impl Source, h: usize) -> (Stmt, Option<usize>) {
-        let body = self.cfg.loops[&h].clone();
+        let mut body = self.cfg.loops[&h].clone();
+        // what a statement inside the loop encloses is in it, though it may not go round
+        let mut done = vec![false; self.cfg.n];
+        while let Some(node) = (0..self.cfg.n).find(|&b| body[b] && !done[b]) {
+            done[node] = true;
+            if let Some(region) = src.region(node) {
+                for b in 0..self.cfg.n {
+                    body[b] |= region.covered[b] && self.dominates(node, b);
+                }
+            }
+        }
         let mut exits: Vec<usize> = vec![];
         for b in 0..self.cfg.n {
             if body[b] {
@@ -293,6 +453,17 @@ impl Structurizer {
             .copied()
             .find(|s| exits.contains(s))
             .or_else(|| exits.iter().copied().min_by_key(|&e| self.cfg.rpo_idx[e]));
+        // inside a region a `goto` would take them out of it: a way out of the loop
+        // that never comes back is written in the loop
+        if self.fence.is_some() {
+            for b in exits {
+                if Some(b) != exit && self.dominates(h, b) {
+                    for (t, inside) in body.iter_mut().enumerate() {
+                        *inside |= self.dominates(b, t);
+                    }
+                }
+            }
+        }
         self.open.push(LoopCtx {
             header: h,
             exit,

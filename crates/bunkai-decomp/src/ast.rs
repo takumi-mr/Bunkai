@@ -313,6 +313,16 @@ pub enum Stmt {
         value: Expr,
         cases: Vec<Case>,
     },
+    /// exception handling (managed languages only)
+    Try {
+        body: Vec<Stmt>,
+        catches: Vec<Catch>,
+        finally: Vec<Stmt>,
+    },
+    Synchronized {
+        lock: Expr,
+        body: Vec<Stmt>,
+    },
     Break,
     Continue,
     Return(Option<Expr>),
@@ -323,6 +333,14 @@ pub enum Stmt {
     Comment(String),
     /// the statements that follow come from this source location (a marker; prints nothing)
     Loc(u32),
+}
+
+/// A `catch` clause: the exception types it takes and the name it gives them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Catch {
+    pub types: Vec<String>,
+    pub var: String,
+    pub body: Vec<Stmt>,
 }
 
 impl Stmt {
@@ -360,6 +378,7 @@ impl Stmt {
                 f(cond)
             }
             Stmt::Switch { value, .. } => f(value),
+            Stmt::Synchronized { lock, .. } => f(lock),
             Stmt::Return(Some(e)) | Stmt::Throw(e) => f(e),
             _ => {}
         }
@@ -388,6 +407,21 @@ impl Stmt {
                     .flat_map(|c| &c.body)
                     .for_each(|s| s.each_expr(f));
             }
+            Stmt::Try {
+                body,
+                catches,
+                finally,
+            } => {
+                let arms = catches.iter().flat_map(|c| &c.body);
+                body.iter()
+                    .chain(arms)
+                    .chain(finally)
+                    .for_each(|s| s.each_expr(f));
+            }
+            Stmt::Synchronized { lock, body } => {
+                f(lock);
+                body.iter().for_each(|s| s.each_expr(f));
+            }
             Stmt::Return(Some(e)) | Stmt::Throw(e) => f(e),
             _ => {}
         }
@@ -398,6 +432,15 @@ impl Stmt {
             Stmt::If { then, els, .. } => vec![then, els],
             Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Loop(body) => vec![body],
             Stmt::Switch { cases, .. } => cases.iter_mut().map(|c| &mut c.body).collect(),
+            Stmt::Try {
+                body,
+                catches,
+                finally,
+            } => std::iter::once(body)
+                .chain(catches.iter_mut().map(|c| &mut c.body))
+                .chain([finally])
+                .collect(),
+            Stmt::Synchronized { body, .. } => vec![body],
             _ => vec![],
         }
     }
@@ -425,6 +468,21 @@ impl Stmt {
                     .flat_map(|c| &mut c.body)
                     .for_each(|s| s.each_expr_mut(f));
             }
+            Stmt::Try {
+                body,
+                catches,
+                finally,
+            } => {
+                let arms = catches.iter_mut().flat_map(|c| &mut c.body);
+                body.iter_mut()
+                    .chain(arms)
+                    .chain(finally)
+                    .for_each(|s| s.each_expr_mut(f));
+            }
+            Stmt::Synchronized { lock, body } => {
+                f(lock);
+                body.iter_mut().for_each(|s| s.each_expr_mut(f));
+            }
             Stmt::Return(Some(e)) | Stmt::Throw(e) => f(e),
             _ => {}
         }
@@ -440,6 +498,18 @@ impl Stmt {
             Stmt::Switch { cases, .. } => {
                 cases.iter().flat_map(|c| &c.body).for_each(|s| s.walk(f))
             }
+            Stmt::Try {
+                body,
+                catches,
+                finally,
+            } => {
+                let arms = catches.iter().flat_map(|c| &c.body);
+                body.iter()
+                    .chain(arms)
+                    .chain(finally)
+                    .for_each(|s| s.walk(f))
+            }
+            Stmt::Synchronized { body, .. } => body.iter().for_each(|s| s.walk(f)),
             _ => {}
         }
     }
@@ -634,6 +704,31 @@ fn stmt(out: &mut String, s: &Stmt, ind: usize, last: bool) {
         Stmt::Return(None) => line(out, "return;".into()),
         Stmt::Return(Some(e)) => line(out, format!("return {};", expr(e, 0))),
         Stmt::Throw(e) => line(out, format!("throw {};", expr(e, 0))),
+        Stmt::Try {
+            body,
+            catches,
+            finally,
+        } => {
+            line(out, "try {".into());
+            block(out, body, ind + 1);
+            for c in catches {
+                line(
+                    out,
+                    format!("}} catch ({} {}) {{", c.types.join(" | "), c.var),
+                );
+                block(out, &c.body, ind + 1);
+            }
+            if !finally.is_empty() {
+                line(out, "} finally {".into());
+                block(out, finally, ind + 1);
+            }
+            line(out, "}".into());
+        }
+        Stmt::Synchronized { lock, body } => {
+            line(out, format!("synchronized ({}) {{", expr(lock, 0)));
+            block(out, body, ind + 1);
+            line(out, "}".into());
+        }
         Stmt::Goto(l) => line(out, format!("goto {};", label_name(l))),
         Stmt::Label(l) => {
             pad(out, ind.saturating_sub(1));

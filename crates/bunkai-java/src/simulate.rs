@@ -5,6 +5,7 @@
 //! the order of evaluation is that of the bytecode. Values that cross a block
 //! boundary go to variables named after their stack depth (`s0`).
 
+use crate::exceptions::{Kind, Plan, may_throw};
 use crate::types::{self, NULL, OBJECT, STRING};
 use bunkai_core::arch::jvm::{self, BootstrapArg, Constant, JvmImage, Member, Value};
 use bunkai_core::{Function, Insn, Program};
@@ -34,6 +35,10 @@ impl Block {
             Exit::Jump(t) => vec![*t],
             Exit::Branch { then, els, .. } => vec![*els, *then],
             Exit::Switch { groups, .. } => groups.iter().map(|g| g.0).collect(),
+            Exit::Region { body, handlers } => {
+                std::iter::once(*body).chain(handlers.clone()).collect()
+            }
+            Exit::Leave => vec![],
         };
         let mut seen = HashSet::new();
         out.retain(|x| seen.insert(*x));
@@ -56,8 +61,27 @@ pub(crate) struct Simulated {
     pub entry: usize,
     /// the variable that stands for `this` in a method that overwrites it
     pub this_copy: Option<String>,
-    /// handler block and what it catches
+    /// handler block and what it catches, when no `try` statements are built
     pub handlers: Vec<(usize, String)>,
+    /// `try` and `synchronized` statements, outermost first
+    pub tries: Vec<Try>,
+    /// whether each block can raise an exception
+    pub throwing: Vec<bool>,
+}
+
+pub(crate) enum TryKind {
+    /// handler block and caught types of each clause
+    Catch(Vec<(usize, Vec<String>)>),
+    Finally(usize),
+    Synchronized(Expr),
+}
+
+pub(crate) struct Try {
+    pub kind: TryKind,
+    /// the block it starts with
+    pub entry: usize,
+    /// whether each block is inside
+    pub covered: Vec<bool>,
 }
 
 #[derive(Clone)]
@@ -140,6 +164,8 @@ struct Sim<'a> {
     initialized: Vec<u16>,
     slots: HashMap<String, String>,
     stack_vars: HashSet<String>,
+    /// `monitorenter` of a `synchronized` block -> what it locks, once run
+    locks: HashMap<u64, Option<Expr>>,
     // the block being run
     stack: Vec<Item>,
     stmts: Vec<Stmt>,
@@ -148,7 +174,7 @@ struct Sim<'a> {
 }
 
 /// The local slot an instruction stores to, and the kind of what it stores.
-fn stored(code: &[u8]) -> Option<(u16, char)> {
+pub(crate) fn stored(code: &[u8]) -> Option<(u16, char)> {
     const KINDS: [char; 5] = ['I', 'J', 'F', 'D', 'A'];
     match *code {
         [op @ 0x36..=0x3a, slot, ..] => Some((slot.into(), KINDS[usize::from(op - 0x36)])),
@@ -940,6 +966,16 @@ impl Sim<'_> {
                     "Z",
                 );
             }
+            0xc2 if self.locks.contains_key(&i.addr) => {
+                let object = self.value()?;
+                // the copy the compiler keeps for `monitorexit`
+                if let Some(Stmt::Assign(_, e)) = self.stmts.last()
+                    && *e == object
+                {
+                    self.stmts.pop();
+                }
+                self.locks.insert(i.addr, Some(object));
+            }
             0xc2 | 0xc3 => {
                 let object = self.value()?;
                 let what = if op == 0xc2 { "enter" } else { "exit" };
@@ -1083,12 +1119,10 @@ impl Sim<'_> {
         &mut self,
         f: &Function,
         index: &HashMap<u64, usize>,
-        b: usize,
+        last: &Insn,
         ret: &str,
     ) -> Result<Exit, String> {
-        let block = &f.blocks[b];
         let at = |a: u64| index.get(&a).copied().ok_or_else(|| bad("branch target"));
-        let last = block.insns.last().ok_or_else(|| bad("empty block"))?;
         let op = *last.bytes.first().ok_or_else(|| bad("length"))?;
         self.pc = (last.addr - f.addr) as u16;
         let target = || at(last.target.ok_or_else(|| bad("branch target"))?);
@@ -1185,10 +1219,114 @@ fn modifiers(flags: u16) -> String {
     .join(" ")
 }
 
+/// How control leaves the code of a block.
+#[derive(Clone, Copy)]
+enum Tail<'a> {
+    /// by its last instruction
+    Insn(&'a Insn),
+    /// past a copy of a `finally`, to this address
+    Resume(u64),
+    /// the end of a `finally`
+    Leave,
+}
+
+struct Piece<'a> {
+    /// instructions to run before the tail
+    body: Vec<&'a Insn>,
+    tail: Tail<'a>,
+}
+
+/// What is to be run for each block of `f` under `plan`.
+fn pieces<'a>(f: &'a Function, plan: &Plan) -> Result<Vec<Piece<'a>>, String> {
+    f.blocks
+        .iter()
+        .map(|b| {
+            let last = b.insns.last().ok_or_else(|| bad("empty block"))?;
+            let (body, tail) = if plan.leave.contains(&last.addr) {
+                (&b.insns[..b.insns.len() - 1], Tail::Leave)
+            } else if let Some(&to) = plan.skip.get(&last.addr) {
+                (&b.insns[..], Tail::Resume(to))
+            } else {
+                (&b.insns[..b.insns.len() - 1], Tail::Insn(last))
+            };
+            let body = body
+                .iter()
+                .filter(|i| !plan.skip.contains_key(&i.addr))
+                .collect();
+            Ok(Piece { body, tail })
+        })
+        .collect()
+}
+
+/// The block that holds the instruction at `at`.
+fn block_of(f: &Function, at: u64) -> Result<usize, String> {
+    let i = f.blocks.partition_point(|b| b.start <= at);
+    i.checked_sub(1)
+        .filter(|&i| at < f.blocks[i].end)
+        .ok_or_else(|| bad("branch target"))
+}
+
+/// Join a block that only returns a value to the one block that leads to it, so the
+/// value is not kept in a variable only because a protected range ends there.
+fn join_returns(f: &Function, pieces: &mut [Piece]) -> Result<(), String> {
+    let mut preds: Vec<Vec<usize>> = vec![vec![]; pieces.len()];
+    for (i, piece) in pieces.iter().enumerate() {
+        match piece.tail {
+            Tail::Resume(to) => preds[block_of(f, to)?].push(i),
+            Tail::Insn(_) => {
+                for &s in &f.blocks[i].succs {
+                    preds[block_of(f, s)?].push(i);
+                }
+            }
+            Tail::Leave => {}
+        }
+    }
+    for b in 0..pieces.len() {
+        let Tail::Insn(last) = pieces[b].tail else {
+            continue;
+        };
+        let plain = |i: &&Insn| matches!(i.bytes.first(), Some(0x00..=0x11 | 0x15..=0x2d));
+        let returns = matches!(last.bytes.first(), Some(0xac..=0xb1));
+        let [from] = preds[b][..] else {
+            continue;
+        };
+        if !returns || !pieces[b].body.iter().all(plain) || from == b {
+            continue;
+        }
+        let straight = match pieces[from].tail {
+            Tail::Resume(_) => true,
+            // an instruction that goes nowhere else
+            Tail::Insn(i) => {
+                f.blocks[from].succs.len() == 1
+                    && !matches!(
+                        i.bytes.first(),
+                        Some(0x99..=0xa6 | 0xaa | 0xab | 0xc6 | 0xc7)
+                    )
+            }
+            Tail::Leave => false,
+        };
+        if !straight {
+            continue;
+        }
+        let mut moved = std::mem::take(&mut pieces[b].body);
+        if let Tail::Insn(i) = pieces[from].tail
+            && !matches!(i.bytes.first(), Some(0xa7 | 0xc8))
+        {
+            pieces[from].body.push(i);
+        }
+        pieces[from].body.append(&mut moved);
+        pieces[from].tail = Tail::Insn(last);
+    }
+    Ok(())
+}
+
+/// Run the method. With `plan`, `try` statements are described; without, the
+/// handlers are left as they are, with what they cover.
 pub(crate) fn run(
     p: &Program,
     f: &Function,
     renamed: &dyn Fn(u64) -> Option<String>,
+    plan: Option<&Plan>,
 ) -> Result<Simulated, String> {
     let image = p.bin.jvm.as_deref().ok_or("not a Java program")?;
     let method = image
@@ -1212,6 +1350,7 @@ pub(crate) fn run(
         initialized: initializers(method, f),
         slots: HashMap::new(),
         stack_vars: HashSet::new(),
+        locks: HashMap::new(),
         stack: vec![],
         stmts: vec![],
         pc: 0,
@@ -1248,13 +1387,29 @@ pub(crate) fn run(
         .collect();
     let entry = *index.get(&f.addr).ok_or_else(|| bad("no entry block"))?;
 
+    let empty = Plan::default();
+    let structured = plan.is_some();
+    let plan = plan.unwrap_or(&empty);
+    sim.locks = plan
+        .tries
+        .iter()
+        .filter_map(|t| match t.kind {
+            Kind::Synchronized(at) => Some((at, None)),
+            _ => None,
+        })
+        .collect();
+    let mut pieces = pieces(f, plan)?;
+    if !plan.tries.is_empty() {
+        join_returns(f, &mut pieces)?;
+    }
+
     // handler block -> what it catches, and the type of what arrives
     let mut handlers: Vec<(usize, Vec<String>)> = vec![];
     let mut caught_types: HashMap<usize, String> = HashMap::new();
     let first = p.bin.handlers.partition_point(|h| h.start < method.start);
     for h in p.bin.handlers[first..]
         .iter()
-        .take_while(|h| h.start < method.end)
+        .take_while(|h| h.start < method.end && !structured)
     {
         let Some(&b) = index.get(&h.target) else {
             continue;
@@ -1276,17 +1431,47 @@ pub(crate) fn run(
         }
     }
 
+    // where the handlers start, and what is on the stack there
+    let mut starts: Vec<(usize, Vec<Item>)> = handlers
+        .iter()
+        .map(|(b, _)| {
+            let caught = Item::new(Expr::Name("exception".into()), caught_types[b].clone());
+            (*b, vec![caught])
+        })
+        .collect();
+    let at = |a: u64| index.get(&a).copied().ok_or_else(|| bad("handler"));
+    for t in &plan.tries {
+        match &t.kind {
+            Kind::Catch(clauses) => {
+                for (target, classes) in clauses {
+                    let ty = classes
+                        .iter()
+                        .map(|c| match c {
+                            Some(c) => types::of_class(&c.replace('.', "/")),
+                            None => "Ljava/lang/Throwable;".to_string(),
+                        })
+                        .reduce(|a, b| types::join(&a, &b))
+                        .ok_or_else(|| bad("handler"))?;
+                    let caught = Item::new(Expr::Name("exception".into()), ty);
+                    starts.push((at(*target)?, vec![caught]));
+                }
+            }
+            // what it throws again is not written
+            Kind::Finally(target) => starts.push((at(*target)?, vec![])),
+            Kind::Synchronized(_) => {}
+        }
+    }
+
     // run the blocks so that each one follows one that leads to it
     let mut entries: Vec<Option<Vec<Item>>> = vec![None; f.blocks.len()];
     let mut done: Vec<Option<Block>> = f.blocks.iter().map(|_| None).collect();
     entries[entry] = Some(vec![]);
     let mut work = vec![entry];
     // the entry runs first, then the handlers in their order: what they read is set by then
-    for (b, _) in &handlers {
-        if *b != entry {
-            let caught = Item::new(Expr::Name("exception".into()), caught_types[b].clone());
-            entries[*b] = Some(vec![caught]);
-            work.insert(0, *b);
+    for (b, stack) in starts {
+        if b != entry {
+            entries[b] = Some(stack);
+            work.insert(0, b);
         }
     }
     while let Some(b) = work.pop() {
@@ -1296,12 +1481,15 @@ pub(crate) fn run(
         let block = &f.blocks[b];
         sim.stack = entries[b].clone().unwrap_or_default();
         sim.stmts = vec![];
-        let body = block.insns.len().saturating_sub(1);
-        for i in &block.insns[..body] {
+        for i in &pieces[b].body {
             sim.pc = (i.addr - f.addr) as u16;
             sim.step(i)?;
         }
-        let mut exit = sim.finish(f, &index, b, &ret)?;
+        let mut exit = match pieces[b].tail {
+            Tail::Insn(last) => sim.finish(f, &index, last, &ret)?,
+            Tail::Resume(to) => Exit::Jump(block_of(f, to)?),
+            Tail::Leave => Exit::Leave,
+        };
         let loc = Some(u32::from(sim.pc) + 1);
         let mut stmts_exit = Block {
             addr: block.start,
@@ -1309,7 +1497,7 @@ pub(crate) fn run(
             exit: Exit::Jump(0),
             loc,
         };
-        let leaving = if matches!(exit, Exit::End(_)) {
+        let leaving = if matches!(exit, Exit::End(_) | Exit::Leave) {
             vec![]
         } else {
             sim.leave(&mut exit)
@@ -1324,6 +1512,59 @@ pub(crate) fn run(
         }
         done[b] = Some(stmts_exit);
     }
+    // which blocks are inside which statement
+    let ran: Vec<Vec<&Insn>> = pieces
+        .iter()
+        .map(|p| {
+            let mut all = p.body.clone();
+            if let Tail::Insn(i) = p.tail {
+                all.push(i);
+            }
+            all
+        })
+        .collect();
+    let throwing = ran.iter().map(|r| r.iter().any(|i| may_throw(i))).collect();
+    let mut tries = vec![];
+    for t in &plan.tries {
+        let covered: Vec<bool> = ran
+            .iter()
+            .map(|r| r.iter().any(|i| t.covered.contains(&i.addr)))
+            .collect();
+        // entered where the first instruction inside is
+        let first = t.covered.iter().min();
+        let Some(entry) =
+            first.and_then(|a| ran.iter().position(|r| r.iter().any(|i| i.addr == *a)))
+        else {
+            continue;
+        };
+        let kind = match &t.kind {
+            Kind::Catch(clauses) => {
+                let mut list = vec![];
+                for (target, classes) in clauses {
+                    let names = classes
+                        .iter()
+                        .map(|c| match c {
+                            Some(c) => c.rsplit('.').next().unwrap_or(c).replace('$', "."),
+                            None => "Throwable".into(),
+                        })
+                        .collect();
+                    list.push((at(*target)?, names));
+                }
+                TryKind::Catch(list)
+            }
+            Kind::Finally(target) => TryKind::Finally(at(*target)?),
+            Kind::Synchronized(enter) => match sim.locks.get(enter) {
+                Some(Some(lock)) => TryKind::Synchronized(lock.clone()),
+                _ => return Err(bad("monitor")),
+            },
+        };
+        tries.push(Try {
+            kind,
+            entry,
+            covered,
+        });
+    }
+
     // blocks nothing leads to (dead code after `athrow`) are left empty
     let blocks = done
         .into_iter()
@@ -1366,5 +1607,7 @@ pub(crate) fn run(
             .into_iter()
             .map(|(b, text)| (b, text.join(", ")))
             .collect(),
+        tries,
+        throwing,
     })
 }
