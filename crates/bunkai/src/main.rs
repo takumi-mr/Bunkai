@@ -423,7 +423,7 @@ fn main() -> Result<()> {
                 for f in p.functions.values().filter(|f| f.thunk_of.is_none()) {
                     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         let style = Default::default();
-                        bunkai_service::decompile::render(&p, f, lang, style, &|_| None)
+                        bunkai_service::decompile::render(&p, f, lang, style, &|_| None, &[])
                     }));
                     match r {
                         Ok(Ok(r)) => {
@@ -471,7 +471,7 @@ fn main() -> Result<()> {
                 .ok_or_else(|| anyhow!("no function at 0x{addr:x}"))?;
             let style = bunkai_service::decompile::style_for(&p, Some(&types))
                 .map_err(anyhow::Error::msg)?;
-            let r = bunkai_service::decompile::render(&p, f, lang, style, &|_| None)
+            let r = bunkai_service::decompile::render(&p, f, lang, style, &|_| None, &[])
                 .map_err(anyhow::Error::msg)?;
             if ast {
                 for d in &r.functions {

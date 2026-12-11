@@ -3,7 +3,7 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import createClient from "openapi-fetch";
 import type { paths } from "./schema";
-import type { CallGraph, RawOptions } from "./types";
+import type { CallGraph, RawOptions, StructChange } from "./types";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -37,6 +37,7 @@ export const api = {
   setLang: (name: string) => body(client.POST("/api/lang", { body: { name } })),
   setDataModel: (name: string) => body(client.POST("/api/data_model", { body: { name } })),
   renameVar: (addr: string, slot: string, name: string) => body(client.POST("/api/rename_var", { body: { addr, slot, name } })),
+  editStruct: (addr: string, change: StructChange) => body(client.POST("/api/struct", { body: { addr, ...change } })),
   suggestions: () => body(client.GET("/api/suggestions")),
   /** accept (becomes a user name / comment) or reject a provisional AI name; `slot` for a variable */
   resolveSuggestion: (addr: string, accept: boolean, slot?: string) =>

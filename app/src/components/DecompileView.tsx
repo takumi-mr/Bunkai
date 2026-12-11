@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { big } from "../util";
 import { api } from "../api";
 import { useStore } from "../store";
-import type { Decompiled } from "../types";
+import type { Decompiled, FieldRef, StructRef } from "../types";
 
 const KEYWORDS = new Set(["if", "else", "while", "do", "for", "switch", "case", "default", "break", "continue", "return", "goto", "sizeof",
   // Java
@@ -11,8 +11,28 @@ const KEYWORDS = new Set(["if", "else", "while", "do", "for", "switch", "case", 
 const TYPES = new Set(["void", "char", "bool", "short", "int", "long", "signed", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "__int128", "unsigned", "boolean", "byte", "float", "double"]);
 const TOKEN = /(\/\*.*?\*\/|\/\/.*)|("(?:[^"\\]|\\.)*")|(\b0x[0-9a-fA-F]+\b|\b\d+\b)|([A-Za-z_$][\w$]*(?:::[A-Za-z_$][\w$]*)*)/g;
 
+type EditStruct = (struct: string, what: "name" | "type", field?: FieldRef) => void;
+type LineProps = { text: string; d: Decompiled; go: (a: string) => void; rename: (slot: string, current: string) => void; editStruct: EditStruct };
+
+/** A field declaration of structure `st`: its type and its name can be edited. */
+function FieldLine({ st, ...p }: LineProps & { st: StructRef }) {
+  const { t } = useTranslation();
+  const m = /^(\s+)(.*?)([A-Za-z_]\w*);$/.exec(p.text);
+  const field = m && st.fields.find(f => f.name === m[3]);
+  if (!m || !field) return <Line {...p} />;
+  const type = m[2].trimEnd();
+  return (
+    <>
+      {m[1]}
+      <span className="c-edit" title={t("decompile.retypeHint")} onDoubleClick={() => p.editStruct(st.name, "type", field)}><Line {...p} text={type} /></span>
+      {m[2].slice(type.length)}
+      <span className="c-edit" title={t("decompile.renameHint")} onDoubleClick={() => p.editStruct(st.name, "name", field)}>{field.name}</span>;
+    </>
+  );
+}
+
 /** One line of pseudo-C as coloured spans; identifiers that are functions of the binary are links. */
-function Line({ text, d, go, rename }: { text: string; d: Decompiled; go: (a: string) => void; rename: (slot: string, current: string) => void }) {
+function Line({ text, d, go, rename, editStruct }: LineProps) {
   const { t } = useTranslation();
   const { links, names, vars } = d;
   const label = (n: { name: string; prov: boolean }) => n.name + (n.prov ? "?" : "");
@@ -23,7 +43,18 @@ function Line({ text, d, go, rename }: { text: string; d: Decompiled; go: (a: st
     const i = m.index ?? 0;
     if (i > last) out.push(text.slice(last, i));
     const [tok, cmt, str, num, id] = m;
-    if (cmt) out.push(<span key={k++} className="c-cmt">{tok}</span>);
+    const before = text.slice(0, i);
+    const struct = id && before.endsWith("struct ") ? d.structs.find(s => s.name === id) : undefined;
+    // a use `p->name` says which field it is only if one structure has the name
+    const owners = id && before.endsWith("->") ? d.structs.flatMap(s => s.fields.filter(f => f.name === id).map(f => [s, f] as const)) : [];
+    if (struct) {
+      out.push(<span key={k++} className="c-edit" title={t("decompile.renameHint")} onDoubleClick={() => editStruct(struct.name, "name")}>{tok}</span>);
+    } else if (id && before.endsWith("->")) {
+      const [owner] = owners;
+      out.push(owners.length === 1
+        ? <span key={k++} className="c-edit" title={t("decompile.renameHint")} onDoubleClick={() => editStruct(owner[0].name, "name", owner[1])}>{tok}</span>
+        : tok);
+    } else if (cmt) out.push(<span key={k++} className="c-cmt">{tok}</span>);
     else if (str) out.push(<span key={k++} className="c-str">{tok}</span>);
     else if (num) out.push(<span key={k++} className="num">{tok}</span>);
     else if (id && KEYWORDS.has(id)) out.push(<span key={k++} className="c-kw">{tok}</span>);
@@ -48,7 +79,7 @@ function Line({ text, d, go, rename }: { text: string; d: Decompiled; go: (a: st
 
 export function DecompileView() {
   const { t } = useTranslation();
-  const { func, rev, cur, go, select, showToast, renameVar } = useStore();
+  const { func, rev, cur, go, select, showToast, renameVar, editStruct } = useStore();
   const [d, setD] = useState<Decompiled | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -68,6 +99,17 @@ export function DecompileView() {
   }, [func?.addr, rev]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const lines = useMemo(() => (d ? d.c.replace(/\n+$/, "").split("\n") : []), [d]);
+
+  // for each line, the structure whose declaration it is part of
+  const declares = useMemo(() => {
+    let inside: StructRef | undefined;
+    return lines.map(l => {
+      const open = /^struct (\w+) \{$/.exec(l);
+      if (open) inside = d?.structs.find(s => s.name === open[1]);
+      else if (l === "};") inside = undefined;
+      return open ? undefined : inside;
+    });
+  }, [d, lines]);
 
   // lines made from the instruction selected in the listing: those at the nearest address at or before it
   const active = useMemo(() => {
@@ -116,11 +158,13 @@ export function DecompileView() {
           {lines.map((l, i) => {
             const a = d.lines[i];
             const on = active.has(i);
+            const st = declares[i];
+            const line = { text: l, d, go: (x: string) => go(x), rename: renameVar, editStruct };
             return (
               <div key={i} ref={i === firstIdx ? first : undefined}
                 className={"cl" + (on ? " sel" : "") + (a ? " mapped" : "")} title={a ? t("decompile.selectLine", { addr: a }) : undefined}
                 onClick={() => a && select(a)}>
-                <span className="ln">{i + 1}</span><span className="la">{a ? a.replace(/^0x/, "") : ""}</span><span><Line text={l} d={d} go={x => go(x)} rename={renameVar} /></span>
+                <span className="ln">{i + 1}</span><span className="la">{a ? a.replace(/^0x/, "") : ""}</span><span>{st ? <FieldLine st={st} {...line} /> : <Line {...line} />}</span>
               </div>
             );
           })}

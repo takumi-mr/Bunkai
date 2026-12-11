@@ -176,9 +176,9 @@ pub enum Expr {
         signed: bool,
         ptr: Box<Expr>,
     },
-    /// the address of the field at a byte offset of the structure a pointer points to
-    /// (read or written, it prints as `p->field_8`)
-    Field(Box<Expr>, u64),
+    /// the address of a named field of the structure a pointer points to
+    /// (read or written, it prints as `p->name`)
+    Field(Box<Expr>, String),
     /// pointer plus a byte offset
     PtrAdd(Box<Expr>, Box<Expr>),
     /// `base[index]` (the base is a typed pointer, the index counts elements)
@@ -528,11 +528,22 @@ pub struct Function {
     pub structs: Vec<Struct>,
 }
 
-/// A structure as far as a function shows it: what it accesses, at which offsets.
+/// A structure as far as the code shows it: what is accessed, at which offsets.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Struct {
+    /// which structure of the [`crate::structs::Table`] it is
+    pub id: usize,
     pub name: String,
-    pub fields: Vec<(u64, Ty)>,
+    pub fields: Vec<Field>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Field {
+    pub offset: u64,
+    /// width of the accesses
+    pub bits: u32,
+    pub name: String,
+    pub ty: Ty,
 }
 
 // ---------------------------------------------------------------- printing
@@ -645,10 +656,10 @@ pub fn expr(e: &Expr, min: u8) -> String {
         }
         Expr::Cast { ty, signed, e } => format!("({}){}", ty.c(*signed), expr(e, 14)),
         Expr::Deref { ty, signed, ptr } => match &**ptr {
-            Expr::Field(base, offset) => format!("{}->field_{offset:x}", expr(base, 16)),
+            Expr::Field(base, name) => format!("{}->{name}", expr(base, 16)),
             _ => format!("*({} *){}", ty.c(*signed), expr(ptr, 14)),
         },
-        Expr::Field(base, offset) => format!("&{}->field_{offset:x}", expr(base, 16)),
+        Expr::Field(base, name) => format!("&{}->{name}", expr(base, 16)),
         Expr::PtrAdd(p, o) => format!("(char *){} + {}", expr(p, 14), expr(o, 13)),
         Expr::Index(p, i) => format!("{}[{}]", expr(p, 16), expr(i, 0)),
         Expr::Call { callee, args } => {
@@ -846,15 +857,21 @@ impl Function {
         for s in &self.structs {
             let _ = writeln!(o, "struct {} {{", s.name);
             let mut end = 0;
-            for (offset, ty) in &s.fields {
+            for Field {
+                offset,
+                bits,
+                name,
+                ty,
+            } in &s.fields
+            {
                 if *offset > end {
                     let gap = Ty::Int(8).c(true);
                     let _ = writeln!(o, "    {gap} gap_{end:x}[{:#x}];", offset - end);
                 }
                 let t = ty.c(true);
                 let space = if t.ends_with('*') { "" } else { " " };
-                let _ = writeln!(o, "    {t}{space}field_{offset:x};");
-                end = offset + u64::from(ty.bits() / 8);
+                let _ = writeln!(o, "    {t}{space}{name};");
+                end = offset + u64::from(bits / 8);
             }
             o.push_str("};\n\n");
         }
@@ -870,10 +887,11 @@ impl Function {
                 }
             })
             .collect();
+        let ret = self.ret.c(true);
+        let space = if ret.ends_with('*') { "" } else { " " };
         let _ = writeln!(
             o,
-            "{} {}({}) {{",
-            self.ret.c(true),
+            "{ret}{space}{}({}) {{",
             self.name,
             if params.is_empty() {
                 "void".to_string()

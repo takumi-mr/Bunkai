@@ -637,6 +637,41 @@
         }
       }
     },
+    "/api/struct": {
+      "post": {
+        "operationId": "editStruct",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StructRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ack"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/suggestion": {
       "post": {
         "operationId": "resolveSuggestion",
@@ -989,6 +1024,7 @@
           "links",
           "names",
           "vars",
+          "structs",
           "types",
           "detected",
           "lang",
@@ -1066,6 +1102,13 @@
               "type": "string"
             }
           },
+          "structs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StructRef"
+            },
+            "description": "the structures declared at the top of `c`"
+          },
           "types": {
             "type": "string",
             "description": "type spelling in force: auto, fixed, or a data model name"
@@ -1121,6 +1164,28 @@
             "type": "string"
           },
           "name": {
+            "type": "string"
+          }
+        }
+      },
+      "FieldRef": {
+        "type": "object",
+        "required": [
+          "offset",
+          "name",
+          "type"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "offset": {
+            "type": "integer",
+            "format": "int64",
+            "description": "offset in bytes",
+            "minimum": 0
+          },
+          "type": {
             "type": "string"
           }
         }
@@ -1824,6 +1889,65 @@
           "xrefs": {
             "type": "integer",
             "minimum": 0
+          }
+        }
+      },
+      "StructRef": {
+        "type": "object",
+        "description": "A structure recovered by the decompiler, shared by the functions that use it.",
+        "required": [
+          "name",
+          "fields"
+        ],
+        "properties": {
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FieldRef"
+            }
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "StructRequest": {
+        "type": "object",
+        "description": "A change to a recovered structure. A value left out stays, an empty one is restored.",
+        "required": [
+          "addr",
+          "struct"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string",
+            "description": "a function whose pseudo-C declares the structure"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "offset": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "offset of the field to change; left out: the structure itself",
+            "minimum": 0
+          },
+          "struct": {
+            "type": "string",
+            "description": "the structure's current name"
+          },
+          "type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "field type: a C number type or a pointer, of the field's width"
           }
         }
       },

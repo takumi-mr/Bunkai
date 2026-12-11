@@ -1,10 +1,12 @@
 //! Decompilation of one function: lift → LLVM → structure (the glue shared by the CLI and the UI).
 
 use bunkai_core::{Function, Program};
-use bunkai_decomp::{DataModel, Options, TypeStyle, ast, ir};
+use bunkai_decomp::{DataModel, Options, TypeStyle, ast, ir, structs};
 use bunkai_lang::Lang;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 type ParsedModule = Arc<[ir::Func]>;
 type ModuleSlot = Arc<Mutex<Option<ParsedModule>>>;
@@ -15,6 +17,8 @@ struct Analysis {
     caps: HashMap<u64, usize>,
     modules: Mutex<HashMap<u64, ModuleSlot>>,
     arities: Mutex<HashMap<String, usize>>,
+    /// the structures of the whole program (`None`: too large to look at as one)
+    structs: OnceLock<Option<Arc<structs::Table>>>,
 }
 
 fn analysis(p: &Program, lang: &dyn Lang) -> Arc<Analysis> {
@@ -29,6 +33,7 @@ fn analysis(p: &Program, lang: &dyn Lang) -> Arc<Analysis> {
             caps: lang.max_params(p),
             modules: Mutex::default(),
             arities: Mutex::default(),
+            structs: OnceLock::new(),
         })
 }
 
@@ -102,6 +107,36 @@ pub fn optimized(p: &Program, f: &Function, locs: bool, lang: &dyn Lang) -> Resu
 
 /// Decompile the function into AST form (statements carry `Stmt::Loc` markers, see [`line_addrs`]).
 pub fn decompile(p: &Program, f: &Function, lang: &dyn Lang) -> Result<Vec<ast::Function>, String> {
+    Ok(with_structs(p, f, lang, &[])?.0)
+}
+
+/// [`decompile`] with the user's structure edits, and the structures it chose from.
+fn with_structs(
+    p: &Program,
+    f: &Function,
+    lang: &dyn Lang,
+    edits: &[structs::Edit],
+) -> Result<(Vec<ast::Function>, Arc<structs::Table>), String> {
+    // first, so that argument counts are worked out in the same order every time
+    let shared = program_structs(p, lang);
+    let mut fs = plain(p, f, lang)?;
+    let model = model_for(p);
+    let table = shared.unwrap_or_else(|| {
+        let facts: Vec<_> = fs
+            .iter()
+            .take(1)
+            .map(|d| (f.addr, structs::facts(d, model.pointer)))
+            .collect();
+        Arc::new(structs::solve(&facts, &|_| None, model.pointer))
+    });
+    for d in fs.iter_mut().take(1) {
+        table.apply(d, f.addr, edits, &model);
+    }
+    Ok((fs, table))
+}
+
+/// Everything but the structures, which are decided from this form.
+fn plain(p: &Program, f: &Function, lang: &dyn Lang) -> Result<Vec<ast::Function>, String> {
     let module = analysis(p, lang).module(p, f, lang)?;
     let o = options(p, &module, lang);
     Ok(finish(
@@ -114,9 +149,80 @@ pub fn decompile(p: &Program, f: &Function, lang: &dyn Lang) -> Result<Vec<ast::
     ))
 }
 
+/// Structures are shared between functions in programs of at most this many; beyond,
+/// each function has its own, since all of them have to be decompiled to share them.
+const SHARE_LIMIT: usize = 4000;
+
+/// The structures of the program, worked out once from all of its functions.
+fn program_structs(p: &Program, lang: &dyn Lang) -> Option<Arc<structs::Table>> {
+    let analysis = analysis(p, lang);
+    let table = analysis.structs.get_or_init(|| {
+        let functions: Vec<&Function> = p
+            .functions
+            .values()
+            .filter(|g| g.thunk_of.is_none())
+            .collect();
+        if functions.len() > SHARE_LIMIT {
+            return None;
+        }
+        // LLVM takes most of the time and each function is independent: all cores
+        let next = AtomicUsize::new(0);
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        std::thread::scope(|s| {
+            for _ in 0..threads.min(functions.len()) {
+                s.spawn(|| {
+                    while let Some(f) = functions.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let _ = catch_unwind(AssertUnwindSafe(|| analysis.module(p, f, lang)));
+                    }
+                });
+            }
+        });
+        let pointer = model_for(p).pointer;
+        let facts: Vec<(u64, structs::Facts)> = functions
+            .iter()
+            .filter_map(|f| {
+                let fs = catch_unwind(AssertUnwindSafe(|| plain(p, f, lang))).ok()?;
+                Some((f.addr, structs::facts(fs.ok()?.first()?, pointer)))
+            })
+            .collect();
+        let targets = call_targets(p, lang);
+        Some(Arc::new(structs::solve(
+            &facts,
+            &|name| targets.get(name).copied().flatten(),
+            pointer,
+        )))
+    });
+    table.clone()
+}
+
+/// The name a call is printed with -> the function it reaches (`None`: more than one).
+fn call_targets(p: &Program, lang: &dyn Lang) -> HashMap<String, Option<u64>> {
+    let analysis = analysis(p, lang);
+    let names = demangled(p, lang);
+    let mut targets: HashMap<String, Option<u64>> = HashMap::new();
+    for g in p.functions.values() {
+        // the structurer writes every other character of a symbol as `_`
+        let printed = c_ident(&g.name);
+        let reaches = match &g.thunk_of {
+            // a jump to a function of this binary
+            Some(t) => analysis.by_name.get(&bunkai_llvm::ident(t)).copied(),
+            None => Some(g.addr),
+        };
+        let Some(reaches) = reaches else { continue };
+        let printed = names.get(&printed).cloned().unwrap_or(printed);
+        targets
+            .entry(printed)
+            .and_modify(|a| *a = a.filter(|&a| a == reaches))
+            .or_insert(Some(reaches));
+    }
+    targets
+}
+
 /// A decompiled function as text.
 pub struct Rendered {
     pub functions: Vec<ast::Function>,
+    /// the structures the output's are among
+    pub structs: Arc<structs::Table>,
     pub text: String,
     /// the machine address each line was made from
     pub lines: Vec<Option<u64>>,
@@ -128,18 +234,21 @@ pub fn is_java(p: &Program) -> bool {
 }
 
 /// Decompile and print: pseudo-C in `style`, or Java for bytecode. `renamed` gives
-/// the user's names, which only the Java output needs here (the UI maps those of C).
+/// the user's names, which only the Java output needs here (the UI maps those of C),
+/// and `edits` what the user said about structures.
 pub fn render(
     p: &Program,
     f: &Function,
     lang: &dyn Lang,
     style: TypeStyle,
     renamed: &dyn Fn(u64) -> Option<String>,
+    edits: &[structs::Edit],
 ) -> Result<Rendered, String> {
     if is_java(p) {
         let method = bunkai_java::decompile(p, f, renamed)?;
         let (text, lines) = bunkai_java::print(&method);
         return Ok(Rendered {
+            structs: Arc::default(),
             functions: vec![method.function],
             text,
             lines: lines
@@ -148,9 +257,10 @@ pub fn render(
                 .collect(),
         });
     }
-    let functions = decompile(p, f, lang)?;
+    let (functions, structs) = with_structs(p, f, lang, edits)?;
     let (text, lines) = line_addrs(f, &functions, style);
     Ok(Rendered {
+        structs,
         functions,
         text,
         lines,
@@ -178,8 +288,6 @@ pub fn finish(p: &Program, lang: &dyn Lang, mut fs: Vec<ast::Function>) -> Vec<a
             }
         }
         lang.rewrite(p, d);
-        // last: the idioms above read plain offsets
-        bunkai_decomp::structs::recover(d, model_for(p).pointer);
     }
     fs
 }
@@ -349,6 +457,19 @@ impl Arities<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calls_are_found_by_the_name_they_are_printed_with() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/hello_x64.elf");
+        let mut p = crate::analyze_file(file, &bunkai_core::LoadOptions::default()).unwrap();
+        let lang = bunkai_lang::by_id("c").unwrap();
+        let mut fib = p.functions[&analysis(&p, lang).by_name["fib"]].clone();
+        fib.name = "fib.constprop.0".into();
+        let addr = fib.addr;
+        p.add_function(fib);
+        let targets = call_targets(&p, lang);
+        assert_eq!(targets.get("fib_constprop_0"), Some(&Some(addr)));
+    }
 
     #[test]
     fn a_callee_module_is_reused_with_locations_within_one_program() {

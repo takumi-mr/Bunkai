@@ -26,3 +26,6 @@ export type Resolved = Schemas["Resolved"];
 export type CallGraph = Schemas["CallGraph"];
 export type RawOptions = Schemas["RawOptions"];
 export type Decompiled = Schemas["Decompiled"];
+export type StructRef = Schemas["StructRef"];
+export type FieldRef = Schemas["FieldRef"];
+export type StructChange = Omit<Schemas["StructRequest"], "addr">;

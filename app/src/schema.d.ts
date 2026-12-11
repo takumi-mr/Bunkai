@@ -299,6 +299,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/struct": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["editStruct"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/suggestion": {
         parameters: {
             query?: never;
@@ -444,6 +460,8 @@ export interface components {
             names: {
                 [key: string]: components["schemas"]["NameRef"];
             };
+            /** @description the structures declared at the top of `c` */
+            structs: components["schemas"]["StructRef"][];
             /** @description type spelling in force: auto, fixed, or a data model name */
             types: string;
             /** @description C variable name -> stack slot */
@@ -462,6 +480,15 @@ export interface components {
         Export: {
             addr: string;
             name: string;
+        };
+        FieldRef: {
+            name: string;
+            /**
+             * Format: int64
+             * @description offset in bytes
+             */
+            offset: number;
+            type: string;
         };
         Func: {
             addr: string;
@@ -636,6 +663,26 @@ export interface components {
             section: string;
             value: string;
             xrefs: number;
+        };
+        /** @description A structure recovered by the decompiler, shared by the functions that use it. */
+        StructRef: {
+            fields: components["schemas"]["FieldRef"][];
+            name: string;
+        };
+        /** @description A change to a recovered structure. A value left out stays, an empty one is restored. */
+        StructRequest: {
+            /** @description a function whose pseudo-C declares the structure */
+            addr: string;
+            name?: string | null;
+            /**
+             * Format: int64
+             * @description offset of the field to change; left out: the structure itself
+             */
+            offset?: number | null;
+            /** @description the structure's current name */
+            struct: string;
+            /** @description field type: a C number type or a pointer, of the field's width */
+            type?: string | null;
         };
         /** @description A name proposed by a model or an agent; shown as provisional until accepted. */
         Suggestion: {
@@ -1248,6 +1295,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StringEntry"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    editStruct: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StructRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Ack"];
                 };
             };
             default: {
