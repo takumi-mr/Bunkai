@@ -14,7 +14,7 @@ a { color: var(--acc); cursor: pointer; }
 .dim { color: var(--dim); }
 #app { display: grid; grid-template-rows: 38px 1fr 22px; height: 100%; }
 header { display: flex; align-items: center; gap: 8px; padding: 0 10px; background: var(--bg2); border-bottom: 1px solid var(--line); }
-header .logo { font-weight: 700; letter-spacing: .5px; color: var(--acc); }
+header .logo { display: flex; align-items: center; gap: 6px; font-weight: 700; letter-spacing: .5px; color: var(--acc); }
 header .file { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40vw; }
 .sp { flex: 1; }
 .goto { width: 220px; font-family: var(--mono); }

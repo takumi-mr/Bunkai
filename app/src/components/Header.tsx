@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import logo from "../../src-tauri/icons/64x64.png";
 import { api, isTauri } from "../api";
 import { LANGUAGES, setLanguage, type Language } from "../i18n";
 import { useStore } from "../store";
@@ -41,7 +42,7 @@ export function Header() {
 
   return (
     <header>
-      <span className="logo">◆ Bunkai</span>
+      <span className="logo"><img src={logo} alt="" width={22} height={22} />Bunkai</span>
       <span className="file">{info ? `${info.path.split(/[\\/]/).pop()} — ${info.format.toUpperCase()} ${info.arch} ${info.bits}-bit ${info.endian}` : t("header.noFile")}</span>
       <span className="sp" />
       <button title={t("header.back")} onClick={back}>◀</button>
