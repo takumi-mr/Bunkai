@@ -44,6 +44,48 @@ pub struct Counts {
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CompilerVersion {
+    Exact {
+        value: String,
+    },
+    Range {
+        first: String,
+        /// Exclusive upper bound.
+        #[schema(required)]
+        before: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct CompilerInfo {
+    pub toolchain: &'static str,
+    #[schema(required)]
+    pub version: Option<CompilerVersion>,
+}
+
+impl From<bunkai_lang::CompilerMetadata> for CompilerInfo {
+    fn from(info: bunkai_lang::CompilerMetadata) -> Self {
+        use bunkai_lang::VersionEvidence;
+        let format = |bunkai_lang::Version {
+                          major,
+                          minor,
+                          patch,
+                      }| format!("{major}.{minor}.{patch}");
+        Self {
+            toolchain: info.toolchain,
+            version: info.version.map(|version| match version {
+                VersionEvidence::Exact(v) => CompilerVersion::Exact { value: format(v) },
+                VersionEvidence::Range { first, before } => CompilerVersion::Range {
+                    first: format(first),
+                    before: before.map(format),
+                },
+            }),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct Info {
     pub path: String,
     #[schema(value_type = String)]
@@ -57,6 +99,12 @@ pub struct Info {
     pub base: String,
     pub file_size: u64,
     pub libraries: Vec<String>,
+    /// Compiler evidence recovered from this file.
+    #[schema(required)]
+    pub compiler: Option<CompilerInfo>,
+    /// Calling convention selected for native decompilation.
+    #[schema(required)]
+    pub decompile_abi: Option<&'static str>,
     /// annotations are saved to disk
     pub persistent: bool,
     pub counts: Counts,

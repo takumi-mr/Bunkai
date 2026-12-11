@@ -8,6 +8,7 @@
 - [store.ts](src/store.ts) は画面の選択状態やデータ更新を扱います。
 - [DecompileView.tsx](src/components/DecompileView.tsx) は表示名と行ごとの命令アドレスを受け取り、逆アセンブルと選択位置を同期します。
 - API のアドレスは16進文字列で、比較や演算には [util.ts](src/util.ts) の `BigInt` ベースの関数を使います。
+- インスペクタの「プログラム」欄では、実行ファイルから検出したコンパイラとバージョン、デコンパイル時に選択された ABI を表示します。テーブル形式に基づくバージョンは推定範囲で示します。
 - デスクトップ固有の起動処理は [bunkai-app](src-tauri/README.md) にあります。
 
 ## 表示言語と描画

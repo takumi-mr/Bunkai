@@ -429,6 +429,21 @@ export interface components {
             /** @description empty deletes the comment */
             comment: string;
         };
+        CompilerInfo: {
+            toolchain: string;
+            version: components["schemas"]["CompilerVersion"] | null;
+        };
+        CompilerVersion: {
+            /** @enum {string} */
+            kind: "exact";
+            value: string;
+        } | {
+            /** @description Exclusive upper bound. */
+            before: string | null;
+            first: string;
+            /** @enum {string} */
+            kind: "range";
+        };
         Counts: {
             exports: number;
             functions: number;
@@ -540,7 +555,10 @@ export interface components {
             base: string;
             /** Format: int32 */
             bits: number;
+            compiler: components["schemas"]["CompilerInfo"] | null;
             counts: components["schemas"]["Counts"];
+            /** @description Calling convention selected for native decompilation. */
+            decompile_abi: string | null;
             endian: string;
             entry: string;
             /** Format: int64 */

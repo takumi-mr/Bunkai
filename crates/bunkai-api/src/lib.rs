@@ -192,7 +192,7 @@ struct StartupFile {
 #[utoipa::path(get, path = "/api/info", operation_id = "info",
     responses((status = 200, body = Info), (status = "default", body = ErrorBody)))]
 async fn info(State(s): State<St>) -> Reply<Info> {
-    reply(s.svc.info())
+    blocking(move || s.svc.info()).await
 }
 
 #[utoipa::path(get, path = "/api/functions", operation_id = "functions",

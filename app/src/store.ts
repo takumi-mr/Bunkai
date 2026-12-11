@@ -113,8 +113,8 @@ export const useStore = create<State>((set, get) => ({
 
   async refresh() {
     const f = get().func;
-    const [funcs, func] = await Promise.all([api.functions(), f ? api.func(f.addr) : Promise.resolve(null)]);
-    set({ funcs, func, rev: get().rev + 1 });
+    const [info, funcs, func] = await Promise.all([api.info(), api.functions(), f ? api.func(f.addr) : Promise.resolve(null)]);
+    set({ info, funcs, func, rev: get().rev + 1 });
   },
   showToast(msg, ms = 2400) {
     clearTimeout(toastTimer);
