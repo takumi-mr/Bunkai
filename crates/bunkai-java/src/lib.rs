@@ -220,6 +220,13 @@ fn build(
     let reads = count_reads(&body);
     return_directly(&mut body, &reads);
     fold_conditionals(&mut body, &sim.stack_vars, &reads);
+    let types: HashMap<&str, &str> = sim
+        .params
+        .iter()
+        .chain(&sim.locals)
+        .map(|(n, t)| (n.as_str(), t.as_str()))
+        .collect();
+    numbers_from_booleans(&mut body, &types);
     if matches!(body.last(), Some(ast::Stmt::Return(None))) {
         body.pop();
     }
@@ -520,12 +527,11 @@ fn fold_conditionals(
             && stack.contains(a)
         {
             let value = match (x, y) {
-                (Expr::Int(1), Expr::Int(0)) | (Expr::Bool(true), Expr::Bool(false)) => {
-                    cond.clone()
-                }
-                (Expr::Int(0), Expr::Int(1)) | (Expr::Bool(false), Expr::Bool(true)) => {
+                (Expr::Bool(true), Expr::Bool(false)) => cond.clone(),
+                (Expr::Bool(false), Expr::Bool(true)) => {
                     bunkai_decomp::structure::negate(cond.clone())
                 }
+                // numbers stay numbers: where a `boolean` is wanted it is `!= 0`
                 _ => Expr::Cond(
                     Box::new(cond.clone()),
                     Box::new(x.clone()),
@@ -569,12 +575,12 @@ fn fold_conditionals(
                 if let Expr::Bin(op @ (BinOp::Ne | BinOp::Eq), a, b) = x
                     && matches!(&**a, Expr::Var(n) if *n == v)
                     && matches!(**b, Expr::Int(0))
-                    && is_condition(&value)
+                    && let Some(condition) = as_condition(&value)
                 {
                     *x = if *op == BinOp::Ne {
-                        value.clone()
+                        condition
                     } else {
-                        bunkai_decomp::structure::negate(value.clone())
+                        bunkai_decomp::structure::negate(condition)
                     };
                 } else if matches!(x, Expr::Var(n) if *n == v) {
                     *x = value.clone();
@@ -582,6 +588,46 @@ fn fold_conditionals(
             })
         });
         body.remove(i);
+    }
+}
+
+/// The bytecode mixes `boolean` and `int`; Java does not: a condition kept in an
+/// `int` variable is `c ? 1 : 0`.
+fn numbers_from_booleans(body: &mut [ast::Stmt], types: &HashMap<&str, &str>) {
+    use ast::{Expr, Stmt};
+    for s in body.iter_mut() {
+        for b in s.blocks_mut() {
+            numbers_from_booleans(b, types);
+        }
+        let Stmt::Assign(v, e) = s else {
+            continue;
+        };
+        let number = matches!(types.get(v.as_str()), Some(&("I" | "J" | "B" | "S" | "C")));
+        let boolean = match &*e {
+            Expr::Bool(_) => true,
+            Expr::Var(a) => types.get(a.as_str()) == Some(&"Z"),
+            other => is_condition(other),
+        };
+        if number && boolean {
+            let value = std::mem::replace(e, Expr::Int(0));
+            *e = match value {
+                Expr::Bool(b) => Expr::Int(b.into()),
+                c => Expr::Cond(Box::new(c), Box::new(Expr::Int(1)), Box::new(Expr::Int(0))),
+            };
+        }
+    }
+}
+
+/// The condition `e != 0` stands for, if there is a plainer way to write it.
+fn as_condition(e: &ast::Expr) -> Option<ast::Expr> {
+    use ast::Expr;
+    match e {
+        Expr::Cond(c, a, b) => match (&**a, &**b) {
+            (Expr::Int(1), Expr::Int(0)) => Some((**c).clone()),
+            (Expr::Int(0), Expr::Int(1)) => Some(bunkai_decomp::structure::negate((**c).clone())),
+            _ => None,
+        },
+        e => is_condition(e).then(|| e.clone()),
     }
 }
 

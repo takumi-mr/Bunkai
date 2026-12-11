@@ -145,6 +145,10 @@ impl Vars {
         name
     }
 
+    fn type_of(&self, name: &str) -> Option<&str> {
+        self.all.iter().find(|v| v.0 == name).map(|v| v.1.as_str())
+    }
+
     fn temp(&mut self, ty: &str) -> String {
         let name = self.unique(&format!("t{}", self.temps));
         self.temps += 1;
@@ -266,7 +270,7 @@ fn character(v: i128) -> Expr {
 fn coerce(item: Item, want: &str) -> Expr {
     match (want, &item.e) {
         ("Z", Expr::Int(v)) => Expr::Bool(*v != 0),
-        ("C", Expr::Int(v)) => character(*v),
+        ("C", Expr::Int(v @ 0..=0xffff)) => character(*v),
         ("Z", _) if item.ty != "Z" => Expr::bin(BinOp::Ne, item.e, Expr::Int(0)),
         _ => item.e,
     }
@@ -1087,7 +1091,8 @@ impl Sim<'_> {
                 if let Expr::Var(v) = x
                     && assigned.contains(v)
                 {
-                    let t = vars.temp("I");
+                    let ty = vars.type_of(v).unwrap_or("I").to_string();
+                    let t = vars.temp(&ty);
                     stack.insert(t.clone());
                     saved.push(Stmt::Assign(t.clone(), Expr::Var(v.clone())));
                     *v = t;
