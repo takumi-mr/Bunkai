@@ -833,6 +833,131 @@
         }
       }
     },
+    "/api/workspace": {
+      "get": {
+        "summary": "Desktop only: the open workspace (`null` when there is none).",
+        "operationId": "workspace",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceState"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/add": {
+      "post": {
+        "summary": "Desktop only: copy a file into the open workspace and analyse it.",
+        "operationId": "addToWorkspace",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenPathRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Workspace"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/create": {
+      "post": {
+        "summary": "Desktop only: make a directory a new workspace and open it.",
+        "operationId": "createWorkspace",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PathRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Workspace"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/open": {
+      "post": {
+        "summary": "Desktop only: open an existing workspace and its main binary.",
+        "operationId": "openWorkspace",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PathRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Workspace"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/xrefs/{addr}": {
       "get": {
         "operationId": "xrefs",
@@ -2242,6 +2367,64 @@
           },
           "slot": {
             "type": "string"
+          }
+        }
+      },
+      "Workspace": {
+        "type": "object",
+        "description": "The open workspace: a directory that holds the analysed files.",
+        "required": [
+          "path",
+          "files"
+        ],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceFile"
+            }
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "WorkspaceFile": {
+        "type": "object",
+        "description": "A file of the open workspace.",
+        "required": [
+          "id",
+          "path",
+          "role"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "description": "`binary`, `library` or `debug`"
+          }
+        }
+      },
+      "WorkspaceState": {
+        "type": "object",
+        "required": [
+          "workspace"
+        ],
+        "properties": {
+          "workspace": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Workspace"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },

@@ -125,3 +125,41 @@ async fn preflight_is_answered() {
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
     assert_eq!(r.headers()["access-control-allow-headers"], "content-type");
 }
+
+#[tokio::test]
+async fn a_workspace_holds_the_files_that_are_added() {
+    let dir = std::env::temp_dir().join(format!("bunkai-api-ws-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let router = bunkai_api::router(Arc::new(Service::new()), Some(Desktop::default()));
+    let post = |path: &'static str, body: serde_json::Value| {
+        call(&router, Method::POST, path, body.to_string().into_bytes())
+    };
+
+    let (_, state) = call(&router, Method::GET, "/api/workspace", vec![]).await;
+    assert!(state["workspace"].is_null());
+
+    let (status, ws) = post("/api/workspace/create", json!({ "path": dir })).await;
+    assert_eq!(status, StatusCode::OK, "{ws}");
+    let (status, ws) = post("/api/workspace/add", json!({ "path": SAMPLE })).await;
+    assert_eq!(status, StatusCode::OK, "{ws}");
+    assert_eq!(ws["files"][0]["role"], "binary");
+    // the file now lives in the workspace, and is the one that is analysed
+    let name = std::path::Path::new(SAMPLE).file_name().unwrap();
+    assert!(dir.join(name).is_file());
+    let (_, info) = call(&router, Method::GET, "/api/info", vec![]).await;
+    assert!(info["path"].as_str().unwrap().contains("bunkai-api-ws-"));
+
+    // a second app opens the same workspace again
+    let again = bunkai_api::router(Arc::new(Service::new()), Some(Desktop::default()));
+    let (status, _) = call(
+        &again,
+        Method::POST,
+        "/api/workspace/open",
+        json!({ "path": dir }).to_string().into_bytes(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(&again, Method::GET, "/api/info", vec![]).await;
+    assert_eq!(status, StatusCode::OK);
+    std::fs::remove_dir_all(dir).unwrap();
+}

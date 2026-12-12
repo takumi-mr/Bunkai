@@ -187,6 +187,12 @@ struct StartupFile {
     path: Option<String>,
 }
 
+#[derive(Serialize, ToSchema)]
+struct WorkspaceState {
+    #[schema(required)]
+    workspace: Option<Workspace>,
+}
+
 // ------------------------------------------------------------------ handlers
 
 #[utoipa::path(get, path = "/api/info", operation_id = "info",
@@ -390,6 +396,39 @@ async fn project_load(State(s): State<St>, Json(r): Json<PathRequest>) -> Reply<
     reply(read().and_then(|v| s.svc.project_import(v)))
 }
 
+/// Desktop only: the open workspace (`null` when there is none).
+#[utoipa::path(get, path = "/api/workspace", operation_id = "workspace",
+    responses((status = 200, body = WorkspaceState)))]
+async fn workspace(State(s): State<St>) -> Json<WorkspaceState> {
+    Json(WorkspaceState {
+        workspace: s.svc.workspace(),
+    })
+}
+
+/// Desktop only: make a directory a new workspace and open it.
+#[utoipa::path(post, path = "/api/workspace/create", operation_id = "createWorkspace",
+    request_body = PathRequest,
+    responses((status = 200, body = Workspace), (status = "default", body = ErrorBody)))]
+async fn workspace_create(State(s): State<St>, Json(r): Json<PathRequest>) -> Reply<Workspace> {
+    blocking(move || s.svc.workspace_create(&r.path)).await
+}
+
+/// Desktop only: open an existing workspace and its main binary.
+#[utoipa::path(post, path = "/api/workspace/open", operation_id = "openWorkspace",
+    request_body = PathRequest,
+    responses((status = 200, body = Workspace), (status = "default", body = ErrorBody)))]
+async fn workspace_open(State(s): State<St>, Json(r): Json<PathRequest>) -> Reply<Workspace> {
+    blocking(move || s.svc.workspace_open(&r.path)).await
+}
+
+/// Desktop only: copy a file into the open workspace and analyse it.
+#[utoipa::path(post, path = "/api/workspace/add", operation_id = "addToWorkspace",
+    request_body = OpenPathRequest,
+    responses((status = 200, body = Workspace), (status = "default", body = ErrorBody)))]
+async fn workspace_add(State(s): State<St>, Json(r): Json<OpenPathRequest>) -> Reply<Workspace> {
+    blocking(move || s.svc.workspace_add(&r.path, &r.raw.unwrap_or_default())).await
+}
+
 /// Desktop only: the file given on the command line (`bunkai-app <file>`).
 #[utoipa::path(get, path = "/api/startup_file", operation_id = "startupFile",
     responses((status = 200, body = StartupFile)))]
@@ -431,6 +470,10 @@ fn routes(desktop: bool) -> OpenApiRouter<St> {
         .routes(routes!(project_save))
         .routes(routes!(project_load))
         .routes(routes!(startup_file))
+        .routes(routes!(workspace))
+        .routes(routes!(workspace_create))
+        .routes(routes!(workspace_open))
+        .routes(routes!(workspace_add))
 }
 
 /// The `/api/...` routes. `desktop` adds the ones that read and write files by path.

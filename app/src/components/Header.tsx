@@ -7,7 +7,7 @@ import { useStore } from "../store";
 
 export function Header() {
   const { t, i18n } = useTranslation();
-  const { info, back, fwd, go, showToast, setOpenDialog, refresh } = useStore();
+  const { info, back, fwd, go, showToast, setOpenDialog, setWorkspaceDialog, workspace, refresh } = useStore();
   const [q, setQ] = useState("");
 
   const exportProject = async () => {
@@ -52,7 +52,8 @@ export function Header() {
           if (e.key !== "Enter") return;
           try { const r = await api.resolve(q); await go(r.addr); (e.target as HTMLInputElement).blur(); } catch (er) { showToast((er as Error).message); }
         }} />
-      <button onClick={() => setOpenDialog(true)}>{t("header.open")}</button>
+      {isTauri && <button title={workspace?.path} onClick={() => setWorkspaceDialog(true)}>{t("header.workspace")}</button>}
+      <button onClick={() => setOpenDialog(true)}>{t(workspace ? "header.add" : "header.open")}</button>
       <button onClick={importProject} title={t("header.importTitle")}>{t("header.import")}</button>
       <button onClick={exportProject} title={t("header.exportTitle")}>{t("header.export")}</button>
       <button onClick={() => showToast(t("header.help"), 6000)}>?</button>

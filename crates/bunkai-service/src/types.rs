@@ -228,6 +228,22 @@ pub struct Linked {
     pub addr: String,
 }
 
+/// A file of the open workspace.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct WorkspaceFile {
+    pub id: String,
+    pub path: String,
+    /// `binary`, `library` or `debug`
+    pub role: String,
+}
+
+/// The open workspace: a directory that holds the analysed files.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct Workspace {
+    pub path: String,
+    pub files: Vec<WorkspaceFile>,
+}
+
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct Export {
     pub name: String,

@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { api } from "./api";
 import i18n from "./i18n";
 import { findInsn } from "./insn";
-import type { FieldRef, Func, FuncSummary, Info, StringEntry, Symbols } from "./types";
+import type { FieldRef, Func, FuncSummary, Info, StringEntry, Symbols, Workspace } from "./types";
 import { hex } from "./util";
 
 export type LeftTab = "functions" | "imports" | "exports" | "strings" | "sections";
@@ -25,6 +25,9 @@ interface State {
   busy: string | null;
   prompt: PromptState | null;
   openDialog: boolean;
+  /** the directory that holds the analysed files (desktop) */
+  workspace: Workspace | null;
+  workspaceDialog: boolean;
   /** bumps whenever annotations change so views refetch */
   rev: number;
 
@@ -47,13 +50,15 @@ interface State {
   gotoPrompt(): Promise<void>;
   setBusy(msg: string | null): void;
   setOpenDialog(v: boolean): void;
+  setWorkspace(w: Workspace | null): void;
+  setWorkspaceDialog(v: boolean): void;
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
 export const useStore = create<State>((set, get) => ({
   info: null, funcs: [], syms: null, strings: [], func: null, cur: null,
-  ltab: "functions", ctab: "listing", hist: [], hpos: -1, toast: null, busy: null, prompt: null, openDialog: false, rev: 0,
+  ltab: "functions", ctab: "listing", hist: [], hpos: -1, toast: null, busy: null, prompt: null, openDialog: false, workspace: null, workspaceDialog: false, rev: 0,
 
   async loadAll() {
     let info: Info;
@@ -175,4 +180,6 @@ export const useStore = create<State>((set, get) => ({
   },
   setBusy(busy) { set({ busy }); },
   setOpenDialog(openDialog) { set({ openDialog }); },
+  setWorkspace(workspace) { set({ workspace, workspaceDialog: false }); },
+  setWorkspaceDialog(workspaceDialog) { set({ workspaceDialog }); },
 }));

@@ -8,13 +8,19 @@ import type { RawOptions } from "../types";
 const ARCHES = ["x86", "x86_64", "arm", "thumb", "arm64", "mips", "mips64", "ppc", "ppc64", "riscv32", "riscv64"];
 
 export function useOpener() {
-  const { loadAll, showToast, setBusy } = useStore();
+  const { loadAll, showToast, setBusy, setWorkspace } = useStore();
   return async (src: { path: string } | { file: File }, raw: RawOptions = {}) => {
     const name = "path" in src ? src.path.split(/[\\/]/).pop() : src.file.name;
     setBusy(i18n.t("open.analyzing", { name }));
     try {
-      const r = "path" in src ? await api.openPath(src.path, raw) : await api.openFile(src.file, raw);
-      showToast(i18n.t("open.opened", { name, count: r.functions }));
+      if ("path" in src && useStore.getState().workspace) {
+        // the file is copied into the workspace, where its libraries are looked for
+        setWorkspace(await api.addToWorkspace(src.path, raw));
+        showToast(i18n.t("open.added", { name }));
+      } else {
+        const r = "path" in src ? await api.openPath(src.path, raw) : await api.openFile(src.file, raw);
+        showToast(i18n.t("open.opened", { name, count: r.functions }));
+      }
       await loadAll();
     } catch (e) {
       showToast(i18n.t("open.failed", { message: (e as Error).message }), 5000);
@@ -26,7 +32,7 @@ export function useOpener() {
 
 export function OpenDialog() {
   const { t } = useTranslation();
-  const { info, setOpenDialog } = useStore();
+  const { info, setOpenDialog, workspace } = useStore();
   const open = useOpener();
   const [over, setOver] = useState(false);
   const [raw, setRaw] = useState<RawOptions>({ arch: "", base: "0x0", big_endian: false });
@@ -48,6 +54,7 @@ export function OpenDialog() {
     <div className="overlay" onClick={e => e.target === e.currentTarget && info && setOpenDialog(false)}>
       <div className="card">
         <h2>{t("open.title")}</h2>
+        {workspace && <div className="dim">{t("open.into", { path: workspace.path })}</div>}
         <div className={"dz" + (over ? " over" : "")}
           onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
           onDrop={e => { e.preventDefault(); setOver(false); const f = e.dataTransfer.files[0]; if (f) open({ file: f }, raw); }}>

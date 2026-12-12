@@ -9,6 +9,7 @@ import { Inspector } from "./components/Inspector";
 import { DecompileView } from "./components/DecompileView";
 import { Listing } from "./components/Listing";
 import { OpenDialog, useOpener } from "./components/OpenDialog";
+import { WorkspaceDialog } from "./components/WorkspaceDialog";
 import { PromptModal } from "./components/PromptModal";
 import { SymbolPanel } from "./components/SymbolPanel";
 import { findInsn } from "./insn";
@@ -44,7 +45,12 @@ export default function App() {
     (async () => {
       const f = await api.startupFile().catch(() => null);
       if (f) await open({ path: f });
-      else await useStore.getState().loadAll();
+      else {
+        // a workspace that is open already (the page was reloaded)
+        const w = await api.workspace().catch(() => null);
+        if (w) useStore.getState().setWorkspace(w);
+        await useStore.getState().loadAll();
+      }
     })();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -121,7 +127,9 @@ export default function App() {
         <span className="sp" />
         <span>{t(isTauri ? "footer.desktop" : "footer.browser")}</span>
       </footer>
-      {s.openDialog && <OpenDialog />}
+      {isTauri && (s.workspaceDialog || (s.openDialog && !s.workspace))
+        ? <WorkspaceDialog />
+        : s.openDialog && <OpenDialog />}
       <PromptModal />
       {s.toast && <div className="toast">{s.toast}</div>}
       {s.busy && <div className="busy"><div className="spinner" /> {s.busy}</div>}

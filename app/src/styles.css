@@ -112,3 +112,6 @@ button.mini { padding: 0 5px; font-size: 11px; }
 .c-edit { cursor: text; } .c-edit:hover { text-decoration: underline dotted; }
 .c-var { color: #e6e9ef; cursor: text; } .c-var.prov { color: #c3a6ff; }
 .decomp .dbar select { background: var(--bg3); color: var(--fg); border: 1px solid var(--line); border-radius: 3px; font: inherit; font-size: 12px; padding: 1px 4px; }
+.recent { list-style: none; margin: 6px 0 0; padding: 0; max-height: 180px; overflow: auto; }
+.recent li { padding: 3px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.recent a { cursor: pointer; color: var(--acc); }
