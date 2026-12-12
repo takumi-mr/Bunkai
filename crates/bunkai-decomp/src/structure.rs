@@ -864,7 +864,9 @@ fn drop_assigns(b: &mut Vec<Stmt>, read: &HashSet<String>, changed: &mut bool) {
         match s {
             Stmt::Assign(v, e) if !read.contains(&v) => {
                 *changed = true;
-                if e.has_effect() {
+                // a read whose value nobody uses (the table entry of a jump that became a
+                // `switch`) is not worth a statement; a call is kept for what it does
+                if e.has_call() {
                     b.push(Stmt::Expr(e));
                 }
             }
