@@ -2,7 +2,7 @@
 
 use super::capstone::{CsDecoder, CsEngine, Semantics, abs_imm_ref};
 use super::x86_switch;
-use crate::disasm::{Insn, hex_or_dec};
+use crate::disasm::{Insn, JumpTable, hex_or_dec};
 use crate::loader::{Arch, Binary};
 use crate::plugin::{ArchPlugin, CodeDecoder, PluginInfo, PluginKind};
 use std::collections::BTreeMap;
@@ -37,7 +37,7 @@ impl Semantics for X86 {
         bin: &Binary,
         before: &BTreeMap<u64, Insn>,
         jump: &Insn,
-    ) -> Vec<u64> {
+    ) -> Option<JumpTable> {
         x86_switch::jump_table(mode, bin, before, jump)
     }
     fn is_halt(&self, m: &str) -> bool {

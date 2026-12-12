@@ -27,6 +27,17 @@ fn check_table(p: &Program, name: &str, cases: usize) {
     let jump = b.insns.last().unwrap();
     assert_eq!(jump.targets.len(), cases, "{name}: {:x?}", jump.targets);
     assert_eq!(b.succs, jump.targets, "{name}: the blocks follow the table");
+    // the table keeps the order of the indices, and says where the index is read
+    let table = &f.jump_tables[&jump.addr];
+    let mut sorted = table.entries.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted, jump.targets, "{name}");
+    assert!(table.entries.len() >= cases, "{name}");
+    assert!(
+        table.index_at <= jump.addr && b.insns.iter().any(|i| i.addr == table.index_at),
+        "{name}"
+    );
     // the cases are blocks of the function, each reached now
     for t in &jump.targets {
         assert!(f.blocks.iter().any(|x| x.start == *t), "{name}: {t:#x}");
@@ -87,6 +98,9 @@ fn a_table_of_addresses_is_resolved() {
     let f = &p.functions[&0x1000];
     let jump = dispatch(f).insns.last().unwrap();
     assert_eq!(jump.targets, [0x1010, 0x1011, 0x1012]);
+    // the jump itself reads the index
+    assert_eq!(f.jump_tables[&jump.addr].index_at, jump.addr);
+    assert_eq!(f.jump_tables[&jump.addr].entries, [0x1010, 0x1011, 0x1012]);
     assert_eq!(f.blocks.len(), 6, "{:#?}", f.blocks);
 }
 

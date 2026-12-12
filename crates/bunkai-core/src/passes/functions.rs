@@ -223,6 +223,7 @@ fn explore(p: &Program, dec: &dyn CodeDecoder, start: u64, known: &HashSet<u64>)
     let mut eff: HashMap<u64, (Flow, Option<u64>)> = HashMap::new();
     let mut leaders: BTreeSet<u64> = BTreeSet::from([start]);
     let mut calls: BTreeSet<u64> = BTreeSet::new();
+    let mut jump_tables = BTreeMap::new();
     let mut work = vec![start];
     // handlers whose protected range turned out to be part of this function
     let mut handled: HashSet<usize> = HashSet::new();
@@ -244,8 +245,14 @@ fn explore(p: &Program, dec: &dyn CodeDecoder, start: u64, known: &HashSet<u64>)
             let Some(mut i) = dec.decode(bin, code, a) else {
                 break;
             };
-            if i.flow == Flow::IndirectJump && i.targets.is_empty() {
-                i.targets = dec.jump_table(bin, &insns, &i);
+            if i.flow == Flow::IndirectJump
+                && i.targets.is_empty()
+                && let Some(t) = dec.jump_table(bin, &insns, &i)
+            {
+                i.targets = t.entries.clone();
+                i.targets.sort_unstable();
+                i.targets.dedup();
+                jump_tables.insert(i.addr, t);
             }
             for (k, h) in bin.handlers.iter().enumerate().skip(first_handler) {
                 if h.start > a {
@@ -411,6 +418,7 @@ fn explore(p: &Program, dec: &dyn CodeDecoder, start: u64, known: &HashSet<u64>)
         blocks,
         calls: calls.into_iter().collect(),
         thunk_of: None,
+        jump_tables,
     }
 }
 
