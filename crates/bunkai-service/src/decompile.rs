@@ -27,6 +27,8 @@ struct Analysis {
     targets: OnceLock<HashMap<String, Option<u64>>>,
     /// string literals by global name and by address, see [`options`]
     strings: OnceLock<Literals>,
+    /// see [`demangled`]
+    names: OnceLock<Arc<HashMap<String, String>>>,
 }
 
 /// What is learnt by decompiling every function of a program.
@@ -53,6 +55,7 @@ fn analysis(p: &Program, lang: &dyn Lang) -> Arc<Analysis> {
             whole: OnceLock::new(),
             targets: OnceLock::new(),
             strings: OnceLock::new(),
+            names: OnceLock::new(),
         })
 }
 
@@ -509,8 +512,16 @@ pub fn finish(p: &Program, lang: &dyn Lang, mut fs: Vec<ast::Function>) -> Vec<a
 }
 
 /// C identifier of a symbol as the decompiler first prints it -> the one its language reads as.
-pub fn demangled(p: &Program, lang: &dyn Lang) -> std::collections::HashMap<String, String> {
-    let mut m = std::collections::HashMap::new();
+///
+/// Worked out once per program: demangling every symbol for each function made
+/// the decompilation of a program quadratic in its number of functions.
+pub fn demangled(p: &Program, lang: &dyn Lang) -> Arc<HashMap<String, String>> {
+    let names = &analysis(p, lang).names;
+    Arc::clone(names.get_or_init(|| Arc::new(demangle_all(p, lang))))
+}
+
+fn demangle_all(p: &Program, lang: &dyn Lang) -> HashMap<String, String> {
+    let mut m = HashMap::new();
     for l in p.labels.values() {
         if let Some(d) = lang.demangle(l) {
             m.insert(c_ident(l), display_ident(lang, &d));
