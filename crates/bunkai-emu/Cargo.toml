@@ -1,0 +1,14 @@
+[package]
+name = "bunkai-emu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+# `cdylib` is the WebAssembly module of the GUI; `rlib` is for the tests and Rust users
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+
+[dev-dependencies]
+bunkai-core = { path = "../bunkai-core" }

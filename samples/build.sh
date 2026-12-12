@@ -1,5 +1,6 @@
 #!/bin/sh
-# Rebuilds the test binaries. Needs gcc, clang, lld (ld.lld, lld-link, ld64.lld), llvm-dlltool.
+# Rebuilds the test binaries. Needs gcc, clang, lld (ld.lld, lld-link, ld64.lld), llvm-dlltool,
+# and binutils for RISC-V (riscv64-linux-gnu-ld).
 set -e
 cd "$(dirname "$0")"
 gcc -O1 -o hello_x64.elf hello.c
@@ -11,6 +12,9 @@ for t in aarch64-linux-gnu:arm64 riscv64-linux-gnu:rv64 mips-linux-gnu:mips armv
   clang -O1 --target=$tt $extra -w -c hello_nohdr.c -o hello_$n.o
   ld.lld -o hello_$n.elf hello_$n.o --unresolved-symbols=ignore-all -e main --pie -z notext
 done
+# a freestanding RV32IM program that the emulator can run (no libc)
+clang -O1 --target=riscv32 -march=rv32im -mabi=ilp32 -ffreestanding -fno-pic -fno-builtin -w -c emu_rv32.c -o emu_rv32.o
+riscv64-linux-gnu-ld -m elf32lriscv -Ttext=0x10000 -e _start --no-relax -o emu_rv32.elf emu_rv32.o
 clang -O1 --target=x86_64-pc-windows-msvc -c pe.c -o pe.obj
 llvm-dlltool -m i386:x86-64 -d k32.def -l k32.lib
 llvm-dlltool -m i386:x86-64 -d u32.def -l u32.lib
