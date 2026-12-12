@@ -581,7 +581,9 @@ define i64 @f(i32 %a) {{
     };
     assert!(!ir("nneg ").contains("uint32_t"), "{}", ir("nneg "));
     assert!(ir("").contains("uint32_t"), "{}", ir(""));
+}
 
+#[test]
 fn a_zero_extended_32_bit_value_is_unsigned_and_assigned_without_a_cast() {
     let out = c(r#"
 define i64 @f(ptr %p, ptr %q) {
