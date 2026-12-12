@@ -97,6 +97,7 @@ AI の名前候補と実行中の対象へのデバッグ接続は、必要に�
 | [bunkai-decomp](../crates/bunkai-decomp/README.md) | CFG の構造化、AST、型復元、C 出力 |
 | [bunkai-lang](../crates/bunkai-lang/README.md) | ネイティブの言語検出、ABI、名前と AST の調整 |
 | [bunkai-java](../crates/bunkai-java/README.md) | JVM のスタック・例外の解析と Java 風の出力 |
+| [bunkai-emu](../crates/bunkai-emu/README.md) | サンドボックスでの 1 命令ずつの実行（WebAssembly でも動く）、ブレークポイント |
 | [bunkai-service](../crates/bunkai-service/README.md) | 解析の呼び出し、セッション、注釈、プロジェクト |
 | [bunkai-api](../crates/bunkai-api/README.md) | 共通 HTTP ルータと OpenAPI |
 | [bunkai](../crates/bunkai/README.md) | CLI とブラウザ版の起動 |

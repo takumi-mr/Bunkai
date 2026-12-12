@@ -31,6 +31,8 @@ export const api = {
   xrefs: (addr: string) => body(client.GET("/api/xrefs/{addr}", at(addr))),
   // openapi-fetch widens tuples to arrays, so the schema type is restated
   callgraph: (addr: string) => body(client.GET("/api/callgraph/{addr}", at(addr))) as Promise<CallGraph>,
+  /** the memory image of the program, for the emulator */
+  image: () => body(client.GET("/api/image")),
   hex: (addr: string, len = 2048) => body(client.GET("/api/hex", { params: { query: { addr, len } } })),
   resolve: (q: string) => body(client.GET("/api/resolve", { params: { query: { q } } })),
   rename: (addr: string, name: string) => body(client.POST("/api/rename", { body: { addr, name } })),

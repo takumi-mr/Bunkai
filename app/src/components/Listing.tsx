@@ -2,9 +2,10 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { displayComment } from "../insn";
+import { useEmu } from "../emu/store";
 import { useStore } from "../store";
 import type { Insn } from "../types";
-import { big, pad } from "../util";
+import { big, hex, pad } from "../util";
 import { Operands } from "./Operands";
 
 type Row = { kind: "header" } | { kind: "label"; addr: string; text: string; xrefs: number } | { kind: "insn"; ins: Insn } | { kind: "gap" };
@@ -15,6 +16,11 @@ export function Listing() {
   // JVM mnemonics (`invokeinterface`) need a wider column
   const jvm = useStore(s => s.info?.arch === "jvm");
   const scroller = useRef<HTMLDivElement>(null);
+  // the emulator marks the instruction it is about to run, and keeps the breakpoints
+  const emuOpen = useEmu(s => s.open);
+  const emuPc = useEmu(s => (s.open && s.status !== "error" && s.status !== "loading" ? hex(s.pc) : null));
+  const breakpoints = useEmu(s => s.breakpoints);
+  const toggleBreakpoint = useEmu(s => s.toggleBreakpoint);
 
   const rows = useMemo((): Row[] => {
     if (!func) return [];
@@ -71,9 +77,15 @@ export function Listing() {
             );
           const ins = r.ins;
           const ac = displayComment(ins, func);
+          const isPc = emuPc === ins.a;
+          const isBp = breakpoints.includes(ins.a);
           return (
-            <div key={it.key} className={"lrow" + (cur === ins.a ? " sel" : "")} style={style}
+            <div key={it.key} className={"lrow" + (cur === ins.a ? " sel" : "") + (isPc ? " pc" : "")} style={style}
               onClick={() => select(ins.a)} onDoubleClick={() => ins.t && go(ins.t)}>
+              {emuOpen && (
+                <span className={"gt" + (isBp ? " bp" : "")} title={t("emu.breakpointTitle")}
+                  onClick={e => { e.stopPropagation(); toggleBreakpoint(ins.a); }}>{isPc ? "▶" : isBp ? "●" : ""}</span>
+              )}
               <span className="ad">{pad(ins.a)}</span>
               <span className="by">{ins.b.slice(0, 20)}</span>
               <span className="mn">{ins.m}</span>

@@ -39,13 +39,19 @@ jobs:
           ref: ${{ inputs.ref }}
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.target }},wasm32-unknown-unknown
       - uses: oven-sh/setup-bun@v2
       - name: Linux system deps for Tauri
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev gdbserver
+      # the emulator is a WebAssembly module that the frontend bundles (see `task emu:wasm`)
+      - name: Emulator (WebAssembly)
+        shell: bash
+        run: |
+          cargo build --release -p bunkai-emu --target wasm32-unknown-unknown
+          cp target/wasm32-unknown-unknown/release/bunkai_emu.wasm app/src/emu/bunkai_emu.wasm
       - name: Frontend
         working-directory: app
         run: |

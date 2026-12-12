@@ -21,6 +21,7 @@ Ghidra / IDA のようなバイナリ解析プラットフォームです。Rust
 | CLI | `info` `funcs` `disasm` `strings` `imports` `xrefs` `export` (JSON) `plugins` `mcp` `label` `lift` `project` |
 | AI による仮ラベル | `bunkai label` が、関数・変数・グローバルの名前を Claude に推測させ、確信度つきの仮の名前（`name?`）として付ける |
 | AI エージェント | `bunkai mcp` で MCP サーバとして動作。静的解析・リネーム/コメント・デバッガ・UART をツールとして提供し、すべての操作を記録 |
+| エミュレータ | プログラムをブラウザ / アプリの中のサンドボックス（WebAssembly）で 1 命令ずつ実行し、レジスタとメモリを見ながらデバッグする。ブレークポイント・ウォッチポイントに対応し、リスティングと連動する。今は RISC-V RV32IM（OS なしで始まるプログラム）だけ |
 | デバッグ | GDB リモートプロトコル（gdbserver / QEMU / OpenOCD / J-Link / Black Magic Probe）と UART コンソール |
 
 ## 使い方
@@ -121,6 +122,19 @@ claude mcp add bunkai -- /path/to/bunkai mcp --allow-hw --journal bunkai-journal
 | `Enter` / ダブルクリック | 参照先へ移動 |
 | `Esc` / `Alt+←` / `Alt+→` | 戻る / 進む |
 | `↑` `↓` | 行の移動 |
+| `F7` / `F8` / `F9` | エミュレータのステップ / 一時停止 / 実行 |
+
+### エミュレータ
+
+ヘッダの `エミュレータ`（`Emulator`）で、リスティングの下にパネルを開きます。プログラムを読み込んで開始位置から実行し、ステップ（`F7`）・実行（`F9`）・一時停止（`F8`）で進めます。
+
+- 次に実行する命令の行に ▶ が付き、ステップのたびにリスティングが追従します。リスティングの左端をクリックすると、その命令にブレークポイントを設定します（再度クリックで解除）。
+- レジスタは、直前の実行で変わったものが黄色になります。値をクリックすると書き換えられます。
+- メモリの表示位置はアドレスの入力で変えられます。`監視`（`Watch`）は、表示の先頭の 4 バイトに書き込まれたら止めます。
+- 標準出力への `write` と `exit` のシステムコール（Linux の番号）だけを実装しています。出力はパネルに出ます。
+- 実行は WebAssembly のメモリの中だけで行います。命令数の上限があるので、無限ループでも一時停止できます。
+
+[samples/emu_rv32.elf](samples/emu_rv32.c)（OS なしで始まる RV32IM のプログラム）で動作を確認しています。ほかの形式やアーキテクチャのプログラムは、`Cpu` の実装がないものは起動時に「エミュレートできません」と表示します。実装の説明は [crates/bunkai-emu](crates/bunkai-emu/README.md) です。
 
 ### デコンパイラ（LLVM IR へのリフト）
 
@@ -214,6 +228,7 @@ crates/
   bunkai-ai/           Claude API のクライアントと、仮の名前付け（bunkai label）
   bunkai-llvm/         LLVM IR へのリフト（x86-64 / AArch64 / RISC-V）と、LLVM による最適化
   bunkai-lang/         言語プロファイル（C / Rust / Go）：検出・呼び出し規約・デマングル・イディオム書き換え
+  bunkai-emu/          サンドボックス内で 1 命令ずつ実行するエミュレータ（RV32IM）。GUI へは WebAssembly で組み込む
   bunkai-decomp/       最適化後の IR から AST（構造化）と疑似 C を作る（LLVM にも解析エンジンにも依存しない）
   bunkai/              CLI + ブラウザ版のサーバ。app/dist を埋め込む
 app/                   フロントエンド（bun + Vite + React + TypeScript + zustand）

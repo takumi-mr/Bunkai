@@ -116,3 +116,35 @@ button.mini { padding: 0 5px; font-size: 11px; }
 .recent li { padding: 3px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .recent a { cursor: pointer; color: var(--acc); }
 header select.files { max-width: 240px; }
+
+/* emulator */
+header button.on { border-color: var(--acc); color: var(--acc); }
+.lrow .gt { width: 2ch; flex: none; cursor: pointer; color: var(--yellow); text-align: center; margin-left: -1ch; margin-right: 1ch; }
+.lrow .gt.bp { color: var(--red); }
+.lrow .gt:hover:empty::after { content: "●"; color: #5c6370; }
+.lrow.pc { background: #3a3520; }
+.lrow.pc.sel { background: #44402a; }
+.emu { flex: 0 0 330px; display: flex; flex-direction: column; min-height: 0; border-top: 2px solid var(--line); background: var(--bg2); }
+.emu-bar { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-bottom: 1px solid var(--line); flex: none; white-space: nowrap; overflow: hidden; }
+.emu-bar .mono, .emu .mono { font-family: var(--mono); font-size: 12px; }
+.emu-next { color: var(--mn); overflow: hidden; text-overflow: ellipsis; }
+.emu-stop { color: var(--yellow); overflow: hidden; text-overflow: ellipsis; }
+.emu-stop.fault, .emu-stop.illegal, .emu-stop.misaligned { color: var(--red); }
+.emu-error { padding: 12px; color: var(--red); }
+.emu-body { flex: 1; display: grid; grid-template-columns: 330px minmax(0, 1fr) minmax(0, 1fr); min-height: 0; }
+.emu-col { overflow: auto; padding: 4px 8px; border-right: 1px solid var(--line); min-width: 0; }
+.emu-col h4 { margin: 2px 0 4px; font-size: 12px; color: var(--dim); display: flex; align-items: center; gap: 6px; }
+.emu-col h4 input { width: 12ch; padding: 1px 4px; }
+.emu-col h4 button { padding: 1px 6px; }
+.emu-regs .regs { display: grid; grid-auto-flow: column; grid-template-rows: repeat(16, auto); grid-template-columns: 1fr 1fr; column-gap: 12px; }
+.emu-regs .regs > div { display: flex; gap: 8px; line-height: 17px; }
+.emu-regs .regs .dim { width: 4ch; }
+.emu-regs .val { cursor: pointer; }
+.emu-regs .val:hover { background: var(--bg3); }
+.regs .chg .val, .mem .chg { color: var(--yellow); }
+.mem { white-space: pre; line-height: 17px; }
+.mem .z { color: #4b515c; }
+.mem .a { color: var(--addr); }
+.emu-out pre { margin: 0 0 8px; max-height: 130px; overflow: auto; white-space: pre-wrap; background: var(--bg); padding: 4px; min-height: 40px; }
+.chip { display: inline-block; margin: 0 6px 4px 0; padding: 0 6px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
+.chip:hover { border-color: var(--red); }
