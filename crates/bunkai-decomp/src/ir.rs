@@ -431,7 +431,73 @@ fn parse_define(l: &str) -> Result<Func, String> {
     })
 }
 
+/// `%d = call i64 @__bunkai_ret0(i64 %r)` only keeps LLVM from replacing the result `%r` of a
+/// call with a constant that an equality test implies (the other `__bunkai_retN(%r)` reads
+/// name the call by it). It is the same value as `%r`: drop it and read `%r` instead.
+fn fold_first_result(src: &str) -> std::borrow::Cow<'_, str> {
+    if !src.contains("@__bunkai_ret0(") {
+        return src.into();
+    }
+    let mut out = String::with_capacity(src.len());
+    let mut rest = src;
+    while !rest.is_empty() {
+        // one function: up to the next `define`
+        let end = rest[1..].find("\ndefine ").map_or(rest.len(), |i| i + 2);
+        let (chunk, tail) = rest.split_at(end);
+        rest = tail;
+        let mut alias: std::collections::HashMap<&str, &str> = Default::default();
+        for l in chunk.lines() {
+            let t = l.trim();
+            if let Some((d, call)) = t.split_once(" = call ")
+                && let Some(arg) = call.split_once("@__bunkai_ret0(").map(|x| x.1)
+                && let Some(r) = arg
+                    .split(')')
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .last()
+                && d.starts_with('%')
+                && r.starts_with('%')
+            {
+                alias.insert(d, r);
+            }
+        }
+        if alias.is_empty() {
+            out.push_str(chunk);
+            continue;
+        }
+        for l in chunk.split_inclusive('\n') {
+            if l.contains("@__bunkai_ret0(")
+                && alias.contains_key(l.trim().split(' ').next().unwrap_or(""))
+            {
+                continue;
+            }
+            let mut i = 0;
+            let b = l.as_bytes();
+            while i < l.len() {
+                if b[i] == b'%' {
+                    let mut j = i + 1;
+                    while j < l.len()
+                        && (b[j].is_ascii_alphanumeric() || matches!(b[j], b'_' | b'.' | b'-'))
+                    {
+                        j += 1;
+                    }
+                    out.push_str(alias.get(&l[i..j]).copied().unwrap_or(&l[i..j]));
+                    i = j;
+                } else {
+                    let c = l[i..].chars().next().unwrap();
+                    out.push(c);
+                    i += c.len_utf8();
+                }
+            }
+        }
+    }
+    out.into()
+}
+
 pub fn parse_module(src: &str) -> Result<Vec<Func>, String> {
+    let folded = fold_first_result(src);
+    let src: &str = &folded;
     let mut funcs = vec![];
     let mut cur: Option<Func> = None;
     let mut block: Option<(String, Vec<Inst>)> = None;
@@ -1169,6 +1235,37 @@ fn parse_call(dest: Option<String>, body: &str) -> Result<Item, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_first_result_register_as_the_call_result() {
+        let ir = r#"
+define i64 @f(i64 %a) {
+entry:
+  %c = call i64 @g(i64 %a)
+  %c0 = call i64 @__bunkai_ret0(i64 %c)
+  %c1 = call i64 @__bunkai_ret1(i64 %c)
+  %t = icmp eq i64 %c0, 0
+  br i1 %t, label %x, label %y
+x:
+  %p = phi i64 [ %c0, %entry ]
+  ret i64 %p
+y:
+  ret i64 %c1
+}
+"#;
+        let m = parse_module(ir).unwrap();
+        let entry = &m[0].blocks[0];
+        assert_eq!(entry.insts.len(), 3, "{entry:?}");
+        assert!(
+            matches!(&entry.insts[2].op, Op::Icmp { .. }),
+            "{:?}",
+            entry.insts[2]
+        );
+        let Op::Phi { incoming } = &m[0].blocks[1].insts[0].op else {
+            panic!("phi")
+        };
+        assert_eq!(incoming[0].0, Value::Local("c".into()));
+    }
 
     #[test]
     fn reads_debug_records_and_ignores_zero_lines() {

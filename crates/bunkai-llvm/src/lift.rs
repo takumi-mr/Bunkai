@@ -918,7 +918,15 @@ impl Lifter<'_> {
             }
         }
         if !survives(self.return_index()) {
-            self.emit(format!("store {word} {r}, ptr %{}", self.return_reg()));
+            // With further result registers, the first one is read through `__bunkai_ret0`
+            // as well: an equality test on it then cannot replace the call result that
+            // the `__bunkai_retN` reads name with a constant.
+            let first = if self.abi.results.is_empty() {
+                r.clone()
+            } else {
+                self.extra_result(0, &r)
+            };
+            self.emit(format!("store {word} {first}, ptr %{}", self.return_reg()));
         }
         // further result registers: values the callee produced, known only through the call
         for (k, reg) in self.abi.results.clone().into_iter().enumerate() {
