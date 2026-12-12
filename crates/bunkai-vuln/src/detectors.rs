@@ -8,6 +8,7 @@
 use crate::{
     Detector, Evidence, Finding, IrContext, Location, RuleMeta, Severity, StepKind, TraceStep,
 };
+use bunkai_decomp::ast::Ty;
 use bunkai_decomp::ir::{Inst, Op, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -526,12 +527,201 @@ impl Detector for FormatString {
     }
 }
 
+// ------------------------------------------------------------------ stack buffer
+
+/// A write whose length is known, into a buffer on the stack (CWE-121).
+pub struct StackOverflow;
+
+/// The least distance between two addresses of the frame that makes them two objects.
+const MIN_OBJECT: i64 = 8;
+
+/// How a call's length is known.
+#[derive(Clone, Copy)]
+enum Len {
+    /// the NUL-terminated constant at this argument, and its terminator
+    CString(usize),
+    /// a constant at this argument
+    Arg(usize),
+    /// a constant format (without conversions) at this argument, and the terminator
+    Format(usize),
+    /// the product of two constant arguments
+    Product(usize, usize),
+}
+
+/// (callee, index of the destination, the length)
+const WRITES: &[(&str, usize, Len)] = &[
+    ("strcpy", 0, Len::CString(1)),
+    ("stpcpy", 0, Len::CString(1)),
+    ("sprintf", 0, Len::Format(1)),
+    ("memcpy", 0, Len::Arg(2)),
+    ("memmove", 0, Len::Arg(2)),
+    ("memset", 0, Len::Arg(2)),
+    ("strncpy", 0, Len::Arg(2)),
+    ("fgets", 0, Len::Arg(1)),
+    ("read", 1, Len::Arg(2)),
+    ("recv", 1, Len::Arg(2)),
+    ("fread", 0, Len::Product(1, 2)),
+];
+
+impl StackOverflow {
+    fn meta() -> RuleMeta {
+        RuleMeta {
+            id: "stack-overflow".into(),
+            name: "Write past the end of a stack buffer".into(),
+            cwe: 121,
+            severity: Severity::High,
+            description: "a call writes more bytes than the stack has room for after the buffer"
+                .into(),
+        }
+    }
+}
+
+/// The offset in `%frame` that `v` points at, and the instruction that makes it so.
+fn frame_offset<'a>(ctx: &IrContext<'a>, v: &Value, depth: usize) -> Option<(i64, &'a Inst)> {
+    let Value::Local(n) = v else { return None };
+    if depth == 0 {
+        return None;
+    }
+    let def = ctx.def(n)?;
+    match &def.op {
+        Op::Cast { v: x, .. } | Op::Copy(x) => frame_offset(ctx, x, depth - 1),
+        Op::Gep { ptr, idx } if matches!(def.opty, Ty::Int(8) | Ty::UInt(8)) => {
+            let [Value::Int(k)] = idx.as_slice() else {
+                return None;
+            };
+            let k = i64::try_from(*k).ok()?;
+            match ptr {
+                Value::Local(base) if base == "frame" => Some((k, def)),
+                _ => frame_offset(ctx, ptr, depth - 1).map(|(o, root)| (o + k, root)),
+            }
+        }
+        Op::Bin { op, a, b } if op == "add" => match (a, b) {
+            (x, Value::Int(k)) | (Value::Int(k), x) => {
+                let k = i64::try_from(*k).ok()?;
+                frame_offset(ctx, x, depth - 1).map(|(o, root)| (o + k, root))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn constant(v: &Value) -> Option<u64> {
+    match v {
+        Value::Int(k) => u64::try_from(*k).ok().filter(|&n| n <= u64::from(u32::MAX)),
+        _ => None,
+    }
+}
+
+impl Detector for StackOverflow {
+    fn info(&self) -> RuleMeta {
+        Self::meta()
+    }
+
+    fn check_ir(&self, ctx: &IrContext<'_>, out: &mut Vec<Finding>) {
+        let rule = Self::meta();
+        let Some(entry) = ctx.frame_entry else { return };
+        // where the frame's objects begin: the addresses that the code takes
+        let mut starts: Vec<i64> = ctx
+            .ir
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .filter_map(|i| match &i.op {
+                Op::Gep {
+                    ptr: Value::Local(p),
+                    ..
+                } if p == "frame" => {
+                    Some(frame_offset(ctx, &Value::Local(i.dest.clone()?), DEPTH)?.0)
+                }
+                _ => None,
+            })
+            .collect();
+        starts.sort_unstable();
+        starts.dedup();
+
+        for (inst, name, args) in calls(ctx) {
+            let Some(callee) = base(&name, |n| WRITES.iter().any(|w| w.0 == n)) else {
+                continue;
+            };
+            let &(_, at, len) = WRITES.iter().find(|w| w.0 == callee).unwrap();
+            let Some(dest) = args.get(at) else { continue };
+            let Some((offset, root)) = frame_offset(ctx, dest, DEPTH) else {
+                continue;
+            };
+            let written = match len {
+                Len::CString(i) => args
+                    .get(i)
+                    .and_then(|s| ctx.c_string(s))
+                    .map(|s| s.len() as u64 + 1),
+                Len::Arg(i) => args.get(i).and_then(constant),
+                Len::Format(i) => args
+                    .get(i)
+                    .and_then(|s| ctx.c_string(s))
+                    .filter(|f| !f.contains('%'))
+                    .map(|f| f.len() as u64 + 1),
+                Len::Product(i, j) => args
+                    .get(i)
+                    .and_then(constant)
+                    .zip(args.get(j).and_then(constant))
+                    .map(|(a, b)| a * b),
+            };
+            let Some(written) = written.filter(|&n| n > 0) else {
+                continue;
+            };
+            let to_frame_end = entry - offset;
+            let to_next = starts
+                .iter()
+                .find(|&&s| s > offset)
+                .map(|s| s - offset)
+                // an address a few bytes on is the same buffer, indexed
+                .filter(|&n| (MIN_OBJECT..to_frame_end).contains(&n));
+            let written_i = i64::try_from(written).unwrap_or(i64::MAX);
+            let (confidence, message, note) = if written_i > to_frame_end {
+                (
+                    0.9,
+                    format!(
+                        "`{callee}` writes {written} bytes into a stack buffer that has {to_frame_end} bytes up to the end of the frame"
+                    ),
+                    "the write reaches the saved registers and the return address".to_string(),
+                )
+            } else if let Some(room) = to_next.filter(|&r| written_i > r) {
+                (
+                    0.5,
+                    format!(
+                        "`{callee}` writes {written} bytes into a stack buffer that is followed by another object after {room} bytes"
+                    ),
+                    "the write runs into the next object of the frame (the size of the buffer is not recorded in the binary, so this is a guess from the addresses the function takes)".to_string(),
+                )
+            } else {
+                continue;
+            };
+            let hit = Hit {
+                severity: Severity::High,
+                confidence,
+                message,
+                path: vec![step(
+                    ctx,
+                    Some(root),
+                    StepKind::Source,
+                    format!(
+                        "buffer on the stack at frame offset {offset} ({to_frame_end} bytes below the end of the frame)"
+                    ),
+                )],
+                note,
+            };
+            out.push(finding(ctx, &rule, inst, hit));
+        }
+    }
+}
+
 /// The detectors that [`crate::Scanner::builtin`] runs.
 pub fn builtin() -> Vec<Arc<dyn Detector>> {
     vec![
         Arc::new(BannedFunction),
         Arc::new(UnboundedCopy),
         Arc::new(FormatString),
+        Arc::new(StackOverflow),
     ]
 }
 

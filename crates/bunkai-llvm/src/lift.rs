@@ -1543,6 +1543,9 @@ pub struct Lifted {
     pub unlifted: usize,
     /// mnemonics of the instructions that could not be lifted
     pub unlifted_mnemonics: Vec<String>,
+    /// the offset in `%frame` of the stack pointer at the entry: what is above is the caller's
+    /// (the return address, the stack arguments)
+    pub frame_entry: i64,
 }
 
 /// Lift a function to an LLVM IR module (text).
@@ -1818,6 +1821,7 @@ impl Lifter<'_> {
             ir,
             unlifted: lf.unlifted,
             unlifted_mnemonics: lf.unlifted_mn,
+            frame_entry: -lf.frame_low,
         }
     }
 }
