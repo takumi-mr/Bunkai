@@ -196,7 +196,9 @@ int64_t fib(int64_t rdi) {
 
 class / JAR の `decompile` は、Java 風のコードを出力します（LLVM は不要です）。
 
-APK は `bunkai apk <file>`（`--format json` も可）で、`classes*.dex`・`lib/<abi>/*.so` の一覧と、バイナリ XML の `AndroidManifest.xml` を復号した内容（パッケージ、SDK、権限、コンポーネントと公開状態、起点の Activity）を表示します。中の `.so` は `bunkai funcs app.apk!/lib/arm64-v8a/libx.so` のように `!/` でエントリを指定すると、他のコマンドでもそのまま解析できます（`bunkai apk app.apk --extract <entry> --out <file>` で取り出すこともできます）。DEX の逆アセンブルとデコンパイルは未対応です。
+APK は `bunkai apk <file>`（`--format json` も可）で、`classes*.dex`・`lib/<abi>/*.so` の一覧と、バイナリ XML の `AndroidManifest.xml` を復号した内容（パッケージ、SDK、権限、コンポーネントと公開状態、起点の Activity）を表示します。中の `.so` は `bunkai funcs app.apk!/lib/arm64-v8a/libx.so` のように `!/` でエントリを指定すると、他のコマンドでもそのまま解析できます（`bunkai apk app.apk --extract <entry> --out <file>` で取り出すこともできます）。
+
+`bunkai dex <file>` は DEX（または APK 内のすべての `classes*.dex`）のクラス・フィールド・メソッドを一覧し、`--disasm` で Dalvik のバイトコードを逆アセンブルします（定数文字列・型・フィールド・呼び出し先を解決して表示。`--class` / `--method` で絞り込み、`--format json` も可）。DEX のデコンパイルと、関数・CFG・xref としての解析は未対応です。
 
 ```sh
 bunkai decompile samples/java/hello.jar Hello.fib

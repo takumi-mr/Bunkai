@@ -7,6 +7,7 @@ pub mod analysis;
 pub mod android;
 pub mod arch;
 pub mod debuginfo;
+pub mod dex;
 pub mod disasm;
 pub mod lift;
 pub mod loader;
