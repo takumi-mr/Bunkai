@@ -259,6 +259,7 @@ fn explore(p: &Program, dec: &dyn CodeDecoder, start: u64, known: &HashSet<u64>)
             }
             let mut flow = i.flow;
             let target = i.target;
+            let reference = i.mem_ref;
             let mut next = i.end();
             let mut last_addr = i.addr;
             if dec.has_delay_slot() && flow != Flow::Seq && flow != Flow::Halt {
@@ -284,6 +285,14 @@ fn explore(p: &Program, dec: &dyn CodeDecoder, start: u64, known: &HashSet<u64>)
             }
             if matches!(flow, Flow::Jump) && target.map(|t| !bin.is_exec(t)).unwrap_or(true) {
                 flow = Flow::IndirectJump;
+            }
+            // a call through a pointer that the instruction itself names (the body of a
+            // JVM lambda) is a reference to that code
+            if flow == Flow::IndirectCall
+                && let Some(r) = reference
+                && bin.is_exec(r)
+            {
+                calls.insert(r);
             }
             eff.insert(last_addr, (flow, target));
             match flow {

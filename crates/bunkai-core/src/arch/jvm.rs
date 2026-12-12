@@ -16,6 +16,9 @@ pub struct Constant {
     /// printed when the constant has no address (numbers, `invokedynamic` names)
     pub text: String,
     pub addr: Option<u64>,
+    /// what the instruction refers to without calling it: the method an
+    /// `invokedynamic` hands to the lambda factory
+    pub reference: Option<u64>,
     pub value: Value,
 }
 
@@ -378,12 +381,13 @@ fn decode(image: &JvmImage, method: &Method, code: &[u8], addr: u64) -> Option<I
             size = n;
             text = shown(index);
             let address = constant(index).and_then(|c| c.addr);
+            mem_ref = constant(index).and_then(|c| c.reference);
             if flow == Flow::Call {
                 target = address;
                 if target.is_none() {
                     flow = Flow::IndirectCall;
                 }
-            } else {
+            } else if address.is_some() {
                 mem_ref = address;
             }
             if matches!(operands, Operands::MultiArray) {

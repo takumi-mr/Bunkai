@@ -2,7 +2,7 @@
 //! mode) and the Tauri desktop app. Every call returns JSON so both transports
 //! hand the same payloads to the React UI.
 
-use bunkai_core::{Arch, Binary, Function, LoadOptions, Program, XrefKind};
+use bunkai_core::{Arch, Binary, Function, LoadOptions, Program};
 use bunkai_decomp::structs;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -640,18 +640,7 @@ impl Service {
                         .collect(),
                 })
                 .collect();
-            let callers = s
-                .prog
-                .xrefs_to
-                .get(&f.addr)
-                .into_iter()
-                .flatten()
-                .filter(|x| x.kind == XrefKind::Call)
-                .filter_map(|x| x.func)
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .map(named)
-                .collect();
+            let callers = s.prog.callers_of(f.addr).into_iter().map(named).collect();
             Ok(Func {
                 addr: h(f.addr),
                 name: name_of(f.addr),
@@ -854,11 +843,9 @@ impl Service {
                 }
                 frontier = next;
             }
-            for x in s.prog.xrefs_to.get(&a).into_iter().flatten() {
-                if let (XrefKind::Call, Some(f)) = (x.kind, x.func) {
-                    nodes.insert(f);
-                    edges.insert((f, a));
-                }
+            for f in s.prog.callers_of(a) {
+                nodes.insert(f);
+                edges.insert((f, a));
             }
             Ok(CallGraph {
                 root: h(a),
