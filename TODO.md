@@ -195,10 +195,10 @@
 
 ## Android（APK）
 
-- [ ] 🟡 APK を開く：中の `classes*.dex`、`lib/<abi>/*.so`、`AndroidManifest.xml` を一覧にして、解析する対象を選べるようにする（プロジェクト機能の複数バイナリと合わせる）
+- [ ] 🟡 APK の中の `classes*.dex` と `lib/<abi>/*.so` を解析対象として選べるようにする（プロジェクト機能の複数バイナリと合わせる）。一覧と、マニフェストの復号は `bunkai apk`（`bunkai-core/src/android.rs`）で済んでいるが、API・MCP・GUI にはまだ出していない。実物の APK で確認できていない（テストは手で組んだバイナリ XML）
 - [ ] 🟡 DEX の読み込みと逆アセンブル（クラス・メソッド一覧、CFG、呼び出し・フィールド・文字列の xref）。Dalvik はレジスタ型のバイトコードで、JVM とは命令が違う
 - [ ] 🟡 DEX の Java 風コードへのデコンパイル（`structurize.rs` と AST、`try` の復元、`reach.rs` は `bunkai-java` と共有する）
-- [ ] 🟢 バイナリ XML の `AndroidManifest.xml` と `resources.arsc` の復号（権限、コンポーネント、起点のクラス）
+- [ ] 🟢 `resources.arsc` の復号（文字列・リソース参照の解決）。マニフェストは済み。`@0x7f...` の参照（ラベル、`networkSecurityConfig` など）は未解決のまま出る
 - [ ] 🟢 JNI：`Java_<パッケージ>_<クラス>_<メソッド>` と `RegisterNatives` から、Java の `native` メソッドと `.so` の関数を相互に参照する
 - [ ] 🟢 R8 / ProGuard の `mapping.txt` を読み込んで名前を戻す
 

@@ -102,6 +102,13 @@ impl LoaderPlugin for JarLoader {
             }
         }
         if classes.is_empty() {
+            if names.iter().any(|n| n == "AndroidManifest.xml") {
+                return Err(LoadError(
+                    "this is an Android package (APK): DEX is not supported yet; \
+                     `bunkai apk` lists its contents and manifest"
+                        .into(),
+                ));
+            }
             return Err(LoadError("the archive has no readable .class file".into()));
         }
         build(path, Format::Jar, classes, main)

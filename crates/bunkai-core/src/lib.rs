@@ -4,6 +4,7 @@
 //! [`PluginRegistry`]; see [`plugin`] for the interfaces.
 
 pub mod analysis;
+pub mod android;
 pub mod arch;
 pub mod debuginfo;
 pub mod disasm;

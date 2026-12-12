@@ -196,6 +196,8 @@ int64_t fib(int64_t rdi) {
 
 class / JAR の `decompile` は、Java 風のコードを出力します（LLVM は不要です）。
 
+APK は `bunkai apk <file>`（`--format json` も可）で、`classes*.dex`・`lib/<abi>/*.so` の一覧と、バイナリ XML の `AndroidManifest.xml` を復号した内容（パッケージ、SDK、権限、コンポーネントと公開状態、起点の Activity）を表示します。DEX の逆アセンブルとデコンパイルは未対応です。
+
 ```sh
 bunkai decompile samples/java/hello.jar Hello.fib
 ```
