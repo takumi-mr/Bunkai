@@ -51,6 +51,14 @@ fn go_never_returns(n: &str) -> bool {
             | "runtime.goexit"
             | "os.Exit"
     ) || n.starts_with("runtime.fatal")
+        // `unsafe.Slice` / `unsafe.String` / `make` with a bad length, and failed assertions
+        || n.starts_with("runtime.panicunsafe")
+        || n.starts_with("runtime.panicmakeslice")
+        || n.starts_with("runtime.panicdottype")
+        || matches!(
+            n,
+            "runtime.panicmem" | "runtime.panicnildottype" | "runtime.panicwrap"
+        )
         || (n.starts_with("runtime.panic")
             && n[13..].starts_with(|c: char| {
                 c.is_ascii_uppercase()
