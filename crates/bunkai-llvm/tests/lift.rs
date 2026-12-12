@@ -689,6 +689,7 @@ fn synthetic_go_elf(arch: Arch, code: Vec<u8>, syms: Vec<(u64, &str, u64)>) -> P
         imports: vec![],
         got: Default::default(),
         exports: vec![],
+        debug: Default::default(),
         data: code,
     };
     Program::analyze(bin).unwrap()

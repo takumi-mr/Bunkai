@@ -2797,6 +2797,7 @@ mod tests {
             imports: vec![],
             got: Default::default(),
             exports: vec![],
+            debug: Default::default(),
             data,
         };
         Program::analyze(bin).unwrap()
@@ -3855,6 +3856,7 @@ done:
             imports: vec![],
             got: Default::default(),
             exports: vec![],
+            debug: Default::default(),
             data,
         };
         let p = Program::analyze(bin).unwrap();
@@ -3898,6 +3900,7 @@ done:
                 imports: vec![],
                 got: Default::default(),
                 exports: vec![],
+                debug: Default::default(),
                 data: vec![0; 4],
             };
             Program::analyze(bin).unwrap()
