@@ -20,7 +20,8 @@ struct Analysis {
     by_name: HashMap<String, u64>,
     caps: HashMap<u64, usize>,
     modules: Mutex<HashMap<u64, ModuleSlot>>,
-    arities: Mutex<HashMap<String, usize>>,
+    /// see [`Arities`]
+    arities: Mutex<HashMap<(String, u32), Option<usize>>>,
     /// what all functions say together (`None`: too large to look at as one)
     whole: OnceLock<Option<Arc<Whole>>>,
     /// see [`call_targets`]
@@ -107,11 +108,10 @@ pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
     o.strings = Arc::clone(strings);
     o.string_addrs = Arc::clone(addrs);
     o.ignore_indirect_args = lang.ignore_indirect_args();
-    let mut ar = Arities {
+    let ar = Arities {
         p,
         lang,
         analysis: &analysis,
-        memo: HashMap::new(),
         model: model_for(p),
     };
     if let [m] = module
@@ -130,11 +130,6 @@ pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
             o.arity.insert(callee.clone(), n);
         }
     }
-    analysis
-        .arities
-        .lock()
-        .unwrap()
-        .extend(ar.memo.into_iter().filter_map(|(name, n)| Some((name, n?))));
     o
 }
 
@@ -286,9 +281,7 @@ fn plain(p: &Program, f: &Function, lang: &dyn Lang) -> Result<Vec<ast::Function
     Ok(decompile_module(p, lang, &module, &o))
 }
 
-/// The module of a function and the options its decompilation needs. Deciding
-/// the options records argument counts that the next functions build on, so
-/// the order of the calls matters.
+/// The module of a function and the options its decompilation needs.
 fn prepared(p: &Program, f: &Function, lang: &dyn Lang) -> Result<(ParsedModule, Options), String> {
     let module = analysis(p, lang).module(p, f, lang)?;
     let o = profile::time(Stage::Options, || options(p, &module, lang));
@@ -643,23 +636,20 @@ const ARITY_DEPTH: u32 = 4;
 
 /// Argument counts of functions, worked out from their own bodies: a parameter only counts when
 /// something uses it, and handing it to a callee that takes fewer arguments is no use.
+///
+/// The count of a function at a depth depends on nothing but the program, so the results are
+/// shared between functions (`Analysis::arities`) without the order of the calls, or of the
+/// threads, changing any. Recursion ends at the depth alone: a result that depended on which
+/// function the work started from (a cycle cut where it was reached) could not be shared.
 struct Arities<'a> {
     p: &'a Program,
     lang: &'a dyn Lang,
     analysis: &'a Analysis,
-    /// `None` while being worked out (recursion) or when it could not be
-    memo: HashMap<String, Option<usize>>,
     model: DataModel,
 }
 
 impl Arities<'_> {
-    fn of(&mut self, name: &str, depth: u32) -> Option<usize> {
-        if let Some(v) = self.memo.get(name) {
-            return *v;
-        }
-        if let Some(n) = self.analysis.arities.lock().unwrap().get(name).copied() {
-            return Some(n);
-        }
+    fn of(&self, name: &str, depth: u32) -> Option<usize> {
         let Some(g) = self
             .analysis
             .by_name
@@ -672,7 +662,10 @@ impl Arities<'_> {
         if depth == 0 {
             return None;
         }
-        self.memo.insert(name.to_string(), None);
+        let key = (name.to_string(), depth);
+        if let Some(v) = self.analysis.arities.lock().unwrap().get(&key) {
+            return *v;
+        }
         let r = (|| {
             let ms = self.analysis.module(self.p, g, self.lang).ok()?;
             let m = ms.iter().find(|m| m.name == name)?;
@@ -698,7 +691,8 @@ impl Arities<'_> {
                 ),
             )
         })();
-        self.memo.insert(name.to_string(), r);
+        // threads that got here together computed the same value
+        self.analysis.arities.lock().unwrap().insert(key, r);
         r
     }
 }
