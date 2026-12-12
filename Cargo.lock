@@ -317,7 +317,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "bunkai"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -342,7 +342,7 @@ dependencies = [
 
 [[package]]
 name = "bunkai-ai"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bunkai-service",
@@ -353,7 +353,7 @@ dependencies = [
 
 [[package]]
 name = "bunkai-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "bunkai-service",
@@ -367,7 +367,7 @@ dependencies = [
 
 [[package]]
 name = "bunkai-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bunkai-api",
  "bunkai-service",
@@ -378,7 +378,7 @@ dependencies = [
 
 [[package]]
 name = "bunkai-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "capstone",
  "gimli",
@@ -393,7 +393,7 @@ dependencies = [
 
 [[package]]
 name = "bunkai-debug"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bunkai-core",
  "regex",
@@ -405,7 +405,7 @@ dependencies = [
 
 [[package]]
 name = "bunkai-decomp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bunkai-core",
  "bunkai-llvm",
@@ -414,14 +414,14 @@ dependencies = [
 
 [[package]]
 name = "bunkai-emu"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bunkai-core",
 ]
 
 [[package]]
 name = "bunkai-java"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bunkai-core",
  "bunkai-decomp",
@@ -429,7 +429,7 @@ dependencies = [
 
 [[package]]
 name = "bunkai-lang"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bunkai-core",
  "bunkai-decomp",
@@ -439,7 +439,7 @@ dependencies = [
 
 [[package]]
 name = "bunkai-llvm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bunkai-core",
  "inkwell",
@@ -447,7 +447,7 @@ dependencies = [
 
 [[package]]
 name = "bunkai-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bunkai-core",
  "bunkai-debug",
@@ -458,7 +458,7 @@ dependencies = [
 
 [[package]]
 name = "bunkai-service"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bunkai-core",
  "bunkai-decomp",
@@ -478,7 +478,7 @@ dependencies = [
 
 [[package]]
 name = "bunkai-vuln"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bunkai-core",
  "bunkai-decomp",

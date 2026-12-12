@@ -9,5 +9,5 @@ description = "Decompile JVM bytecode to Java-like code"
 workspace = true
 
 [dependencies]
-bunkai-core = { version = "0.1.0", path = "../bunkai-core" } # x-release-please-version
-bunkai-decomp = { version = "0.1.0", path = "../bunkai-decomp" } # x-release-please-version
+bunkai-core = { version = "0.2.0", path = "../bunkai-core" } # x-release-please-version
+bunkai-decomp = { version = "0.2.0", path = "../bunkai-decomp" } # x-release-please-version
