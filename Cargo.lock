@@ -434,6 +434,7 @@ dependencies = [
  "bunkai-core",
  "bunkai-decomp",
  "bunkai-llvm",
+ "demangler",
 ]
 
 [[package]]
@@ -953,6 +954,12 @@ dependencies = [
  "libdbus-sys",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "demangler"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1443afe87a9873a4a3d12c927d791429f3027398dab2f1f047de171c9a4e848"
 
 [[package]]
 name = "deranged"
