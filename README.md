@@ -53,7 +53,7 @@ task build                                 # target/release/bunkai を作るだ�
 ./target/release/bunkai export  samples/hello.exe > analysis.json
 ./target/release/bunkai funcs firmware.bin --raw thumb --base 0x08000000
 ./target/release/bunkai plugins                        # 組み込みのローダ / アーキテクチャ / 解析パスの一覧
-./target/release/bunkai vuln    samples/hello_x64.elf --format sarif   # 脆弱性の候補（検出器はこれから）
+./target/release/bunkai vuln    samples/hello_x64.elf --format sarif   # 脆弱性の候補（gets / strcpy / sprintf / 書式文字列）
 ```
 
 UI だけを開発するときは、`task serve -- <file>` を起動したまま `task ui:dev` を実行します。`/api` は Vite が bunkai に転送します。
@@ -231,7 +231,7 @@ crates/
   bunkai-llvm/         LLVM IR へのリフト（x86-64 / AArch64 / RISC-V）と、LLVM による最適化
   bunkai-lang/         言語プロファイル（C / Rust / Go）：検出・呼び出し規約・デマングル・イディオム書き換え
   bunkai-emu/          サンドボックス内で 1 命令ずつ実行するエミュレータ（RV32IM）。GUI へは WebAssembly で組み込む
-  bunkai-vuln/         リフトした IR からの脆弱性解析（検出結果の型、SARIF 出力。検出器はこれから）
+  bunkai-vuln/         リフトした IR からの脆弱性解析（検出結果の型、SARIF 出力、危険な API・書式文字列の検出器）
   bunkai-decomp/       最適化後の IR から AST（構造化）と疑似 C を作る（LLVM にも解析エンジンにも依存しない）
   bunkai/              CLI + ブラウザ版のサーバ。app/dist を埋め込む
 app/                   フロントエンド（bun + Vite + React + TypeScript + zustand）

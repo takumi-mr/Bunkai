@@ -479,6 +479,7 @@ dependencies = [
  "bunkai-decomp",
  "bunkai-lang",
  "bunkai-llvm",
+ "rayon",
  "serde",
  "serde_json",
 ]

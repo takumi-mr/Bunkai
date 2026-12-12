@@ -283,7 +283,8 @@ LLVM は WASM プラグインの中では動かせないため、ネイティブ
 - [x] 🟡 `bunkai-vuln` の骨組み：検出結果の型（CWE、場所、根拠、確信度）、CLI `bunkai vuln`、API・MCP、SARIF 出力（検出器の trait `Detector` と、`Scanner`・`VulnPass` まで。組み込みの検出器はまだない）
 - [ ] 🟢 脆弱性解析の GUI：検出結果の一覧と、該当の命令・経路へのジャンプ
 - [ ] 🟡 評価の土台：NIST の Juliet テストスイートなどで、CWE ごとの検出率と誤検出率を測れるようにする
-- [ ] 🟡 危険な API の呼び出し（`gets` / `strcpy` / `sprintf` など）と、定数でない書式文字列（CWE-134）
+- [x] 🟡 危険な API の呼び出し（`gets` / `strcpy` / `sprintf` など）と、定数でない書式文字列（CWE-134）（`detectors.rs`。出どころは引数・呼び出し結果・メモリで分けて確信度に反映）
+- [ ] 🟢 危険な API の検出の拡充：`scanf("%s")`、`strncpy` / `memcpy` の長さが定数でないもの、`system` / `popen` の非定数の引数（CWE-78）、`mktemp` / `tmpnam`（CWE-377）、`strlcpy` や `strcpy_s` など別の名前の関数、関数をまたぐ出どころ（汚染解析の要約と合わせる）
 - [ ] 🟡 スタックのバッファオーバーフロー（CWE-121）：スロットの大きさと、コピーする長さや添字の範囲を比べる（`reach.rs` の値の範囲の解析を IR 向けに使えるか検討する）
 - [ ] 🟡 汚染解析：入力元（`read` / `recv` / `argv` / `getenv`）から危険な操作まで値を追う。関数ごとの要約をコールグラフの末端から作る
 - [ ] 🟢 ヒープのオーバーフロー（CWE-122）、確保サイズの整数オーバーフロー（CWE-190）、use-after-free / 二重解放（CWE-416 / 415）
