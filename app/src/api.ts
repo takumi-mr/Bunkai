@@ -60,6 +60,11 @@ export const api = {
   // desktop only: these read and write files by path
   openPath: (path: string, raw?: RawOptions) => body(client.POST("/api/open_path", { body: { path, raw } })),
   startupFile: async () => (isTauri ? ((await body(client.GET("/api/startup_file"))).path ?? null) : null),
+  workspace: async () => (isTauri ? (await body(client.GET("/api/workspace"))).workspace : null),
+  createWorkspace: (path: string) => body(client.POST("/api/workspace/create", { body: { path } })),
+  openWorkspace: (path: string) => body(client.POST("/api/workspace/open", { body: { path } })),
+  /** copy a file into the open workspace; a binary is analysed */
+  addToWorkspace: (path: string, raw?: RawOptions) => body(client.POST("/api/workspace/add", { body: { path, raw } })),
   projectSave: (path: string) => body(client.POST("/api/project_save", { body: { path } })),
   projectLoad: (path: string) => body(client.POST("/api/project_load", { body: { path } })),
 };

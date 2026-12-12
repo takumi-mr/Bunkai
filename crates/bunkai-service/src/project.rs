@@ -150,6 +150,10 @@ impl Project {
         write_json(&self.dir.join(MANIFEST), &self.manifest)
     }
 
+    pub fn dir(&self) -> PathBuf {
+        self.dir.clone()
+    }
+
     pub fn files(&self) -> &[Entry] {
         &self.manifest.files
     }
@@ -265,6 +269,37 @@ impl Project {
         Ok(self.manifest.files.last().expect("just pushed"))
     }
 
+    /// Put a file into the project's directory (a copy, unless it is there
+    /// already) and register it. The role is guessed from the name when not
+    /// given, so a library lands next to the binary that loads it.
+    pub fn import(&mut self, file: &Path, role: Option<Role>, raw: RawOptions) -> Result<&Entry> {
+        if !file.is_file() {
+            return Err(Error::not_found(format!("no file at {}", file.display())));
+        }
+        let name = file
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or_else(|| Error::bad("not a file name"))?;
+        let role = role.unwrap_or_else(|| guess_role(&name));
+        let dir = std::path::absolute(&self.dir).map_err(|e| io(&self.dir, e))?;
+        let abs = std::path::absolute(file).map_err(|e| io(file, e))?;
+        let target = if abs.parent() == Some(dir.as_path()) {
+            abs
+        } else {
+            // the project's own files live in the same directory
+            if matches!(name.as_str(), MANIFEST | "files" | "cache") {
+                return Err(Error::bad(format!("{name} is reserved by the project")));
+            }
+            let target = dir.join(&name);
+            if target.exists() {
+                return Err(Error::bad(format!("{name} is already in the project")));
+            }
+            std::fs::copy(&abs, &target).map_err(|e| io(&abs, e))?;
+            target
+        };
+        self.add(&target, role, None, raw)
+    }
+
     /// The cached results of a file, if they still describe it.
     pub fn cached(&self, e: &Entry) -> Option<Cached> {
         let text = std::fs::read_to_string(self.cache_path(e)).ok()?;
@@ -304,6 +339,16 @@ impl Project {
         write_json(&self.cache_path(e), &cached)?;
         Ok(cached)
     }
+}
+
+/// Shared libraries are told apart by name; anything else is a binary.
+fn guess_role(name: &str) -> Role {
+    let lower = name.to_ascii_lowercase();
+    let library = lower.ends_with(".dll")
+        || lower.ends_with(".dylib")
+        || lower.ends_with(".so")
+        || lower.contains(".so.");
+    if library { Role::Library } else { Role::Binary }
 }
 
 fn valid_id(id: &str) -> bool {

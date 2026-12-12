@@ -24,6 +24,7 @@ export type Xrefs = Schemas["Xrefs"];
 export type HexDump = Schemas["HexDump"];
 export type Resolved = Schemas["Resolved"];
 export type CallGraph = Schemas["CallGraph"];
+export type Workspace = Schemas["Workspace"];
 export type RawOptions = Schemas["RawOptions"];
 export type Decompiled = Schemas["Decompiled"];
 export type StructRef = Schemas["StructRef"];
