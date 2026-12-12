@@ -31,6 +31,20 @@ struct Cli {
 enum Cmd {
     /// Show headers, sections, libraries
     Info { file: String },
+    /// List the contents of an Android package (APK): DEX files, native libraries per ABI,
+    /// and the decoded manifest (permissions, components, launcher)
+    Apk {
+        file: String,
+        /// output: text or json
+        #[arg(long, default_value = "text")]
+        format: String,
+        /// write this entry (`lib/arm64-v8a/libx.so`) to --out instead of listing. Other commands
+        /// also take an entry directly: `bunkai funcs app.apk!/lib/arm64-v8a/libx.so`
+        #[arg(long, requires = "out")]
+        extract: Option<String>,
+        #[arg(long)]
+        out: Option<String>,
+    },
     /// List discovered functions
     Funcs {
         file: String,
@@ -375,6 +389,60 @@ fn print_vuln_eval(r: &bunkai_service::vuln_eval::EvalReport) {
         for s in r.skipped.iter().take(10) {
             println!("  {}: {}", s.file, s.reason);
         }
+    }
+}
+
+fn print_apk(r: &bunkai_core::android::ApkReport) {
+    use bunkai_core::android::EntryKind;
+    if let Some(m) = &r.manifest {
+        println!("package      {}", m.package);
+        if let Some(v) = &m.version_name {
+            println!("version      {v} (code {})", m.version_code.unwrap_or(0));
+        }
+        let sdk = |v: Option<u32>| v.map_or("-".to_string(), |v| v.to_string());
+        println!(
+            "sdk          min {}, target {}",
+            sdk(m.min_sdk),
+            sdk(m.target_sdk)
+        );
+        if let Some(a) = &m.application {
+            println!("application  {a}");
+        }
+        println!(
+            "flags        debuggable={} allowBackup={}",
+            m.debuggable,
+            m.allow_backup
+                .map_or("unset".to_string(), |v| v.to_string())
+        );
+        println!("\npermissions ({})", m.permissions.len());
+        for p in &m.permissions {
+            println!("  {p}");
+        }
+        println!("\ncomponents ({})", m.components.len());
+        for c in &m.components {
+            println!(
+                "  {:<9} {}{}{}",
+                format!("{:?}", c.kind).to_lowercase(),
+                c.name,
+                if c.is_exposed() { "  [exported]" } else { "" },
+                if c.launcher { "  [launcher]" } else { "" },
+            );
+        }
+    } else if let Some(e) = &r.manifest_error {
+        println!("manifest     unreadable: {e}");
+    }
+    println!("\nentries");
+    for e in r
+        .entries
+        .iter()
+        .filter(|e| !matches!(e.kind, EntryKind::Other))
+    {
+        let abi = e
+            .abi
+            .as_deref()
+            .map(|a| format!("  ({a})"))
+            .unwrap_or_default();
+        println!("  {:>10}  {}{abi}", e.size, e.name);
     }
 }
 
@@ -723,6 +791,27 @@ fn main() -> Result<()> {
                     if s.write { 'w' } else { '-' },
                     if s.exec { 'x' } else { '-' }
                 );
+            }
+        }
+        Cmd::Apk {
+            file,
+            format,
+            extract,
+            out,
+        } => {
+            let data = std::fs::read(&file)?;
+            if let (Some(entry), Some(out)) = (extract, out) {
+                let bytes =
+                    bunkai_core::android::extract(&data, &entry).map_err(anyhow::Error::msg)?;
+                std::fs::write(&out, &bytes)?;
+                println!("wrote {} bytes to {out}", bytes.len());
+                return Ok(());
+            }
+            let r = bunkai_core::android::inspect(&data).map_err(anyhow::Error::msg)?;
+            match format.as_str() {
+                "json" => println!("{}", serde_json::to_string_pretty(&r)?),
+                "text" => print_apk(&r),
+                other => return Err(anyhow!("unknown format `{other}` (text, json)")),
             }
         }
         Cmd::Funcs { file, lang } => {
