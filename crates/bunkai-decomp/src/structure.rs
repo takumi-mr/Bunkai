@@ -22,6 +22,7 @@ use crate::cfg::Cfg;
 use crate::datamodel::DataModel;
 use crate::ir::{self, Inst, Op, Term, Value};
 use crate::proto;
+use crate::split;
 use crate::structurize::{Exit, Source, Structurizer};
 use std::collections::{HashMap, HashSet};
 
@@ -188,6 +189,39 @@ fn result_reads(f: &ir::Func) -> HashMap<String, Vec<(usize, String)>> {
 }
 
 pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
+    let (mut best, mut targets) = structure_once(f, o);
+    let count = |func: &Function| {
+        let mut n = 0;
+        func.body.iter().for_each(|s| {
+            s.walk(&mut |x| n += usize::from(matches!(x, Stmt::Goto(_))));
+        });
+        n
+    };
+    let mut gotos = count(&best);
+    // where several jumps lead to a small block, give each its own copy
+    let mut current: Option<ir::Func> = None;
+    for _ in 0..MAX_SPLITS {
+        if gotos == 0 {
+            break;
+        }
+        let Some(split) = split::split(current.as_ref().unwrap_or(f), &targets) else {
+            break;
+        };
+        let (candidate, next) = structure_once(&split, o);
+        let remaining = count(&candidate);
+        if remaining >= gotos {
+            break;
+        }
+        (best, targets, gotos, current) = (candidate, next, remaining, Some(split));
+    }
+    best
+}
+
+/// How many times a block that is the target of `goto`s is split again.
+const MAX_SPLITS: usize = 3;
+
+/// One run of the structurer, and the labels its `goto`s lead to.
+fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
     let index: HashMap<String, usize> = f
         .blocks
         .iter()
@@ -394,7 +428,7 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
     };
     retype(&mut func, &s.model);
     drop_known_casts(&mut func);
-    func
+    (func, targets)
 }
 
 /// SSA values that are one C variable: phis merge their incoming values, and a width change

@@ -10,6 +10,7 @@
 
 1. [ir.rs](src/ir.rs) が LLVM IR をパースし、[structure.rs](src/structure.rs) が SSA の値（代入先が一意な中間値）を式に戻します。分岐ごとに値が変わる `phi` は、辺ごとの代入に落とします。
 2. [cfg.rs](src/cfg.rs) が支配関係やループを調べ、[structurize.rs](src/structurize.rs) が合流位置やループの入口を使って文を組み立てます。[reach.rs](src/reach.rs) は Java 側から使う到達可能性解析です。
+   `goto` が残った関数は、行き先が小さいブロックなら [split.rs](src/split.rs) が IR の段階で複製し、構造化をやり直します（`goto` が減った場合だけ採用）。
 3. [proto.rs](src/proto.rs)、[structs.rs](src/structs.rs)、[datamodel.rs](src/datamodel.rs) で、既知の関数宣言、メモリへのアクセス、対象の型幅を出力に反映します。
 4. [ast.rs](src/ast.rs) が C 風に出力します。C プロファイルでは [legalize.rs](src/legalize.rs) が型を整え、単体の C ファイルに書き出す場合は [unit.rs](src/unit.rs) が必要な宣言を加えます。
 
@@ -18,6 +19,7 @@
 - **独立性**：LLVM IR のパーサと、ブロックを受け取る共通の構造化処理を持ちます。LLVM と `bunkai-core` は実行時の依存に含まれず、テストでは `bunkai-core` と `bunkai-llvm` を使います。
 - **全域性と評価順**
   - どのような CFG でも失敗させずに出力し、構造化できない辺は `goto` とラベルに落とします。
+  - 複数のブロックから飛び込まれる小さいブロック（`phi` を除く 8 命令以下で、次へ進むか `return` / `unreachable` で終わるもの）は、飛び込む側ごとにコピーを作ります（`split.rs`）。コピーは SSA の名前を付け替え、元のブロックの `phi` は 1 つの入口からのコピーに直します。ブロックが定義する値を後続の `phi` 以外が読む場合や、ループの先頭は対象外です。
   - 式の畳み込みでは `load` と `call` の評価順を保ち、`store` や `call` をまたいで移動させません（`tests/structure.rs` の `store_order_kept` で検証）。
 - **逆アセンブルとの行対応**
   - リフタが付与する `!dbg` 位置（行番号 ＝ 関数の最小アドレスからのオフセット + 1）を IR パーサが読み、AST の `Stmt::Loc` マーカーとして文の直前に運びます。
