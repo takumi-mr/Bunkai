@@ -39,3 +39,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0020](0020-use-the-swift-backend-of-demangler.md) | Use the Swift backend of demangler | Accepted |
 | [0021](0021-format-the-frontend-with-oxfmt.md) | Format the frontend with oxfmt | Accepted |
 | [0022](0022-deny-unsafe-code-in-the-workspace.md) | Deny unsafe code in the workspace | Accepted |
+| [0023](0023-cache-project-analysis-snapshots.md) | Cache project analysis snapshots | Accepted |
