@@ -1,5 +1,5 @@
 //! Calling conventions: which registers carry the arguments of a call, and which a call destroys.
-//! The lifter models a function as `i64 f(i64 %arg_<reg>, ...)` over exactly these registers.
+//! The lifter models a function as `T f(T %arg_<reg>, ...)` over these registers.
 
 use crate::operand::GPRS;
 use bunkai_core::{Arch, Format};
@@ -7,18 +7,18 @@ use bunkai_core::{Arch, Format};
 #[derive(Debug, Clone)]
 pub struct Abi {
     pub name: &'static str,
-    /// argument registers, in order (indices into [`GPRS`])
+    /// argument registers, in order (indices into [`GPRS`] or `Registers::names`)
     pub args: Vec<usize>,
     /// registers a call leaves undefined (the callee may use them freely)
     pub clobbered: Vec<usize>,
-    /// registers besides `rax` that carry return values (Go returns up to nine words)
+    /// registers besides the return register that carry return values (Go register ABIs)
     pub results: Vec<usize>,
     /// callees that never return, by name (beyond what the analysis finds by itself)
     pub never_returns: fn(&str) -> bool,
-    /// where the arguments that do not fit in registers start, as an offset from `rsp` at the call
+    /// where the arguments that do not fit in registers start, as an offset from `sp` at the call
     /// (`None`: stack arguments are not modelled)
     pub stack_args: Option<i64>,
-    /// non-argument registers carrying an incoming runtime/context value on entry (indices into [`GPRS`])
+    /// non-argument registers carrying an incoming runtime/context/FP value on entry
     pub live_in: Vec<usize>,
     /// runtime helpers that preserve general registers except the returned slice (index 0 receives
     /// the call return value; any remaining indices receive `undef`)
@@ -61,7 +61,7 @@ fn go_never_returns(n: &str) -> bool {
             }))
 }
 
-/// Go GC write-barrier stubs preserve `rax..r10`; `gcWriteBarrier1..8` only write `r11`.
+/// Go amd64 GC write-barrier stubs preserve `rax..r10`; `gcWriteBarrier1..8` only write `r11`.
 fn go_custom_clobbers(n: &str) -> Option<&'static [usize]> {
     let n = strip_go_abi(n);
     if let Some(rest) = n.strip_prefix("runtime.gcWriteBarrier") {
@@ -70,6 +70,34 @@ fn go_custom_clobbers(n: &str) -> Option<&'static [usize]> {
         }
         if matches!(rest, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8") {
             return Some(&[11]);
+        }
+    }
+    None
+}
+
+/// Go arm64 GC write-barrier stubs only write `r25` (returned buffer), `r27` (tmp), `r30` (LR).
+fn go_arm64_custom_clobbers(n: &str) -> Option<&'static [usize]> {
+    let n = strip_go_abi(n);
+    if let Some(rest) = n.strip_prefix("runtime.gcWriteBarrier") {
+        if rest.is_empty() {
+            return Some(&[27, 30]);
+        }
+        if matches!(rest, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8") {
+            return Some(&[25, 27, 30]);
+        }
+    }
+    None
+}
+
+/// Go riscv64 GC write-barrier stubs only write `s8` (x24, buffer), `t6` (x31, tmp), `ra` (x1).
+fn go_riscv64_custom_clobbers(n: &str) -> Option<&'static [usize]> {
+    let n = strip_go_abi(n);
+    if let Some(rest) = n.strip_prefix("runtime.gcWriteBarrier") {
+        if rest.is_empty() {
+            return Some(&[31, 1]);
+        }
+        if matches!(rest, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8") {
+            return Some(&[24, 31, 1]);
         }
     }
     None
@@ -88,6 +116,9 @@ fn regs(names: &[&str]) -> Vec<usize> {
 impl Abi {
     /// The convention modelled by the lifter on this architecture.
     pub fn name_for_arch(&self, arch: Arch) -> Option<&'static str> {
+        if matches!(self.name, "go-arm64" | "go-riscv64") {
+            return Some(self.name);
+        }
         match arch {
             Arch::X86_64 => Some(self.name),
             Arch::Arm64 => Some("aapcs64"),
@@ -134,7 +165,7 @@ impl Abi {
         }
     }
 
-    /// Go's register ABI (1.17+): rax rbx rcx rdi rsi r8 r9 r10 r11; nothing survives a call.
+    /// Go's register ABI on amd64 (1.17+): rax rbx rcx rdi rsi r8 r9 r10 r11; nothing survives a call.
     pub fn go() -> Abi {
         Abi {
             name: "go",
@@ -170,12 +201,79 @@ impl Abi {
         self.name == "go-stack"
     }
 
+    /// AAPCS64 (AArch64 standard C ABI): x0..x7, v0..v7, stack args starting at sp + 0.
+    pub fn aapcs64() -> Abi {
+        Abi {
+            name: "aapcs64",
+            args: (0..=7).collect(),
+            clobbered: (0..=18).chain([30]).chain(33..=40).chain(49..=64).collect(),
+            results: vec![],
+            never_returns: none,
+            stack_args: Some(0),
+            live_in: (33..=40).collect(),
+            custom_clobbers: no_custom_clobbers,
+        }
+    }
+
+    /// RISC-V standard calling convention (ILP32 / LP64): a0..a7, fa0..fa7, stack args at sp + 0.
+    pub fn riscv() -> Abi {
+        Abi {
+            name: "riscv",
+            args: (10..=17).collect(),
+            clobbered: [1, 5, 6, 7]
+                .into_iter()
+                .chain(10..=17)
+                .chain(28..=31)
+                .chain(32..=39)
+                .chain(42..=49)
+                .chain(60..=63)
+                .collect(),
+            results: vec![],
+            never_returns: none,
+            stack_args: Some(0),
+            live_in: (42..=49).collect(),
+            custom_clobbers: no_custom_clobbers,
+        }
+    }
+
+    /// Go's register ABI on arm64 (1.18+): x0..x15, v0..v15, x26 (ctxt), x28 (g), stack at sp + 8.
+    pub fn go_arm64() -> Abi {
+        Abi {
+            name: "go-arm64",
+            args: (0..=15).collect(),
+            clobbered: (0..=17).chain(19..=27).chain([30]).chain(33..=64).collect(),
+            results: (1..=15).collect(),
+            never_returns: go_never_returns,
+            stack_args: Some(8),
+            live_in: [26, 28].into_iter().chain(33..=48).collect(),
+            custom_clobbers: go_arm64_custom_clobbers,
+        }
+    }
+
+    /// Go's register ABI on riscv64 (1.18+): a0..a7 s0..s7, 16 FP regs, s10 (ctxt), s11 (g), sp + 8.
+    pub fn go_riscv64() -> Abi {
+        Abi {
+            name: "go-riscv64",
+            args: vec![10, 11, 12, 13, 14, 15, 16, 17, 8, 9, 18, 19, 20, 21, 22, 23],
+            clobbered: [1].into_iter().chain(5..=26).chain(28..=63).collect(),
+            results: vec![11, 12, 13, 14, 15, 16, 17, 8, 9, 18, 19, 20, 21, 22, 23],
+            never_returns: go_never_returns,
+            stack_args: Some(8),
+            live_in: [26, 27].into_iter().chain(40..=49).chain(50..=55).collect(),
+            custom_clobbers: go_riscv64_custom_clobbers,
+        }
+    }
+
     pub fn by_name(n: &str) -> Option<Abi> {
         match n {
             "sysv" => Some(Self::sysv()),
             "win64" => Some(Self::win64()),
             "go" => Some(Self::go()),
             "go-stack" => Some(Self::go_stack()),
+            "aapcs64" => Some(Self::aapcs64()),
+            "riscv" => Some(Self::riscv()),
+            "go-arm64" => Some(Self::go_arm64()),
+            "go-riscv64" => Some(Self::go_riscv64()),
             _ => None,
         }
     }
@@ -190,6 +288,10 @@ mod tests {
         assert_eq!(Abi::sysv().args, vec![7, 6, 2, 1, 8, 9]);
         assert_eq!(Abi::win64().args.len(), 4);
         assert_eq!(Abi::go().args.len(), 9);
+        assert_eq!(Abi::aapcs64().args.len(), 8);
+        assert_eq!(Abi::riscv().args.len(), 8);
+        assert_eq!(Abi::go_arm64().args.len(), 16);
+        assert_eq!(Abi::go_riscv64().args.len(), 16);
         assert!(Abi::by_name("nope").is_none());
     }
 }

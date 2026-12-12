@@ -232,6 +232,8 @@ enum Flags {
     Logic { ty: String, r: String },
     /// result only (add, inc, dec, shifts, ...): ZF / SF reliable
     Result { ty: String, r: String },
+    /// floating-point comparison (AArch64 `fcmp`)
+    FCmp { ty: String, a: String, b: String },
 }
 
 struct Lifter<'a> {
@@ -303,6 +305,13 @@ impl Lifter<'_> {
         ty(self.registers.map_or(64, |r| r.bits))
     }
 
+    fn reg_slot_ty(&self, reg: usize) -> String {
+        match self.registers {
+            Some(r) if u8::try_from(reg).is_ok_and(|id| id >= r.vec_base) => ty(r.vec_bits),
+            _ => self.word(),
+        }
+    }
+
     fn return_reg(&self) -> &'static str {
         self.registers
             .map_or("rax", |r| r.names[usize::from(r.args[0])])
@@ -361,9 +370,13 @@ impl Lifter<'_> {
         if g.thunk_of.is_some() {
             return None;
         }
+        let prog = self.prog;
         let abi = &self.abi;
+        let regs = self.registers;
         Some(*self.stack_params.entry(a).or_insert_with(|| {
-            if abi.stack_args.is_some() {
+            if let Some(regs) = regs {
+                integer::callee_stack_params(prog, g, abi, regs)
+            } else if abi.stack_args.is_some() {
                 stack_params(g, &stack_heights(g), abi)
             } else {
                 0
@@ -707,6 +720,10 @@ impl Lifter<'_> {
                 let sf = self.calc(format!("icmp slt {ty} {r}, 0"));
                 (zf, sf, None, None)
             }
+            Flags::FCmp { .. } => {
+                self.flags = Some(fl);
+                return;
+            }
         };
         self.emit(format!("store i1 {zf}, ptr %zf"));
         self.emit(format!("store i1 {sf}, ptr %sf"));
@@ -813,16 +830,24 @@ impl Lifter<'_> {
 
     // ---- calls
     /// Values of the stack arguments of a call to `target` (`tail`: a `jmp`, so they sit where
-    /// the return address of this function's own frame says, one slot higher).
+    /// the return address of this function's own frame says, one slot higher on x86-64).
     fn stack_arguments(&mut self, target: Option<u64>, tail: bool) -> Vec<String> {
         let Some(shadow) = self.abi.stack_args else {
             return vec![];
         };
-        let first = self.st.rsp.map(|r| r + shadow + if tail { 8 } else { 0 });
+        let word_bits = self.registers.map_or(64, |r| r.bits);
+        let step = i64::from(word_bits / 8);
+        let first = if self.registers.is_some() {
+            self.st.rsp.map(|r| r + shadow)
+        } else {
+            self.st
+                .rsp
+                .map(|r| r + shadow + if tail { step } else { 0 })
+        };
         let known = target.and_then(|a| self.callee_stack_params(a));
         let n = known.unwrap_or_else(|| match first {
             Some(first) if !tail => (0..MAX_STACK_ARGS)
-                .map(|k| first + 8 * k)
+                .map(|k| first + step * k)
                 .take_while(|o| self.outgoing.contains_key(o) && !self.read_slots.contains(o))
                 .count(),
             _ => 0,
@@ -830,14 +855,19 @@ impl Lifter<'_> {
         let top = self.frame_low + self.frame_size;
         (0..n as i64)
             .map(|k| {
-                let Some(o) = first.map(|f| f + 8 * k).filter(|o| o + 8 <= top) else {
-                    return "poison".to_string();
+                let Some(o) = first.map(|f| f + step * k).filter(|o| o + step <= top) else {
+                    return "undef".to_string();
                 };
-                let bits = self.outgoing.get(&o).copied().unwrap_or(64);
+                let bits = self
+                    .outgoing
+                    .get(&o)
+                    .copied()
+                    .unwrap_or(word_bits)
+                    .min(word_bits);
                 let p = self.stack_ptr(o);
                 let v = self.calc(format!("load {}, ptr {p}, align 1", ty(bits)));
-                if bits < 64 {
-                    self.calc(format!("zext {} {v} to i64", ty(bits)))
+                if bits < word_bits {
+                    self.calc(format!("zext {} {v} to {}", ty(bits), ty(word_bits)))
                 } else {
                     v
                 }
@@ -857,7 +887,7 @@ impl Lifter<'_> {
             args.push(format!("{word} {v}"));
         }
         for v in self.stack_arguments(target, tail) {
-            args.push(format!("i64 {v}"));
+            args.push(format!("{word} {v}"));
         }
         self.outgoing.clear();
         let custom = target.and_then(|tg| (self.abi.custom_clobbers)(&self.name_of(tg)));
@@ -867,7 +897,8 @@ impl Lifter<'_> {
                 self.emit(format!("store {word} {r}, ptr %{}", self.names()[first]));
             }
             for &reg in only.get(1..).unwrap_or(&[]) {
-                self.emit(format!("store {word} undef, ptr %{}", self.names()[reg]));
+                let rt = self.reg_slot_ty(reg);
+                self.emit(format!("store {rt} undef, ptr %{}", self.names()[reg]));
             }
             self.flags = None;
             return;
@@ -876,10 +907,12 @@ impl Lifter<'_> {
         // poison among them would spoil the byte that was written
         // some callees leave registers alone that the caller still needs
         let kept = self.cur.and_then(|a| self.kept.get(&a).copied());
-        let survives = |reg: usize| kept.is_some_and(|k| k & (1 << reg) != 0);
+        let survives =
+            |reg: usize| kept.is_some_and(|k| (reg as u32) < 128 && k & (1u128 << reg) != 0);
         for reg in self.abi.clobbered.clone() {
             if !survives(reg) {
-                self.emit(format!("store {word} undef, ptr %{}", self.names()[reg]));
+                let rt = self.reg_slot_ty(reg);
+                self.emit(format!("store {rt} undef, ptr %{}", self.names()[reg]));
             }
         }
         if !survives(self.return_index()) {
@@ -888,18 +921,19 @@ impl Lifter<'_> {
         // further result registers: values the callee produced, known only through the call
         for (k, reg) in self.abi.results.clone().into_iter().enumerate() {
             let v = self.extra_result(k + 1, &r);
-            self.emit(format!("store i64 {v}, ptr %{}", GPRS[reg]));
+            self.emit(format!("store {word} {v}, ptr %{}", self.names()[reg]));
         }
         self.flags = None;
     }
 
     fn extra_result(&mut self, n: usize, call: &str) -> String {
+        let word = self.word();
         self.decls
             .entry(format!("__bunkai_ret{n}"))
             .or_insert_with(|| {
-                format!("declare i64 @__bunkai_ret{n}(i64) readnone nounwind willreturn")
+                format!("declare {word} @__bunkai_ret{n}({word}) readnone nounwind willreturn")
             });
-        self.calc(format!("call i64 @__bunkai_ret{n}(i64 {call})"))
+        self.calc(format!("call {word} @__bunkai_ret{n}({word} {call})"))
     }
 
     /// A block that tail-calls `tg` (conditional jump out of the function).

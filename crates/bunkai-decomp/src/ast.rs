@@ -32,6 +32,13 @@ impl Ty {
         match self {
             Ty::Bool => 1,
             Ty::Int(b) | Ty::UInt(b) => *b,
+            Ty::Other(s) => match s.as_str() {
+                "half" | "bfloat" => 16,
+                "float" => 32,
+                "double" => 64,
+                "fp128" => 128,
+                _ => 64,
+            },
             _ => 64,
         }
     }

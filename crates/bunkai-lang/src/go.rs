@@ -25,6 +25,20 @@ const ABI_CATALOG: &[AbiRule] = &[
         before: None,
         abi: Abi::go,
     },
+    AbiRule {
+        arch: Arch::Arm64,
+        toolchain: version::TOOLCHAIN,
+        from: None,
+        before: None,
+        abi: Abi::go_arm64,
+    },
+    AbiRule {
+        arch: Arch::RiscV64,
+        toolchain: version::TOOLCHAIN,
+        from: None,
+        before: None,
+        abi: Abi::go_riscv64,
+    },
 ];
 
 /// Go (gc toolchain): register-based calling convention since 1.17.
@@ -774,9 +788,15 @@ fn parse_deferwrap_ir(ir_fn: &ir::Func) -> Option<DeferWrap> {
                     ..
                 } if is_bunkai_reg(g) => {
                     if let Some(d) = &inst.dest {
-                        if g == "__bunkai_reg_rdx" {
+                        if matches!(
+                            g.as_str(),
+                            "__bunkai_reg_rdx" | "__bunkai_reg_x26" | "__bunkai_reg_s10"
+                        ) {
                             rdx_bases.insert(d.clone());
-                        } else if g == "__bunkai_reg_r14" {
+                        } else if matches!(
+                            g.as_str(),
+                            "__bunkai_reg_r14" | "__bunkai_reg_x28" | "__bunkai_reg_s11"
+                        ) {
                             r14_bases.insert(d.clone());
                         }
                     }
@@ -846,7 +866,7 @@ fn parse_deferwrap_ir(ir_fn: &ir::Func) -> Option<DeferWrap> {
             ir::Value::Global(g) => out_args.push(WrapVal::Global(g.clone())),
             ir::Value::GlobalOff(g, o) => out_args.push(WrapVal::GlobalOff(g.clone(), *o)),
             ir::Value::Local(n) => out_args.push(vals.get(n)?.clone()),
-            ir::Value::Raw(_) => return None,
+            ir::Value::Float(_) | ir::Value::Raw(_) => return None,
         }
     }
 
@@ -3847,5 +3867,74 @@ done:
         assert!(bunkai_decomp::undefined_vars(&decomp[0]).is_empty(), "{c}");
         assert!(c.contains("defer main_bare();"), "{c}");
         assert!(c.contains("defer main_one(rax);"), "{c}");
+    }
+
+    #[test]
+    fn selects_go_abis_for_arm64_and_riscv64_and_parses_deferwraps() {
+        use bunkai_core::loader::{Arch, BinaryInfo, Endian, Format, Symbol, SymbolKind};
+        let mk = |arch: Arch| {
+            let bin = Binary {
+                info: BinaryInfo {
+                    path: "go.elf".into(),
+                    format: Format::Elf,
+                    arch,
+                    endian: Endian::Little,
+                    bits: 64,
+                    entry: 0x1000,
+                    base: 0x1000,
+                    file_size: 4,
+                    libraries: vec![],
+                },
+                arm_modes: vec![],
+                handlers: vec![],
+                jvm: None,
+                sections: vec![],
+                symbols: vec![Symbol {
+                    name: "runtime.buildVersion".into(),
+                    addr: 0x2000,
+                    size: 8,
+                    kind: SymbolKind::Object,
+                }],
+                imports: vec![],
+                got: Default::default(),
+                exports: vec![],
+                data: vec![0; 4],
+            };
+            Program::analyze(bin).unwrap()
+        };
+        assert_eq!(Go.abi(&mk(Arch::Arm64)).name, "go-arm64");
+        assert_eq!(Go.abi(&mk(Arch::RiscV64)).name, "go-riscv64");
+
+        let arm_wrap = r#"
+define i64 @"main.f.deferwrap1"(i64 %arg_x0) {
+entry:
+  %init_x26 = call i64 @__bunkai_reg_x26()
+  %0 = inttoptr i64 %init_x26 to ptr
+  %p = getelementptr i8, ptr %0, i64 8
+  %v = load i64, ptr %p, align 8
+  %r = call i64 @"main.one"(i64 %v)
+  ret i64 %r
+}
+"#;
+        let arm_funcs = ir::parse_module(arm_wrap).unwrap();
+        let parsed = parse_deferwrap_ir(&arm_funcs[0]).expect("arm64 deferwrap");
+        assert_eq!(parsed.callee, WrapCallee::Direct("main.one".into()));
+        assert_eq!(parsed.args, vec![WrapVal::Capture(8)]);
+
+        let rv_wrap = r#"
+define i64 @"main.f.deferwrap1"(i64 %arg_a0) {
+entry:
+  %init_s10 = call i64 @__bunkai_reg_s10()
+  %0 = inttoptr i64 %init_s10 to ptr
+  %p = getelementptr i8, ptr %0, i64 16
+  %v = load i64, ptr %p, align 8
+  %r = call i64 @"main.one"(i64 %v)
+  ret i64 %r
+}
+"#;
+        let rv_funcs = ir::parse_module(rv_wrap).unwrap();
+        let parsed = parse_deferwrap_ir(&rv_funcs[0]).expect("riscv64 deferwrap");
+        assert_eq!(parsed.callee, WrapCallee::Direct("main.one".into()));
+        assert_eq!(parsed.args, vec![WrapVal::Capture(16)]);
     }
 }
