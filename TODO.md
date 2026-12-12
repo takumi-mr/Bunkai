@@ -191,8 +191,8 @@
 - [ ] 🟢 Zig：スライス `(ptr, len)` とエラー共用体を復元する
   - 申し送り：Zig 0.15.2 の `zig_sample.byteAt` ではスライスのポインタと長さが別のレジスタに入り、`zig_sample.digit` では呼び出し側が確保した領域にエラー値と成功時の値が書かれる。値の並びだけでは一般の引数や構造体と区別できないため、型の根拠が必要
 - [ ] 🟢 Objective-C：カテゴリに含まれるメソッド名を復元する
-- [ ] 🟡 Objective-C：`objc_msgSend`（arm64 の selector stub を含む）を `[obj sel:arg]` に書き換え、ARC の `retain` / `release` を整理する
-  - 申し送り：`objc_arm64.macho` の `__objc_stubs` はいずれも `_objc_msgSend` と表示される。各スタブが `x1` にロードする `__objc_selrefs` のスロットでセレクタを区別できる
+- [ ] 🟡 Objective-C：`objc_msgSend` をデコンパイル表示で `[obj sel:arg]` に書き換え、ARC の `retain` / `release` を整理する
+  - 申し送り：通常の arm64 selector stub は `__objc_selrefs` から読み取ったセレクタ名を関数一覧と逆アセンブルで確認できる。表示の書き換えには、呼び出し引数とセレクタの対応づけも必要
 - [ ] 🟢 Swift：名前のデマングルと `retain` / `release` の整理
 - [ ] 🟢 Swift：呼び出し規約（`self` は x20 / r13、エラーは x21 / r12）のリフト、型のメタデータと witness table の解析
 

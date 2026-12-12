@@ -14,7 +14,7 @@
 ## Zig・Objective-C・Swift
 
 - [Zig](src/zig.rs) は起動処理や標準ライブラリのシンボルで判定し、既知の panic 関数を呼び出した後の経路を LLVM IR で到達不能にします。Zig 0.15.2 の x86-64 ELF で確認しています。スライスとエラー共用体はポインタや整数として表示されます。
-- [Objective-C](src/objc.rs) は Mach-O のメタデータで判定します。64 ビットのクラスとメタクラスを読み、ローカルシンボルが除去されていても `-[BunkaiCounter add:]` や `+[BunkaiCounter counter]` を復元します。
+- [Objective-C](src/objc.rs) は Mach-O のメタデータで判定します。64 ビットのクラスとメタクラスを読み、ローカルシンボルが除去されていても `-[BunkaiCounter add:]` や `+[BunkaiCounter counter]` を復元します。arm64 の selector stub は呼び出し先を `_objc_msgSend$setValue:` のように表示します。
 - [Swift](src/swift.rs) は Mach-O の Swift 5 メタデータ用セクションで判定します。Objective-C のクラス情報を含む Mach-O でも、Swift のセクションがあれば Swift を選びます。
 
 サンプルの再ビルドはリポジトリのルートで行います。Zig は 0.15.2 と GNU `objcopy`、Mach-O は Xcode の macOS SDK が必要です。Mach-O は Apple clang 17.0.0 と Apple Swift 6.1.2 でビルドしました。
