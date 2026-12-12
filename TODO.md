@@ -244,3 +244,5 @@
 - [ ] 🟢 CI でも AArch64 / RISC-V の差分テストを実行する
 - [ ] 🟡 タグを付けたら GitHub Releases にインストーラを添付する
 - [ ] 🟢 macOS の署名と公証、Windows の署名
+- [ ] 🟡 lint のルールを厳しくする（別タスク）。`[workspace.lints]`（ルートの `Cargo.toml`）に `clippy::pedantic` の一部（例：`unwrap_used` / `expect_used` は解析エンジンの入力処理から、`cast_*` は命令のデコードを除く）、`undocumented_unsafe_blocks`、rustc の `unreachable_pub` などを 1 つずつ足す。申し送り：まだ入れておらず、どれだけ指摘が出るかは未確認。1 ルールごとに PR を分け、指摘が多いものは `allow` を明示して段階的に外す。フロントは oxlint に `typescript` / `react` のルールを足す余地がある。
+- [ ] 🟢 Miri の導入を判断する。いまの `unsafe` は、`bunkai-emu` の WebAssembly 向け FFI（`#[unsafe(no_mangle)]` の公開関数）、`bunkai` の `main.rs` の `libc::signal` 1 箇所だけ（`unsafe_code = "deny"` で増えないようにしてあり、[ADR-0022](docs/adr/0022-deny-unsafe-code-in-the-workspace.md)）で、Miri が効く生ポインタ操作はほとんどない。そのため当面は入れない。`unsafe` が増えたとき（例：`bunkai-emu` の独自メモリ管理、外部プラグインの境界）に、該当クレートのユニットテストだけを nightly で定期実行する案で再検討する。申し送り：libc や LLVM を呼ぶテストは Miri で動かない。

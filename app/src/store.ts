@@ -8,7 +8,12 @@ import { hex } from "./util";
 export type LeftTab = "functions" | "imports" | "exports" | "strings" | "sections" | "vulns";
 export type CenterTab = "listing" | "decompile" | "graph" | "callgraph" | "hex";
 
-interface PromptState { title: string; value: string; hint: string; resolve: (v: string | null) => void }
+interface PromptState {
+  title: string;
+  value: string;
+  hint: string;
+  resolve: (v: string | null) => void;
+}
 
 interface State {
   info: Info | null;
@@ -64,8 +69,26 @@ interface State {
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
 export const useStore = create<State>((set, get) => ({
-  info: null, funcs: [], syms: null, strings: [], func: null, cur: null,
-  ltab: "functions", ctab: "listing", hist: [], hpos: -1, toast: null, busy: null, prompt: null, openDialog: false, workspace: null, workspaceDialog: false, rev: 0, vulns: null, vulnsBusy: false, vuln: null,
+  info: null,
+  funcs: [],
+  syms: null,
+  strings: [],
+  func: null,
+  cur: null,
+  ltab: "functions",
+  ctab: "listing",
+  hist: [],
+  hpos: -1,
+  toast: null,
+  busy: null,
+  prompt: null,
+  openDialog: false,
+  workspace: null,
+  workspaceDialog: false,
+  rev: 0,
+  vulns: null,
+  vulnsBusy: false,
+  vuln: null,
 
   async loadAll() {
     let info: Info;
@@ -76,8 +99,21 @@ export const useStore = create<State>((set, get) => ({
       return;
     }
     const [funcs, syms, strings] = await Promise.all([api.functions(), api.symbols(), api.strings()]);
-    set({ info, funcs, syms, strings, func: null, cur: null, hist: [], hpos: -1, openDialog: false, vulns: null, vuln: null });
-    const entry = funcs.find(f => f.name === "main" || f.name === "_main") ?? funcs.find(f => f.addr === info.entry) ?? funcs[0];
+    set({
+      info,
+      funcs,
+      syms,
+      strings,
+      func: null,
+      cur: null,
+      hist: [],
+      hpos: -1,
+      openDialog: false,
+      vulns: null,
+      vuln: null,
+    });
+    const entry =
+      funcs.find(f => f.name === "main" || f.name === "_main") ?? funcs.find(f => f.addr === info.entry) ?? funcs[0];
     if (entry) await get().go(entry.addr);
     else if (info.sections.length) await get().go(info.sections[0].addr);
   },
@@ -93,7 +129,9 @@ export const useStore = create<State>((set, get) => ({
       set({ vulnsBusy: false });
     }
   },
-  selectVuln(vuln) { set({ vuln }); },
+  selectVuln(vuln) {
+    set({ vuln });
+  },
 
   async go(addr, push = true) {
     addr = hex(addr);
@@ -126,19 +164,35 @@ export const useStore = create<State>((set, get) => ({
   },
   back() {
     const { hpos, hist } = get();
-    if (hpos > 0) { set({ hpos: hpos - 1 }); get().go(hist[hpos - 1], false); }
+    if (hpos > 0) {
+      set({ hpos: hpos - 1 });
+      get().go(hist[hpos - 1], false);
+    }
   },
   fwd() {
     const { hpos, hist } = get();
-    if (hpos < hist.length - 1) { set({ hpos: hpos + 1 }); get().go(hist[hpos + 1], false); }
+    if (hpos < hist.length - 1) {
+      set({ hpos: hpos + 1 });
+      get().go(hist[hpos + 1], false);
+    }
   },
-  select(addr) { set({ cur: addr }); },
-  setLTab(ltab) { set({ ltab }); },
-  setCTab(ctab) { set({ ctab }); },
+  select(addr) {
+    set({ cur: addr });
+  },
+  setLTab(ltab) {
+    set({ ltab });
+  },
+  setCTab(ctab) {
+    set({ ctab });
+  },
 
   async refresh() {
     const f = get().func;
-    const [info, funcs, func] = await Promise.all([api.info(), api.functions(), f ? api.func(f.addr) : Promise.resolve(null)]);
+    const [info, funcs, func] = await Promise.all([
+      api.info(),
+      api.functions(),
+      f ? api.func(f.addr) : Promise.resolve(null),
+    ]);
     set({ info, funcs, func, rev: get().rev + 1 });
   },
   showToast(msg, ms = 2400) {
@@ -147,7 +201,19 @@ export const useStore = create<State>((set, get) => ({
     toastTimer = setTimeout(() => set({ toast: null }), ms);
   },
   ask(title, value = "", hint = "") {
-    return new Promise(resolve => set({ prompt: { title, value, hint, resolve: v => { set({ prompt: null }); resolve(v); } } }));
+    return new Promise(resolve =>
+      set({
+        prompt: {
+          title,
+          value,
+          hint,
+          resolve: v => {
+            set({ prompt: null });
+            resolve(v);
+          },
+        },
+      }),
+    );
   },
 
   async renameAt() {
@@ -158,10 +224,15 @@ export const useStore = create<State>((set, get) => ({
     let target = cur;
     if (ins?.t) target = ins.t;
     else if (func && func.addr !== cur && !func.blocks.some(b => b.start === cur)) target = func.addr;
-    const current = target === func?.addr ? func.name ?? "" : ins?.t === target ? ins.tn ?? "" : "";
+    const current = target === func?.addr ? (func.name ?? "") : ins?.t === target ? (ins.tn ?? "") : "";
     const v = await get().ask(i18n.t("prompt.rename", { target }), current, i18n.t("prompt.restoreHint"));
     if (v === null) return;
-    try { await api.rename(target, v); } catch (e) { get().showToast((e as Error).message); return; }
+    try {
+      await api.rename(target, v);
+    } catch (e) {
+      get().showToast((e as Error).message);
+      return;
+    }
     await get().refresh();
   },
   async renameVar(slot, current) {
@@ -169,26 +240,40 @@ export const useStore = create<State>((set, get) => ({
     if (!func) return;
     const v = await get().ask(i18n.t("prompt.renameVariable", { slot }), current, i18n.t("prompt.restoreHint"));
     if (v === null) return;
-    try { await api.renameVar(func.addr, slot, v); } catch (e) { get().showToast((e as Error).message); return; }
+    try {
+      await api.renameVar(func.addr, slot, v);
+    } catch (e) {
+      get().showToast((e as Error).message);
+      return;
+    }
     await get().refresh();
   },
   async editStruct(struct, what, field) {
     const { func } = get();
     if (!func) return;
     const current = !field ? struct : what === "type" ? field.type : field.name;
-    const title = !field ? i18n.t("prompt.renameStruct", { name: struct })
+    const title = !field
+      ? i18n.t("prompt.renameStruct", { name: struct })
       : i18n.t(what === "type" ? "prompt.fieldType" : "prompt.renameField", { name: struct, field: field.name });
     const v = await get().ask(title, current, i18n.t(what === "type" ? "prompt.fieldTypeHint" : "prompt.restoreHint"));
     if (v === null || v === current) return;
-    try { await api.editStruct(func.addr, { struct, offset: field?.offset, [what]: v }); }
-    catch (e) { get().showToast((e as Error).message); return; }
+    try {
+      await api.editStruct(func.addr, { struct, offset: field?.offset, [what]: v });
+    } catch (e) {
+      get().showToast((e as Error).message);
+      return;
+    }
     await get().refresh();
   },
   async commentAt() {
     const { cur, func } = get();
     if (!cur) return;
     const ins = findInsn(func, cur);
-    const v = await get().ask(i18n.t("prompt.comment", { addr: cur }), ins?.c ?? (cur === func?.addr ? func.comment ?? "" : ""), i18n.t("prompt.deleteHint"));
+    const v = await get().ask(
+      i18n.t("prompt.comment", { addr: cur }),
+      ins?.c ?? (cur === func?.addr ? (func.comment ?? "") : ""),
+      i18n.t("prompt.deleteHint"),
+    );
     if (v === null) return;
     await api.comment(cur, v);
     await get().refresh();
@@ -196,10 +281,23 @@ export const useStore = create<State>((set, get) => ({
   async gotoPrompt() {
     const v = await get().ask(i18n.t("prompt.goTo"), "", i18n.t("prompt.goHint"));
     if (!v) return;
-    try { const r = await api.resolve(v); await get().go(r.addr); } catch (e) { get().showToast((e as Error).message); }
+    try {
+      const r = await api.resolve(v);
+      await get().go(r.addr);
+    } catch (e) {
+      get().showToast((e as Error).message);
+    }
   },
-  setBusy(busy) { set({ busy }); },
-  setOpenDialog(openDialog) { set({ openDialog }); },
-  setWorkspace(workspace) { set({ workspace, workspaceDialog: false }); },
-  setWorkspaceDialog(workspaceDialog) { set({ workspaceDialog }); },
+  setBusy(busy) {
+    set({ busy });
+  },
+  setOpenDialog(openDialog) {
+    set({ openDialog });
+  },
+  setWorkspace(workspace) {
+    set({ workspace, workspaceDialog: false });
+  },
+  setWorkspaceDialog(workspaceDialog) {
+    set({ workspaceDialog });
+  },
 }));

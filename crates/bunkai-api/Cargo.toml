@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "The HTTP API the UI talks to, and its OpenAPI description"
 
+[lints]
+workspace = true
+
 [dependencies]
 axum = "0.8.9"
 bunkai-service = { version = "0.1.0", path = "../bunkai-service" } # x-release-please-version

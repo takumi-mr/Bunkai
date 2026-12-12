@@ -21,13 +21,19 @@ const CTABS: CenterTab[] = ["listing", "decompile", "graph", "callgraph", "hex"]
 
 function Splitter({ onDrag }: { onDrag: (x: number) => void }) {
   return (
-    <div className="splitter" onMouseDown={e => {
-      e.preventDefault();
-      const mv = (ev: MouseEvent) => onDrag(ev.clientX);
-      const up = () => { window.removeEventListener("mousemove", mv); window.removeEventListener("mouseup", up); };
-      window.addEventListener("mousemove", mv);
-      window.addEventListener("mouseup", up);
-    }} />
+    <div
+      className="splitter"
+      onMouseDown={e => {
+        e.preventDefault();
+        const mv = (ev: MouseEvent) => onDrag(ev.clientX);
+        const up = () => {
+          window.removeEventListener("mousemove", mv);
+          window.removeEventListener("mouseup", up);
+        };
+        window.addEventListener("mousemove", mv);
+        window.addEventListener("mouseup", up);
+      }}
+    />
   );
 }
 
@@ -62,9 +68,11 @@ export default function App() {
     if (isTauri) {
       let unlisten: (() => void) | undefined;
       import("@tauri-apps/api/webview").then(({ getCurrentWebview }) =>
-        getCurrentWebview().onDragDropEvent(ev => {
-          if (ev.payload.type === "drop" && ev.payload.paths[0]) open({ path: ev.payload.paths[0] });
-        }).then(u => (unlisten = u)),
+        getCurrentWebview()
+          .onDragDropEvent(ev => {
+            if (ev.payload.type === "drop" && ev.payload.paths[0]) open({ path: ev.payload.paths[0] });
+          })
+          .then(u => (unlisten = u)),
       );
       return () => unlisten?.();
     }
@@ -77,7 +85,10 @@ export default function App() {
     };
     document.addEventListener("dragover", over);
     document.addEventListener("drop", drop);
-    return () => { document.removeEventListener("dragover", over); document.removeEventListener("drop", drop); };
+    return () => {
+      document.removeEventListener("dragover", over);
+      document.removeEventListener("drop", drop);
+    };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // keyboard shortcuts (Ghidra / IDA style)
@@ -90,21 +101,36 @@ export default function App() {
       if ((k === "F7" || k === "F8" || k === "F9") && useEmu.getState().open) {
         e.preventDefault();
         const emu = useEmu.getState();
-        if (k === "F7") emu.step(); else if (k === "F8") emu.pause(); else emu.run();
+        if (k === "F7") emu.step();
+        else if (k === "F8") emu.pause();
+        else emu.run();
         return;
       }
-      if (k === "g" || k === "G") { e.preventDefault(); st.gotoPrompt(); }
-      else if (k === "n" || k === "N") { e.preventDefault(); st.renameAt(); }
-      else if (k === ";" || k === "/") { e.preventDefault(); st.commentAt(); }
-      else if (k === " ") { e.preventDefault(); st.setCTab(st.ctab === "graph" ? "listing" : "graph"); }
-      else if (k === "Escape" || (k === "ArrowLeft" && e.altKey)) st.back();
+      if (k === "g" || k === "G") {
+        e.preventDefault();
+        st.gotoPrompt();
+      } else if (k === "n" || k === "N") {
+        e.preventDefault();
+        st.renameAt();
+      } else if (k === ";" || k === "/") {
+        e.preventDefault();
+        st.commentAt();
+      } else if (k === " ") {
+        e.preventDefault();
+        st.setCTab(st.ctab === "graph" ? "listing" : "graph");
+      } else if (k === "Escape" || (k === "ArrowLeft" && e.altKey)) st.back();
       else if (k === "ArrowRight" && e.altKey) st.fwd();
-      else if (k === "Enter") { const ins = findInsn(st.func, st.cur); if (ins?.t) st.go(ins.t); }
-      else if ((k === "ArrowDown" || k === "ArrowUp") && st.func) {
+      else if (k === "Enter") {
+        const ins = findInsn(st.func, st.cur);
+        if (ins?.t) st.go(ins.t);
+      } else if ((k === "ArrowDown" || k === "ArrowUp") && st.func) {
         const all = st.func.blocks.flatMap(b => b.insns).sort((a, b) => (BigInt(a.a) < BigInt(b.a) ? -1 : 1));
         const i = all.findIndex(x => x.a === st.cur);
         const n = all[Math.max(0, Math.min(all.length - 1, i + (k === "ArrowDown" ? 1 : -1)))];
-        if (n) { e.preventDefault(); st.select(n.a); }
+        if (n) {
+          e.preventDefault();
+          st.select(n.a);
+        }
       }
     };
     window.addEventListener("keydown", onKey);
@@ -119,7 +145,11 @@ export default function App() {
         <Splitter onDrag={x => setLw(Math.max(160, x))} />
         <section className="panel">
           <div className="tabs">
-            {CTABS.map(tab => <div key={tab} className={"tab" + (s.ctab === tab ? " on" : "")} onClick={() => s.setCTab(tab)}>{t(`tabs.${tab}`)}</div>)}
+            {CTABS.map(tab => (
+              <div key={tab} className={"tab" + (s.ctab === tab ? " on" : "")} onClick={() => s.setCTab(tab)}>
+                {t(`tabs.${tab}`)}
+              </div>
+            ))}
           </div>
           {s.ctab === "listing" && <Listing />}
           {s.ctab === "decompile" && <DecompileView />}
@@ -138,12 +168,18 @@ export default function App() {
         <span className="sp" />
         <span>{t(isTauri ? "footer.desktop" : "footer.browser")}</span>
       </footer>
-      {isTauri && (s.workspaceDialog || (s.openDialog && !s.workspace))
-        ? <WorkspaceDialog />
-        : s.openDialog && <OpenDialog />}
+      {isTauri && (s.workspaceDialog || (s.openDialog && !s.workspace)) ? (
+        <WorkspaceDialog />
+      ) : (
+        s.openDialog && <OpenDialog />
+      )}
       <PromptModal />
       {s.toast && <div className="toast">{s.toast}</div>}
-      {s.busy && <div className="busy"><div className="spinner" /> {s.busy}</div>}
+      {s.busy && (
+        <div className="busy">
+          <div className="spinner" /> {s.busy}
+        </div>
+      )}
     </div>
   );
 }

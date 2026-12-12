@@ -55,22 +55,50 @@ export function OpenDialog() {
       <div className="card">
         <h2>{t("open.title")}</h2>
         {workspace && <div className="dim">{t("open.into", { path: workspace.path })}</div>}
-        <div className={"dz" + (over ? " over" : "")}
-          onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
-          onDrop={e => { e.preventDefault(); setOver(false); const f = e.dataTransfer.files[0]; if (f) open({ file: f }, raw); }}>
-          {t("open.drop")}<br />{t("open.or")} <a onClick={browse}>{t("open.browse")}</a>
+        <div
+          className={"dz" + (over ? " over" : "")}
+          onDragOver={e => {
+            e.preventDefault();
+            setOver(true);
+          }}
+          onDragLeave={() => setOver(false)}
+          onDrop={e => {
+            e.preventDefault();
+            setOver(false);
+            const f = e.dataTransfer.files[0];
+            if (f) open({ file: f }, raw);
+          }}
+        >
+          {t("open.drop")}
+          <br />
+          {t("open.or")} <a onClick={browse}>{t("open.browse")}</a>
         </div>
         <div className="row2">
           <label>{t("open.rawArch")}</label>
           <select value={raw.arch ?? ""} onChange={e => setRaw({ ...raw, arch: e.target.value })}>
             <option value="">{t("open.autoDetect")}</option>
-            {ARCHES.map(a => <option key={a}>{a}</option>)}
+            {ARCHES.map(a => (
+              <option key={a}>{a}</option>
+            ))}
           </select>
           <label>{t("open.base")}</label>
-          <input value={raw.base ?? ""} onChange={e => setRaw({ ...raw, base: e.target.value })} style={{ width: 110 }} />
-          <label><input type="checkbox" checked={raw.big_endian} onChange={e => setRaw({ ...raw, big_endian: e.target.checked })} /> {t("open.bigEndian")}</label>
+          <input
+            value={raw.base ?? ""}
+            onChange={e => setRaw({ ...raw, base: e.target.value })}
+            style={{ width: 110 }}
+          />
+          <label>
+            <input
+              type="checkbox"
+              checked={raw.big_endian}
+              onChange={e => setRaw({ ...raw, big_endian: e.target.checked })}
+            />{" "}
+            {t("open.bigEndian")}
+          </label>
         </div>
-        <div className="row2 end">{info && <button onClick={() => setOpenDialog(false)}>{t("common.close")}</button>}</div>
+        <div className="row2 end">
+          {info && <button onClick={() => setOpenDialog(false)}>{t("common.close")}</button>}
+        </div>
       </div>
     </div>
   );

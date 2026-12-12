@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "Decompile JVM bytecode to Java-like code"
 
+[lints]
+workspace = true
+
 [dependencies]
 bunkai-core = { version = "0.1.0", path = "../bunkai-core" } # x-release-please-version
 bunkai-decomp = { version = "0.1.0", path = "../bunkai-decomp" } # x-release-please-version

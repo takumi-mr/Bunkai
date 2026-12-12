@@ -275,6 +275,8 @@ fn unknown_architectures_are_refused() {
 }
 
 /// The interface the GUI uses, driven the way the GUI drives it.
+// the GUI reads and writes the scratch buffer through raw memory; so does this test
+#[allow(unsafe_code)]
 #[test]
 fn the_wasm_interface_round_trips() {
     let put = |bytes: &[u8]| unsafe {

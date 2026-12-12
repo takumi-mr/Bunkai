@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "Rebuild structured code (an AST printed as pseudo-C) from the control flow graph of lifted LLVM IR"
 
+[lints]
+workspace = true
+
 [dependencies]
 serde = { version = "1.0.230", features = ["derive"] }
 

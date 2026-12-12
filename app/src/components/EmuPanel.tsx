@@ -20,9 +20,20 @@ export function EmuPanel() {
   const here = findInsn(func, hex(e.pc));
 
   const goMem = () => {
-    try { e.setMemAddr(BigInt(addr.trim())); setAddr(""); } catch { useStore.getState().showToast(t("emu.badValue")); }
+    try {
+      e.setMemAddr(BigInt(addr.trim()));
+      setAddr("");
+    } catch {
+      useStore.getState().showToast(t("emu.badValue"));
+    }
   };
-  const stopText = e.stop && t(`emu.stop.${e.stop}`, { addr: hex(e.info), code: Number(BigInt.asIntN(32, e.info)), word: "0x" + e.info.toString(16).padStart(8, "0") });
+  const stopText =
+    e.stop &&
+    t(`emu.stop.${e.stop}`, {
+      addr: hex(e.info),
+      code: Number(BigInt.asIntN(32, e.info)),
+      word: "0x" + e.info.toString(16).padStart(8, "0"),
+    });
 
   const rows = [];
   for (let off = 0; off < MEM_BYTES; off += 16) rows.push(off);
@@ -31,19 +42,43 @@ export function EmuPanel() {
     <div className="emu">
       <div className="emu-bar">
         <b>{t("emu.title")}</b>
-        <button onClick={() => e.reset()} disabled={e.status === "loading"} title={t("emu.resetTitle")}>{t("emu.reset")}</button>
-        <button onClick={() => e.step()} disabled={!ready} title={t("emu.stepTitle")}>{t("emu.step")}</button>
-        {running
-          ? <button onClick={() => e.pause()} title={t("emu.pauseTitle")}>{t("emu.pause")}</button>
-          : <button onClick={() => e.run()} disabled={!ready} title={t("emu.runTitle")}>{t("emu.run")}</button>}
+        <button onClick={() => e.reset()} disabled={e.status === "loading"} title={t("emu.resetTitle")}>
+          {t("emu.reset")}
+        </button>
+        <button onClick={() => e.step()} disabled={!ready} title={t("emu.stepTitle")}>
+          {t("emu.step")}
+        </button>
+        {running ? (
+          <button onClick={() => e.pause()} title={t("emu.pauseTitle")}>
+            {t("emu.pause")}
+          </button>
+        ) : (
+          <button onClick={() => e.run()} disabled={!ready} title={t("emu.runTitle")}>
+            {t("emu.run")}
+          </button>
+        )}
         <span className="mono">{ready || running ? `pc ${hex(e.pc)}` : ""}</span>
-        {here && <span className="mono emu-next">{here.m} {here.o}</span>}
-        <span className="dim">{ready || running ? t("emu.steps", { n: e.steps.toString() }) : e.status === "loading" ? t("emu.loading") : ""}</span>
+        {here && (
+          <span className="mono emu-next">
+            {here.m} {here.o}
+          </span>
+        )}
+        <span className="dim">
+          {ready || running
+            ? t("emu.steps", { n: e.steps.toString() })
+            : e.status === "loading"
+              ? t("emu.loading")
+              : ""}
+        </span>
         {stopText && <span className={"emu-stop " + e.stop}>{stopText}</span>}
         <span className="sp" />
-        <button onClick={() => e.close()} title={t("common.close")}>✕</button>
+        <button onClick={() => e.close()} title={t("common.close")}>
+          ✕
+        </button>
       </div>
-      {e.error ? <div className="emu-error">{e.error}</div> : (
+      {e.error ? (
+        <div className="emu-error">{e.error}</div>
+      ) : (
         <div className="emu-body">
           <div className="emu-col emu-regs">
             <h4>{t("emu.registers")}</h4>
@@ -51,7 +86,9 @@ export function EmuPanel() {
               {e.names.map((name, i) => (
                 <div key={name} className={e.regs[i] !== e.prev[i] ? "chg" : ""}>
                   <span className="dim">{name}</span>
-                  <span className="mono val" title={e.regs[i]?.toString()} onClick={() => ready && e.editReg(i)}>{e.regs[i] === undefined ? "" : word(e.regs[i], e.bits)}</span>
+                  <span className="mono val" title={e.regs[i]?.toString()} onClick={() => ready && e.editReg(i)}>
+                    {e.regs[i] === undefined ? "" : word(e.regs[i], e.bits)}
+                  </span>
                 </div>
               ))}
             </div>
@@ -59,25 +96,42 @@ export function EmuPanel() {
           <div className="emu-col emu-mem">
             <h4>
               {t("emu.memory")}
-              <input className="mono" placeholder={t("emu.memoryGo")} value={addr} onChange={ev => setAddr(ev.target.value)}
-                onKeyDown={ev => ev.key === "Enter" && goMem()} />
-              <button disabled={!ready} title={t("emu.watchTitle")}
-                onClick={() => e.addWatch(e.memAddr, 4, WATCH_WRITE)}>{t("emu.watch")}</button>
+              <input
+                className="mono"
+                placeholder={t("emu.memoryGo")}
+                value={addr}
+                onChange={ev => setAddr(ev.target.value)}
+                onKeyDown={ev => ev.key === "Enter" && goMem()}
+              />
+              <button
+                disabled={!ready}
+                title={t("emu.watchTitle")}
+                onClick={() => e.addWatch(e.memAddr, 4, WATCH_WRITE)}
+              >
+                {t("emu.watch")}
+              </button>
             </h4>
             <div className="mono mem">
               {e.mem.length === 0 && <div className="dim">{t("emu.unmapped", { addr: hex(e.memAddr) })}</div>}
-              {rows.filter(off => off < e.mem.length).map(off => {
-                const bytes = Array.from(e.mem.slice(off, off + 16));
-                return (
-                  <div key={off}>
-                    <span className="a">{(e.memAddr + BigInt(off)).toString(16).padStart(digits(e.bits), "0")}</span>{" "}
-                    {bytes.map((b, i) => (
-                      <span key={i} className={b !== e.prevMem[off + i] ? "chg" : b === 0 ? "z" : ""}>{b.toString(16).padStart(2, "0")} </span>
-                    ))}
-                    <span className="dim"> {bytes.map(b => (b >= 32 && b < 127 ? String.fromCharCode(b) : ".")).join("")}</span>
-                  </div>
-                );
-              })}
+              {rows
+                .filter(off => off < e.mem.length)
+                .map(off => {
+                  const bytes = Array.from(e.mem.slice(off, off + 16));
+                  return (
+                    <div key={off}>
+                      <span className="a">{(e.memAddr + BigInt(off)).toString(16).padStart(digits(e.bits), "0")}</span>{" "}
+                      {bytes.map((b, i) => (
+                        <span key={i} className={b !== e.prevMem[off + i] ? "chg" : b === 0 ? "z" : ""}>
+                          {b.toString(16).padStart(2, "0")}{" "}
+                        </span>
+                      ))}
+                      <span className="dim">
+                        {" "}
+                        {bytes.map(b => (b >= 32 && b < 127 ? String.fromCharCode(b) : ".")).join("")}
+                      </span>
+                    </div>
+                  );
+                })}
             </div>
           </div>
           <div className="emu-col emu-out">
@@ -86,7 +140,11 @@ export function EmuPanel() {
             <h4>{t("emu.breakpoints")}</h4>
             <div className="mono">
               {e.breakpoints.length === 0 && <span className="dim">{t("emu.noBreakpoints")}</span>}
-              {e.breakpoints.map(b => <span key={b} className="chip" onClick={() => e.toggleBreakpoint(b)} title={t("emu.removeTitle")}>{b} ✕</span>)}
+              {e.breakpoints.map(b => (
+                <span key={b} className="chip" onClick={() => e.toggleBreakpoint(b)} title={t("emu.removeTitle")}>
+                  {b} ✕
+                </span>
+              ))}
               {e.watches.map((w, i) => (
                 <span key={i} className="chip" onClick={() => e.removeWatch(i)} title={t("emu.removeTitle")}>
                   {(w.mode & WATCH_READ ? "r" : "") + (w.mode & WATCH_WRITE ? "w" : "")} {hex(w.addr)}+{w.len} ✕

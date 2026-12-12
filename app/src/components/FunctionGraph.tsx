@@ -25,7 +25,9 @@ export function FunctionGraph() {
       const w = Math.min(textWidth([head, ...lines], FONT) + 20, 900);
       return { id: b.start, b, head, lines, w, h: (lines.length + 1) * 15 + 14 };
     });
-    const edges: [string, string][] = func.blocks.flatMap(b => [...b.succs, ...b.handlers].map(s => [b.start, s] as [string, string]));
+    const edges: [string, string][] = func.blocks.flatMap(b =>
+      [...b.succs, ...b.handlers].map(s => [b.start, s] as [string, string]),
+    );
     return { nodes, edges, layout: layoutGraph(nodes, edges, func.addr) };
   }, [func]);
 
@@ -46,7 +48,16 @@ export function FunctionGraph() {
         <svg className="gedges">
           <defs>
             {Object.entries(COLORS).map(([k, c]) => (
-              <marker key={k} id={"ar-" + k} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+              <marker
+                key={k}
+                id={"ar-" + k}
+                viewBox="0 0 10 10"
+                refX="9"
+                refY="5"
+                markerWidth="7"
+                markerHeight="7"
+                orient="auto"
+              >
                 <path d="M0,0L10,5L0,10z" fill={c} />
               </marker>
             ))}
@@ -59,21 +70,44 @@ export function FunctionGraph() {
               if (!t) return null;
               const cond = !caught && b.succs.length === 2;
               const kind = caught ? "x" : cond ? (idx === 0 ? "t" : "f") : "u";
-              const x1 = X.get(a.id)! + a.w / 2 + (cond ? (idx === 0 ? -10 : 10) : 0), y1 = Y.get(a.id)! + a.h;
-              const x2 = X.get(t.id)! + t.w / 2, y2 = Y.get(t.id)!;
+              const x1 = X.get(a.id)! + a.w / 2 + (cond ? (idx === 0 ? -10 : 10) : 0),
+                y1 = Y.get(a.id)! + a.h;
+              const x2 = X.get(t.id)! + t.w / 2,
+                y2 = Y.get(t.id)!;
               const isBack = back.has(edgeKey(a.id, t.id)) || y2 <= y1;
-              return <path key={a.id + s + idx} d={edgePath(x1, y1, x2, y2, isBack)} fill="none" stroke={COLORS[kind]} strokeWidth={1.5} strokeDasharray={caught ? "5 4" : undefined} markerEnd={`url(#ar-${kind})`} />;
+              return (
+                <path
+                  key={a.id + s + idx}
+                  d={edgePath(x1, y1, x2, y2, isBack)}
+                  fill="none"
+                  stroke={COLORS[kind]}
+                  strokeWidth={1.5}
+                  strokeDasharray={caught ? "5 4" : undefined}
+                  markerEnd={`url(#ar-${kind})`}
+                />
+              );
             });
           })}
         </svg>
         {g.nodes.map(n => (
-          <div key={n.id} className={"gnode" + (n.id === func.addr ? " entry" : "")} style={{ left: X.get(n.id), top: Y.get(n.id), width: n.w }}>
+          <div
+            key={n.id}
+            className={"gnode" + (n.id === func.addr ? " entry" : "")}
+            style={{ left: X.get(n.id), top: Y.get(n.id), width: n.w }}
+          >
             <div className="gh">{n.head}</div>
             {n.lines.map((l, i) => {
               const ins = n.b.insns[i];
               return (
-                <div key={ins.a} data-nodrag className={"gl" + (cur === ins.a ? " sel" : "")}
-                  onClick={() => select(ins.a)} onDoubleClick={() => ins.t && go(ins.t)}>{l}</div>
+                <div
+                  key={ins.a}
+                  data-nodrag
+                  className={"gl" + (cur === ins.a ? " sel" : "")}
+                  onClick={() => select(ins.a)}
+                  onDoubleClick={() => ins.t && go(ins.t)}
+                >
+                  {l}
+                </div>
               );
             })}
           </div>

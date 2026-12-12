@@ -4,37 +4,29 @@
 #![cfg(target_os = "linux")]
 
 use bunkai_debug::{Console, Endpoint};
-use std::ffi::CStr;
+use rustix::fs::{Mode, OFlags, open};
+use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+use rustix::termios::{OptionalActions, tcgetattr, tcsetattr};
 use std::fs::File;
 use std::io::{Read, Write};
-use std::os::fd::FromRawFd;
 use std::time::Duration;
 
 /// Open a pty pair; returns (master, slave path).
 fn pty() -> (File, String) {
-    unsafe {
-        let (mut m, mut s) = (0, 0);
-        assert_eq!(
-            libc::openpty(
-                &mut m,
-                &mut s,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut()
-            ),
-            0
-        );
-        let name = CStr::from_ptr(libc::ttyname(s))
-            .to_string_lossy()
-            .into_owned();
-        // raw mode on the device side so bytes pass unchanged
-        let mut t: libc::termios = std::mem::zeroed();
-        libc::tcgetattr(s, &mut t);
-        libc::cfmakeraw(&mut t);
-        libc::tcsetattr(s, libc::TCSANOW, &t);
-        libc::close(s);
-        (File::from_raw_fd(m), name)
-    }
+    let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+    grantpt(&master).unwrap();
+    unlockpt(&master).unwrap();
+    let name = ptsname(&master, Vec::new())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    // raw mode on the device side so bytes pass unchanged
+    let slave = open(&name, OFlags::RDWR | OFlags::NOCTTY, Mode::empty()).unwrap();
+    let mut t = tcgetattr(&slave).unwrap();
+    t.make_raw();
+    tcsetattr(&slave, OptionalActions::Now, &t).unwrap();
+    drop(slave);
+    (File::from(master), name)
 }
 
 #[test]

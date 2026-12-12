@@ -17,7 +17,11 @@ const OUTPUT_LIMIT = 1 << 16;
 /** top of the stack of a program that starts without an operating system */
 const stackTop = (bits: number) => (bits <= 32 ? 0x8000_0000n : 0x7fff_ffff_0000n);
 
-export interface Watch { addr: bigint; len: number; mode: number }
+export interface Watch {
+  addr: bigint;
+  len: number;
+  mode: number;
+}
 
 interface EmuState {
   open: boolean;
@@ -65,8 +69,16 @@ const fromHex = (s: string) => {
 };
 
 const empty = {
-  names: [] as string[], regs: [] as bigint[], prev: [] as bigint[], pc: 0n, steps: 0n, stop: null, info: 0n,
-  output: "", mem: new Uint8Array(), prevMem: new Uint8Array(),
+  names: [] as string[],
+  regs: [] as bigint[],
+  prev: [] as bigint[],
+  pc: 0n,
+  steps: 0n,
+  stop: null,
+  info: 0n,
+  output: "",
+  mem: new Uint8Array(),
+  prevMem: new Uint8Array(),
 };
 
 export const useEmu = create<EmuState>((set, get) => {
@@ -79,13 +91,22 @@ export const useEmu = create<EmuState>((set, get) => {
     const out = e.output();
     const output = out.length ? (s.output + new TextDecoder().decode(out)).slice(-OUTPUT_LIMIT) : s.output;
     set({
-      regs, prev: s.regs.length ? s.regs : regs, pc: e.pc(), steps: e.steps(), stop, info: e.info(),
-      output, prevMem: s.mem.length === mem.length ? s.mem : mem, mem,
+      regs,
+      prev: s.regs.length ? s.regs : regs,
+      pc: e.pc(),
+      steps: e.steps(),
+      stop,
+      info: e.info(),
+      output,
+      prevMem: s.mem.length === mem.length ? s.mem : mem,
+      mem,
     });
   };
 
   /** make the listing show the instruction about to run */
-  const follow = () => { void useStore.getState().go(hex(get().pc), false); };
+  const follow = () => {
+    void useStore.getState().go(hex(get().pc), false);
+  };
 
   const boot = async () => {
     machine?.free();
@@ -126,7 +147,14 @@ export const useEmu = create<EmuState>((set, get) => {
   };
 
   return {
-    open: false, status: "off", error: null, bits: 32, breakpoints: [], watches: [], memAddr: 0n, ...empty,
+    open: false,
+    status: "off",
+    error: null,
+    bits: 32,
+    breakpoints: [],
+    watches: [],
+    memAddr: 0n,
+    ...empty,
 
     async toggle() {
       if (get().open) return get().close();
@@ -163,7 +191,9 @@ export const useEmu = create<EmuState>((set, get) => {
       };
       setTimeout(slice, 0);
     },
-    pause() { pauseRequested = true; },
+    pause() {
+      pauseRequested = true;
+    },
 
     toggleBreakpoint(addr) {
       addr = hex(addr);
@@ -190,7 +220,12 @@ export const useEmu = create<EmuState>((set, get) => {
       const name = get().names[index];
       const v = await useStore.getState().ask(i18n.t("emu.editRegister", { name }), hex(get().regs[index]));
       if (v === null) return;
-      try { machine.setReg(index, BigInt(v.trim())); } catch { useStore.getState().showToast(i18n.t("emu.badValue")); return; }
+      try {
+        machine.setReg(index, BigInt(v.trim()));
+      } catch {
+        useStore.getState().showToast(i18n.t("emu.badValue"));
+        return;
+      }
       sync(get().stop);
     },
   };

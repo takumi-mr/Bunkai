@@ -9,7 +9,11 @@ import { big, hex, pad } from "../util";
 import type { VulnSeverity } from "../types";
 import { Operands } from "./Operands";
 
-type Row = { kind: "header" } | { kind: "label"; addr: string; text: string; xrefs: number } | { kind: "insn"; ins: Insn } | { kind: "gap" };
+type Row =
+  | { kind: "header" }
+  | { kind: "label"; addr: string; text: string; xrefs: number }
+  | { kind: "insn"; ins: Insn }
+  | { kind: "gap" };
 
 export function Listing() {
   const { t } = useTranslation();
@@ -31,7 +35,11 @@ export function Listing() {
       const text = t("vulns.marker", { rule: f.rule, cwe: f.cwe, message: f.message });
       const old = m.get(a);
       if (!old) m.set(a, { sev: f.severity, text });
-      else m.set(a, { sev: order.indexOf(f.severity) > order.indexOf(old.sev) ? f.severity : old.sev, text: old.text + "\n" + text });
+      else
+        m.set(a, {
+          sev: order.indexOf(f.severity) > order.indexOf(old.sev) ? f.severity : old.sev,
+          text: old.text + "\n" + text,
+        });
     }
     return m;
   }, [vulns, t]);
@@ -44,7 +52,12 @@ export function Listing() {
     for (const b of blocks) {
       if (b.start !== func.addr) {
         out.push({ kind: "gap" });
-        out.push({ kind: "label", addr: b.start, text: b.insns[0].lbl || "loc_" + b.start.slice(2), xrefs: b.insns[0].x });
+        out.push({
+          kind: "label",
+          addr: b.start,
+          text: b.insns[0].lbl || "loc_" + b.start.slice(2),
+          xrefs: b.insns[0].x,
+        });
       }
       for (const ins of b.insns) out.push({ kind: "insn", ins });
     }
@@ -54,7 +67,8 @@ export function Listing() {
   const v = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scroller.current,
-    estimateSize: i => (rows[i].kind === "header" ? (func?.comment ? 4 : 3) * 18 + 10 : rows[i].kind === "gap" ? 6 : 18),
+    estimateSize: i =>
+      rows[i].kind === "header" ? (func?.comment ? 4 : 3) * 18 + 10 : rows[i].kind === "gap" ? 6 : 18,
     overscan: 30,
   });
 
@@ -75,18 +89,53 @@ export function Listing() {
           if (r.kind === "gap") return <div key={it.key} className="lrow" style={style} />;
           if (r.kind === "header")
             return (
-              <div key={it.key} className={"lrow fhdr" + (cur === func.addr ? " sel" : "")} style={style} onClick={() => select(func.addr)}>
+              <div
+                key={it.key}
+                className={"lrow fhdr" + (cur === func.addr ? " sel" : "")}
+                style={style}
+                onClick={() => select(func.addr)}
+              >
                 <div>; ================ FUNCTION ================</div>
-                <div>; <span className={"fn" + (func.prov ? " prov" : "")}>{func.name}{func.prov ? "?" : ""}</span>  @ {func.addr}   size={func.size}   blocks={func.blocks.length}{func.thunk ? `   thunk → ${func.thunk}` : ""}</div>
+                <div>
+                  ;{" "}
+                  <span className={"fn" + (func.prov ? " prov" : "")}>
+                    {func.name}
+                    {func.prov ? "?" : ""}
+                  </span>{" "}
+                  @ {func.addr} size={func.size} blocks={func.blocks.length}
+                  {func.thunk ? `   thunk → ${func.thunk}` : ""}
+                </div>
                 {func.comment ? <div className="uc">; {func.comment}</div> : null}
-                <div>; {t("listing.callers")} {func.callers.length === 0 ? "—" : func.callers.slice(0, 8).map((c, i) => (
-                  <span key={c.addr}>{i ? ", " : ""}<span className="tok name" onClick={e => { e.stopPropagation(); go(c.addr); }}>{c.name ?? c.addr}</span></span>
-                ))}{func.callers.length > 8 ? " …" : ""}</div>
+                <div>
+                  ; {t("listing.callers")}{" "}
+                  {func.callers.length === 0
+                    ? "—"
+                    : func.callers.slice(0, 8).map((c, i) => (
+                        <span key={c.addr}>
+                          {i ? ", " : ""}
+                          <span
+                            className="tok name"
+                            onClick={e => {
+                              e.stopPropagation();
+                              go(c.addr);
+                            }}
+                          >
+                            {c.name ?? c.addr}
+                          </span>
+                        </span>
+                      ))}
+                  {func.callers.length > 8 ? " …" : ""}
+                </div>
               </div>
             );
           if (r.kind === "label")
             return (
-              <div key={it.key} className={"lrow lbl" + (cur === r.addr ? " sel" : "")} style={style} onClick={() => select(r.addr)}>
+              <div
+                key={it.key}
+                className={"lrow lbl" + (cur === r.addr ? " sel" : "")}
+                style={style}
+                onClick={() => select(r.addr)}
+              >
                 {r.text}:{r.xrefs ? <span className="xc">[XREF {r.xrefs}]</span> : null}
               </div>
             );
@@ -96,16 +145,34 @@ export function Listing() {
           const isBp = breakpoints.includes(ins.a);
           const mark = marks.get(ins.a);
           return (
-            <div key={it.key} className={"lrow" + (cur === ins.a ? " sel" : "") + (isPc ? " pc" : "") + (mark ? " vuln " + mark.sev : "")} style={style} title={mark?.text}
-              onClick={() => select(ins.a)} onDoubleClick={() => ins.t && go(ins.t)}>
+            <div
+              key={it.key}
+              className={
+                "lrow" + (cur === ins.a ? " sel" : "") + (isPc ? " pc" : "") + (mark ? " vuln " + mark.sev : "")
+              }
+              style={style}
+              title={mark?.text}
+              onClick={() => select(ins.a)}
+              onDoubleClick={() => ins.t && go(ins.t)}
+            >
               {emuOpen && (
-                <span className={"gt" + (isBp ? " bp" : "")} title={t("emu.breakpointTitle")}
-                  onClick={e => { e.stopPropagation(); toggleBreakpoint(ins.a); }}>{isPc ? "▶" : isBp ? "●" : ""}</span>
+                <span
+                  className={"gt" + (isBp ? " bp" : "")}
+                  title={t("emu.breakpointTitle")}
+                  onClick={e => {
+                    e.stopPropagation();
+                    toggleBreakpoint(ins.a);
+                  }}
+                >
+                  {isPc ? "▶" : isBp ? "●" : ""}
+                </span>
               )}
               <span className="ad">{pad(ins.a)}</span>
               <span className="by">{ins.b.slice(0, 20)}</span>
               <span className="mn">{ins.m}</span>
-              <span className="op"><Operands ins={ins} /></span>
+              <span className="op">
+                <Operands ins={ins} />
+              </span>
               {ins.c ? <span className="uc">; {ins.c}</span> : null}
               {ac ? <span className="cm">; {ac}</span> : null}
             </div>

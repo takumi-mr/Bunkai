@@ -7,6 +7,9 @@
 //! Addresses and register values are 64 bit (BigInt in JavaScript), whatever the
 //! machine's width is.
 
+// the wasm exports need `#[unsafe(no_mangle)]`; the module has no other unsafe code
+#![allow(unsafe_code)]
+
 use crate::{Machine, Watch};
 use std::cell::RefCell;
 

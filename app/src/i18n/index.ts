@@ -23,7 +23,9 @@ export function setLanguage(language: Language) {
   void i18n.changeLanguage(language);
 }
 
-i18n.on("languageChanged", language => { document.documentElement.lang = language; });
+i18n.on("languageChanged", language => {
+  document.documentElement.lang = language;
+});
 
 void i18n.use(initReactI18next).init({
   resources: { en: { translation: en }, ja: { translation: ja } },

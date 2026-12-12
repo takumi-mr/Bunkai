@@ -37,3 +37,5 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0018](0018-localization-only-in-the-frontend.md) | Localize only in the frontend, and keep the API, CLI and MCP in English | Accepted |
 | [0019](0019-validate-webassembly-modules-with-wasmparser.md) | Validate WebAssembly modules with wasmparser | Accepted |
 | [0020](0020-use-the-swift-backend-of-demangler.md) | Use the Swift backend of demangler | Accepted |
+| [0021](0021-format-the-frontend-with-oxfmt.md) | Format the frontend with oxfmt | Accepted |
+| [0022](0022-deny-unsafe-code-in-the-workspace.md) | Deny unsafe code in the workspace | Accepted |
