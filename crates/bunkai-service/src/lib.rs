@@ -784,6 +784,43 @@ impl Service {
         })
     }
 
+    /// The memory image of the program, for emulating it.
+    pub fn image(&self) -> Result<Image> {
+        /// Most memory an image may take (the emulator limits itself too).
+        const LIMIT: u64 = 64 << 20;
+        self.read(|s| {
+            let b = &s.prog.bin;
+            let mut total = 0u64;
+            let mut segments = Vec::new();
+            for sec in b
+                .sections
+                .iter()
+                .filter(|x| x.read && x.addr != 0 && x.size > 0)
+            {
+                total = total.saturating_add(sec.size);
+                if total > LIMIT {
+                    return Err(Error::bad("the program is too large to emulate"));
+                }
+                let bytes = b.read(sec.addr, sec.file_size as usize).unwrap_or(&[]);
+                segments.push(Segment {
+                    name: sec.name.clone(),
+                    addr: h(sec.addr),
+                    size: sec.size,
+                    bytes: bytes.iter().map(|x| format!("{x:02x}")).collect(),
+                    write: sec.write,
+                    exec: sec.exec,
+                });
+            }
+            Ok(Image {
+                arch: b.info.arch,
+                endian: b.info.endian,
+                bits: b.info.bits,
+                entry: h(b.info.entry),
+                segments,
+            })
+        })
+    }
+
     pub fn resolve(&self, q: &str) -> Result<Resolved> {
         let t = q.trim();
         self.read(|s| {

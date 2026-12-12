@@ -317,6 +317,31 @@ pub struct Xrefs {
     pub xrefs: Vec<Xref>,
 }
 
+/// A piece of the memory image of a program.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct Segment {
+    pub name: String,
+    pub addr: String,
+    /// bytes in memory; what the file does not back (`.bss`) is zero
+    pub size: u64,
+    /// the bytes the file provides, as hex (shorter than `size` for `.bss`)
+    pub bytes: String,
+    pub write: bool,
+    pub exec: bool,
+}
+
+/// What an emulator needs to start the program: where to put what, and where to begin.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct Image {
+    #[schema(value_type = String)]
+    pub arch: Arch,
+    #[schema(value_type = String)]
+    pub endian: Endian,
+    pub bits: u32,
+    pub entry: String,
+    pub segments: Vec<Segment>,
+}
+
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct HexDump {
     pub addr: String,

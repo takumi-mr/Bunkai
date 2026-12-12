@@ -200,3 +200,31 @@ async fn files_of_a_workspace_can_be_switched() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn the_memory_image_is_what_an_emulator_loads() {
+    let router = bunkai_api::router(Arc::new(Service::new()), None);
+    let (status, _) = call(&router, Method::GET, "/api/image", vec![]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/emu_rv32.elf");
+    let data = std::fs::read(path).unwrap();
+    call(&router, Method::POST, "/api/upload?name=e.elf", data).await;
+    let (status, image) = call(&router, Method::GET, "/api/image", vec![]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(image["arch"], "riscv32");
+    assert_eq!(image["entry"], "0x10000");
+    let segments = image["segments"].as_array().unwrap();
+    let text = segments.iter().find(|s| s["name"] == ".text").unwrap();
+    assert_eq!(text["addr"], "0x10000");
+    assert_eq!(text["exec"], true);
+    // two hex digits per byte, all of them present
+    assert_eq!(
+        text["bytes"].as_str().unwrap().len() as u64,
+        text["size"].as_u64().unwrap() * 2
+    );
+    // what the file does not hold is described by its size only
+    let bss = segments.iter().find(|s| s["name"] == ".bss").unwrap();
+    assert_eq!(bss["bytes"], "");
+    assert!(bss["size"].as_u64().unwrap() > 0);
+}
