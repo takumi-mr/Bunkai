@@ -115,12 +115,20 @@ impl RawOptions {
     }
 }
 
-pub fn analyze_bytes(name: &str, data: Vec<u8>, opts: &LoadOptions) -> Result<Program> {
+fn load_binary(name: &str, data: Vec<u8>, opts: &LoadOptions) -> Result<Binary> {
     let mut bin = Binary::load(name, data, opts).map_err(|e| Error::bad(e.to_string()))?;
     bunkai_lang::recover_symbols(&mut bin);
+    Ok(bin)
+}
+
+fn analyze_binary(bin: Binary) -> Result<Program> {
     let mut p = Program::analyze(bin).map_err(Error::bad)?;
     signatures::identify_builtin(&mut p);
     Ok(p)
+}
+
+pub fn analyze_bytes(name: &str, data: Vec<u8>, opts: &LoadOptions) -> Result<Program> {
+    analyze_binary(load_binary(name, data, opts)?)
 }
 
 /// Analyze a file. `app.apk!/lib/arm64-v8a/libx.so` names an entry of an APK (or other zip).
@@ -523,8 +531,7 @@ impl Service {
 
     /// Analyse one file of a project; annotations are persisted in the project.
     pub fn open_entry(&self, p: &project::Project, e: &project::Entry) -> Result<Opened> {
-        let file = p.file_path(e);
-        let prog = analyze_file(&file.to_string_lossy(), &e.raw.to_load_options()?)?;
+        let prog = p.open_program(e)?;
         let opened = self.set_linked(prog, Some(p.annotations_path(e)), Some(&p.libraries()));
         *self.current.write().unwrap() = Some(e.id.clone());
         Ok(opened)

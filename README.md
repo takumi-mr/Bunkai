@@ -75,7 +75,7 @@ bunkai project new work.bunkai
 bunkai project add work.bunkai app                    # 実行ファイル
 bunkai project add work.bunkai libfoo.so --library
 bunkai project add work.bunkai app.debug --debug-for app
-bunkai project analyze work.bunkai                    # 解析して要約をキャッシュ
+bunkai project analyze work.bunkai                    # 解析結果と要約をキャッシュ
 bunkai project info work.bunkai
 bunkai serve work.bunkai                              # 最初の実行ファイルを開く
 ```

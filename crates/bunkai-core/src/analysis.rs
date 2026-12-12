@@ -7,6 +7,7 @@ use crate::plugin::{ArchPlugin, CodeDecoder, PluginRegistry};
 use crate::strings::{self, StringEntry};
 use serde::{Deserialize, Serialize};
 use std::any::Any;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -79,6 +80,16 @@ pub struct Program {
     arch: Arc<dyn ArchPlugin>,
     /// Results of analysis passes, by artifact name.
     pub artifacts: Artifacts,
+}
+
+/// Built-in pass output. The loader image and on-demand artifacts are created on open.
+#[derive(Serialize, Deserialize)]
+pub struct AnalysisSnapshot<'a> {
+    functions: Cow<'a, BTreeMap<u64, Function>>,
+    xrefs_to: Cow<'a, HashMap<u64, Vec<Xref>>>,
+    xrefs_from: Cow<'a, HashMap<u64, Vec<Xref>>>,
+    labels: Cow<'a, HashMap<u64, String>>,
+    insn_owner: Cow<'a, BTreeMap<u64, u64>>,
 }
 
 /// Named results of analysis passes and on-demand analyses.
@@ -161,6 +172,37 @@ impl Program {
     pub fn analyze_with(bin: Binary, registry: &PluginRegistry) -> Result<Program, String> {
         let mut p = Program::new(bin, registry)?;
         p.run_passes(registry, None)?;
+        Ok(p)
+    }
+
+    /// Borrow the built-in analysis results for serialization without cloning the CFGs.
+    pub fn analysis_snapshot(&self) -> AnalysisSnapshot<'_> {
+        AnalysisSnapshot {
+            functions: Cow::Borrowed(&self.functions),
+            xrefs_to: Cow::Borrowed(&self.xrefs_to),
+            xrefs_from: Cow::Borrowed(&self.xrefs_from),
+            labels: Cow::Borrowed(&self.labels),
+            insn_owner: Cow::Borrowed(&self.insn_owner),
+        }
+    }
+
+    /// Restore built-in pass results for the same binary and analysis version.
+    pub fn from_analysis_snapshot(
+        bin: Binary,
+        snapshot: AnalysisSnapshot<'static>,
+    ) -> Result<Self, String> {
+        let registry = PluginRegistry::global();
+        let mut p = Self::new(bin, registry)?;
+        p.functions = snapshot.functions.into_owned();
+        p.xrefs_to = snapshot.xrefs_to.into_owned();
+        p.xrefs_from = snapshot.xrefs_from.into_owned();
+        p.labels = snapshot.labels.into_owned();
+        p.insn_owner = snapshot.insn_owner.into_owned();
+        for pass in registry.passes() {
+            for artifact in pass.provides() {
+                p.artifacts.mark(artifact);
+            }
+        }
         Ok(p)
     }
 

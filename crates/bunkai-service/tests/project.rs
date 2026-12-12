@@ -62,12 +62,111 @@ fn analysis_is_cached_until_the_file_changes() {
 
     let first = p.analyze(&id).unwrap();
     assert!(first.functions > 0);
-    assert_eq!(p.cached(p.entry(&id).unwrap()), Some(first));
+    assert_eq!(p.cached(p.entry(&id).unwrap()), Some(first.clone()));
+    let snapshot = work.join("proj/cache/app.elf.analysis.msgpack");
+    // A project created by an older release only has the summary.
+    std::fs::remove_file(&snapshot).unwrap();
+    assert_eq!(p.analyze(&id).unwrap(), first);
+    assert!(snapshot.is_file());
 
     let mut data = std::fs::read(work.join("app.elf")).unwrap();
-    data.push(0);
+    *data.last_mut().unwrap() ^= 1;
     std::fs::write(work.join("app.elf"), data).unwrap();
     assert!(p.cached(p.entry(&id).unwrap()).is_none());
+    assert_ne!(p.analyze(&id).unwrap().sha256, first.sha256);
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
+fn reopening_uses_the_snapshot_and_rebuilds_it_when_corrupt() {
+    let work = workdir("snapshot");
+    let dir = work.join("proj");
+    let mut project = Project::create(&dir).unwrap();
+    add(&mut project, &work.join("app.elf"), Role::Binary, None).unwrap();
+    let open = || {
+        let svc = Service::new();
+        svc.open_path(dir.to_str().unwrap(), &RawOptions::default())
+            .unwrap();
+        svc
+    };
+    let cold = open();
+    let snapshot = dir.join("cache/app.elf.analysis.msgpack");
+    let marked = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&snapshot)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(marked))
+        .unwrap();
+
+    let warm = open();
+    assert_eq!(
+        std::fs::metadata(&snapshot).unwrap().modified().unwrap(),
+        marked
+    );
+    assert_eq!(json(cold.functions()), json(warm.functions()));
+    // symbols added by signature identification are restored with the snapshot
+    assert_eq!(json(cold.symbols()), json(warm.symbols()));
+    assert_eq!(json(cold.info()), json(warm.info()));
+    // An address inside the function also exercises the restored instruction index.
+    assert_eq!(json(cold.function("0x118a")), json(warm.function("0x118a")));
+    assert_eq!(json(cold.xrefs("0x1189")), json(warm.xrefs("0x1189")));
+
+    let mut data = std::fs::read(&snapshot).unwrap();
+    *data.last_mut().unwrap() ^= 1;
+    std::fs::write(&snapshot, &data).unwrap();
+    let repaired = open();
+    assert_eq!(
+        json(cold.function("0x118a")),
+        json(repaired.function("0x118a"))
+    );
+    assert_ne!(std::fs::read(&snapshot).unwrap(), data);
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
+fn raw_load_options_invalidate_the_snapshot() {
+    let work = workdir("raw-options");
+    let dir = work.join("proj");
+    let binary = work.join("sample.bin");
+    std::fs::write(&binary, [0x90, 0xc3]).unwrap();
+    let mut project = Project::create(&dir).unwrap();
+    let raw = RawOptions {
+        arch: Some("x86_64".into()),
+        base: Some("0x1000".into()),
+        big_endian: false,
+    };
+    let mut entry = project
+        .add(&binary, Role::Binary, None, raw)
+        .unwrap()
+        .clone();
+    let svc = Service::new();
+    svc.open_entry(&project, &entry).unwrap();
+    assert_eq!(json(svc.function("0x1000"))["addr"], "0x1000");
+
+    entry.raw.base = Some("0x2000".into());
+    svc.open_entry(&project, &entry).unwrap();
+    assert_eq!(json(svc.function("0x2000"))["addr"], "0x2000");
+    assert!(svc.function("0x1000").is_err());
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
+fn a_project_can_open_with_an_unavailable_cache_directory() {
+    let work = workdir("no-cache");
+    let dir = work.join("proj");
+    let mut project = Project::create(&dir).unwrap();
+    add(&mut project, &work.join("app.elf"), Role::Binary, None).unwrap();
+    std::fs::write(dir.join("cache"), b"not a directory").unwrap();
+    let svc = Service::new();
+    svc.open_path(dir.to_str().unwrap(), &RawOptions::default())
+        .unwrap();
+    assert!(svc.function("0x1189").is_ok());
+    assert_eq!(
+        std::fs::read(dir.join("cache")).unwrap(),
+        b"not a directory"
+    );
+    assert!(project.analyze("app.elf").is_err());
     std::fs::remove_dir_all(work).unwrap();
 }
 

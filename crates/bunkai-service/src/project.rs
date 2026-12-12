@@ -4,10 +4,14 @@
 //! ```text
 //! <dir>/bunkai-project.json        the file list
 //! <dir>/files/<id>/annotations.json  names and comments, per file
-//! <dir>/cache/<id>.json            analysis results, rebuilt when stale
+//! <dir>/cache/<id>.json            analysis summary, rebuilt when stale
+//! <dir>/cache/<id>.analysis.msgpack  built-in pass output
 //! ```
 
-use crate::{Error, RawOptions, Result, SIDECAR_EXT, analyze_bytes};
+mod analysis_cache;
+
+use crate::{Error, RawOptions, Result, SIDECAR_EXT, analyze_binary, load_binary};
+use bunkai_core::Program;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -47,7 +51,7 @@ struct Manifest {
     files: Vec<Entry>,
 }
 
-/// What is cached about one file. Only a summary for now.
+/// The small summary shown by `project info`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Cached {
     /// the cache is stale when any of these three differ
@@ -207,6 +211,33 @@ impl Project {
         self.dir.join("cache").join(format!("{}.json", e.id))
     }
 
+    fn cache_dir(&self) -> Result<PathBuf> {
+        let root = std::fs::canonicalize(&self.dir).map_err(|error| io(&self.dir, error))?;
+        let dir = root.join("cache");
+        std::fs::create_dir_all(&dir).map_err(|error| io(&dir, error))?;
+        if std::fs::canonicalize(&dir).map_err(|error| io(&dir, error))? != dir {
+            return Err(Error::bad("the cache directory must be inside the project"));
+        }
+        Ok(dir)
+    }
+
+    fn read_summary(&self, e: &Entry) -> Option<Cached> {
+        let path = self.cache_path(e);
+        if !path.symlink_metadata().ok()?.is_file() {
+            return None;
+        }
+        let text = std::fs::read_to_string(path).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
+    fn write_summary(&self, e: &Entry, summary: &Cached) -> Result<()> {
+        let path = self.cache_dir()?.join(format!("{}.json", e.id));
+        analysis_cache::replace(&path, |file| {
+            serde_json::to_writer_pretty(file, summary)
+                .map_err(|error| Error::internal(error.to_string()))
+        })
+    }
+
     /// Register a file. Annotations made on it before are copied into the project.
     pub fn add(
         &mut self,
@@ -302,8 +333,7 @@ impl Project {
 
     /// The cached results of a file, if they still describe it.
     pub fn cached(&self, e: &Entry) -> Option<Cached> {
-        let text = std::fs::read_to_string(self.cache_path(e)).ok()?;
-        let cached: Cached = serde_json::from_str(&text).ok()?;
+        let cached = self.read_summary(e)?;
         let data = std::fs::read(self.file_path(e)).ok()?;
         (cached.analyzer == env!("CARGO_PKG_VERSION")
             && cached.raw == e.raw
@@ -311,33 +341,58 @@ impl Project {
         .then_some(cached)
     }
 
-    /// Analyse a file and cache the results, unless the cache is current.
+    /// Warm the analysis cache and return the summary.
     pub fn analyze(&self, id: &str) -> Result<Cached> {
         let e = self.entry(id)?;
+        let (_, summary) = self.load_analysis(e, true)?;
+        if self.read_summary(e).as_ref() != Some(&summary) {
+            self.write_summary(e, &summary)?;
+        }
+        Ok(summary)
+    }
+
+    pub(crate) fn open_program(&self, e: &Entry) -> Result<Program> {
+        let (program, summary) = self.load_analysis(e, false)?;
+        if self.read_summary(e).as_ref() != Some(&summary) {
+            // A project on a read-only filesystem can still be opened.
+            let _ = self.write_summary(e, &summary);
+        }
+        Ok(program)
+    }
+
+    fn load_analysis(&self, e: &Entry, require_cache: bool) -> Result<(Program, Cached)> {
+        if !valid_id(&e.id) {
+            return Err(Error::bad(format!("bad file id '{}'", e.id)));
+        }
         if e.role == Role::Debug {
             return Err(Error::bad("debug files are not analysed yet"));
         }
-        if let Some(cached) = self.cached(e) {
-            return Ok(cached);
-        }
         let path = self.file_path(e);
         let data = std::fs::read(&path).map_err(|err| io(&path, err))?;
-        let sha256 = sha256(&data);
-        let prog = analyze_bytes(&path.to_string_lossy(), data, &e.raw.to_load_options()?)?;
-        let info = &prog.bin.info;
-        let cached = Cached {
-            analyzer: env!("CARGO_PKG_VERSION").into(),
-            sha256,
-            raw: e.raw.clone(),
-            format: format!("{:?}", info.format),
-            arch: format!("{:?}", info.arch),
-            functions: prog.functions.len(),
-            imports: prog.bin.imports.len(),
-            exports: prog.bin.exports.len(),
-            libraries: info.libraries.clone(),
+        let key = analysis_cache::Key::new(sha256(&data), &e.raw);
+        let bin = load_binary(&path.to_string_lossy(), data, &e.raw.to_load_options()?)?;
+        let cache_path = match self.cache_dir() {
+            Ok(dir) => Some(dir.join(format!("{}.analysis.msgpack", e.id))),
+            Err(error) if require_cache => return Err(error),
+            Err(_) => None,
         };
-        write_json(&self.cache_path(e), &cached)?;
-        Ok(cached)
+        let snapshot = cache_path
+            .as_deref()
+            .and_then(|path| analysis_cache::read(path, &key));
+        let program = if let Some(snapshot) = snapshot {
+            snapshot.restore(bin)?
+        } else {
+            let program = analyze_binary(bin)?;
+            if let Some(path) = &cache_path {
+                let result = analysis_cache::write(path, &key, &program);
+                if require_cache {
+                    result?;
+                }
+            }
+            program
+        };
+        let summary = key.summary(&program);
+        Ok((program, summary))
     }
 }
 
