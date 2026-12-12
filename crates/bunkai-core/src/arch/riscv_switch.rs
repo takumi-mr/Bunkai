@@ -177,12 +177,24 @@ pub fn jump_table(
     let scaled = if plus == base_reg { scaled } else { plus };
     let k_sl = writer(&window, k_ptr + 1, scaled)?;
     let sl = &window[k_sl];
-    if sl.m != "slli" || sl.ops.get(2).and_then(|s| imm(s)) != Some(2) {
-        return None;
-    }
-    let index_reg = names.iter().position(|n| *n == sl.ops[1])? as u8;
+    let shift = sl.ops.get(2).and_then(|s| imm(s));
+    // the index is `slli idx, x, 2`, or on RV64 a 32-bit index scaled in two steps:
+    // `slli t, x, 32 ; srli idx, t, 30` (zero-extend and multiply by 4)
+    let (at, source, bits, k_from) = match (sl.m.as_str(), shift) {
+        ("slli", Some(2)) => (sl.addr, &sl.ops[1], mode.bits(), k_sl + 1),
+        ("srli", Some(30)) if mode == Arch::RiscV64 => {
+            let k_t = writer(&window, k_sl + 1, &sl.ops[1])?;
+            let t = &window[k_t];
+            if t.m != "slli" || t.ops.get(2).and_then(|s| imm(s)) != Some(32) {
+                return None;
+            }
+            (t.addr, &t.ops[1], 32, k_t + 1)
+        }
+        _ => return None,
+    };
+    let index_reg = names.iter().position(|n| n == source)? as u8;
 
-    let n = bound(&window, k_sl + 1)?;
+    let n = bound(&window, k_from)?;
     let entries = (0..n)
         .map(|k| {
             let b = bin.read(base + k * 4, 4)?;
@@ -194,8 +206,8 @@ pub fn jump_table(
         .iter()
         .all(|&t| bin.is_exec(t))
         .then_some(JumpTable {
-            index_at: sl.addr,
-            index_reg: Some((index_reg, mode.bits())),
+            index_at: at,
+            index_reg: Some((index_reg, bits)),
             entries,
         })
 }

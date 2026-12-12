@@ -74,3 +74,34 @@ fn tables_of_aarch64_and_riscv_are_a_switch() {
         }
     }
 }
+
+/// the cases start at 20: the values stay the source's, and the jump's own table read leaves
+/// nothing behind
+#[test]
+fn a_table_with_an_offset_keeps_the_case_values() {
+    for file in [
+        "switch_calls_gcc.elf",
+        "switch_calls_clang.elf",
+        "switch_arm64.elf",
+        "switch_rv64_gcc.elf",
+        "switch_rv64_clang.elf",
+    ] {
+        let Some(text) = decompile(file, "dispatch_at") else {
+            return;
+        };
+        assert!(text.contains("switch ("), "{file}: {text}");
+        assert!(!text.contains("__bunkai_indirect_jump"), "{file}: {text}");
+        assert!(!text.contains("default:"), "{file}: {text}");
+        for case in ["case 0x14:", "case 0x19:", "case 0x1f:"] {
+            assert!(text.contains(case), "{file}: {case} in {text}");
+        }
+        // no statement of its own that only reads the table
+        assert!(
+            !text
+                .lines()
+                .any(|l| l.trim_start().starts_with("(long)*")
+                    || l.trim_start().starts_with("((long)*")),
+            "{file}: {text}"
+        );
+    }
+}

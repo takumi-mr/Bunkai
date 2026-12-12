@@ -15,6 +15,8 @@ aarch64-linux-gnu-gcc -O2 -nostdlib -static -Wl,-e,main -o switch_arm64.elf swit
 riscv64-linux-gnu-gcc -O2 -nostdlib -static -Wl,-e,main -o switch_rv64_gcc.elf switch_calls.c
 clang -O2 --target=riscv64-linux-gnu -march=rv64gc -ffreestanding -c switch_calls.c -o /tmp/switch_rv64.o
 riscv64-linux-gnu-ld -e main -o switch_rv64_clang.elf /tmp/switch_rv64.o
+gcc -O2 -nostdlib -static -Wl,-e,main -o switch_calls_gcc.elf switch_calls.c
+clang -O2 -nostdlib -static -fuse-ld=bfd -Wl,-e,main -o switch_calls_clang.elf switch_calls.c
 # DWARF names: with the symbol table, and without it
 gcc -g -O1 -o dbg.elf dbg.c
 objcopy --strip-all --keep-section='.debug*' dbg.elf dbg_nosym.elf

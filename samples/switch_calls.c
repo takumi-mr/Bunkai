@@ -32,6 +32,25 @@ int dispatch(int op, int x) {
     }
 }
 
+// the cases start at 20, so the table is indexed by `op - 20`
+int dispatch_at(int op, int x) {
+    switch (op) {
+    case 20: return f0(x) + 20;
+    case 21: return f1(x) + 21;
+    case 22: return f2(x) + 22;
+    case 23: return f3(x) + 23;
+    case 24: return f4(x) + 24;
+    case 25: return f5(x) + 25;
+    case 26: return f6(x) + 26;
+    case 27: return f7(x) + 27;
+    case 28: return f8(x) + 28;
+    case 29: return f9(x) + 29;
+    case 30: return f10(x) + 30;
+    case 31: return f11(x) + 31;
+    default: return -1;
+    }
+}
+
 int main(int argc, char **argv) {
-    return dispatch(argc, 7);
+    return dispatch(argc, 7) + dispatch_at(argc, 7);
 }
