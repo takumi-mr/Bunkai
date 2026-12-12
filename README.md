@@ -254,4 +254,4 @@ React の UI は 1 つのコードで、デスクトップ版とブラウザ版�
 
 ## ロードマップ
 
-今後やることは [TODO.md](TODO.md) で管理しています。
+今後やることは [TODO.md](TODO.md) で管理しています。設計上の決定とその理由は [docs/adr/](docs/adr/README.md) にあります。
