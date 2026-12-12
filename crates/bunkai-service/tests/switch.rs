@@ -27,6 +27,8 @@ fn the_cases_of_a_table_are_a_switch() {
         };
         assert!(text.contains("switch ("), "{file}: {text}");
         assert!(!text.contains("__bunkai_indirect_jump"), "{file}: {text}");
+        // the range was checked before the jump: no default that cannot be reached
+        assert!(!text.contains("default:"), "{file}: {text}");
         // the body of the last case, which was unreachable before the table was resolved
         assert!(
             text.contains("case 8:") && text.contains("puts(\"eight\")"),

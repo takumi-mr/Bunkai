@@ -932,9 +932,16 @@ pub fn prune_labels(b: &mut Vec<Stmt>, used: &HashSet<String>) {
             Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Loop(body) => {
                 prune_labels(body, used)
             }
-            Stmt::Switch { cases, .. } => cases
-                .iter_mut()
-                .for_each(|c| prune_labels(&mut c.body, used)),
+            Stmt::Switch { cases, .. } => {
+                cases
+                    .iter_mut()
+                    .for_each(|c| prune_labels(&mut c.body, used));
+                // a default that cannot be reached (the range was checked before a jump table)
+                // says nothing to the reader
+                cases.retain(|c| {
+                    !(c.default && c.values.is_empty() && c.body == [Stmt::Unreachable])
+                });
+            }
             s @ (Stmt::Try { .. } | Stmt::Synchronized { .. }) => {
                 s.blocks_mut()
                     .into_iter()
