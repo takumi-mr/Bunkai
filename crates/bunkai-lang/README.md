@@ -1,15 +1,35 @@
 # bunkai-lang
 
-ネイティブバイナリの言語プロファイル（C / Rust / Go）を提供します。
+ネイティブバイナリの言語プロファイル（C / Rust / Go / Zig / Objective-C / Swift）を提供します。
 解析前のシンボル補完、リフト時の呼び出し規約（ABI）の選択、構造化後の名前と表示の調整に関わります。
 
 [全体の処理フロー](../../docs/architecture.md)
 
 ## 実装をたどる
 
-- [lib.rs](src/lib.rs) の `recover_symbols` は Go のランタイムテーブルから関数名と開始アドレスを拾い、既存のシンボルを補います。[bunkai-service](../bunkai-service/README.md) が関数発見の前に呼びます。
+- [lib.rs](src/lib.rs) の `recover_symbols` は Go と Objective-C のランタイムメタデータから関数名と開始アドレスを拾い、既存のシンボルを補います。[bunkai-service](../bunkai-service/README.md) が関数発見の前に呼びます。
 - 同じファイルの `Lang` トレイトは、セクション名・シンボル・文字列による検出、ABI の指定、デマングル、AST の書き換えを定義します。CLI の `--lang` や GUI の設定で検出結果を上書きできます。
 - [c.rs](src/c.rs) は既定のプロファイルです。[rust.rs](src/rust.rs) と [v0.rs](src/v0.rs) は Rust のシンボル名やランタイム呼び出しを整えます。[go.rs](src/go.rs) は `.gopclntab`、Go の ABI、文字列や戻り値などを扱います。
+
+## Zig・Objective-C・Swift
+
+- [Zig](src/zig.rs) は起動処理や標準ライブラリのシンボルで判定し、既知の panic 関数を呼び出した後の経路を LLVM IR で到達不能にします。Zig 0.15.2 の x86-64 ELF で確認しています。スライスとエラー共用体はポインタや整数として表示されます。
+- [Objective-C](src/objc.rs) は Mach-O のメタデータで判定します。64 ビットのクラスとメタクラスを読み、ローカルシンボルが除去されていても `-[BunkaiCounter add:]` や `+[BunkaiCounter counter]` を復元します。
+- [Swift](src/swift.rs) は Mach-O の Swift 5 メタデータ用セクションで判定します。Objective-C のクラス情報を含む Mach-O でも、Swift のセクションがあれば Swift を選びます。
+
+サンプルの再ビルドはリポジトリのルートで行います。Zig は 0.15.2 と GNU `objcopy`、Mach-O は Xcode の macOS SDK が必要です。Mach-O は Apple clang 17.0.0 と Apple Swift 6.1.2 でビルドしました。
+
+```sh
+mkdir -p target
+zig build-exe samples/zig_sample.zig -target x86_64-linux-musl -O ReleaseSafe -femit-bin=target/zig_sample.elf
+objcopy --strip-debug target/zig_sample.elf samples/zig_sample.elf
+
+xcrun clang -target arm64-apple-macos13.0 -O1 -fobjc-arc -framework Foundation \
+  -Wl,-fixup_chains samples/objc_sample.m -o target/objc_arm64.macho
+xcrun strip -x -o samples/objc_arm64.macho target/objc_arm64.macho
+xcrun swiftc -target arm64-apple-macos13.0 -sdk "$(xcrun --sdk macosx --show-sdk-path)" \
+  -O -Xlinker -fixup_chains samples/swift_sample.swift -o samples/swift_arm64.macho
+```
 
 ## Go の関数名の復元
 

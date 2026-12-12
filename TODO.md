@@ -187,12 +187,13 @@
 
 いずれもネイティブコードなので、読み込み・逆アセンブル・デコンパイルは今の仕組みを使います。足りないのは言語ごとの復元で、言語プロファイル（[ADR-0008](docs/adr/0008-language-profiles.md)）として追加します。易しいものから、Zig → Objective-C → Swift の順に進めます。
 
-- [ ] 🟡 各言語の小さいサンプルを `samples/` に追加し、今の出力がどこまで読めるかを確認する（Objective-C と Swift の Mach-O は、macOS でのビルドが必要になりそう。CI の macOS ランナーなど）
-- [ ] 🟡 Mach-O の chained fixups への対応を確認する（最近の macOS / iOS の既定。今のローダに専用の処理はない。インポート名の解決と Objective-C のメタデータ解析に影響する）
-- [ ] 🟢 Zig：言語プロファイル（判定、スライス `(ptr, len)`、エラー共用体、panic を到達不能に）
-- [ ] 🟡 Objective-C：クラス・メソッドのメタデータを読み、strip 済みでも `-[クラス名 メソッド名]` を復元する
+- [ ] 🟡 Mach-O の chained fixups：arm64e の認証付きポインタと 32 ビットのポインタ形式、圧縮シンボルプールを調べる
+- [ ] 🟢 Zig：スライス `(ptr, len)` とエラー共用体を復元する
+  - 申し送り：Zig 0.15.2 の `zig_sample.byteAt` ではスライスのポインタと長さが別のレジスタに入り、`zig_sample.digit` では呼び出し側が確保した領域にエラー値と成功時の値が書かれる。値の並びだけでは一般の引数や構造体と区別できないため、型の根拠が必要
+- [ ] 🟢 Objective-C：カテゴリに含まれるメソッド名を復元する
 - [ ] 🟡 Objective-C：`objc_msgSend`（arm64 の selector stub を含む）を `[obj sel:arg]` に書き換え、ARC の `retain` / `release` を整理する
-- [ ] 🟢 Swift：名前のデマングルと言語プロファイル（判定、`retain` / `release` の整理）
+  - 申し送り：`objc_arm64.macho` の `__objc_stubs` はいずれも `_objc_msgSend` と表示される。各スタブが `x1` にロードする `__objc_selrefs` のスロットでセレクタを区別できる
+- [ ] 🟢 Swift：名前のデマングルと `retain` / `release` の整理
 - [ ] 🟢 Swift：呼び出し規約（`self` は x20 / r13、エラーは x21 / r12）のリフト、型のメタデータと witness table の解析
 
 ## Android（APK）

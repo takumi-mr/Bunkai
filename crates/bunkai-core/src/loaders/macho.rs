@@ -1,5 +1,7 @@
 //! Mach-O loader (thin and fat/universal).
 
+mod chained;
+
 use super::empty;
 use crate::loader::*;
 use crate::plugin::{LoaderPlugin, PluginInfo, PluginKind};
@@ -26,26 +28,26 @@ impl LoaderPlugin for MachOLoader {
     }
     fn load(&self, path: &str, data: &[u8]) -> Result<Binary, LoadError> {
         match mach::Mach::parse(data)? {
-            mach::Mach::Binary(m) => Ok(load_macho(path, &m)),
+            mach::Mach::Binary(m) => Ok(load_macho(path, &m, data)),
             mach::Mach::Fat(fat) => {
                 // Prefer a 64-bit slice (arm64 / x86_64), else the first Mach-O slice.
-                let mut chosen: Option<(u64, mach::MachO)> = None;
+                let mut chosen: Option<(mach::fat::FatArch, mach::MachO)> = None;
                 for (i, a) in fat.iter_arches().enumerate() {
                     let Ok(a) = a else { continue };
                     if let Ok(mach::SingleArch::MachO(m)) = fat.get(i) {
                         let better =
                             chosen.is_none() || m.is_64 && !chosen.as_ref().unwrap().1.is_64;
                         if better {
-                            chosen = Some((a.offset as u64, m));
+                            chosen = Some((a, m));
                         }
                     }
                 }
-                let (off, m) =
+                let (arch, m) =
                     chosen.ok_or_else(|| LoadError("fat binary has no Mach-O slice".into()))?;
-                let mut b = load_macho(path, &m);
+                let mut b = load_macho(path, &m, arch.slice(data));
                 for s in &mut b.sections {
                     if s.file_size > 0 {
-                        s.file_offset += off;
+                        s.file_offset += u64::from(arch.offset);
                     }
                 }
                 Ok(b)
@@ -56,7 +58,7 @@ impl LoaderPlugin for MachOLoader {
 
 // ---------------------------------------------------------------- Mach-O
 
-fn load_macho(path: &str, m: &mach::MachO) -> Binary {
+fn load_macho(path: &str, m: &mach::MachO, data: &[u8]) -> Binary {
     use mach::constants::cputype::*;
     let arch = match m.header.cputype() {
         CPU_TYPE_X86 => Arch::X86,
@@ -133,6 +135,7 @@ fn load_macho(path: &str, m: &mach::MachO) -> Binary {
             });
         }
     }
+    chained::apply(&mut b, m, data);
     if let Ok(exps) = m.exports() {
         for e in exps {
             b.exports.push(Export {

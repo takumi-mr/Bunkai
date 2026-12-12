@@ -30,6 +30,7 @@ pub fn load_raw(path: &str, data: &[u8], arch: Arch, base: u64, big: bool) -> Bi
         symbols: vec![],
         imports: vec![],
         got: Default::default(),
+        rebases: Default::default(),
         exports: vec![],
         debug: Default::default(),
         data: vec![],

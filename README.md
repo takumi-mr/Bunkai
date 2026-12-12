@@ -154,7 +154,7 @@ bunkai lift samples/hello_x64.elf main --raw-ir   # 変換しただけの IR
 bunkai lift --all /usr/bin/python3                # 全関数を変換し、変換できなかった命令を集計
 ```
 
-`bunkai lift` と `bunkai lift --all` は、既定でバイナリから言語を判定し、そのプロファイルの呼び出し規約（ABI）を使います。`--lang c`、`--lang rust`、`--lang go` でプロファイルを指定できます。
+`bunkai lift` と `bunkai lift --all` は、既定でバイナリから言語を判定し、そのプロファイルの呼び出し規約（ABI）を使います。`--lang` には `c`、`rust`、`go`、`zig`、`objc`、`swift` を指定できます。言語ごとの復元範囲は [bunkai-lang](crates/bunkai-lang/README.md) を参照してください。
 
 ### デコンパイル
 
@@ -235,7 +235,7 @@ crates/
   bunkai-mcp/          MCP サーバ（AI エージェント向けのツール）
   bunkai-ai/           Claude API のクライアントと、仮の名前付け（bunkai label）
   bunkai-llvm/         LLVM IR へのリフト（x86-64 / AArch64 / RISC-V）と、LLVM による最適化
-  bunkai-lang/         言語プロファイル（C / Rust / Go）：検出・呼び出し規約・デマングル・イディオム書き換え
+  bunkai-lang/         言語プロファイル：検出・呼び出し規約・デマングル・イディオム書き換え
   bunkai-emu/          サンドボックス内で 1 命令ずつ実行するエミュレータ（RV32IM）。GUI へは WebAssembly で組み込む
   bunkai-vuln/         リフトした IR からの脆弱性解析（検出結果の型、SARIF 出力、危険な API・書式文字列の検出器）
   bunkai-decomp/       最適化後の IR から AST（構造化）と疑似 C を作る（LLVM にも解析エンジンにも依存しない）
