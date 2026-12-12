@@ -21,6 +21,9 @@ export function Header() {
     setBusy,
     workspace,
     refresh,
+    pkg,
+    setPkgDialog,
+    openPackageEntry,
   } = useStore();
   const [q, setQ] = useState("");
   const emu = useEmu();
@@ -103,6 +106,29 @@ export function Header() {
             </option>
           ))}
         </select>
+      )}
+      {pkg && (
+        <>
+          <select
+            className="files"
+            title={t("package.parts")}
+            aria-label={t("package.parts")}
+            value={pkg.current ?? ""}
+            onChange={e => openPackageEntry(e.target.value || null)}
+          >
+            <option value="">{t("package.whole")}</option>
+            {pkg.entries
+              .filter(e => e.kind === "dex" || e.kind === "native")
+              .map(e => (
+                <option key={e.name} value={e.name}>
+                  {e.name}
+                </option>
+              ))}
+          </select>
+          <button title={t("package.title")} onClick={() => setPkgDialog(true)}>
+            {t("package.button")}
+          </button>
+        </>
       )}
       <span className="file">
         {info

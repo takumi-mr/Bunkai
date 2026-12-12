@@ -16,6 +16,7 @@ use utoipa::ToSchema;
 pub mod decompile;
 pub mod link;
 pub mod naming;
+mod package;
 pub mod profile;
 pub mod project;
 pub mod signatures;
@@ -361,6 +362,8 @@ pub struct Service {
     workspace: RwLock<Option<PathBuf>>,
     /// the id of the workspace file that is open
     current: RwLock<Option<String>>,
+    /// the Android package that is open (see [`package`])
+    package: RwLock<Option<package::Package>>,
 }
 
 impl Service {
@@ -404,6 +407,8 @@ impl Service {
         }
         let v = s.summary();
         *self.inner.write().unwrap() = Some(s);
+        // the caller sets the package again when the file is one
+        self.set_package(None);
         v
     }
 
@@ -419,11 +424,13 @@ impl Service {
         self.set_workspace(None);
         let prog = analyze_file(path, &raw.to_load_options()?)?;
         let libs = link::Libraries::beside(std::path::Path::new(path));
-        Ok(self.set_linked(
+        let opened = self.set_linked(
             prog,
             Some(PathBuf::from(format!("{path}.{SIDECAR_EXT}"))),
             Some(&libs),
-        ))
+        );
+        self.set_package(package::Package::detect_path(path));
+        Ok(opened)
     }
 
     fn set_workspace(&self, dir: Option<PathBuf>) {
@@ -525,8 +532,11 @@ impl Service {
 
     /// Analyse bytes (uploads); annotations live in memory.
     pub fn open_bytes(&self, name: &str, data: Vec<u8>, raw: &RawOptions) -> Result<Opened> {
+        let package = package::Package::detect(name, &data);
         let prog = analyze_bytes(name, data, &raw.to_load_options()?)?;
-        Ok(self.set_program(prog, None))
+        let opened = self.set_program(prog, None);
+        self.set_package(package);
+        Ok(opened)
     }
 
     pub fn is_loaded(&self) -> bool {

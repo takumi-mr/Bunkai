@@ -193,6 +193,20 @@ struct PathRequest {
 }
 
 #[derive(Deserialize, ToSchema)]
+struct PackageSelectRequest {
+    /// a DEX file or native library of the package; none for the whole package
+    #[schema(required)]
+    entry: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+struct PackageState {
+    /// the open Android package (`null` when the file is not an APK)
+    #[schema(required)]
+    package: Option<PackageInfo>,
+}
+
+#[derive(Deserialize, ToSchema)]
 struct IdRequest {
     id: String,
 }
@@ -387,6 +401,23 @@ async fn import_annotations(State(s): State<St>, Json(v): Json<Value>) -> Reply<
     reply(s.svc.project_import(v))
 }
 
+/// The open Android package: its entries and decoded manifest.
+#[utoipa::path(get, path = "/api/package", operation_id = "package",
+    responses((status = 200, body = PackageState)))]
+async fn package(State(s): State<St>) -> Json<PackageState> {
+    Json(PackageState {
+        package: s.svc.package(),
+    })
+}
+
+/// Analyse a part of the open package: a DEX file, a native library, or all of it.
+#[utoipa::path(post, path = "/api/package/select", operation_id = "selectPackageEntry",
+    request_body = PackageSelectRequest,
+    responses((status = 200, body = Opened), (status = "default", body = ErrorBody)))]
+async fn package_select(State(s): State<St>, Json(r): Json<PackageSelectRequest>) -> Reply<Opened> {
+    blocking(move || s.svc.package_select(r.entry.as_deref())).await
+}
+
 /// Analyse the file sent as the request body.
 #[utoipa::path(post, path = "/api/upload", operation_id = "upload", params(UploadQuery),
     request_body(content = Vec<u8>, content_type = "application/octet-stream"),
@@ -515,6 +546,8 @@ fn routes(desktop: bool) -> OpenApiRouter<St> {
         .routes(routes!(suggestions))
         .routes(routes!(suggestion))
         .routes(routes!(export_annotations, import_annotations))
+        .routes(routes!(package))
+        .routes(routes!(package_select))
         .routes(routes!(upload));
     if !desktop {
         return router;

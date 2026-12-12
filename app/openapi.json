@@ -380,6 +380,59 @@
         }
       }
     },
+    "/api/package": {
+      "get": {
+        "summary": "The open Android package: its entries and decoded manifest.",
+        "operationId": "package",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PackageState"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/package/select": {
+      "post": {
+        "summary": "Analyse a part of the open package: a DEX file, a native library, or all of it.",
+        "operationId": "selectPackageEntry",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PackageSelectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Opened"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/project": {
       "get": {
         "summary": "The annotations (names, comments) of the open file, as a download.",
@@ -2149,6 +2202,258 @@
           },
           "path": {
             "type": "string"
+          }
+        }
+      },
+      "PackageComponent": {
+        "type": "object",
+        "required": [
+          "kind",
+          "name",
+          "exposed",
+          "actions",
+          "categories",
+          "permission",
+          "launcher"
+        ],
+        "properties": {
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "categories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "exposed": {
+            "type": "boolean",
+            "description": "other apps can start it"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`activity`, `service`, `receiver` or `provider`"
+          },
+          "launcher": {
+            "type": "boolean",
+            "description": "the activity the launcher starts"
+          },
+          "name": {
+            "type": "string",
+            "description": "the class, with its package"
+          },
+          "permission": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "PackageEntry": {
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "abi",
+          "size"
+        ],
+        "properties": {
+          "abi": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "the ABI directory of a native library"
+          },
+          "kind": {
+            "type": "string",
+            "description": "`dex`, `native`, `manifest`, `resources`, `signature` or `other`"
+          },
+          "name": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "PackageInfo": {
+        "type": "object",
+        "description": "An Android package (APK) and what is analysed of it.",
+        "required": [
+          "name",
+          "current",
+          "entries",
+          "manifest",
+          "manifest_error"
+        ],
+        "properties": {
+          "current": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "the entry that is open (a DEX file or a native library); none for the whole package"
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PackageEntry"
+            },
+            "description": "the parts that matter: DEX files, native libraries, manifest, resources, signatures"
+          },
+          "manifest": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PackageManifest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "manifest_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "why the manifest could not be read"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "PackageManifest": {
+        "type": "object",
+        "required": [
+          "package",
+          "version_code",
+          "version_name",
+          "min_sdk",
+          "target_sdk",
+          "application",
+          "debuggable",
+          "allow_backup",
+          "uses_cleartext_traffic",
+          "permissions",
+          "defined_permissions",
+          "components"
+        ],
+        "properties": {
+          "allow_backup": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "application": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "the `Application` class"
+          },
+          "components": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PackageComponent"
+            }
+          },
+          "debuggable": {
+            "type": "boolean"
+          },
+          "defined_permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "permissions the app defines itself"
+          },
+          "min_sdk": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "package": {
+            "type": "string"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "target_sdk": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "uses_cleartext_traffic": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "version_code": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "version_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "PackageSelectRequest": {
+        "type": "object",
+        "required": [
+          "entry"
+        ],
+        "properties": {
+          "entry": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "a DEX file or native library of the package; none for the whole package"
+          }
+        }
+      },
+      "PackageState": {
+        "type": "object",
+        "required": [
+          "package"
+        ],
+        "properties": {
+          "package": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PackageInfo",
+                "description": "the open Android package (`null` when the file is not an APK)"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },

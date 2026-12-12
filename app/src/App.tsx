@@ -11,6 +11,7 @@ import { EmuPanel } from "./components/EmuPanel";
 import { useEmu } from "./emu/store";
 import { Listing } from "./components/Listing";
 import { OpenDialog, useOpener } from "./components/OpenDialog";
+import { PackageDialog } from "./components/PackageDialog";
 import { WorkspaceDialog } from "./components/WorkspaceDialog";
 import { PromptModal } from "./components/PromptModal";
 import { SymbolPanel } from "./components/SymbolPanel";
@@ -173,6 +174,7 @@ export default function App() {
       ) : (
         s.openDialog && <OpenDialog />
       )}
+      {s.pkgDialog && s.pkg && <PackageDialog />}
       <PromptModal />
       {s.toast && <div className="toast">{s.toast}</div>}
       {s.busy && (

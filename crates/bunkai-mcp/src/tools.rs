@@ -30,7 +30,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "open",
         title: "Open binary",
-        desc: "Load and auto-analyze a file (ELF, PE, Mach-O, Java class / JAR, or raw code with raw_arch).",
+        desc: "Load and auto-analyze a file (ELF, PE, Mach-O, Java class / JAR, WebAssembly, Android DEX / APK, or raw code with raw_arch). `app.apk!/lib/arm64-v8a/libx.so` opens one entry of an APK.",
         params: &[
             ("path", "string", "file path", true),
             (
@@ -50,6 +50,31 @@ const TOOLS: &[Tool] = &[
         read_only: false,
         destructive: false,
         run: open,
+    },
+    Tool {
+        name: "package",
+        title: "Android package",
+        desc: "The open Android package (APK): its DEX files and native libraries, and the decoded manifest (permissions, components with their exported / launcher flags, SDK levels, debuggable / backup flags).",
+        params: &[],
+        hw: false,
+        read_only: true,
+        destructive: false,
+        run: package,
+    },
+    Tool {
+        name: "package_select",
+        title: "Analyse a part of the package",
+        desc: "Analyse one DEX file or native library of the open APK (an entry name from `package`), or all of its DEX files when entry is omitted.",
+        params: &[(
+            "entry",
+            "string",
+            "entry name, e.g. lib/arm64-v8a/libx.so or classes2.dex",
+            false,
+        )],
+        hw: false,
+        read_only: false,
+        destructive: false,
+        run: package_select,
     },
     Tool {
         name: "info",
@@ -709,6 +734,18 @@ fn open(s: &mut Server, a: &Args) -> Result<String, String> {
         big_endian: false,
     };
     svc(s.service.open_path(a.str("path")?, &raw))?;
+    info(s, a)
+}
+
+fn package(s: &mut Server, _a: &Args) -> Result<String, String> {
+    match s.service.package() {
+        Some(p) => serde_json::to_string_pretty(&p).map_err(|e| e.to_string()),
+        None => Err("the open file is not an APK".into()),
+    }
+}
+
+fn package_select(s: &mut Server, a: &Args) -> Result<String, String> {
+    svc(s.service.package_select(a.opt("entry")))?;
     info(s, a)
 }
 

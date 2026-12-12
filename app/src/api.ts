@@ -76,6 +76,10 @@ export const api = {
   startupFile: async () => (isTauri ? ((await body(client.GET("/api/startup_file"))).path ?? null) : null),
   workspace: async () => (isTauri ? (await body(client.GET("/api/workspace"))).workspace : null),
   createWorkspace: (path: string) => body(client.POST("/api/workspace/create", { body: { path } })),
+  /** the open Android package (`null` when the file is not an APK) */
+  package: async () => (await body(client.GET("/api/package"))).package,
+  /** analyse a DEX file or native library of the package, or all of it (`null`) */
+  selectPackageEntry: (entry: string | null) => body(client.POST("/api/package/select", { body: { entry } })),
   openWorkspace: (path: string) => body(client.POST("/api/workspace/open", { body: { path } })),
   /** copy a file into the open workspace; a binary is analysed */
   addToWorkspace: (path: string, raw?: RawOptions) => body(client.POST("/api/workspace/add", { body: { path, raw } })),
