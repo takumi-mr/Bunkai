@@ -1439,7 +1439,26 @@ impl<'a> S<'a> {
             ),
             Value::Undef => Expr::Undef,
             Value::Null => Expr::Int(0),
-            Value::Raw(s) => Expr::Raw(s.clone()),
+            Value::Raw(s) => match ir::const_add_sub(s) {
+                // an address minus an address (a table of offsets from its base)
+                Some((add, x, y)) => {
+                    let side = |me: &mut Self, v: &Value| {
+                        let e = me.val(v);
+                        if matches!(v, Value::Global(_) | Value::GlobalOff(..)) {
+                            Expr::Cast {
+                                ty: Ty::Int(64),
+                                signed: false,
+                                e: Box::new(e),
+                            }
+                        } else {
+                            e
+                        }
+                    };
+                    let (x, y) = (side(self, &x), side(self, &y));
+                    Expr::bin(if add { BinOp::Add } else { BinOp::Sub }, x, y)
+                }
+                None => Expr::Raw(s.clone()),
+            },
         }
     }
 
