@@ -20,6 +20,16 @@ impl AnalysisPass for XrefsPass {
         let mut xs = Vec::new();
         for f in p.functions.values() {
             for i in f.insns() {
+                if i.flow == Flow::IndirectCall {
+                    for &to in p.arch().indirect_call_targets(&p.bin, i.addr) {
+                        xs.push(Xref {
+                            from: i.addr,
+                            to,
+                            kind: XrefKind::Call,
+                            func: Some(f.addr),
+                        });
+                    }
+                }
                 for &t in &i.targets {
                     xs.push(Xref {
                         from: i.addr,

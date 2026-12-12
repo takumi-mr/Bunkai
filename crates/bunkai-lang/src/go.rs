@@ -2819,6 +2819,7 @@ mod tests {
             arm_modes: vec![],
             handlers: vec![],
             jvm: None,
+            wasm: None,
             sections: vec![
                 Section {
                     name: ".text".into(),
@@ -3891,6 +3892,7 @@ done:
             arm_modes: vec![],
             handlers: vec![],
             jvm: None,
+            wasm: None,
             sections: vec![
                 Section {
                     name: ".text".into(),
@@ -3959,6 +3961,7 @@ done:
                 arm_modes: vec![],
                 handlers: vec![],
                 jvm: None,
+                wasm: None,
                 sections: vec![],
                 symbols: vec![Symbol {
                     name: "runtime.buildVersion".into(),

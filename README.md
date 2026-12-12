@@ -3,8 +3,8 @@
 Ghidra / IDA のようなバイナリ解析プラットフォームです。Rust 製の解析エンジンに、React 製の GUI を組み合わせています。GUI は Tauri のデスクトップアプリとしても、ブラウザ版としても使えます。
 
 - **動作環境**: Windows / macOS / Linux（x86_64・ARM64）。ブラウザ以外の依存はありません。
-- **読み込める形式**: ELF、PE (EXE/DLL)、Mach-O（Fat/Universal を含む）、Java の class / JAR、ヘッダの無い Raw バイナリ（ファームウェア・シェルコード）
-- **対応アーキテクチャ**: x86, x86-64, ARM, Thumb（ARM/Thumb の混在に対応）, AArch64, MIPS32/64（遅延スロットに対応）, PowerPC 32/64, RISC-V 32/64（圧縮命令 C 拡張を含む）, JVM バイトコード
+- **読み込める形式**: ELF、PE (EXE/DLL)、Mach-O（Fat/Universal を含む）、Java の class / JAR、WebAssembly コアモジュール（.wasm）、ヘッダの無い Raw バイナリ（ファームウェア・シェルコード）
+- **対応アーキテクチャ**: x86, x86-64, ARM, Thumb（ARM/Thumb の混在に対応）, AArch64, MIPS32/64（遅延スロットに対応）, PowerPC 32/64, RISC-V 32/64（圧縮命令 C 拡張を含む）, JVM バイトコード、WebAssembly 32 ビット（SIMD を除く Core 2.0）
 
 ![listing](docs/screenshot-listing.png)
 
@@ -61,6 +61,8 @@ task build                                 # target/release/bunkai を作るだ�
 UI だけを開発するときは、`task serve -- <file>` を起動したまま `task ui:dev` を実行します。`/api` は Vite が bunkai に転送します。
 
 関数一覧と逆アセンブルのシンボル名は、言語プロファイルに従ってデマングルされます。GUI ではデコンパイルと同じ言語設定を使います。CLI の `funcs` と `disasm` は既定で言語を自動判定し、`--lang` で上書きできます。関数の指定には元のシンボル名、デマングル後の名前、アドレスを使えます。同じ表示名の関数が複数ある場合は、元のシンボル名かアドレスで指定してください。
+
+WebAssembly コアモジュールは `bunkai funcs module.wasm`、`bunkai disasm module.wasm`、`bunkai decompile module.wasm <関数名>` で調べられます。命令アドレスにはファイル内オフセットを表示します。CFG と呼び出し・グローバル・データの相互参照に対応します。デコンパイルはオペランドの受け渡しを疑似 C に変換し、線形メモリへのアクセスやトラップしうる除算などを `__wasm_*` の組み込み操作で表します。
 
 ### プロジェクト（複数のファイルをまとめる）
 

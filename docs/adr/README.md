@@ -35,3 +35,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0016](0016-task-as-the-command-entry-and-docker-for-llvm.md) | Task as the single entry for commands, and a Docker image for LLVM-dependent checks | Accepted |
 | [0017](0017-release-with-release-please-and-conventional-commits.md) | Release with release-please and Conventional Commits | Accepted |
 | [0018](0018-localization-only-in-the-frontend.md) | Localize only in the frontend, and keep the API, CLI and MCP in English | Accepted |
+| [0019](0019-validate-webassembly-modules-with-wasmparser.md) | Validate WebAssembly modules with wasmparser | Accepted |

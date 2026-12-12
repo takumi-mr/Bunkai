@@ -15,6 +15,7 @@ pub enum Format {
     Class,
     /// a Java archive
     Jar,
+    Wasm,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -33,6 +34,7 @@ pub enum Arch {
     RiscV64,
     /// Java bytecode
     Jvm,
+    Wasm,
     Unknown,
 }
 
@@ -160,6 +162,8 @@ pub struct Binary {
     pub handlers: Vec<Handler>,
     /// what the JVM decoder needs besides the bytes
     pub jvm: Option<std::sync::Arc<crate::arch::jvm::JvmImage>>,
+    /// Validated WebAssembly index spaces and decoded instructions.
+    pub wasm: Option<std::sync::Arc<crate::arch::wasm::WasmImage>>,
 }
 
 /// An exception raised in `start..end` continues at `target`.
@@ -214,6 +218,14 @@ impl Binary {
     }
 
     pub fn section_at(&self, addr: u64) -> Option<&Section> {
+        if self.wasm.is_some() {
+            // WebAssembly sections can number in the thousands and never overlap.
+            let i = self.sections.partition_point(|s| s.addr <= addr);
+            return i
+                .checked_sub(1)
+                .map(|i| &self.sections[i])
+                .filter(|s| s.contains(addr));
+        }
         // prefer file-backed, smallest containing section
         self.sections
             .iter()

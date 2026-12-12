@@ -312,17 +312,18 @@ fn explore(p: &Program, dec: &dyn CodeDecoder, start: u64, known: &HashSet<u64>)
                         calls.insert(t);
                     }
                     // noreturn heuristic: call to known non-returning import
-                    if target
-                        .and_then(|t| p.labels.get(&t))
-                        .map(|n| is_noreturn(n))
-                        .unwrap_or(false)
+                    if bin.wasm.is_none()
+                        && target
+                            .and_then(|t| p.labels.get(&t))
+                            .map(|n| is_noreturn(n))
+                            .unwrap_or(false)
                     {
                         eff.insert(last_addr, (Flow::Halt, target));
                         leaders.insert(next);
                         break;
                     }
                 }
-                Flow::IndirectCall => {}
+                Flow::IndirectCall => calls.extend(p.arch().indirect_call_targets(bin, a)),
                 Flow::CondJump => {
                     if let Some(t) = target {
                         leaders.insert(t);
