@@ -13,6 +13,8 @@ pub enum Stage {
     Optimize,
     /// reading the optimized IR back
     Parse,
+    /// string tables and argument counts for a function, decided in order
+    Options,
     /// IR to structured statements, and the cleanups after it
     Decompile,
     /// recovering structures from what the functions do with pointers
@@ -21,10 +23,11 @@ pub enum Stage {
     Legalize,
 }
 
-const STAGES: [(Stage, &str); 6] = [
+const STAGES: [(Stage, &str); 7] = [
     (Stage::Lift, "lift"),
     (Stage::Optimize, "optimize"),
     (Stage::Parse, "parse"),
+    (Stage::Options, "options"),
     (Stage::Decompile, "decompile"),
     (Stage::Structs, "structs"),
     (Stage::Legalize, "legalize"),

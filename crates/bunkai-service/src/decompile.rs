@@ -4,12 +4,15 @@ use crate::profile::{self, Stage};
 use bunkai_core::{Function, Program};
 use bunkai_decomp::{DataModel, Options, TypeStyle, ast, ir, legalize, proto, structs, unit};
 use bunkai_lang::Lang;
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 type ParsedModule = Arc<[ir::Func]>;
+/// String literals by global name and by address.
+type Literals = (Arc<HashMap<String, String>>, Arc<HashMap<u64, String>>);
 type ModuleSlot = Arc<Mutex<Option<ParsedModule>>>;
 
 /// Per-language facts and lazily analyzed functions, owned by one Program.
@@ -22,6 +25,8 @@ struct Analysis {
     whole: OnceLock<Option<Arc<Whole>>>,
     /// see [`call_targets`]
     targets: OnceLock<HashMap<String, Option<u64>>>,
+    /// string literals by global name and by address, see [`options`]
+    strings: OnceLock<Literals>,
 }
 
 /// What is learnt by decompiling every function of a program.
@@ -47,6 +52,7 @@ fn analysis(p: &Program, lang: &dyn Lang) -> Arc<Analysis> {
             arities: Mutex::default(),
             whole: OnceLock::new(),
             targets: OnceLock::new(),
+            strings: OnceLock::new(),
         })
 }
 
@@ -81,14 +87,22 @@ pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
         model: Some(model_for(p)),
         ..Options::default()
     };
-    for s in p.strings.iter().filter(|_| lang.c_strings()) {
-        let n = match p.labels.get(&s.addr) {
-            Some(l) => bunkai_llvm::ident(l),
-            None => format!("g_{:x}", s.addr),
-        };
-        o.strings.insert(n, s.value.clone());
-        o.string_addrs.insert(s.addr, s.value.clone());
-    }
+    // the same for every function: made once, shared
+    let (strings, addrs) = analysis.strings.get_or_init(|| {
+        let mut strings = HashMap::new();
+        let mut addrs = HashMap::new();
+        for s in p.strings.iter().filter(|_| lang.c_strings()) {
+            let n = match p.labels.get(&s.addr) {
+                Some(l) => bunkai_llvm::ident(l),
+                None => format!("g_{:x}", s.addr),
+            };
+            strings.insert(n, s.value.clone());
+            addrs.insert(s.addr, s.value.clone());
+        }
+        (Arc::new(strings), Arc::new(addrs))
+    });
+    o.strings = Arc::clone(strings);
+    o.string_addrs = Arc::clone(addrs);
     o.ignore_indirect_args = lang.ignore_indirect_args();
     let mut ar = Arities {
         p,
@@ -253,23 +267,44 @@ pub fn prepare(p: &Program, lang: &dyn Lang) {
 
 /// Everything but the structures, which are decided from this form.
 fn plain(p: &Program, f: &Function, lang: &dyn Lang) -> Result<Vec<ast::Function>, String> {
+    let (module, o) = prepared(p, f, lang)?;
+    Ok(decompile_module(p, lang, &module, &o))
+}
+
+/// The module of a function and the options its decompilation needs. Deciding
+/// the options records argument counts that the next functions build on, so
+/// the order of the calls matters.
+fn prepared(p: &Program, f: &Function, lang: &dyn Lang) -> Result<(ParsedModule, Options), String> {
     let module = analysis(p, lang).module(p, f, lang)?;
-    let o = options(p, &module, lang);
-    Ok(profile::time(Stage::Decompile, || {
+    let o = profile::time(Stage::Options, || options(p, &module, lang));
+    Ok((module, o))
+}
+
+fn decompile_module(
+    p: &Program,
+    lang: &dyn Lang,
+    module: &[ir::Func],
+    o: &Options,
+) -> Vec<ast::Function> {
+    profile::time(Stage::Decompile, || {
         finish(
             p,
             lang,
             module
                 .iter()
-                .map(|m| bunkai_decomp::decompile_func(m, &o))
+                .map(|m| bunkai_decomp::decompile_func(m, o))
                 .collect(),
         )
-    }))
+    })
 }
 
 /// Structures are shared between functions in programs of at most this many; beyond,
 /// each function has its own, since all of them have to be decompiled to share them.
 const SHARE_LIMIT: usize = 4000;
+
+/// How many functions have their options decided before the next are decompiled
+/// together: enough work for all cores, and few enough options to hold at once.
+const CHUNK: usize = 64;
 
 /// What the whole program says, worked out once from all of its functions.
 fn program(p: &Program, lang: &dyn Lang) -> Option<Arc<Whole>> {
@@ -299,14 +334,33 @@ fn program(p: &Program, lang: &dyn Lang) -> Option<Arc<Whole>> {
         let mut signatures = HashMap::new();
         let mut facts = vec![];
         let mut used = HashSet::new();
-        for f in &functions {
-            let Ok(Ok(fs)) = catch_unwind(AssertUnwindSafe(|| plain(p, f, lang))) else {
-                continue;
-            };
-            let Some(d) = fs.first() else { continue };
-            signatures.insert(f.addr, (d.ret.clone(), d.params.clone()));
-            facts.push((f.addr, structs::facts(d, pointer)));
-            used_results(d, &mut used);
+        // The options are decided one function after the other, as they depend on
+        // what was decided before; decompiling with them is independent, so a chunk
+        // of functions is decompiled at a time on all cores.
+        for chunk in functions.chunks(CHUNK) {
+            let jobs: Vec<_> = chunk
+                .iter()
+                .map(|f| {
+                    catch_unwind(AssertUnwindSafe(|| prepared(p, f, lang)))
+                        .ok()
+                        .and_then(Result::ok)
+                })
+                .collect();
+            let done: Vec<Option<Vec<ast::Function>>> = jobs
+                .into_par_iter()
+                .map(|job| {
+                    let (module, o) = job?;
+                    catch_unwind(AssertUnwindSafe(|| decompile_module(p, lang, &module, &o))).ok()
+                })
+                .collect();
+            for (f, fs) in chunk.iter().zip(done) {
+                let Some(d) = fs.as_ref().and_then(|fs| fs.first()) else {
+                    continue;
+                };
+                signatures.insert(f.addr, (d.ret.clone(), d.params.clone()));
+                facts.push((f.addr, structs::facts(d, pointer)));
+                used_results(d, &mut used);
+            }
         }
         let targets = analysis.targets.get_or_init(|| call_targets(p, lang));
         let mut valued = HashSet::new();
