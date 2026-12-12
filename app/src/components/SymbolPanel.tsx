@@ -3,11 +3,12 @@ import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useStore, type LeftTab } from "../store";
 import { big } from "../util";
+import { VulnPanel } from "./VulnPanel";
 
 interface Col { label: string; cls: string; key?: string }
 interface Row { key: string; go: string; cells: string[]; title?: string; current?: boolean; onString?: boolean; prov?: boolean }
 
-const TABS: LeftTab[] = ["functions", "imports", "exports", "strings", "sections"];
+const TABS: LeftTab[] = ["functions", "imports", "exports", "strings", "sections", "vulns"];
 
 export function SymbolPanel() {
   const { t, i18n } = useTranslation();
@@ -53,6 +54,9 @@ export function SymbolPanel() {
           cols: [{ label: t("symbols.name"), cls: "n" }, { label: t("symbols.address"), cls: "a" }, { label: t("symbols.size"), cls: "d" }, { label: t("symbols.permissions"), cls: "d" }],
           rows: (info?.sections ?? []).filter(s => m(s.name)).map(s => ({ key: s.addr + s.name, go: s.addr, cells: [s.name, s.addr, String(s.size), s.perm] })),
         };
+      // the findings have a panel of their own
+      case "vulns":
+        return { cols: [], rows: [] };
     }
   }, [ltab, filter, sort, funcs, syms, strings, info, func, t]);
 
@@ -68,6 +72,7 @@ export function SymbolPanel() {
       <div className="tabs">
         {TABS.map(tab => <div key={tab} className={"tab" + (tab === ltab ? " on" : "")} onClick={() => setLTab(tab)}>{t(`tabs.${tab}`)}</div>)}
       </div>
+      {ltab === "vulns" ? <VulnPanel /> : <>
       <input className="filter" placeholder={t("symbols.filter", { total: rows.length.toLocaleString(i18n.language) })} value={filter} onChange={e => setFilter(e.target.value)} />
       <div className="vhead" style={{ gridTemplateColumns: grid }}>
         {cols.map(c => (
@@ -89,6 +94,7 @@ export function SymbolPanel() {
           })}
         </div>
       </div>
+      </>}
     </section>
   );
 }

@@ -2,10 +2,10 @@ import { create } from "zustand";
 import { api } from "./api";
 import i18n from "./i18n";
 import { findInsn } from "./insn";
-import type { FieldRef, Func, FuncSummary, Info, StringEntry, Symbols, Workspace } from "./types";
+import type { FieldRef, Func, FuncSummary, Info, StringEntry, Symbols, VulnReport, Workspace } from "./types";
 import { hex } from "./util";
 
-export type LeftTab = "functions" | "imports" | "exports" | "strings" | "sections";
+export type LeftTab = "functions" | "imports" | "exports" | "strings" | "sections" | "vulns";
 export type CenterTab = "listing" | "decompile" | "graph" | "callgraph" | "hex";
 
 interface PromptState { title: string; value: string; hint: string; resolve: (v: string | null) => void }
@@ -30,8 +30,15 @@ interface State {
   workspaceDialog: boolean;
   /** bumps whenever annotations change so views refetch */
   rev: number;
+  /** the findings of the last scan of the open file; `null` before the first scan */
+  vulns: VulnReport | null;
+  vulnsBusy: boolean;
+  /** the finding that is shown in detail: its index in `vulns.findings` */
+  vuln: number | null;
 
   loadAll(): Promise<void>;
+  scanVulns(): Promise<void>;
+  selectVuln(i: number | null): void;
   go(addr: string, push?: boolean): Promise<void>;
   back(): void;
   fwd(): void;
@@ -58,7 +65,7 @@ let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
 export const useStore = create<State>((set, get) => ({
   info: null, funcs: [], syms: null, strings: [], func: null, cur: null,
-  ltab: "functions", ctab: "listing", hist: [], hpos: -1, toast: null, busy: null, prompt: null, openDialog: false, workspace: null, workspaceDialog: false, rev: 0,
+  ltab: "functions", ctab: "listing", hist: [], hpos: -1, toast: null, busy: null, prompt: null, openDialog: false, workspace: null, workspaceDialog: false, rev: 0, vulns: null, vulnsBusy: false, vuln: null,
 
   async loadAll() {
     let info: Info;
@@ -69,11 +76,24 @@ export const useStore = create<State>((set, get) => ({
       return;
     }
     const [funcs, syms, strings] = await Promise.all([api.functions(), api.symbols(), api.strings()]);
-    set({ info, funcs, syms, strings, func: null, cur: null, hist: [], hpos: -1, openDialog: false });
+    set({ info, funcs, syms, strings, func: null, cur: null, hist: [], hpos: -1, openDialog: false, vulns: null, vuln: null });
     const entry = funcs.find(f => f.name === "main" || f.name === "_main") ?? funcs.find(f => f.addr === info.entry) ?? funcs[0];
     if (entry) await get().go(entry.addr);
     else if (info.sections.length) await get().go(info.sections[0].addr);
   },
+
+  async scanVulns() {
+    if (get().vulnsBusy) return;
+    set({ vulnsBusy: true });
+    try {
+      set({ vulns: await api.vulns(), vuln: null });
+    } catch (e) {
+      get().showToast(i18n.t("vulns.failed", { message: (e as Error).message }), 5000);
+    } finally {
+      set({ vulnsBusy: false });
+    }
+  },
+  selectVuln(vuln) { set({ vuln }); },
 
   async go(addr, push = true) {
     addr = hex(addr);
