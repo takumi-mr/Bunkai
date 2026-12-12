@@ -104,7 +104,35 @@ fn preserves_operations_that_can_trap_even_if_their_result_is_dropped() {
     "#,
         "test",
     );
-    for intrinsic in ["__wasm_i32_div_s", "__wasm_i32_load", "__wasm_unreachable"] {
+    for intrinsic in [
+        "__wasm_i32_div_s",
+        "__wasm_i32_load(s0_i32, 4)",
+        "__wasm_unreachable",
+    ] {
+        assert!(result.text.contains(intrinsic), "{}", result.text);
+    }
+}
+
+#[test]
+fn renders_scalar_memory_operands_as_byte_offsets_and_alignment() {
+    let result = decompile(
+        r#"
+        (module
+          (memory 1)
+          (func $test (param i32 i64)
+            local.get 0 i32.load8_s offset=4 drop
+            local.get 0 i64.load32_u offset=4294967295 align=2 drop
+            local.get 0 f32.load drop
+            local.get 0 local.get 1 i64.store16 offset=8 align=1))
+    "#,
+        "test",
+    );
+    for intrinsic in [
+        "__wasm_i32_load8_s(s0_i32, 4)",
+        "__wasm_i64_load32_u(s0_i32, 0xffffffff, 2)",
+        "__wasm_f32_load(s0_i32, 0)",
+        "__wasm_i64_store16(s0_i32, s1_i64, 8, 1)",
+    ] {
         assert!(result.text.contains(intrinsic), "{}", result.text);
     }
 }

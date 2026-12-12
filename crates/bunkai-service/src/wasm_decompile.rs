@@ -375,7 +375,7 @@ impl Building<'_> {
                 let (yes, no, cond) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap());
                 Some(Expr::Cond(Box::new(cond), Box::new(yes), Box::new(no)))
             }
-            _ => Some(operation(self.insn, args)),
+            _ => Some(operation(op, self.insn, args)),
         };
         self.validator
             .op(self.insn.addr, op)
@@ -405,15 +405,45 @@ impl Building<'_> {
     }
 }
 
-fn operation(insn: &Insn, mut args: Vec<Expr>) -> Expr {
+fn operation(op: &Operator<'_>, insn: &Insn, mut args: Vec<Expr>) -> Expr {
     if let Some(op) = integer_operator(&insn.mnemonic) {
         let right = args.pop().unwrap();
         return Expr::bin(op, args.pop().unwrap(), right);
     }
     // The intrinsic represents the Wasm operation and its exact semantics,
     // including traps, access widths, conversion rules and overflow checks.
-    if !insn.op_str.is_empty() {
-        args.push(Expr::Str(insn.op_str.clone()));
+    use Operator::*;
+    match op {
+        I32Load { memarg }
+        | I64Load { memarg }
+        | F32Load { memarg }
+        | F64Load { memarg }
+        | I32Load8S { memarg }
+        | I32Load8U { memarg }
+        | I32Load16S { memarg }
+        | I32Load16U { memarg }
+        | I64Load8S { memarg }
+        | I64Load8U { memarg }
+        | I64Load16S { memarg }
+        | I64Load16U { memarg }
+        | I64Load32S { memarg }
+        | I64Load32U { memarg }
+        | I32Store { memarg }
+        | I64Store { memarg }
+        | F32Store { memarg }
+        | F64Store { memarg }
+        | I32Store8 { memarg }
+        | I32Store16 { memarg }
+        | I64Store8 { memarg }
+        | I64Store16 { memarg }
+        | I64Store32 { memarg } => {
+            args.push(Expr::Int(i128::from(memarg.offset)));
+            if memarg.align != memarg.max_align {
+                args.push(Expr::Int(1_i128 << memarg.align));
+            }
+        }
+        _ if !insn.op_str.is_empty() => args.push(Expr::Str(insn.op_str.clone())),
+        _ => {}
     }
     intrinsic(&insn.mnemonic.replace('.', "_"), args)
 }
