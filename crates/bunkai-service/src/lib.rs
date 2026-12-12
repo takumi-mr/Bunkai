@@ -20,6 +20,7 @@ pub mod profile;
 pub mod project;
 pub mod signatures;
 pub mod types;
+pub mod vuln_eval;
 pub use naming::Suggestion;
 
 // ------------------------------------------------------------------ errors

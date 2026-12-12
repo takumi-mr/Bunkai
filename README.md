@@ -53,6 +53,7 @@ task build                                 # target/release/bunkai を作るだ�
 ./target/release/bunkai export  samples/hello.exe > analysis.json
 ./target/release/bunkai funcs firmware.bin --raw thumb --base 0x08000000
 ./target/release/bunkai plugins                        # 組み込みのローダ / アーキテクチャ / 解析パスの一覧
+./target/release/bunkai vuln-eval samples/vuln_eval                  # 検出器の検出率・誤検出率（Juliet 形式のスイート。gcc が要る）
 ./target/release/bunkai vuln    samples/hello_x64.elf --format sarif   # 脆弱性の候補（gets / strcpy / sprintf / 書式文字列）
 ```
 

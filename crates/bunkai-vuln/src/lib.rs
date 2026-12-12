@@ -6,6 +6,7 @@
 //! instruction and the [`TraceStep`] path a value followed), and a confidence score in `0.0..=1.0`.
 
 pub mod detectors;
+pub mod eval;
 pub mod sarif;
 
 use bunkai_core::{
@@ -469,11 +470,9 @@ impl Scanner {
         let mut used_opt = false;
 
         if !matches!(prog.bin.info.arch, Arch::Jvm | Arch::Unknown) {
-            let pre_opt = if can_opt && opts.lang.is_none() {
-                prog.artifacts.get::<bunkai_llvm::IrModules>("ir.llvm.opt")
-            } else {
-                None
-            };
+            // not the optimized module that the decompiler keeps: it is made with the built-in
+            // calls rewritten
+            let pre_opt: Option<&bunkai_llvm::IrModules> = None;
             let pre_raw = if !can_opt && opts.lang.is_none() {
                 prog.artifacts.get::<bunkai_llvm::IrModules>("ir.llvm")
             } else {
@@ -491,7 +490,9 @@ impl Scanner {
                             (cached.clone(), false)
                         } else {
                             let lifted = bunkai_llvm::lift_abi(prog, f, true, &abi).ok()?;
-                            if can_opt && let Ok(opt_ir) = bunkai_llvm::optimize(&lifted.ir) {
+                            if can_opt
+                                && let Ok(opt_ir) = bunkai_llvm::optimize(&keep_calls(&lifted.ir))
+                            {
                                 (opt_ir, true)
                             } else {
                                 (lifted.ir, false)
@@ -533,6 +534,32 @@ impl Scanner {
             optimized_ir: used_opt,
         })
     }
+}
+
+/// Mark every call as not a built-in. `opt` otherwise turns the calls this crate looks for into
+/// something else (`strcpy` of a constant into `memcpy`, `printf("x\n")` into `puts`).
+fn keep_calls(ir: &str) -> String {
+    const GROUP: &str = "#9999";
+    let mut out = String::with_capacity(ir.len() + ir.len() / 16);
+    for line in ir.lines() {
+        let t = line.trim_start();
+        let is_call = t.starts_with("call ") || t.contains(" = call ");
+        if is_call && !t.contains("@llvm.") && !t.contains(" #") {
+            let end = line
+                .find(", !dbg")
+                .or_else(|| line.find(" ;"))
+                .unwrap_or(line.len());
+            out.push_str(&line[..end]);
+            out.push(' ');
+            out.push_str(GROUP);
+            out.push_str(&line[end..]);
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out.push_str("attributes #9999 = { nobuiltin }\n");
+    out
 }
 
 fn find_insn_text(prog: &Program, func: Option<&Function>, addr: u64) -> Option<String> {
