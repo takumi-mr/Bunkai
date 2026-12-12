@@ -22,6 +22,9 @@ impl AnalysisPass for ThunksPass {
         &["thunks"]
     }
     fn run(&self, p: &mut Program) -> Result<(), String> {
+        if p.bin.wasm.is_some() {
+            return Ok(());
+        }
         let slots: HashMap<u64, String> = p
             .bin
             .imports

@@ -10,7 +10,7 @@
 ## 実装をたどる
 
 1. [loader.rs](src/loader.rs) と [loaders/](src/loaders/) で形式を判定し、アドレスとファイル内の位置を対応づけます。Raw ではアーキテクチャやベースアドレスを指定します。
-2. [disasm.rs](src/disasm.rs) と [arch/](src/arch/) で命令をデコードし、各命令の制御フローや参照先を分類します。ネイティブは共通の Capstone デコーダを使い、JVM は独自のデコーダを使います。
+2. [disasm.rs](src/disasm.rs) と [arch/](src/arch/) で命令をデコードし、各命令の制御フローや参照先を分類します。ネイティブは共通の Capstone デコーダを使い、JVM と WebAssembly には専用のデコーダを使います。
 3. [functions.rs](src/passes/functions.rs) は入口・シンボル・スタブ・ポインタ表・プロローグなどを関数の開始候補にします。候補から分岐先をたどり、命令を基本ブロックにまとめて CFG を作ります。直接呼び出し先は次の関数候補に加えます。
 4. [thunks.rs](src/passes/thunks.rs) はインポートへ転送する短い関数を識別し、[xrefs.rs](src/passes/xrefs.rs) は呼び出し・分岐・データへの参照を索引化します。両者は関数発見の結果を使います。
 5. [plugin.rs](src/plugin.rs) はローダ・命令デコーダ・解析パスの境界を定義します。[strings.rs](src/strings.rs) は文字列を抽出します。
@@ -23,6 +23,10 @@
   - メソッド名は `パッケージ.クラス.メソッド` で、オーバーロードがあるときだけ引数の型を付けます。
   - `CAFEBABE` は Mach-O の Fat バイナリと同じなので、続く 4 バイト（スライス数かクラスのバージョンか）で区別します。
   - 解析対象は信頼できない入力です。壊れたファイルで panic させず、JAR の展開量には上限を設けます。
+- **WebAssembly（.wasm）**
+  - [loaders/wasm.rs](src/loaders/wasm.rs) がコアモジュールを検証して、型、関数、テーブル、メモリ、グローバル、データの情報を保持します。関数名は `name` カスタムセクション、エクスポート名、`func_N` の順に採用します。
+  - コード・データのアドレスはファイル内オフセットです。対応するバイト列のないインポート、テーブル、メモリには、種別ごとの仮想アドレスを割り当てます。
+  - [arch/wasm.rs](src/arch/wasm.rs) が構造化分岐の深さを命令アドレスに変換します。固定テーブルの `call_indirect` は、要素と型シグネチャが一致する関数を候補として扱います。メモリの初期値の範囲に入る `i32.const` には、文字列ポインタ等の候補としてデータ参照を付けます。
 - **分岐先が複数ある命令と例外**
   - `switch` の分岐先は `Insn::targets`、例外ハンドラは形式に依存しない `Binary::handlers` に持ちます。例外の辺は通常の後続（`BasicBlock::succs`）と分けて `BasicBlock::handlers` に入れます。
   - ネイティブのジャンプテーブルは、関数の探索中に `CodeDecoder::jump_table` が解きます。間接ジャンプを見つけた時点で、同じ関数のそれまでにデコードした命令（アドレス順）から、範囲を絞る `cmp` + 条件ジャンプと、テーブルの読み出しを探します。解けたテーブルは `Function::jump_tables`（インデックスの順の分岐先と、インデックスのレジスタを読む命令）に残し、デコンパイラが `switch` にします。表の各項目が実行可能なアドレスでなければ、何も返しません（誤った辺を作るより、未解決のままにします）。x86 / x86-64 は [x86_switch.rs](src/arch/x86_switch.rs) で、テーブルの項目が表からの相対値（gcc / clang の既定）のものと、アドレスそのもののものに対応します。AArch64 は [arm64_switch.rs](src/arch/arm64_switch.rs)（`adr` / `adrp` + `ldr{b,h,w}` + `add`（拡張・シフト付き）+ `br`、`cmp` + `b.hi` 等で範囲を絞る）、RISC-V は [riscv_switch.rs](src/arch/riscv_switch.rs)（`auipc` + `slli` + `add` + `lw` + `add` + `jr`、圧縮命令を含む、`bltu` / `sltiu` で範囲を絞る）です。これらは `JumpTable::index_reg` にインデックスのレジスタを持ち、`bunkai-llvm` の `integer.rs` がそれを読んで `switch` を出します。

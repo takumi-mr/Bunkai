@@ -1565,6 +1565,9 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
     if prog.bin.info.arch == Arch::Jvm {
         return Err("Java bytecode is not lifted to LLVM IR (use `decompile`)".into());
     }
+    if prog.bin.info.arch == Arch::Wasm {
+        return Err("WebAssembly bytecode is not lifted to LLVM IR (use `decompile`)".into());
+    }
     if prog.bin.info.arch != Arch::X86_64 {
         return integer::lift(prog, f, locs, abi);
     }

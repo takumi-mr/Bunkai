@@ -42,6 +42,9 @@ pub fn extract(bin: &Binary, min_len: usize) -> Vec<StringEntry> {
     let mut out = Vec::new();
     let raw = bin.info.format == crate::loader::Format::Raw;
     for sec in &bin.sections {
+        if bin.wasm.is_some() && !sec.name.starts_with(".data.") {
+            continue;
+        }
         if sec.file_size == 0 || (sec.exec && !raw) {
             continue;
         }

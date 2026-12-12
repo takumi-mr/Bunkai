@@ -5,6 +5,7 @@ pub mod java;
 pub mod macho;
 pub mod pe;
 pub mod raw;
+pub mod wasm;
 
 use crate::loader::*;
 use crate::plugin::PluginRegistry;
@@ -15,6 +16,7 @@ pub(crate) fn register(r: &mut PluginRegistry) {
     r.add_loader(java::ClassLoader);
     r.add_loader(java::JarLoader);
     r.add_loader(macho::MachOLoader);
+    r.add_loader(wasm::WasmLoader);
 }
 
 pub(crate) fn empty(
@@ -47,5 +49,6 @@ pub(crate) fn empty(
         arm_modes: vec![],
         handlers: vec![],
         jvm: None,
+        wasm: None,
     }
 }

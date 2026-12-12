@@ -99,6 +99,11 @@ pub trait ArchPlugin: Send + Sync {
             .filter_map(|i| i.mem_ref.map(|r| (i.addr, r)))
             .collect()
     }
+    /// Statically known candidates for an indirect call. An empty slice means
+    /// no candidates were recovered.
+    fn indirect_call_targets<'a>(&self, _bin: &'a Binary, _addr: u64) -> &'a [u64] {
+        &[]
+    }
     /// Byte patterns that typically start a function (16-byte aligned scan).
     fn prologues(&self, _arch: Arch) -> &'static [&'static [u8]] {
         &[]

@@ -8,6 +8,7 @@ use crate::cfg::Cfg;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How control leaves a block.
+#[derive(Clone)]
 pub enum Exit {
     /// a statement nothing follows: `return`, `throw`
     End(Stmt),

@@ -1,4 +1,4 @@
-//! Built-in architecture plugins (Capstone based, except the JVM).
+//! Built-in architecture plugins for machine code and bytecode.
 
 pub mod arm;
 pub mod arm64;
@@ -9,6 +9,7 @@ pub mod mips;
 pub mod ppc;
 pub mod riscv;
 mod riscv_switch;
+pub mod wasm;
 pub mod x86;
 mod x86_switch;
 
@@ -22,6 +23,7 @@ pub(crate) fn register(r: &mut PluginRegistry) {
     r.add_arch(ppc::PpcPlugin);
     r.add_arch(riscv::RiscVPlugin);
     r.add_arch(jvm::JvmPlugin);
+    r.add_arch(wasm::WasmPlugin);
 }
 
 /// Parse an unsigned immediate (`#0x10`, `16`).

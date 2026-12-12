@@ -148,6 +148,9 @@ pub fn optimized(p: &Program, f: &Function, locs: bool, lang: &dyn Lang) -> Resu
 
 /// Decompile the function into AST form (statements carry `Stmt::Loc` markers, see [`line_addrs`]).
 pub fn decompile(p: &Program, f: &Function, lang: &dyn Lang) -> Result<Vec<ast::Function>, String> {
+    if p.bin.wasm.is_some() {
+        return Ok(vec![crate::wasm_decompile::decompile(p, f)?]);
+    }
     Ok(with_structs(p, f, lang, &[])?.0)
 }
 
@@ -271,6 +274,9 @@ pub fn standalone(
 /// Do the work that every function of the program shares (the structures and
 /// signatures decided from all of them), so that later calls only do their own.
 pub fn prepare(p: &Program, lang: &dyn Lang) {
+    if p.bin.wasm.is_some() {
+        return;
+    }
     let _ = program(p, lang);
 }
 
@@ -469,6 +475,16 @@ pub fn render(
     renamed: &dyn Fn(u64) -> Option<String>,
     edits: &[structs::Edit],
 ) -> Result<Rendered, String> {
+    if p.bin.wasm.is_some() {
+        let functions = vec![crate::wasm_decompile::decompile(p, f)?];
+        let (text, lines) = line_addrs(f, &functions, style);
+        return Ok(Rendered {
+            functions,
+            structs: Arc::default(),
+            text,
+            lines,
+        });
+    }
     if is_java(p) {
         let method = bunkai_java::decompile(p, f, renamed)?;
         let (text, lines) = bunkai_java::print(&method);
