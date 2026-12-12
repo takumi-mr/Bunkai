@@ -35,9 +35,9 @@ Bunkai は Rust 製の解析エンジンと React + TypeScript 製の GUI（Taur
 - **回帰確認**
   - 解析エンジン（`bunkai-core`）の変更時：変更の前後で `task regress:core OUT=<dir>`（`samples/` の全バイナリの `funcs` / `disasm` / `export`）を実行して比較し、検出される関数数や名前が悪化していないこと（リファクタリングでは出力が完全一致すること）を確認する。
   - デコンパイラ（`bunkai-llvm` / `bunkai-decomp`）の変更時：大きいバイナリに対して `task regress:decomp -- <binary>`（`lift --all` / `decompile --all`）を実行し、失敗数や未定義変数を読む関数が 0 であること、未リフト命令や `goto` の割合が悪化していないことを確認する。
-    - 回帰確認の対象は **最大 5MB 程度まで**（例：bash 約 2MB・2,500 関数、coreutils 級の約 1MB、小さな Rust バイナリ）。数分で終わる大きさに留める。
-    - それより大きいバイナリ（Bunkai 自身の 28MB・1.8 万関数などは前後の比較に 1 時間近くかかる）は、ベンチとして手動で実行するときだけ使い、回帰確認には使わない。
-  - Java のデコンパイラ（`bunkai-java`）や共通の構造化（`structurize.rs`）の変更時：大きい JAR に対して `bunkai decompile --all <jar>`（Java は `lift` 非対応）を実行し、失敗（`jsr` / `ret` を除く）や未定義変数を読むメソッドがなく、`goto` が増えていないことを確認する。
+    - 回帰確認の対象は **約 30MB まで**（例：bash 約 2MB・2,500 関数、coreutils 級の約 1MB、Bunkai 自身の 28MB・1.8 万関数）。`lift --all` / `decompile --all` は全コアで並列に走り、16 コアでは Bunkai 自身でそれぞれ 13 秒・20 秒（`funcs` / `disasm` / `export` は 4 / 3 / 14 秒）、ピークメモリは約 3.3 GiB。コアやメモリが少ない環境では時間がコア数に反比例して延びるので、`--profile` で内訳を確認する。
+    - それより大きいバイナリは、ベンチとして手動で実行するときだけ使う。時間の内訳は `bunkai lift --all --profile <binary>` / `bunkai decompile --all --profile <binary>` で見られる。
+  - Java のデコンパイラ（`bunkai-java`）や共通の構造化（`structurize.rs`）の変更時：大きい JAR（184MB・約 30 万メソッドで 27 秒）に対して `bunkai decompile --all <jar>`（Java は `lift` 非対応）を実行し、失敗（`jsr` / `ret` を除く）や未定義変数を読むメソッドがなく、`goto` が増えていないことを確認する。
   - AI 名前推測の材料（`naming_context`）の変更時：`bunkai label --eval` で精度を比較する。
 
 ### Git・PR 運用
