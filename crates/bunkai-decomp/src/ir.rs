@@ -314,6 +314,25 @@ fn parse_value(s: &str) -> Value {
     Value::Raw(s.to_string())
 }
 
+/// The operands of a constant `add` / `sub` that [`parse_value`] left as raw text, such as the
+/// distance between two globals: `sub (i64 ptrtoint (ptr @a to i64), i64 ptrtoint (ptr @b to i64))`.
+pub fn const_add_sub(raw: &str) -> Option<(bool, Value, Value)> {
+    let (op, rest) = split_word(raw.trim());
+    let inner = rest
+        .trim()
+        .strip_prefix('(')
+        .and_then(|x| x.strip_suffix(')'))?;
+    let [x, y] = split_top(inner, ',')[..] else {
+        return None;
+    };
+    let side = |s: &str| parse_value(split_word(s.trim()).1);
+    match op {
+        "add" => Some((true, side(x), side(y))),
+        "sub" => Some((false, side(x), side(y))),
+        _ => None,
+    }
+}
+
 fn split_type(s: &str) -> (&str, &str) {
     let s = s.trim_start();
     if s.starts_with('<')

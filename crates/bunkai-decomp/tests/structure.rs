@@ -611,3 +611,21 @@ define i64 @f(ptr %p, ptr %q) {
 "#);
     assert!(out.contains("(uint32_t)"), "{out}");
 }
+
+#[test]
+fn the_distance_between_two_globals_is_an_expression() {
+    let out = c(r#"
+@table = external global i8
+@base = external global i8
+define i64 @f(i64 %arg_rdi) {
+entry:
+  %p = add i64 %arg_rdi, sub (i64 ptrtoint (ptr @table to i64), i64 ptrtoint (ptr @base to i64))
+  ret i64 %p
+}
+"#);
+    assert!(!out.contains("/*"), "{out}");
+    assert!(
+        out.contains("&table") && out.contains("&base") && out.contains(" - "),
+        "{out}"
+    );
+}
