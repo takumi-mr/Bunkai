@@ -581,4 +581,31 @@ define i64 @f(i32 %a) {{
     };
     assert!(!ir("nneg ").contains("uint32_t"), "{}", ir("nneg "));
     assert!(ir("").contains("uint32_t"), "{}", ir(""));
+
+fn a_zero_extended_32_bit_value_is_unsigned_and_assigned_without_a_cast() {
+    let out = c(r#"
+define i64 @f(ptr %p, ptr %q) {
+  %v = load i32, ptr %p
+  %w = zext i32 %v to i64
+  store i64 %w, ptr %q
+  ret i64 %w
+}
+"#);
+    assert!(!out.contains("(uint32_t)"), "{out}");
+    assert!(!out.contains("(uint64_t)"), "{out}");
+}
+
+#[test]
+fn a_signed_use_keeps_the_extension_cast() {
+    let out = c(r#"
+define i64 @f(ptr %p, ptr %q) {
+  %v = load i32, ptr %p
+  %n = icmp slt i32 %v, 0
+  %w = zext i32 %v to i64
+  %r = select i1 %n, i64 0, i64 %w
+  store i64 %r, ptr %q
+  ret i64 %r
+}
+"#);
+    assert!(out.contains("(uint32_t)"), "{out}");
 }
