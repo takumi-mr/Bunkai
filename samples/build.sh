@@ -17,6 +17,7 @@ clang -O2 --target=riscv64-linux-gnu -march=rv64gc -ffreestanding -c switch_call
 riscv64-linux-gnu-ld -e main -o switch_rv64_clang.elf /tmp/switch_rv64.o
 gcc -O2 -nostdlib -static -Wl,-e,main -o switch_calls_gcc.elf switch_calls.c
 clang -O2 -nostdlib -static -fuse-ld=bfd -Wl,-e,main -o switch_calls_clang.elf switch_calls.c
+gcc -O1 -fno-builtin -fno-stack-protector -U_FORTIFY_SOURCE -o vuln_api.elf vuln_api.c
 # DWARF names: with the symbol table, and without it
 gcc -g -O1 -o dbg.elf dbg.c
 objcopy --strip-all --keep-section='.debug*' dbg.elf dbg_nosym.elf

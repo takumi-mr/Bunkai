@@ -5,12 +5,14 @@
 //! carries a CWE identifier, location, structured [`Evidence`] (the triggering IR / machine
 //! instruction and the [`TraceStep`] path a value followed), and a confidence score in `0.0..=1.0`.
 
+pub mod detectors;
 pub mod sarif;
 
 use bunkai_core::{
     AnalysisPass, Arch, Function, Insn, PluginInfo, PluginKind, PluginRegistry, Program,
 };
 use bunkai_decomp::ir;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -196,6 +198,9 @@ pub struct IrContext<'a> {
     base: u64,
     insns: HashMap<u64, &'a Insn>,
     imports_by_slot: HashMap<u64, &'a str>,
+    defs: HashMap<&'a str, &'a ir::Inst>,
+    /// the address of each global of the module, by the name the IR gives it
+    globals: &'a HashMap<String, u64>,
 }
 
 impl<'a> IrContext<'a> {
@@ -205,6 +210,7 @@ impl<'a> IrContext<'a> {
         ir: &'a ir::Func,
         ir_text: &'a str,
         optimized: bool,
+        globals: &'a HashMap<String, u64>,
     ) -> Self {
         let base = func
             .blocks
@@ -219,6 +225,12 @@ impl<'a> IrContext<'a> {
             .iter()
             .map(|imp| (imp.slot, imp.name.as_str()))
             .collect();
+        let defs = ir
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .filter_map(|i| Some((i.dest.as_deref()?, i)))
+            .collect();
         Self {
             prog,
             func,
@@ -228,7 +240,41 @@ impl<'a> IrContext<'a> {
             base,
             insns,
             imports_by_slot,
+            defs,
+            globals,
         }
+    }
+
+    /// The instruction that defines the SSA value `%name`.
+    pub fn def(&self, name: &str) -> Option<&'a ir::Inst> {
+        self.defs.get(name).copied()
+    }
+
+    /// The address a global (`@name`, optionally plus an offset) stands for.
+    pub fn global_addr(&self, v: &ir::Value) -> Option<u64> {
+        let (name, off) = match v {
+            ir::Value::Global(g) => (g, 0),
+            ir::Value::GlobalOff(g, o) => (g, *o),
+            _ => return None,
+        };
+        let a = self.globals.get(name).copied().or_else(|| {
+            // an unnamed address is `g_<hex>`
+            u64::from_str_radix(name.strip_prefix("g_")?, 16).ok()
+        })?;
+        Some(a.wrapping_add(off as u64))
+    }
+
+    /// The text of a NUL-terminated string in the binary's own data that `v` points at.
+    /// Data that the program can write is not a constant.
+    pub fn c_string(&self, v: &ir::Value) -> Option<String> {
+        let addr = self.global_addr(v)?;
+        let section = self.prog.bin.section_at(addr)?;
+        if section.write || section.exec {
+            return None;
+        }
+        let bytes = self.prog.bin.bytes_at(addr)?;
+        let end = bytes.iter().take(4096).position(|&b| b == 0)?;
+        Some(String::from_utf8_lossy(&bytes[..end]).into_owned())
     }
 
     /// Convert an IR `!dbg` line number (`Inst::loc` or `Block::term_loc`) back to its machine address.
@@ -365,7 +411,9 @@ impl Scanner {
 
     /// Scanner populated with all built-in vulnerability detectors.
     pub fn builtin() -> Self {
-        Self::new()
+        Self {
+            detectors: detectors::builtin(),
+        }
     }
 
     pub fn add_detector(&mut self, detector: impl Detector + 'static) -> &mut Self {
@@ -411,6 +459,11 @@ impl Scanner {
                 .collect(),
         };
 
+        let globals: HashMap<String, u64> = prog
+            .labels
+            .iter()
+            .map(|(a, l)| (bunkai_llvm::ident(l), *a))
+            .collect();
         let mut findings = Vec::new();
         let mut analyzed_functions = 0usize;
         let mut used_opt = false;
@@ -427,37 +480,39 @@ impl Scanner {
                 None
             };
 
-            for f in &candidates {
-                let (ir_text, is_opt) = if let Some(cached) = pre_opt.and_then(|m| m.0.get(&f.addr))
-                {
-                    (cached.clone(), true)
-                } else if let Some(cached) = pre_raw.and_then(|m| m.0.get(&f.addr)) {
-                    (cached.clone(), false)
-                } else {
-                    let Ok(lifted) = bunkai_llvm::lift_abi(prog, f, true, &abi) else {
-                        continue;
-                    };
-                    if can_opt && let Ok(opt_ir) = bunkai_llvm::optimize(&lifted.ir) {
-                        (opt_ir, true)
-                    } else {
-                        (lifted.ir, false)
+            // one function after the other would wait for `opt` each time: all cores share them
+            let per_function: Vec<Option<(bool, Vec<Finding>)>> = candidates
+                .par_iter()
+                .map(|f| {
+                    let (ir_text, is_opt) =
+                        if let Some(cached) = pre_opt.and_then(|m| m.0.get(&f.addr)) {
+                            (cached.clone(), true)
+                        } else if let Some(cached) = pre_raw.and_then(|m| m.0.get(&f.addr)) {
+                            (cached.clone(), false)
+                        } else {
+                            let lifted = bunkai_llvm::lift_abi(prog, f, true, &abi).ok()?;
+                            if can_opt && let Ok(opt_ir) = bunkai_llvm::optimize(&lifted.ir) {
+                                (opt_ir, true)
+                            } else {
+                                (lifted.ir, false)
+                            }
+                        };
+                    let parsed = ir::parse_module(&ir_text).ok()?;
+                    let ir_fn = parsed.first()?;
+                    let mut found = Vec::new();
+                    if !self.detectors.is_empty() {
+                        let ctx = IrContext::new(prog, f, ir_fn, &ir_text, is_opt, &globals);
+                        for det in &self.detectors {
+                            det.check_ir(&ctx, &mut found);
+                        }
                     }
-                };
-
-                let Ok(parsed) = ir::parse_module(&ir_text) else {
-                    continue;
-                };
-                let Some(ir_fn) = parsed.first() else {
-                    continue;
-                };
+                    Some((is_opt, found))
+                })
+                .collect();
+            for (is_opt, found) in per_function.into_iter().flatten() {
                 analyzed_functions += 1;
                 used_opt |= is_opt;
-                if !self.detectors.is_empty() {
-                    let ctx = IrContext::new(prog, f, ir_fn, &ir_text, is_opt);
-                    for det in &self.detectors {
-                        det.check_ir(&ctx, &mut findings);
-                    }
-                }
+                findings.extend(found);
             }
         } else {
             analyzed_functions = candidates.len();
