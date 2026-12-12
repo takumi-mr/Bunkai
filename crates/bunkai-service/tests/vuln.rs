@@ -80,3 +80,42 @@ fn only_a_format_that_is_not_fixed_is_a_finding() {
     }
     assert!(in_func(&all, "main", "format-string").is_empty());
 }
+
+/// The measurement on the small suite in the layout of Juliet (`samples/vuln_eval`).
+#[test]
+fn the_suite_is_scored_per_cwe() {
+    use bunkai_service::vuln_eval::{EvalOptions, evaluate};
+    let compiler = std::process::Command::new("gcc").arg("--version").output();
+    if bunkai_llvm::opt::backend().is_none() || compiler.is_err() {
+        eprintln!("LLVM or gcc not available: skipping");
+        return;
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/vuln_eval");
+    let r = evaluate(&root, &EvalOptions::default()).unwrap();
+    assert_eq!(r.cases, 8, "{r:#?}");
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    let at = |cwe: u32, min: f32| {
+        let c = r.scores.iter().find(|c| c.cwe == cwe).unwrap();
+        c.scores
+            .iter()
+            .find(|s| s.min_confidence == min)
+            .unwrap()
+            .clone()
+    };
+    // gets: found in the function and in the sink it is called from, and never in fgets
+    let gets = at(242, 0.0);
+    assert_eq!((gets.bad_detected, gets.bad_total), (2, 2));
+    assert_eq!(gets.good_flagged, 0);
+    // a format from outside is found; at a high enough confidence, the constants never are
+    let fmt = at(134, 0.5);
+    assert!(fmt.bad_detected >= 2 && fmt.good_flagged == 0, "{fmt:?}");
+    // the copies of the classic overflow, stack-based included: found, with the safe copies that
+    // the detectors cannot tell apart (they do not compare sizes yet) among the false alarms
+    let copy = at(120, 0.0);
+    assert_eq!(copy.bad_detected, copy.bad_total, "{copy:?}");
+    assert!(copy.good_flagged > 0, "{copy:?}");
+    let stack = at(121, 0.0);
+    assert_eq!(stack.bad_detected, stack.bad_total, "{stack:?}");
+    // more confidence: fewer false alarms
+    assert!(at(120, 0.5).good_flagged < copy.good_flagged);
+}

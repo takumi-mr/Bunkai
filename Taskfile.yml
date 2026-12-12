@@ -195,6 +195,12 @@ tasks:
           done
       - echo "written to {{.OUT}}"
 
+  vuln:eval:
+    desc: "Detection and false-alarm rates of the vulnerability detectors on a Juliet-style suite (needs gcc): task vuln:eval -- samples/vuln_eval"
+    deps: [build]
+    cmds:
+      - '"{{.BIN}}" vuln-eval {{.CLI_ARGS}}'
+
   regress:decomp:
     desc: "Lift and decompile every function of a binary of up to about 5 MB (bigger ones are for manual benchmarks): task regress:decomp -- <binary>"
     deps: [build]

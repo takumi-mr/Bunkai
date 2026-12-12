@@ -132,6 +132,30 @@ enum Cmd {
         #[arg(long, default_value = "auto")]
         lang: String,
     },
+    /// Measure the vulnerability detectors on a labelled suite (NIST Juliet layout): build each
+    /// `CWE<n>_*.c` case, scan it, and report detection and false-alarm rates per CWE
+    VulnEval {
+        /// the suite's directory (`CWE<n>_*.c` at any depth, and `testcasesupport/`)
+        dir: String,
+        /// only the cases about this CWE (`134` or `CWE-134`; `120` includes 121, 122, ...)
+        #[arg(long)]
+        cwe: Option<String>,
+        /// the C compiler
+        #[arg(long, default_value = "gcc")]
+        cc: String,
+        /// the `-O` level of the build
+        #[arg(long, default_value = "0")]
+        opt: String,
+        /// the support sources and headers (default: `<dir>/testcasesupport`)
+        #[arg(long)]
+        support: Option<String>,
+        /// confidence thresholds the scores are given at, separated by commas
+        #[arg(long, default_value = "0,0.5,0.7,0.9")]
+        thresholds: String,
+        /// output: text or json
+        #[arg(long, default_value = "text")]
+        format: String,
+    },
     /// Decompile a function to pseudo-C (x86-64, AArch64, RISC-V) or Java
     Decompile {
         file: String,
@@ -305,6 +329,55 @@ fn analyze_file(path: &str, opts: &LoadOptions) -> Result<Program> {
     bunkai_service::analyze_file(path, opts).map_err(|e| anyhow!(e))
 }
 
+fn print_vuln_eval(r: &bunkai_service::vuln_eval::EvalReport) {
+    let pct = |v: Option<f64>| v.map_or("    -".to_string(), |v| format!("{:>4.0}%", v * 100.0));
+    println!(
+        "{} cases, {} analyzed, {} skipped",
+        r.cases,
+        r.analyzed,
+        r.skipped.len()
+    );
+    for c in &r.scores {
+        println!("\nCWE-{}", c.cwe);
+        println!("  min conf   bad found     rate   good flagged   rate  precision");
+        for s in &c.scores {
+            println!(
+                "  {:>8.2}   {:>4}/{:<4}   {}   {:>5}/{:<5}   {}   {}",
+                s.min_confidence,
+                s.bad_detected,
+                s.bad_total,
+                pct(s.detection_rate),
+                s.good_flagged,
+                s.good_total,
+                pct(s.false_positive_rate),
+                pct(s.precision)
+            );
+        }
+    }
+    let list = |title: &str, v: &[bunkai_service::vuln_eval::Miss]| {
+        if !v.is_empty() {
+            println!("\n{title} ({}):", v.len());
+            for m in v.iter().take(30) {
+                println!("  CWE-{} {} {}", m.cwe, m.file, m.function);
+            }
+            if v.len() > 30 {
+                println!("  ... and {} more (--format json lists all)", v.len() - 30);
+            }
+        }
+    };
+    list("missed (bad functions with no finding)", &r.missed);
+    list(
+        "false alarms (good functions with a finding)",
+        &r.false_alarms,
+    );
+    if !r.skipped.is_empty() {
+        println!("\nskipped ({}):", r.skipped.len());
+        for s in r.skipped.iter().take(10) {
+            println!("  {}: {}", s.file, s.reason);
+        }
+    }
+}
+
 fn print_vulns(r: &bunkai_vuln::Report) {
     println!(
         "{} findings in {} functions{}",
@@ -448,6 +521,47 @@ fn main() -> Result<()> {
                     "{}",
                     bunkai_llvm::optimize(&l.ir).map_err(anyhow::Error::msg)?
                 );
+            }
+        }
+        Cmd::VulnEval {
+            dir,
+            cwe,
+            cc,
+            opt,
+            support,
+            thresholds,
+            format,
+        } => {
+            let thresholds = thresholds
+                .split(',')
+                .map(|t| {
+                    t.trim()
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|c| (0.0..=1.0).contains(c))
+                })
+                .collect::<Option<Vec<f32>>>()
+                .filter(|t| !t.is_empty())
+                .ok_or_else(|| {
+                    anyhow!("--thresholds: numbers from 0.0 to 1.0, separated by commas")
+                })?;
+            let cwe = match cwe.as_deref() {
+                Some(c) => Some(bunkai_vuln::parse_cwe(c).map_err(anyhow::Error::msg)?),
+                None => None,
+            };
+            let opts = bunkai_service::vuln_eval::EvalOptions {
+                cc,
+                opt,
+                cwe,
+                support: support.map(PathBuf::from),
+                thresholds,
+            };
+            let r = bunkai_service::vuln_eval::evaluate(std::path::Path::new(&dir), &opts)
+                .map_err(|e| anyhow!(e.message))?;
+            match format.as_str() {
+                "json" => println!("{}", serde_json::to_string_pretty(&r)?),
+                "text" => print_vuln_eval(&r),
+                other => return Err(anyhow!("unknown format `{other}` (text, json)")),
             }
         }
         Cmd::Vuln {

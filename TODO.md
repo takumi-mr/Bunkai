@@ -282,7 +282,9 @@ LLVM は WASM プラグインの中では動かせないため、ネイティブ
 
 - [x] 🟡 `bunkai-vuln` の骨組み：検出結果の型（CWE、場所、根拠、確信度）、CLI `bunkai vuln`、API・MCP、SARIF 出力（検出器の trait `Detector` と、`Scanner`・`VulnPass` まで。組み込みの検出器はまだない）
 - [ ] 🟢 脆弱性解析の GUI：検出結果の一覧と、該当の命令・経路へのジャンプ
-- [ ] 🟡 評価の土台：NIST の Juliet テストスイートなどで、CWE ごとの検出率と誤検出率を測れるようにする
+- [x] 🟡 評価の土台：Juliet 形式のスイートで、CWE ごとの検出率と誤検出率を測る（`bunkai vuln-eval`、`task vuln:eval`。`bunkai-vuln/src/eval.rs` が採点、`bunkai-service/src/vuln_eval.rs` がビルドとスキャン。リポジトリには同じレイアウトで書いた小さなスイート `samples/vuln_eval` が入っている）
+- [ ] 🟡 評価：NIST Juliet C/C++ 本体で実行して、CWE ごとの数字を `docs/` か README に載せる（今は小さなスイートでしか測っていない。本体は入っていないので、取得して `bunkai vuln-eval <dir>` を実行する。複数ファイルのケース（`a` `b` のような接尾辞）のビルドと、実行時間の確認が要る）
+- [ ] 🟢 評価：検出率の下限を CI で守る（`bunkai vuln-eval` の結果と、保存した基準値の比較）
 - [x] 🟡 危険な API の呼び出し（`gets` / `strcpy` / `sprintf` など）と、定数でない書式文字列（CWE-134）（`detectors.rs`。出どころは引数・呼び出し結果・メモリで分けて確信度に反映）
 - [ ] 🟢 危険な API の検出の拡充：`scanf("%s")`、`strncpy` / `memcpy` の長さが定数でないもの、`system` / `popen` の非定数の引数（CWE-78）、`mktemp` / `tmpnam`（CWE-377）、`strlcpy` や `strcpy_s` など別の名前の関数、関数をまたぐ出どころ（汚染解析の要約と合わせる）
 - [ ] 🟡 スタックのバッファオーバーフロー（CWE-121）：スロットの大きさと、コピーする長さや添字の範囲を比べる（`reach.rs` の値の範囲の解析を IR 向けに使えるか検討する）
