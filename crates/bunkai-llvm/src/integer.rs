@@ -1546,6 +1546,17 @@ impl Lifter<'_> {
         regs: Registers,
     ) -> bool {
         self.cur = Some(i.addr);
+        // the index register of a jump table, as it is where the table reads it
+        if let Some((id, bits)) = self
+            .f
+            .jump_tables
+            .values()
+            .find(|t| t.index_at == i.addr)
+            .and_then(|t| t.index_reg)
+        {
+            let v = self.int_value(Value::Reg(Reg { id, bits }), 64, regs);
+            self.table_index = Some(v);
+        }
         let Some(sem) = sem else {
             self.unlifted(i);
             if self.prog.bin.info.arch == Arch::Arm64 {
@@ -1603,6 +1614,25 @@ impl Lifter<'_> {
                     self.emit("unreachable");
                 }
                 never || last_noreturn
+            }
+            Flow::IndirectJump
+                if let (Some(t), Some(index)) =
+                    (self.f.jump_tables.get(&i.addr), self.table_index.take()) =>
+            {
+                // a `switch`: the destinations by index, anything else cannot happen
+                self.st.rsp = stack[usize::from(regs.sp)];
+                let dead = self.dead_block(i.addr);
+                let cases: Vec<String> = t
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &e)| format!("i64 {k}, label {}", self.edge(e)))
+                    .collect();
+                self.emit(format!(
+                    "switch i64 {index}, label {dead} [ {} ]",
+                    cases.join(" ")
+                ));
+                true
             }
             Flow::IndirectJump if let Some(address) = sem.indirect => {
                 let dest = self.indirect(address, regs);

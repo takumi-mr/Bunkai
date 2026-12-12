@@ -49,3 +49,26 @@ fn a_switch_of_strings_keeps_its_default() {
         assert!(text.contains(s), "{s} in {text}");
     }
 }
+
+/// 12 cases, each calling its own function and adding its number
+#[test]
+fn tables_of_aarch64_and_riscv_are_a_switch() {
+    for file in [
+        "switch_arm64.elf",
+        "switch_rv64_gcc.elf",
+        "switch_rv64_clang.elf",
+    ] {
+        let Some(text) = decompile(file, "dispatch") else {
+            return;
+        };
+        assert!(text.contains("switch ("), "{file}: {text}");
+        assert!(!text.contains("__bunkai_indirect_jump"), "{file}: {text}");
+        for case in ["case 0:", "case 5:", "case 0xb:"] {
+            assert!(text.contains(case), "{file}: {case} in {text}");
+        }
+        // each case calls its own function
+        for f in ["f0(", "f5(", "f11("] {
+            assert!(text.contains(f), "{file}: {f} in {text}");
+        }
+    }
+}

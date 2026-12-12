@@ -1,11 +1,12 @@
 //! RISC-V (RV32/RV64 with the C extension).
 
 use super::capstone::{CsDecoder, CsEngine, Semantics};
+use super::riscv_switch;
 use super::{operands, parse_imm, parse_simm};
-use crate::disasm::Insn;
+use crate::disasm::{Insn, JumpTable};
 use crate::loader::{Arch, Binary};
 use crate::plugin::{ArchPlugin, CodeDecoder, PluginInfo, PluginKind};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[path = "riscv_lift.rs"]
 mod lift;
@@ -51,6 +52,15 @@ impl Semantics for RiscV {
     }
     fn register_branch(&self, m: &str) -> bool {
         matches!(m, "jalr" | "jr" | "c.jr" | "c.jalr")
+    }
+    fn jump_table(
+        &self,
+        mode: Arch,
+        bin: &Binary,
+        before: &BTreeMap<u64, Insn>,
+        jump: &Insn,
+    ) -> Option<JumpTable> {
+        riscv_switch::jump_table(mode, lift::registers(mode).names, bin, before, jump)
     }
 }
 

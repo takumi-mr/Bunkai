@@ -35,6 +35,11 @@ pub struct JumpTable {
     /// the instruction that reads the index register in an address: the jump itself, or the
     /// load of the table entry before it. The index is the register's value there.
     pub index_at: u64,
+    /// The register that holds the index there, as (its number in the plugin's
+    /// `lift_registers` names, its width in bits); `None` where the lifter finds it in the
+    /// operands (x86).
+    #[serde(default)]
+    pub index_reg: Option<(u8, u32)>,
     /// where each index goes: entry `k` is the destination for index `k`
     pub entries: Vec<u64>,
 }
