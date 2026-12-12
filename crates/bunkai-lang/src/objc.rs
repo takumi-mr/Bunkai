@@ -2,6 +2,9 @@ use crate::{Evidence, Lang};
 use bunkai_core::loader::{Binary, Endian, Format, Symbol, SymbolKind};
 use std::{collections::HashSet, ffi::CStr};
 
+mod stubs;
+pub(crate) use stubs::selector_stubs;
+
 pub struct ObjC;
 
 impl Lang for ObjC {

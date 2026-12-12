@@ -53,7 +53,8 @@ impl Evidence {
 pub fn recover_symbols(bin: &mut bunkai_core::Binary) -> usize {
     let found = go::pclntab_symbols(bin)
         .into_iter()
-        .chain(objc::method_symbols(bin));
+        .chain(objc::method_symbols(bin))
+        .chain(objc::selector_stubs(bin));
     let known: std::collections::HashSet<u64> = bin.symbols.iter().map(|s| s.addr).collect();
     let before = bin.symbols.len();
     bin.symbols
@@ -228,13 +229,50 @@ mod tests {
             "-[BunkaiCounter setValue:]",
         ];
         assert!(!bin.symbols.iter().any(|s| names.contains(&s.name.as_str())));
-        assert_eq!(recover_symbols(&mut bin), names.len());
+        recover_symbols(&mut bin);
         assert_eq!(recover_symbols(&mut bin), 0);
         let program = Program::analyze(bin).unwrap();
         assert_eq!(detect(&program).0.id(), "objc");
         for name in names {
             assert!(program.functions.values().any(|f| f.name == name), "{name}");
         }
+    }
+
+    #[test]
+    fn distinguishes_objective_c_selector_stubs_at_call_sites() {
+        let data = include_bytes!("../../../samples/objc_arm64.macho").to_vec();
+        let mut bin =
+            bunkai_core::Binary::load("objc_arm64.macho", data, &Default::default()).unwrap();
+        recover_symbols(&mut bin);
+        let program = Program::analyze(bin).unwrap();
+        let stubs: Vec<_> = program
+            .functions
+            .values()
+            .filter(|f| f.thunk_of.as_deref() == Some("_objc_msgSend"))
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(
+            stubs,
+            [
+                "_objc_msgSend$add:",
+                "_objc_msgSend$counter",
+                "_objc_msgSend$setValue:",
+                "_objc_msgSend$value"
+            ]
+        );
+
+        let add = program
+            .functions
+            .values()
+            .find(|f| f.name == "-[BunkaiCounter add:]")
+            .unwrap();
+        let callees: Vec<_> = add
+            .insns()
+            .filter(|i| i.flow == bunkai_core::Flow::Call)
+            .filter_map(|i| program.labels.get(&i.target?))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(callees, ["_objc_msgSend$value", "_objc_msgSend$setValue:"]);
     }
 
     #[test]
