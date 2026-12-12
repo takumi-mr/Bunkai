@@ -12,9 +12,11 @@ Bunkai は Rust 製の解析エンジンと React + TypeScript 製の GUI（Taur
 
 - [README.md](README.md)：機能一覧、対応形式・アーキテクチャ、CLI / GUI / MCP / デコンパイラの使い方、クレート構成
 - [docs/architecture.md](docs/architecture.md)：バイナリを読み込んでからコードを復元するまでの流れと、各クレート直下の README へのリンク
+- [docs/adr/](docs/adr/README.md)：設計上の決定（ADR）とその理由・退けた案の一覧
 - [TODO.md](TODO.md)：タスク一覧とロードマップ
 - [Taskfile.yml](Taskfile.yml)：ビルド・実行・検証のコマンド（`task` で一覧。CI も同じタスクを実行する）
 - [.github/workflows/ci.yml](.github/workflows/ci.yml)：PR と `main` で実行する format・lint・test（Linux x86_64 のみ）
+- [.github/workflows/adr.yml](.github/workflows/adr.yml)：ADR の検証（ADR Guard / ADR Immutability）
 - [.github/workflows/release.yml](.github/workflows/release.yml)：タグ（`v*`）で実行する各 OS のテストと release ビルド、必要なシステムパッケージ
 - [.github/workflows/release-please.yml](.github/workflows/release-please.yml)：リリース PR の作成と、マージ後のタグ付け・release ビルド（設定は [release-please-config.json](release-please-config.json)）
 
@@ -22,8 +24,47 @@ Bunkai は Rust 製の解析エンジンと React + TypeScript 製の GUI（Taur
 
 ### タスク管理
 
-- 作業を始める前に [TODO.md](TODO.md) を確認し、完了した項目は `[x]` に更新する。
-- 作業中に新しく見つかった課題や後続タスクも [TODO.md](TODO.md) に追記する。
+- 作業を始める前に [TODO.md](TODO.md) を確認する。
+- TODO.md には、まだ終わっていない作業と、後の作業に残す申し送り（試した結果、判断の前提、確認できていないこと）だけを書く。
+  - 終わった項目は `[x]` にせず、削除する。完了の記録（CHANGELOG のような内容）は書かない。経緯はコミットと PR に、決定の理由は ADR に残す。
+  - 作業中に新しく見つかった課題や後続の作業は追記する。
+
+### Architecture Decision Records（ADR）
+
+次の作成基準のどれか 1 つに当てはまる決定をするときは、ADR を作る（[ADR-0001](docs/adr/0001-record-architecture-decisions.md)）。
+
+- **作成基準**
+  - 元に戻すコストが大きい：データ形式・プロトコル・公開 API・永続化の方式
+  - 依存関係を追加・置換・削除する
+  - 設計書から外れる、または設計書にない方式を選ぶ
+  - 開発フローや CI の必須条件を変える：ブランチ保護・必須チェック・リリースの方式・開発者向けのツール
+  - 有力な代替案を退ける：却下の理由を残す価値がある
+- **作成しなくてよいもの**：バグ修正、既存の決定の範囲内でのリファクタリング、テストの追加、決定済みの内容に設計書や README を合わせる更新、命名・フォーマット・局所的な実装の選択。
+- **迷ったとき**：半年後に来た人が「なぜこうなっている？」と疑問に思い、その答えがコードや PR から自明でないなら作る。
+- **配置と命名**
+  - `docs/adr/NNNN-kebab-case-title.md`（4 桁ゼロ埋めの連番）とする。
+  - [docs/adr/template.md](docs/adr/template.md) をコピーして作り、[docs/adr/README.md](docs/adr/README.md) の一覧に追記する。
+  - 並行する PR と番号が衝突したら、後からマージする側が次の空き番号に振り直し、参照している箇所も直す。
+- **言語と構成**
+  - ADR は英語で書く。
+  - 次の 4 項目を簡潔にまとめる。
+    - Status：Proposed / Accepted / Deprecated / Superseded by ADR-XXXX
+    - Context：なぜ今その決定が必要か
+    - Decision：何を決めたか（退けた主な案とその理由を含む）
+    - Consequences：良い影響・悪い影響・残る課題
+- **タイミング**
+  - ADR は、その決定を実装・反映する PR と同じ PR に含める。
+  - 決定だけを先に合意する場合は、`docs/` ブランチで Proposed として出す。
+  - ADR が設計書（README・`docs/`・各クレートの README）と食い違うときは、設計書も同じ PR で直す。
+- **不変性**
+  - Accepted の ADR は、編集・削除・リネームしない。
+  - 決定を変えるときは新しい ADR を作り、古い ADR は Status 行だけを `Superseded by ADR-XXXX` か `Deprecated` にする。Status を変えたら、一覧の Status も同じ PR で直す。
+  - 誤字・リンク切れの修正に限り、PR に `adr-amend` ラベルを付けると、Accepted の ADR の本文を編集できる（警告として記録される）。削除とリネームは、ラベルがあってもできない。
+- **CI による検証**
+  - CI の [ADR ワークフロー](.github/workflows/adr.yml) が、上のルールを検証する。
+    - **ADR Guard**：番号の重複、タイトル（`# ADR-NNNN:`）とファイル名の番号の不一致、一覧への記載漏れ、ファイルと一覧の Status の不一致を検出する。
+    - **ADR Immutability**：PR で、Accepted の ADR の変更を検出する。
+  - ローカルでは `task adr-check` で同じ検証を実行できる（Python 3 が必要。`task check` にも含まれる）。
 
 ### ビルドと検証
 

@@ -1,0 +1,37 @@
+# Architecture Decision Records（ADR）
+
+設計上の決定と、その理由・退けた案を記録します。運用のルールは [ADR-0001](0001-record-architecture-decisions.md) にあります。
+
+## 書き方
+
+1. [template.md](template.md) をコピーし、`NNNN-kebab-case-title.md`（4 桁ゼロ埋めの連番）として作る。1 行目は `# ADR-NNNN: <タイトル>`。
+2. 英語で、Status / Context / Decision（退けた主な案とその理由を含む）/ Consequences を簡潔に書く。
+3. 下の一覧に行を追加する。Status は ADR の `- Status:` 行と同じにする。
+4. 決定を実装する PR に含める。決定だけを先に合意するときは、`docs/` ブランチで Proposed として出す。
+
+Accepted の ADR は編集・削除・リネームしない。決定を変えるときは新しい ADR を作り、古い ADR は Status 行だけを `Superseded by ADR-NNNN` か `Deprecated` にして、一覧の Status も同じ PR で直す。誤字・リンク切れの修正だけは、PR に `adr-amend` ラベルを付ければ本文を直せる（警告として記録される）。
+
+`task adr-check` で、CI の ADR Guard / ADR Immutability と同じ検証を実行できる。
+
+## 一覧
+
+| ADR | Title | Status |
+| --- | --- | --- |
+| [0001](0001-record-architecture-decisions.md) | Record architecture decisions, and keep TODO.md to the work left | Accepted |
+| [0002](0002-rust-engine-with-one-react-ui-for-desktop-and-browser.md) | A Rust engine, and one React UI for the desktop app and the browser | Accepted |
+| [0003](0003-one-http-api-described-by-openapi.md) | One HTTP API, described by OpenAPI, for both hosts of the UI | Accepted |
+| [0004](0004-built-in-plugin-traits-and-a-pass-pipeline.md) | Built-in plugin traits and a pipeline of passes, shaped for WebAssembly plugins later | Accepted |
+| [0005](0005-decompile-native-code-through-llvm-ir.md) | Decompile native code by lifting it to LLVM IR text and optimizing with LLVM 18 | Accepted |
+| [0006](0006-carry-machine-addresses-and-variables-as-llvm-debug-info.md) | Carry machine addresses and stack variables through LLVM as debug info | Accepted |
+| [0007](0007-structure-code-without-llvm-and-share-it-with-java.md) | Structure the code in a crate without LLVM, shared by the native and the Java decompilers | Accepted |
+| [0008](0008-language-profiles.md) | Language profiles for language-specific recovery | Accepted |
+| [0009](0009-data-model-for-c-integer-types.md) | A data model for the widths and signedness of C types | Accepted |
+| [0010](0010-annotations-in-a-sidecar-file-and-projects-as-directories.md) | Keep annotations in a sidecar JSON file, and projects as directories | Accepted |
+| [0011](0011-mcp-server-for-agents-with-hardware-tools-opt-in.md) | An MCP server for agents, with the hardware tools opt-in | Accepted |
+| [0012](0012-ai-names-as-provisional-labels.md) | AI-suggested names are provisional labels, and LLM claims are verified | Accepted |
+| [0013](0013-emulator-in-webassembly-inside-the-ui.md) | Run the emulator as WebAssembly inside the UI | Accepted |
+| [0014](0014-detect-vulnerabilities-on-lifted-ir.md) | Detect vulnerabilities on the lifted LLVM IR, with evidence and confidence | Accepted |
+| [0015](0015-identify-library-code-by-masked-hashes-and-a-text-catalog.md) | Identify library code by masked code hashes, and keep library knowledge in a text catalog | Accepted |
+| [0016](0016-task-as-the-command-entry-and-docker-for-llvm.md) | Task as the single entry for commands, and a Docker image for LLVM-dependent checks | Accepted |
+| [0017](0017-release-with-release-please-and-conventional-commits.md) | Release with release-please and Conventional Commits | Accepted |
+| [0018](0018-localization-only-in-the-frontend.md) | Localize only in the frontend, and keep the API, CLI and MCP in English | Accepted |

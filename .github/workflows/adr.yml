@@ -1,0 +1,36 @@
+name: ADR
+
+# Checks of docs/adr (ADR-0001). Separate from ci.yml so that adding or removing
+# the `adr-amend` label re-runs only these jobs.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+concurrency:
+  group: adr-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guard:
+    name: ADR Guard
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Numbers, titles, statuses and the index
+        run: python3 tools/adr/check.py
+
+  immutability:
+    name: ADR Immutability
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Accepted records are unchanged, except for their status
+        env:
+          BASE: origin/${{ github.base_ref }}
+          AMEND: ${{ contains(github.event.pull_request.labels.*.name, 'adr-amend') && '--allow-amend' || '' }}
+        run: python3 tools/adr/check.py --base "$BASE" $AMEND

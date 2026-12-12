@@ -172,10 +172,19 @@ tasks:
     cmds:
       - cargo test -p bunkai --test equiv
 
+  adr-check:
+    desc: "Check docs/adr: numbering, titles, the index, and that Accepted records are unchanged since BASE (default origin/main; ADR-0001)"
+    vars:
+      BASE: '{{.BASE | default "origin/main"}}'
+      PY: '{{if eq OS "windows"}}python{{else}}python3{{end}}'
+    cmds:
+      - '{{.PY}} tools/adr/check.py --base {{.BASE}} {{.CLI_ARGS}}'
+
   check:
     desc: Format check, lint and test (what CI runs, except test:llvm)
     cmds:
       - task: fmt:check
+      - task: adr-check
       - task: lint
       - task: test
 

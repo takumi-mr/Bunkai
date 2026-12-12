@@ -108,3 +108,7 @@ AI の名前候補と実行中の対象へのデバッグ接続は、必要に�
 | [bunkai-debug](../crates/bunkai-debug/README.md) | GDB RSP と UART によるデバッグ接続 |
 
 画面の構成は [React フロントエンド](../app/README.md) にあります。
+
+## 設計上の決定
+
+なぜこの構成にしたのか（退けた案を含む）は、[Architecture Decision Records](adr/README.md) に記録しています。
