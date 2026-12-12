@@ -453,6 +453,7 @@ dependencies = [
  "bunkai-java",
  "bunkai-lang",
  "bunkai-llvm",
+ "rayon",
  "regex",
  "serde",
  "serde_json",

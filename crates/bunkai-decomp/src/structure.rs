@@ -25,15 +25,16 @@ use crate::proto;
 use crate::split;
 use crate::structurize::{Exit, Source, Structurizer};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 #[derive(Default, Clone, Debug)]
 pub struct Options {
     /// global name -> the string it holds (shown as a literal)
-    pub strings: HashMap<String, String>,
+    pub strings: Arc<HashMap<String, String>>,
     /// number of arguments of functions defined elsewhere (the lifter passes six)
     pub arity: HashMap<String, usize>,
     /// address -> the string stored there (for plain integer constants that point at it)
-    pub string_addrs: HashMap<u64, String>,
+    pub string_addrs: Arc<HashMap<u64, String>>,
     /// sizes of `int`/`long`/pointers, for library prototypes (`None`: LP64)
     pub model: Option<DataModel>,
     /// arguments handed to an indirect call, or passed on unchanged in the same register to a

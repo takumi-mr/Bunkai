@@ -16,14 +16,18 @@ fn decompiled(name: &str) -> Option<Vec<bunkai_decomp::ast::Function>> {
     for f in p.functions.values().filter(|f| f.thunk_of.is_none()) {
         let l = bunkai_llvm::lift(&p, f).unwrap();
         let t = bunkai_llvm::optimize(&l.ir).unwrap();
-        let mut o = Options::default();
+        let mut strings = std::collections::HashMap::new();
         for st in &p.strings {
             let n = match p.labels.get(&st.addr) {
                 Some(l) => bunkai_llvm::ident(l),
                 None => format!("g_{:x}", st.addr),
             };
-            o.strings.insert(n, st.value.clone());
+            strings.insert(n, st.value.clone());
         }
+        let o = Options {
+            strings: strings.into(),
+            ..Options::default()
+        };
         out.extend(decompile(&t, &o).unwrap());
     }
     Some(out)
