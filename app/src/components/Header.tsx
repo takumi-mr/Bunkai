@@ -7,8 +7,20 @@ import { useStore } from "../store";
 
 export function Header() {
   const { t, i18n } = useTranslation();
-  const { info, back, fwd, go, showToast, setOpenDialog, setWorkspaceDialog, workspace, refresh } = useStore();
+  const { info, back, fwd, go, showToast, setOpenDialog, setWorkspaceDialog, setWorkspace, loadAll, setBusy, workspace, refresh } = useStore();
   const [q, setQ] = useState("");
+
+  const switchFile = async (id: string) => {
+    setBusy(id);
+    try {
+      setWorkspace(await api.selectWorkspaceFile(id));
+      await loadAll();
+    } catch (e) {
+      showToast((e as Error).message, 5000);
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const exportProject = async () => {
     if (!info) return;
@@ -43,6 +55,15 @@ export function Header() {
   return (
     <header>
       <span className="logo"><img src={logo} alt="" width={22} height={22} />Bunkai</span>
+      {workspace && workspace.files.length > 0 && (
+        <select className="files" title={t("header.files")} aria-label={t("header.files")} value={workspace.current ?? ""}
+          onChange={e => e.target.value && switchFile(e.target.value)}>
+          {!workspace.current && <option value="">—</option>}
+          {workspace.files.map(f => (
+            <option key={f.id} value={f.id} disabled={f.role === "debug"}>{t(`header.role.${f.role as "binary" | "library" | "debug"}`)}  {f.id}</option>
+          ))}
+        </select>
+      )}
       <span className="file">{info ? `${info.path.split(/[\\/]/).pop()} — ${info.format.toUpperCase()} ${info.arch} ${info.bits}-bit ${info.endian}` : t("header.noFile")}</span>
       <span className="sp" />
       <button title={t("header.back")} onClick={back}>◀</button>

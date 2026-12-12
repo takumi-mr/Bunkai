@@ -347,6 +347,8 @@ pub struct Service {
     inner: RwLock<Option<Session>>,
     /// the directory of the open workspace (a project), if any
     workspace: RwLock<Option<PathBuf>>,
+    /// the id of the workspace file that is open
+    current: RwLock<Option<String>>,
 }
 
 impl Service {
@@ -413,6 +415,9 @@ impl Service {
     }
 
     fn set_workspace(&self, dir: Option<PathBuf>) {
+        if dir.is_none() {
+            *self.current.write().unwrap() = None;
+        }
         *self.workspace.write().unwrap() = dir;
     }
 
@@ -426,8 +431,9 @@ impl Service {
         project::Project::open(&dir)
     }
 
-    fn workspace_info(p: &project::Project) -> Workspace {
+    fn workspace_info(&self, p: &project::Project) -> Workspace {
         Workspace {
+            current: self.current.read().unwrap().clone(),
             path: p.dir().to_string_lossy().into_owned(),
             files: p
                 .files()
@@ -445,7 +451,7 @@ impl Service {
     pub fn workspace(&self) -> Option<Workspace> {
         self.workspace_project()
             .ok()
-            .map(|p| Self::workspace_info(&p))
+            .map(|p| self.workspace_info(&p))
     }
 
     /// Make a directory a workspace (it is created when missing) and open it.
@@ -455,18 +461,20 @@ impl Service {
         let p = project::Project::create(dir)?;
         self.set_workspace(Some(p.dir()));
         *self.inner.write().unwrap() = None;
-        Ok(Self::workspace_info(&p))
+        *self.current.write().unwrap() = None;
+        Ok(self.workspace_info(&p))
     }
 
     /// Open a workspace; its main binary is analysed when it has one.
     pub fn workspace_open(&self, dir: &str) -> Result<Workspace> {
         let p = project::Project::open(std::path::Path::new(dir))?;
         *self.inner.write().unwrap() = None;
+        *self.current.write().unwrap() = None;
         if let Ok(main) = p.main_entry() {
             self.open_entry(&p, main)?;
         }
         self.set_workspace(Some(p.dir()));
-        Ok(Self::workspace_info(&p))
+        Ok(self.workspace_info(&p))
     }
 
     /// Put a file into the open workspace. A binary is analysed right away.
@@ -480,14 +488,27 @@ impl Service {
             let e = p.entry(&id)?.clone();
             self.open_entry(&p, &e)?;
         }
-        Ok(Self::workspace_info(&p))
+        Ok(self.workspace_info(&p))
+    }
+
+    /// Switch to another file of the open workspace.
+    pub fn workspace_select(&self, id: &str) -> Result<Workspace> {
+        let p = self.workspace_project()?;
+        let e = p.entry(id)?.clone();
+        if e.role == project::Role::Debug {
+            return Err(Error::bad("a debug file cannot be opened"));
+        }
+        self.open_entry(&p, &e)?;
+        Ok(self.workspace_info(&p))
     }
 
     /// Analyse one file of a project; annotations are persisted in the project.
     pub fn open_entry(&self, p: &project::Project, e: &project::Entry) -> Result<Opened> {
         let file = p.file_path(e);
         let prog = analyze_file(&file.to_string_lossy(), &e.raw.to_load_options()?)?;
-        Ok(self.set_linked(prog, Some(p.annotations_path(e)), Some(&p.libraries())))
+        let opened = self.set_linked(prog, Some(p.annotations_path(e)), Some(&p.libraries()));
+        *self.current.write().unwrap() = Some(e.id.clone());
+        Ok(opened)
     }
 
     /// Analyse bytes (uploads); annotations live in memory.

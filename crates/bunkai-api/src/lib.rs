@@ -181,6 +181,11 @@ struct PathRequest {
     path: String,
 }
 
+#[derive(Deserialize, ToSchema)]
+struct IdRequest {
+    id: String,
+}
+
 #[derive(Serialize, ToSchema)]
 struct StartupFile {
     #[schema(required)]
@@ -421,6 +426,14 @@ async fn workspace_open(State(s): State<St>, Json(r): Json<PathRequest>) -> Repl
     blocking(move || s.svc.workspace_open(&r.path)).await
 }
 
+/// Desktop only: open another file of the open workspace.
+#[utoipa::path(post, path = "/api/workspace/select", operation_id = "selectWorkspaceFile",
+    request_body = IdRequest,
+    responses((status = 200, body = Workspace), (status = "default", body = ErrorBody)))]
+async fn workspace_select(State(s): State<St>, Json(r): Json<IdRequest>) -> Reply<Workspace> {
+    blocking(move || s.svc.workspace_select(&r.id)).await
+}
+
 /// Desktop only: copy a file into the open workspace and analyse it.
 #[utoipa::path(post, path = "/api/workspace/add", operation_id = "addToWorkspace",
     request_body = OpenPathRequest,
@@ -474,6 +487,7 @@ fn routes(desktop: bool) -> OpenApiRouter<St> {
         .routes(routes!(workspace_create))
         .routes(routes!(workspace_open))
         .routes(routes!(workspace_add))
+        .routes(routes!(workspace_select))
 }
 
 /// The `/api/...` routes. `desktop` adds the ones that read and write files by path.

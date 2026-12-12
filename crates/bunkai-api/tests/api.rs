@@ -163,3 +163,40 @@ async fn a_workspace_holds_the_files_that_are_added() {
     assert_eq!(status, StatusCode::OK);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn files_of_a_workspace_can_be_switched() {
+    let samples = std::path::Path::new(SAMPLE).parent().unwrap();
+    let dir = std::env::temp_dir().join(format!("bunkai-api-sw-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let router = bunkai_api::router(Arc::new(Service::new()), Some(Desktop::default()));
+    let post = |path: &'static str, body: serde_json::Value| {
+        call(&router, Method::POST, path, body.to_string().into_bytes())
+    };
+    post("/api/workspace/create", json!({ "path": dir })).await;
+    let lib = samples.join("libgreet.so");
+    let app = samples.join("app_dyn.elf");
+    let (_, ws) = post("/api/workspace/add", json!({ "path": lib })).await;
+    assert_eq!(ws["files"][0]["role"], "library");
+    assert!(ws["current"].is_null()); // a library is only registered
+    let (_, ws) = post("/api/workspace/add", json!({ "path": app })).await;
+    assert_eq!(ws["current"], "app_dyn.elf");
+
+    // the binary's imports reach the library of the workspace
+    let (_, syms) = call(&router, Method::GET, "/api/symbols", vec![]).await;
+    let add = syms["imports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["name"] == "greet_add");
+    assert!(!add.unwrap()["linked"].is_null());
+
+    let (status, ws) = post("/api/workspace/select", json!({ "id": "libgreet.so" })).await;
+    assert_eq!(status, StatusCode::OK, "{ws}");
+    assert_eq!(ws["current"], "libgreet.so");
+    let (_, info) = call(&router, Method::GET, "/api/info", vec![]).await;
+    assert!(info["path"].as_str().unwrap().ends_with("libgreet.so"));
+    let (status, _) = post("/api/workspace/select", json!({ "id": "nothing" })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    std::fs::remove_dir_all(dir).unwrap();
+}

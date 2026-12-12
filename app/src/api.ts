@@ -65,6 +65,8 @@ export const api = {
   openWorkspace: (path: string) => body(client.POST("/api/workspace/open", { body: { path } })),
   /** copy a file into the open workspace; a binary is analysed */
   addToWorkspace: (path: string, raw?: RawOptions) => body(client.POST("/api/workspace/add", { body: { path, raw } })),
+  /** open another file of the open workspace */
+  selectWorkspaceFile: (id: string) => body(client.POST("/api/workspace/select", { body: { id } })),
   projectSave: (path: string) => body(client.POST("/api/project_save", { body: { path } })),
   projectLoad: (path: string) => body(client.POST("/api/project_load", { body: { path } })),
 };
