@@ -565,3 +565,20 @@ fn a_big_block_that_two_arms_share_keeps_its_goto() {
     assert!(out.contains("goto"), "{out}");
     assert_eq!(out.matches("= 4;").count(), 1, "{out}");
 }
+
+#[test]
+fn a_zero_extension_of_a_value_that_is_not_negative_needs_no_unsigned_cast() {
+    let ir = |flag: &str| {
+        c(&format!(
+            r#"
+define i64 @f(i32 %a) {{
+  %w = zext {flag}i32 %a to i64
+  %r = add i64 %w, 1
+  ret i64 %r
+}}
+"#
+        ))
+    };
+    assert!(!ir("nneg ").contains("uint32_t"), "{}", ir("nneg "));
+    assert!(ir("").contains("uint32_t"), "{}", ir(""));
+}
