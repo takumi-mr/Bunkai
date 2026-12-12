@@ -108,6 +108,17 @@ struct ResolveQuery {
 
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
+struct VulnQuery {
+    /// scan only this function (name or address); default: every function
+    target: Option<String>,
+    /// hide findings below this confidence (0.0 to 1.0)
+    min_confidence: Option<f32>,
+    /// keep only this CWE (`134` or `CWE-134`)
+    cwe: Option<String>,
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 struct UploadQuery {
     name: Option<String>,
     /// architecture of a headerless file
@@ -224,6 +235,27 @@ async fn function(State(s): State<St>, Path(addr): Path<String>) -> Reply<Func> 
     responses((status = 200, body = Decompiled), (status = "default", body = ErrorBody)))]
 async fn decompile(State(s): State<St>, Path(addr): Path<String>) -> Reply<Decompiled> {
     blocking(move || s.svc.decompile(&addr)).await
+}
+
+#[utoipa::path(get, path = "/api/vulns", operation_id = "vulns", params(VulnQuery),
+    responses((status = 200, body = VulnReport), (status = "default", body = ErrorBody)))]
+async fn vulns(State(s): State<St>, Query(q): Query<VulnQuery>) -> Reply<VulnReport> {
+    blocking(move || {
+        s.svc
+            .vulns(q.target.as_deref(), q.min_confidence, q.cwe.as_deref())
+    })
+    .await
+}
+
+/// The same scan as an OASIS SARIF 2.1.0 document.
+#[utoipa::path(get, path = "/api/vulns/sarif", operation_id = "vulns_sarif", params(VulnQuery),
+    responses((status = 200, body = serde_json::Value), (status = "default", body = ErrorBody)))]
+async fn vulns_sarif(State(s): State<St>, Query(q): Query<VulnQuery>) -> Reply<serde_json::Value> {
+    blocking(move || {
+        s.svc
+            .vulns_sarif(q.target.as_deref(), q.min_confidence, q.cwe.as_deref())
+    })
+    .await
 }
 
 #[utoipa::path(get, path = "/api/symbols", operation_id = "symbols",
@@ -465,6 +497,8 @@ fn routes(desktop: bool) -> OpenApiRouter<St> {
         .routes(routes!(functions))
         .routes(routes!(function))
         .routes(routes!(decompile))
+        .routes(routes!(vulns))
+        .routes(routes!(vulns_sarif))
         .routes(routes!(symbols))
         .routes(routes!(strings))
         .routes(routes!(xrefs))

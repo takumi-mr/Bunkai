@@ -329,6 +329,7 @@ dependencies = [
  "bunkai-llvm",
  "bunkai-mcp",
  "bunkai-service",
+ "bunkai-vuln",
  "clap",
  "libc",
  "mime_guess",
@@ -461,12 +462,25 @@ dependencies = [
  "bunkai-java",
  "bunkai-lang",
  "bunkai-llvm",
+ "bunkai-vuln",
  "rayon",
  "regex",
  "serde",
  "serde_json",
  "sha2",
  "utoipa",
+]
+
+[[package]]
+name = "bunkai-vuln"
+version = "0.1.0"
+dependencies = [
+ "bunkai-core",
+ "bunkai-decomp",
+ "bunkai-lang",
+ "bunkai-llvm",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -18,7 +18,7 @@ Ghidra / IDA のようなバイナリ解析プラットフォームです。Rust
 | 文字列 | ASCII / UTF-16LE。参照元の命令に注釈を表示 |
 | GUI | シンボルツリー（関数・Imports・Exports・Strings・Sections）、リスティング、関数グラフ（CFG）、コールグラフ、Hex ビュー、インスペクタ（xref・呼び出し元/先） |
 | アノテーション | 名前の変更・コメント・構造体の定義。`<file>.bunkai.json` に自動保存し、エクスポート/インポートも可能 |
-| CLI | `info` `funcs` `disasm` `strings` `imports` `xrefs` `export` (JSON) `plugins` `mcp` `label` `lift` `project` |
+| CLI | `info` `funcs` `disasm` `strings` `imports` `xrefs` `export` (JSON) `plugins` `mcp` `label` `lift` `vuln` `project` |
 | AI による仮ラベル | `bunkai label` が、関数・変数・グローバルの名前を Claude に推測させ、確信度つきの仮の名前（`name?`）として付ける |
 | AI エージェント | `bunkai mcp` で MCP サーバとして動作。静的解析・リネーム/コメント・デバッガ・UART をツールとして提供し、すべての操作を記録 |
 | エミュレータ | プログラムをブラウザ / アプリの中のサンドボックス（WebAssembly）で 1 命令ずつ実行し、レジスタとメモリを見ながらデバッグする。ブレークポイント・ウォッチポイントに対応し、リスティングと連動する。今は RISC-V RV32IM（OS なしで始まるプログラム）だけ |
@@ -53,6 +53,7 @@ task build                                 # target/release/bunkai を作るだ�
 ./target/release/bunkai export  samples/hello.exe > analysis.json
 ./target/release/bunkai funcs firmware.bin --raw thumb --base 0x08000000
 ./target/release/bunkai plugins                        # 組み込みのローダ / アーキテクチャ / 解析パスの一覧
+./target/release/bunkai vuln    samples/hello_x64.elf --format sarif   # 脆弱性の候補（検出器はこれから）
 ```
 
 UI だけを開発するときは、`task serve -- <file>` を起動したまま `task ui:dev` を実行します。`/api` は Vite が bunkai に転送します。
@@ -90,6 +91,7 @@ claude mcp add bunkai -- /path/to/bunkai mcp --allow-hw --journal bunkai-journal
 | ツール | 内容 |
 |---|---|
 | `open` `info` `functions` `disasm` `xrefs` `strings` `symbols` `callgraph` `hex` | 静的解析。名前でもアドレスでも指定できる |
+| `vulns` | 脆弱性の候補（CWE・場所・根拠・確信度）。`text` `json` `sarif` で返す |
 | `rename` `comment` | 解析結果の記録（GUI と共有） |
 | `naming_queue` `naming_context` `suggest_name` `suggestions` | 仮の名前付け。名前のない関数を呼ばれる側から順に並べ、推測に使う材料を渡し、確信度つきの仮の名前として記録する |
 | `debug_launch` `debug_connect` | gdbserver でローカル実行 / GDB スタブに接続（PIE のロードバイアスは自動検出） |
@@ -229,6 +231,7 @@ crates/
   bunkai-llvm/         LLVM IR へのリフト（x86-64 / AArch64 / RISC-V）と、LLVM による最適化
   bunkai-lang/         言語プロファイル（C / Rust / Go）：検出・呼び出し規約・デマングル・イディオム書き換え
   bunkai-emu/          サンドボックス内で 1 命令ずつ実行するエミュレータ（RV32IM）。GUI へは WebAssembly で組み込む
+  bunkai-vuln/         リフトした IR からの脆弱性解析（検出結果の型、SARIF 出力。検出器はこれから）
   bunkai-decomp/       最適化後の IR から AST（構造化）と疑似 C を作る（LLVM にも解析エンジンにも依存しない）
   bunkai/              CLI + ブラウザ版のサーバ。app/dist を埋め込む
 app/                   フロントエンド（bun + Vite + React + TypeScript + zustand）

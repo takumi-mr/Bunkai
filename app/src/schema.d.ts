@@ -396,6 +396,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/vulns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["vulns"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/vulns/sarif": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The same scan as an OASIS SARIF 2.1.0 document. */
+        get: operations["vulns_sarif"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/workspace": {
         parameters: {
             query?: never;
@@ -884,6 +917,54 @@ export interface components {
             reason: string;
             slot: string;
         };
+        VulnEvidence: {
+            insn: string | null;
+            ir: string | null;
+            note: string;
+            path: components["schemas"]["VulnStep"][];
+        };
+        VulnFinding: {
+            /** Format: float */
+            confidence: number;
+            /** @description e.g. `CWE-134` */
+            cwe: string;
+            evidence: components["schemas"]["VulnEvidence"];
+            location: components["schemas"]["VulnLocation"];
+            message: string;
+            rule: string;
+            severity: components["schemas"]["VulnSeverity"];
+        };
+        VulnLocation: {
+            addr: string;
+            func: string | null;
+            func_name: string | null;
+        };
+        VulnReport: {
+            analyzed_functions: number;
+            findings: components["schemas"]["VulnFinding"][];
+            optimized_ir: boolean;
+            rules: components["schemas"]["VulnRule"][];
+        };
+        VulnRule: {
+            /** @description e.g. `CWE-134` */
+            cwe: string;
+            description: string;
+            id: string;
+            name: string;
+            severity: components["schemas"]["VulnSeverity"];
+        };
+        /** @enum {string} */
+        VulnSeverity: "low" | "medium" | "high" | "critical";
+        VulnStep: {
+            addr: string | null;
+            func: string | null;
+            func_name: string | null;
+            ir: string | null;
+            kind: components["schemas"]["VulnStepKind"];
+            note: string;
+        };
+        /** @enum {string} */
+        VulnStepKind: "source" | "propagate" | "branch" | "call" | "return" | "sink";
         /** @description The open workspace: a directory that holds the analysed files. */
         Workspace: {
             /** @description the id of the file that is open */
@@ -1643,6 +1724,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Opened"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    vulns: {
+        parameters: {
+            query?: {
+                /** @description scan only this function (name or address); default: every function */
+                target?: string;
+                /** @description hide findings below this confidence (0.0 to 1.0) */
+                min_confidence?: number;
+                /** @description keep only this CWE (`134` or `CWE-134`) */
+                cwe?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnReport"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    vulns_sarif: {
+        parameters: {
+            query?: {
+                /** @description scan only this function (name or address); default: every function */
+                target?: string;
+                /** @description hide findings below this confidence (0.0 to 1.0) */
+                min_confidence?: number;
+                /** @description keep only this CWE (`134` or `CWE-134`) */
+                cwe?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             default: {

@@ -858,6 +858,115 @@
         }
       }
     },
+    "/api/vulns": {
+      "get": {
+        "operationId": "vulns",
+        "parameters": [
+          {
+            "name": "target",
+            "in": "query",
+            "description": "scan only this function (name or address); default: every function",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "min_confidence",
+            "in": "query",
+            "description": "hide findings below this confidence (0.0 to 1.0)",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "format": "float"
+            }
+          },
+          {
+            "name": "cwe",
+            "in": "query",
+            "description": "keep only this CWE (`134` or `CWE-134`)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VulnReport"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/vulns/sarif": {
+      "get": {
+        "summary": "The same scan as an OASIS SARIF 2.1.0 document.",
+        "operationId": "vulns_sarif",
+        "parameters": [
+          {
+            "name": "target",
+            "in": "query",
+            "description": "scan only this function (name or address); default: every function",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "min_confidence",
+            "in": "query",
+            "description": "hide findings below this confidence (0.0 to 1.0)",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "format": "float"
+            }
+          },
+          {
+            "name": "cwe",
+            "in": "query",
+            "description": "keep only this CWE (`134` or `CWE-134`)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/workspace": {
       "get": {
         "summary": "Desktop only: the open workspace (`null` when there is none).",
@@ -2510,6 +2619,221 @@
             "type": "string"
           }
         }
+      },
+      "VulnEvidence": {
+        "type": "object",
+        "required": [
+          "ir",
+          "insn",
+          "note",
+          "path"
+        ],
+        "properties": {
+          "insn": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ir": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "type": "string"
+          },
+          "path": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VulnStep"
+            }
+          }
+        }
+      },
+      "VulnFinding": {
+        "type": "object",
+        "required": [
+          "rule",
+          "cwe",
+          "severity",
+          "confidence",
+          "message",
+          "location",
+          "evidence"
+        ],
+        "properties": {
+          "confidence": {
+            "type": "number",
+            "format": "float"
+          },
+          "cwe": {
+            "type": "string",
+            "description": "e.g. `CWE-134`"
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/VulnEvidence"
+          },
+          "location": {
+            "$ref": "#/components/schemas/VulnLocation"
+          },
+          "message": {
+            "type": "string"
+          },
+          "rule": {
+            "type": "string"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/VulnSeverity"
+          }
+        }
+      },
+      "VulnLocation": {
+        "type": "object",
+        "required": [
+          "addr",
+          "func",
+          "func_name"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string"
+          },
+          "func": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "func_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "VulnReport": {
+        "type": "object",
+        "required": [
+          "findings",
+          "rules",
+          "analyzed_functions",
+          "optimized_ir"
+        ],
+        "properties": {
+          "analyzed_functions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VulnFinding"
+            }
+          },
+          "optimized_ir": {
+            "type": "boolean"
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VulnRule"
+            }
+          }
+        }
+      },
+      "VulnRule": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "cwe",
+          "severity",
+          "description"
+        ],
+        "properties": {
+          "cwe": {
+            "type": "string",
+            "description": "e.g. `CWE-134`"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/VulnSeverity"
+          }
+        }
+      },
+      "VulnSeverity": {
+        "type": "string",
+        "enum": [
+          "low",
+          "medium",
+          "high",
+          "critical"
+        ]
+      },
+      "VulnStep": {
+        "type": "object",
+        "required": [
+          "kind",
+          "addr",
+          "func",
+          "func_name",
+          "ir",
+          "note"
+        ],
+        "properties": {
+          "addr": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "func": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "func_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ir": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/VulnStepKind"
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      },
+      "VulnStepKind": {
+        "type": "string",
+        "enum": [
+          "source",
+          "propagate",
+          "branch",
+          "call",
+          "return",
+          "sink"
+        ]
       },
       "Workspace": {
         "type": "object",
