@@ -1,0 +1,317 @@
+//! RV32IM programs, assembled by hand.
+
+use bunkai_emu::{Machine, Stop, Watch, ffi};
+
+// --- a minimal assembler: the instruction formats ---
+
+fn r(op: u32, f3: u32, f7: u32, rd: u32, rs1: u32, rs2: u32) -> u32 {
+    f7 << 25 | rs2 << 20 | rs1 << 15 | f3 << 12 | rd << 7 | op
+}
+fn i(op: u32, f3: u32, rd: u32, rs1: u32, imm: i32) -> u32 {
+    (imm as u32 & 0xfff) << 20 | rs1 << 15 | f3 << 12 | rd << 7 | op
+}
+fn s(f3: u32, rs1: u32, rs2: u32, imm: i32) -> u32 {
+    let imm = imm as u32 & 0xfff;
+    (imm >> 5) << 25 | rs2 << 20 | rs1 << 15 | f3 << 12 | (imm & 0x1f) << 7 | 0x23
+}
+fn b(f3: u32, rs1: u32, rs2: u32, off: i32) -> u32 {
+    let o = off as u32;
+    (o >> 12 & 1) << 31
+        | (o >> 5 & 0x3f) << 25
+        | rs2 << 20
+        | rs1 << 15
+        | f3 << 12
+        | (o >> 1 & 0xf) << 8
+        | (o >> 11 & 1) << 7
+        | 0x63
+}
+fn jal(rd: u32, off: i32) -> u32 {
+    let o = off as u32;
+    (o >> 20 & 1) << 31
+        | (o >> 1 & 0x3ff) << 21
+        | (o >> 11 & 1) << 20
+        | (o >> 12 & 0xff) << 12
+        | rd << 7
+        | 0x6f
+}
+fn lui(rd: u32, imm: u32) -> u32 {
+    imm << 12 | rd << 7 | 0x37
+}
+fn addi(rd: u32, rs1: u32, imm: i32) -> u32 {
+    i(0x13, 0, rd, rs1, imm)
+}
+fn add(rd: u32, rs1: u32, rs2: u32) -> u32 {
+    r(0x33, 0, 0, rd, rs1, rs2)
+}
+const ECALL: u32 = 0x73;
+const EBREAK: u32 = 0x0010_0073;
+const A0: u32 = 10;
+const A1: u32 = 11;
+const A2: u32 = 12;
+const A7: u32 = 17;
+const T0: u32 = 5;
+const T1: u32 = 6;
+
+const BASE: u64 = 0x1_0000;
+
+fn machine(code: &[u32]) -> Machine {
+    let mut m = Machine::new("riscv32").unwrap();
+    let bytes: Vec<u8> = code.iter().flat_map(|w| w.to_le_bytes()).collect();
+    m.mem.load(BASE, &bytes).unwrap();
+    m.mem.map(0x8000_0000 - 0x1000, 0x1000).unwrap();
+    m.reset(BASE, 0x8000_0000);
+    m
+}
+
+fn reg(m: &Machine, name: &str) -> u64 {
+    let i = m.cpu().reg_names().iter().position(|n| *n == name).unwrap();
+    m.cpu().reg(i)
+}
+
+fn exit(code: i32) -> [u32; 3] {
+    [addi(A0, 0, code), addi(A7, 0, 93), ECALL]
+}
+
+#[test]
+fn sums_a_loop_and_exits() {
+    // t0 = 0; a0 = 10; do { t0 += a0; a0 -= 1 } while (a0 != 0); exit(t0)
+    let code = [
+        addi(T0, 0, 0),
+        addi(A0, 0, 10),
+        add(T0, T0, A0),
+        addi(A0, A0, -1),
+        b(1, A0, 0, -8),
+        addi(A0, T0, 0),
+        addi(A7, 0, 93),
+        ECALL,
+    ];
+    let mut m = machine(&code);
+    assert_eq!(m.run(1000), Stop::Exited);
+    assert_eq!(m.info(), 55);
+    // exited stays exited
+    assert_eq!(m.run(10), Stop::Exited);
+}
+
+#[test]
+fn negative_immediates_and_shifts() {
+    let mut m = machine(&[
+        addi(T0, 0, -1),               // t0 = 0xffffffff
+        i(0x13, 5, T1, T0, 4),         // srli t1, t0, 4
+        i(0x13, 5, A0, T0, 0x400 | 4), // srai a0, t0, 4
+        i(0x13, 1, A1, T0, 31),        // slli a1, t0, 31
+        addi(A2, 0, 100),              // an immediate whose upper bits are not zero
+        i(0x13, 3, 13, T0, 1),         // sltiu a3, t0, 1
+        EBREAK,
+    ]);
+    assert_eq!(m.run(100), Stop::Trap);
+    assert_eq!(reg(&m, "t1"), 0x0fff_ffff);
+    assert_eq!(reg(&m, "a0"), 0xffff_ffff);
+    assert_eq!(reg(&m, "a1"), 0x8000_0000);
+    assert_eq!(reg(&m, "a2"), 100);
+    assert_eq!(reg(&m, "a3"), 0);
+}
+
+#[test]
+fn multiply_and_divide_edge_cases() {
+    let m_op = |f3, rd, a, b2| r(0x33, f3, 1, rd, a, b2);
+    let mut m = machine(&[
+        lui(T0, 0x80000),    // t0 = i32::MIN
+        addi(T1, 0, -1),     // t1 = -1
+        m_op(4, A0, T0, T1), // div: overflow -> MIN
+        m_op(6, A1, T0, T1), // rem: overflow -> 0
+        m_op(4, A2, T0, 0),  // div by zero -> -1
+        m_op(7, 13, T0, 0),  // remu by zero -> dividend
+        m_op(1, 14, T0, T0), // mulh MIN*MIN = 2^62 -> high word 0x40000000
+        m_op(3, 15, T1, T1), // mulhu -1*-1 -> 0xfffffffe
+        EBREAK,
+    ]);
+    assert_eq!(m.run(100), Stop::Trap);
+    assert_eq!(reg(&m, "a0"), 0x8000_0000);
+    assert_eq!(reg(&m, "a1"), 0);
+    assert_eq!(reg(&m, "a2"), 0xffff_ffff);
+    assert_eq!(reg(&m, "a3"), 0x8000_0000);
+    assert_eq!(reg(&m, "a4"), 0x4000_0000);
+    assert_eq!(reg(&m, "a5"), 0xffff_fffe);
+}
+
+#[test]
+fn loads_and_stores_with_sign_extension() {
+    let mut m = machine(&[
+        addi(T0, 2, -16), // t0 = sp - 16
+        addi(T1, 0, -2),
+        s(0, T0, T1, 0),       // sb t1, 0(t0)  (0xfe)
+        i(0x03, 0, A0, T0, 0), // lb  a0
+        i(0x03, 4, A1, T0, 0), // lbu a1
+        s(2, T0, T1, 4),       // sw t1, 4(t0)
+        i(0x03, 1, A2, T0, 4), // lh  a2
+        i(0x03, 2, 13, T0, 4), // lw  a3
+        EBREAK,
+    ]);
+    assert_eq!(m.run(100), Stop::Trap);
+    assert_eq!(reg(&m, "a0"), 0xffff_fffe);
+    assert_eq!(reg(&m, "a1"), 0xfe);
+    assert_eq!(reg(&m, "a2"), 0xffff_fffe);
+    assert_eq!(reg(&m, "a3"), 0xffff_fffe);
+}
+
+#[test]
+fn calls_and_returns() {
+    // jal ra, f ; ebreak ; f: addi a0, zero, 7 ; jalr zero, ra, 0
+    let mut m = machine(&[jal(1, 8), EBREAK, addi(A0, 0, 7), i(0x67, 0, 0, 1, 0)]);
+    assert_eq!(m.run(100), Stop::Trap);
+    assert_eq!(reg(&m, "a0"), 7);
+    assert_eq!(reg(&m, "ra"), BASE + 4);
+    assert_eq!(
+        m.cpu().pc(),
+        BASE + 8 - 4 + 4 - 4 + 4 - 4 + 4 - 4 + 4 - 4 + 4 - 4 + 4 - 4 + 4 - 4 + 4
+    );
+}
+
+#[test]
+fn writes_to_stdout_and_exits() {
+    // "hi" at sp-16
+    let mut m = machine(&[
+        addi(T0, 2, -16),
+        addi(T1, 0, 0x68),
+        s(0, T0, T1, 0),
+        addi(T1, 0, 0x69),
+        s(0, T0, T1, 1),
+        addi(A0, 0, 1),
+        addi(A1, T0, 0),
+        addi(A2, 0, 2),
+        addi(A7, 0, 64),
+        ECALL,
+        exit(3)[0],
+        exit(3)[1],
+        exit(3)[2],
+    ]);
+    assert_eq!(m.run(100), Stop::Exited);
+    assert_eq!(m.info(), 3);
+    assert_eq!(m.take_output(), b"hi");
+    assert_eq!(m.take_output(), b"");
+}
+
+#[test]
+fn breakpoints_stop_before_the_instruction_and_resume() {
+    let mut m = machine(&[addi(A0, 0, 1), addi(A0, A0, 1), addi(A0, A0, 1), EBREAK]);
+    m.set_breakpoint(BASE + 8, true);
+    assert_eq!(m.run(100), Stop::Breakpoint);
+    assert_eq!(m.cpu().pc(), BASE + 8);
+    assert_eq!(reg(&m, "a0"), 2);
+    // running from the breakpoint moves on
+    assert_eq!(m.run(100), Stop::Trap);
+    assert_eq!(reg(&m, "a0"), 3);
+    // single steps
+    m.reset(BASE, 0x8000_0000);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.steps(), 1);
+    assert_eq!(m.cpu().pc(), BASE + 4);
+    m.set_breakpoint(BASE + 8, false);
+    assert_eq!(m.run(100), Stop::Trap);
+}
+
+#[test]
+fn a_watchpoint_stops_after_the_write() {
+    let mut m = machine(&[
+        addi(T0, 2, -16),
+        addi(T1, 0, 5),
+        s(2, T0, T1, 0),
+        addi(A0, 0, 1),
+        EBREAK,
+    ]);
+    m.add_watch(Watch {
+        addr: 0x8000_0000 - 16,
+        len: 4,
+        read: false,
+        write: true,
+    });
+    assert_eq!(m.run(100), Stop::Watch);
+    assert_eq!(m.info(), 0x8000_0000 - 16);
+    assert_eq!(m.cpu().pc(), BASE + 12);
+    assert_eq!(m.run(100), Stop::Trap);
+}
+
+#[test]
+fn bad_programs_stop_instead_of_running_away() {
+    // an unmapped load
+    let mut m = machine(&[lui(T0, 0x40000), i(0x03, 2, A0, T0, 0)]);
+    assert_eq!(m.run(10), Stop::Fault);
+    assert_eq!(m.info(), 0x4000_0000);
+    // a compressed instruction is not emulated: the pc stays at it
+    let mut m = machine(&[0x0001]);
+    assert_eq!(m.run(10), Stop::Illegal);
+    assert_eq!(m.cpu().pc(), BASE);
+    // running off the end of the code reaches zeroed memory, which is not an instruction
+    let mut m = machine(&[addi(A0, 0, 1)]);
+    assert_eq!(m.run(10), Stop::Illegal);
+    assert_eq!(m.info(), 0);
+    // and past the mapped page there is nothing to fetch
+    let mut m = machine(&[]);
+    m.cpu_mut().set_pc(0x20_0000);
+    assert_eq!(m.run(10), Stop::Fault);
+    // a loop is cut off by the limit
+    let mut m = machine(&[jal(0, 0)]);
+    assert_eq!(m.run(1000), Stop::Limit);
+    assert_eq!(m.steps(), 1000);
+    // a jump to a misaligned address
+    let mut m = machine(&[jal(0, 2)]);
+    assert_eq!(m.run(10), Stop::Misaligned);
+    // an unknown system call is -ENOSYS, not a stop
+    let mut m = machine(&[addi(A7, 0, 1234), ECALL, EBREAK]);
+    assert_eq!(m.run(10), Stop::Trap);
+    assert_eq!(reg(&m, "a0"), (-38i32) as u32 as u64);
+}
+
+#[test]
+fn writes_to_zero_are_dropped() {
+    let mut m = machine(&[addi(0, 0, 5), EBREAK]);
+    m.run(10);
+    assert_eq!(reg(&m, "zero"), 0);
+}
+
+#[test]
+fn unknown_architectures_are_refused() {
+    assert!(Machine::new("z80").is_none());
+}
+
+/// The interface the GUI uses, driven the way the GUI drives it.
+#[test]
+fn the_wasm_interface_round_trips() {
+    let put = |bytes: &[u8]| unsafe {
+        // the scratch buffer is plain memory that the caller writes to
+        std::ptr::copy_nonoverlapping(
+            bytes.as_ptr(),
+            ffi::emu_scratch(bytes.len() as u32),
+            bytes.len(),
+        )
+    };
+    put(b"riscv32");
+    let h = ffi::emu_new(7);
+    assert_ne!(h, 0);
+    put(b"z80");
+    assert_eq!(ffi::emu_new(3), 0);
+
+    let code: Vec<u8> = [addi(A0, 0, 41), addi(A0, A0, 1), EBREAK]
+        .iter()
+        .flat_map(|w| w.to_le_bytes())
+        .collect();
+    put(&code);
+    assert_eq!(ffi::emu_load(h, BASE, code.len() as u32), 1);
+    ffi::emu_reset(h, BASE, 0x8000_0000);
+    ffi::emu_breakpoint(h, BASE + 4, 1);
+    assert_eq!(ffi::emu_run(h, 100), Stop::Breakpoint.code());
+    assert_eq!(ffi::emu_pc(h), BASE + 4);
+    assert_eq!(ffi::emu_reg(h, 10), 41);
+    assert_eq!(ffi::emu_run(h, 100), Stop::Trap.code());
+    assert_eq!(ffi::emu_reg(h, 10), 42);
+
+    let n = ffi::emu_reg_names(h) as usize;
+    let names = unsafe { std::slice::from_raw_parts(ffi::emu_scratch(0), n) };
+    assert!(names.starts_with(b"zero\nra\nsp"));
+    assert_eq!(ffi::emu_reg_count(h), 32);
+
+    let n = ffi::emu_read(h, BASE, 8);
+    assert_eq!(n, 8);
+    ffi::emu_free(h);
+    assert_eq!(ffi::emu_run(h, 1), u32::MAX);
+}

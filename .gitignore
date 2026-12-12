@@ -8,3 +8,5 @@ app/node_modules
 tools/openapi/node_modules
 app/dist
 app/src-tauri/gen
+# built by `task emu:wasm` from crates/bunkai-emu
+app/src/emu/bunkai_emu.wasm

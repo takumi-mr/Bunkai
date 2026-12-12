@@ -1,0 +1,166 @@
+//! A processor with its memory, and what a debugger does with it.
+
+use crate::cpu::{Cpu, Trap, create};
+use crate::memory::{Fault, Memory, Watch};
+use std::collections::BTreeSet;
+
+/// Why [`Machine::run`] returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    /// the number of instructions it was given ran out
+    Limit,
+    /// about to execute an instruction with a breakpoint
+    Breakpoint,
+    /// an instruction accessed watched memory (`info` is the address)
+    Watch,
+    /// the program exited (`info` is the exit code)
+    Exited,
+    /// an instruction accessed memory that is not mapped (`info` is the address)
+    Fault,
+    /// the bytes at the pc are not an instruction that is emulated (`info` is the word)
+    Illegal,
+    /// a breakpoint instruction ran
+    Trap,
+    /// a jump to an address that cannot be fetched from (`info` is the address)
+    Misaligned,
+}
+
+impl Stop {
+    /// the number the WebAssembly interface uses
+    pub fn code(self) -> u32 {
+        self as u32
+    }
+}
+
+pub struct Machine {
+    cpu: Box<dyn Cpu>,
+    pub mem: Memory,
+    breakpoints: BTreeSet<u64>,
+    output: Vec<u8>,
+    steps: u64,
+    info: u64,
+    exited: bool,
+}
+
+impl Machine {
+    pub fn new(arch: &str) -> Option<Machine> {
+        Some(Machine {
+            cpu: create(arch)?,
+            mem: Memory::default(),
+            breakpoints: BTreeSet::new(),
+            output: Vec::new(),
+            steps: 0,
+            info: 0,
+            exited: false,
+        })
+    }
+
+    pub fn cpu(&self) -> &dyn Cpu {
+        &*self.cpu
+    }
+
+    pub fn cpu_mut(&mut self) -> &mut dyn Cpu {
+        &mut *self.cpu
+    }
+
+    /// Back to the start: registers zeroed, `pc` and `sp` set, output and the step count
+    /// cleared. The memory stays as it is (the caller loads the image again).
+    pub fn reset(&mut self, pc: u64, sp: u64) {
+        self.cpu.reset(pc, sp);
+        self.output.clear();
+        self.steps = 0;
+        self.info = 0;
+        self.exited = false;
+    }
+
+    pub fn set_breakpoint(&mut self, addr: u64, on: bool) {
+        if on {
+            self.breakpoints.insert(addr);
+        } else {
+            self.breakpoints.remove(&addr);
+        }
+    }
+
+    pub fn clear_breakpoints(&mut self) {
+        self.breakpoints.clear();
+    }
+
+    pub fn add_watch(&mut self, w: Watch) {
+        self.mem.add_watch(w);
+    }
+
+    pub fn clear_watches(&mut self) {
+        self.mem.clear_watches();
+    }
+
+    /// instructions executed since the reset
+    pub fn steps(&self) -> u64 {
+        self.steps
+    }
+
+    /// the address, word or exit code that goes with the last [`Stop`]
+    pub fn info(&self) -> u64 {
+        self.info
+    }
+
+    /// What the program printed since the last call.
+    pub fn take_output(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.output)
+    }
+
+    /// Executes up to `max` instructions. A breakpoint at the first one is ignored, so
+    /// that running from a breakpoint moves on.
+    pub fn run(&mut self, max: u64) -> Stop {
+        if self.exited {
+            return Stop::Exited;
+        }
+        let mut done = 0;
+        let stop = loop {
+            if done == max {
+                break Stop::Limit;
+            }
+            if done > 0 && self.breakpoints.contains(&self.cpu.pc()) {
+                break Stop::Breakpoint;
+            }
+            let r = self.cpu.step(&mut self.mem);
+            done += 1;
+            self.steps += 1;
+            match r {
+                Ok(()) => {}
+                Err(Trap::Syscall) => match self.cpu.syscall(&mut self.mem, &mut self.output) {
+                    Ok(None) => {}
+                    Ok(Some(code)) => {
+                        self.exited = true;
+                        self.info = code as u64;
+                        break Stop::Exited;
+                    }
+                    Err(f) => break self.fault(f),
+                },
+                Err(Trap::Break) => break Stop::Trap,
+                Err(Trap::Illegal(w)) => {
+                    // the instruction did not run
+                    self.steps -= 1;
+                    self.info = w as u64;
+                    break Stop::Illegal;
+                }
+                Err(Trap::Misaligned(a)) => {
+                    self.info = a;
+                    break Stop::Misaligned;
+                }
+                Err(Trap::Fault(f)) => break self.fault(f),
+            }
+            if let Some(hit) = self.mem.take_hit() {
+                self.info = hit.addr;
+                break Stop::Watch;
+            }
+        };
+        // a hit that came with another stop is not reported again at the next run
+        self.mem.take_hit();
+        stop
+    }
+
+    fn fault(&mut self, f: Fault) -> Stop {
+        self.info = f.addr();
+        Stop::Fault
+    }
+}

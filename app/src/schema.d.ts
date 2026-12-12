@@ -117,6 +117,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/image": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["image"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/info": {
         parameters: {
             query?: never;
@@ -631,6 +647,15 @@ export interface components {
         IdRequest: {
             id: string;
         };
+        /** @description What an emulator needs to start the program: where to put what, and where to begin. */
+        Image: {
+            arch: string;
+            /** Format: int32 */
+            bits: number;
+            endian: string;
+            entry: string;
+            segments: components["schemas"]["Segment"][];
+        };
         Import: {
             library: string;
             linked: components["schemas"]["Linked"] | null;
@@ -759,6 +784,20 @@ export interface components {
             perm: string;
             /** Format: int64 */
             size: number;
+        };
+        /** @description A piece of the memory image of a program. */
+        Segment: {
+            addr: string;
+            /** @description the bytes the file provides, as hex (shorter than `size` for `.bss`) */
+            bytes: string;
+            exec: boolean;
+            name: string;
+            /**
+             * Format: int64
+             * @description bytes in memory; what the file does not back (`.bss`) is zero
+             */
+            size: number;
+            write: boolean;
         };
         SlotSuggestion: {
             func: string;
@@ -1077,6 +1116,33 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HexDump"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    image: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Image"];
                 };
             };
             default: {

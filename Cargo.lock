@@ -410,6 +410,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bunkai-emu"
+version = "0.1.0"
+dependencies = [
+ "bunkai-core",
+]
+
+[[package]]
 name = "bunkai-java"
 version = "0.1.0"
 dependencies = [

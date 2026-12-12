@@ -3,12 +3,14 @@ import { useTranslation } from "react-i18next";
 import logo from "../../src-tauri/icons/64x64.png";
 import { api, isTauri } from "../api";
 import { LANGUAGES, setLanguage, type Language } from "../i18n";
+import { useEmu } from "../emu/store";
 import { useStore } from "../store";
 
 export function Header() {
   const { t, i18n } = useTranslation();
   const { info, back, fwd, go, showToast, setOpenDialog, setWorkspaceDialog, setWorkspace, loadAll, setBusy, workspace, refresh } = useStore();
   const [q, setQ] = useState("");
+  const emu = useEmu();
 
   const switchFile = async (id: string) => {
     setBusy(id);
@@ -73,6 +75,7 @@ export function Header() {
           if (e.key !== "Enter") return;
           try { const r = await api.resolve(q); await go(r.addr); (e.target as HTMLInputElement).blur(); } catch (er) { showToast((er as Error).message); }
         }} />
+      <button className={emu.open ? "on" : ""} disabled={!info} title={t("header.emulatorTitle")} onClick={() => emu.toggle()}>{t("header.emulator")}</button>
       {isTauri && <button title={workspace?.path} onClick={() => setWorkspaceDialog(true)}>{t("header.workspace")}</button>}
       <button onClick={() => setOpenDialog(true)}>{t(workspace ? "header.add" : "header.open")}</button>
       <button onClick={importProject} title={t("header.importTitle")}>{t("header.import")}</button>

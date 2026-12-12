@@ -7,6 +7,8 @@ import { Header } from "./components/Header";
 import { HexView } from "./components/HexView";
 import { Inspector } from "./components/Inspector";
 import { DecompileView } from "./components/DecompileView";
+import { EmuPanel } from "./components/EmuPanel";
+import { useEmu } from "./emu/store";
 import { Listing } from "./components/Listing";
 import { OpenDialog, useOpener } from "./components/OpenDialog";
 import { WorkspaceDialog } from "./components/WorkspaceDialog";
@@ -35,6 +37,7 @@ export default function App() {
   const { t } = useTranslation();
   const s = useStore();
   const open = useOpener();
+  const emuOpen = useEmu(e => e.open);
   const [lw, setLw] = useState(320);
   const [rw, setRw] = useState(310);
 
@@ -83,6 +86,13 @@ export default function App() {
       const st = useStore.getState();
       if ((e.target as HTMLElement).tagName === "INPUT" || st.prompt) return;
       const k = e.key;
+      // emulator: F7 step, F8 pause, F9 run
+      if ((k === "F7" || k === "F8" || k === "F9") && useEmu.getState().open) {
+        e.preventDefault();
+        const emu = useEmu.getState();
+        if (k === "F7") emu.step(); else if (k === "F8") emu.pause(); else emu.run();
+        return;
+      }
       if (k === "g" || k === "G") { e.preventDefault(); st.gotoPrompt(); }
       else if (k === "n" || k === "N") { e.preventDefault(); st.renameAt(); }
       else if (k === ";" || k === "/") { e.preventDefault(); st.commentAt(); }
@@ -116,6 +126,7 @@ export default function App() {
           {s.ctab === "graph" && <FunctionGraph />}
           {s.ctab === "callgraph" && <CallGraph />}
           {s.ctab === "hex" && <HexView />}
+          {emuOpen && <EmuPanel />}
         </section>
         <Splitter onDrag={x => setRw(Math.max(160, window.innerWidth - x))} />
         <Inspector />

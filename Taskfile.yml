@@ -30,10 +30,24 @@ tasks:
     cmds:
       - bun install --frozen-lockfile >&2
 
+  emu:wasm:
+    desc: Build the emulator (crates/bunkai-emu) into the WebAssembly module the UI loads
+    run: once
+    sources:
+      - crates/bunkai-emu/Cargo.toml
+      - crates/bunkai-emu/src/**/*
+      - Cargo.lock
+    generates:
+      - app/src/emu/bunkai_emu.wasm
+    cmds:
+      # needs `rustup target add wasm32-unknown-unknown`
+      - cargo build -q --release -p bunkai-emu --target wasm32-unknown-unknown >&2
+      - cp {{.CARGO_TARGET_DIR | default "target" | toSlash}}/wasm32-unknown-unknown/release/bunkai_emu.wasm app/src/emu/bunkai_emu.wasm
+
   ui:
     desc: Type check and build the UI into app/dist (embedded into the binaries)
     run: once
-    deps: [install]
+    deps: [install, emu:wasm]
     dir: app
     sources:
       - src/**/*
@@ -51,7 +65,7 @@ tasks:
 
   ui:dev:
     desc: Vite dev server (keep `task serve` running for /api)
-    deps: [install]
+    deps: [install, emu:wasm]
     dir: app
     cmds:
       - bun run dev
@@ -107,14 +121,14 @@ tasks:
 
   app:dev:
     desc: Desktop app with hot reload
-    deps: [install]
+    deps: [install, emu:wasm]
     dir: app
     cmds:
       - bun run tauri dev
 
   app:build:
     desc: Build the desktop app installers
-    deps: [install]
+    deps: [install, emu:wasm]
     dir: app
     cmds:
       - bun run tauri build

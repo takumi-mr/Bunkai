@@ -30,7 +30,7 @@ Bunkai は Rust 製の解析エンジンと React + TypeScript 製の GUI（Taur
 - 変更後は `task fmt` と `task check`（format 確認・lint・test）を通す。
 - API を変えたら `task api` で `app/openapi.json` と型を作り直す。
 - **Rust**：edition 2024。clippy は警告ゼロ。
-- **フロントエンド**（`app/`）：TypeScript strict。UI を変更した場合は `task serve -- <binary>` で動作確認する。
+- **フロントエンド**（`app/`）：TypeScript strict。UI を変更した場合は `task serve -- <binary>` で動作確認する。エミュレータ（`crates/bunkai-emu`）は WebAssembly としてビルドして UI に組み込むので、`rustup target add wasm32-unknown-unknown` が必要（`task emu:wasm`。`task ui` などが自動で実行する。`app/src/emu/bunkai_emu.wasm` は生成物でコミットしない）。
 - **LLVM がない環境**（Windows / macOS など）：Docker があれば、`task docker:test`（LLVM ありのテスト）、`task docker:equiv`（x86-64 / AArch64 / RISC-V の差分テスト）、`task docker:regress DIR=<バイナリのフォルダ>`（大きいバイナリの `lift --all` / `decompile --all`）で確認する。環境は [docker/dev.Dockerfile](docker/dev.Dockerfile)、任意のコマンドは `task docker:run -- <command>`。
 - **回帰確認**
   - 解析エンジン（`bunkai-core`）の変更時：変更の前後で `task regress:core OUT=<dir>`（`samples/` の全バイナリの `funcs` / `disasm` / `export`）を実行して比較し、検出される関数数や名前が悪化していないこと（リファクタリングでは出力が完全一致すること）を確認する。
@@ -47,7 +47,7 @@ Bunkai は Rust 製の解析エンジンと React + TypeScript 製の GUI（Taur
 - リリース管理に `release-please` を使用するため、コミットメッセージ（および PR タイトル）は Conventional Commits 形式（`<type>(<scope>): <summary>`、破壊的変更がある場合は `<type>(<scope>)!: <summary>`）にする。
 - バージョン番号は release-please が更新するので手で変えない。内部クレートの依存を追加するときは、行末に `# x-release-please-version` を付け、そのファイルや新しいクレートを `release-please-config.json` の `extra-files` に追加する。
   - `<type>`：`feat` / `fix` / `docs` / `refactor` / `test` / `ci` / `chore` など
-  - `<scope>`：変更対象のクレート名（`bunkai-core` / `bunkai-service` / `bunkai-api` / `bunkai-debug` / `bunkai-mcp` / `bunkai-ai` / `bunkai-llvm` / `bunkai-decomp` / `bunkai-java` / `bunkai-lang` / `bunkai` / `bunkai-app`）またはフロントエンド（`app`）のいずれかを指定する（リポジトリ横断の `docs` / `ci` 等を除く）
+  - `<scope>`：変更対象のクレート名（`bunkai-core` / `bunkai-service` / `bunkai-api` / `bunkai-debug` / `bunkai-mcp` / `bunkai-ai` / `bunkai-llvm` / `bunkai-decomp` / `bunkai-java` / `bunkai-lang` / `bunkai-emu` / `bunkai` / `bunkai-app`）またはフロントエンド（`app`）のいずれかを指定する（リポジトリ横断の `docs` / `ci` 等を除く）
 
 ### コーディング・ドキュメント規約
 

@@ -258,6 +258,31 @@
         }
       }
     },
+    "/api/image": {
+      "get": {
+        "operationId": "image",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Image"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/info": {
       "get": {
         "operationId": "info",
@@ -1630,6 +1655,39 @@
           }
         }
       },
+      "Image": {
+        "type": "object",
+        "description": "What an emulator needs to start the program: where to put what, and where to begin.",
+        "required": [
+          "arch",
+          "endian",
+          "bits",
+          "entry",
+          "segments"
+        ],
+        "properties": {
+          "arch": {
+            "type": "string"
+          },
+          "bits": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "endian": {
+            "type": "string"
+          },
+          "entry": {
+            "type": "string"
+          },
+          "segments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Segment"
+            }
+          }
+        }
+      },
       "Import": {
         "type": "object",
         "required": [
@@ -2117,6 +2175,42 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "Segment": {
+        "type": "object",
+        "description": "A piece of the memory image of a program.",
+        "required": [
+          "name",
+          "addr",
+          "size",
+          "bytes",
+          "write",
+          "exec"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "string",
+            "description": "the bytes the file provides, as hex (shorter than `size` for `.bss`)"
+          },
+          "exec": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "bytes in memory; what the file does not back (`.bss`) is zero",
+            "minimum": 0
+          },
+          "write": {
+            "type": "boolean"
           }
         }
       },

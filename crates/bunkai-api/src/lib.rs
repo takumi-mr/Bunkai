@@ -258,6 +258,12 @@ async fn hex(State(s): State<St>, Query(q): Query<HexQuery>) -> Reply<HexDump> {
     reply(s.svc.hex(&q.addr, q.len))
 }
 
+#[utoipa::path(get, path = "/api/image", operation_id = "image",
+    responses((status = 200, body = Image), (status = "default", body = ErrorBody)))]
+async fn image(State(s): State<St>) -> Reply<Image> {
+    blocking(move || s.svc.image()).await
+}
+
 #[utoipa::path(get, path = "/api/resolve", operation_id = "resolve", params(ResolveQuery),
     responses((status = 200, body = Resolved), (status = "default", body = ErrorBody)))]
 async fn resolve(State(s): State<St>, Query(q): Query<ResolveQuery>) -> Reply<Resolved> {
@@ -464,6 +470,7 @@ fn routes(desktop: bool) -> OpenApiRouter<St> {
         .routes(routes!(xrefs))
         .routes(routes!(callgraph))
         .routes(routes!(hex))
+        .routes(routes!(image))
         .routes(routes!(resolve))
         .routes(routes!(rename))
         .routes(routes!(rename_var))
