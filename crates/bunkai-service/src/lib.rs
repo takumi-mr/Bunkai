@@ -16,6 +16,7 @@ use utoipa::ToSchema;
 pub mod decompile;
 pub mod link;
 pub mod naming;
+pub mod profile;
 pub mod project;
 pub mod signatures;
 pub mod types;

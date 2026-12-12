@@ -1,5 +1,6 @@
 //! Decompilation of one function: lift → LLVM → structure (the glue shared by the CLI and the UI).
 
+use crate::profile::{self, Stage};
 use bunkai_core::{Function, Program};
 use bunkai_decomp::{DataModel, Options, TypeStyle, ast, ir, legalize, proto, structs, unit};
 use bunkai_lang::Lang;
@@ -53,7 +54,10 @@ impl Analysis {
     /// The same module serves the structurer and arity inference. Keep locations
     /// so that a function first seen as a callee can still be displayed later.
     fn module(&self, p: &Program, f: &Function, lang: &dyn Lang) -> Result<ParsedModule, String> {
-        let parse = || ir::parse_module(&optimized(p, f, true, lang)?).map(ParsedModule::from);
+        let parse = || {
+            let text = optimized(p, f, true, lang)?;
+            profile::time(Stage::Parse, || ir::parse_module(&text)).map(ParsedModule::from)
+        };
         if !p.functions.get(&f.addr).is_some_and(|g| std::ptr::eq(f, g)) {
             return parse();
         }
@@ -113,8 +117,10 @@ pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
 
 /// The function's IR after LLVM's simplification (`locs`: keep the machine addresses as debug locations).
 pub fn optimized(p: &Program, f: &Function, locs: bool, lang: &dyn Lang) -> Result<String, String> {
-    let l = bunkai_llvm::lift_abi(p, f, locs, &lang.abi(p))?;
-    bunkai_llvm::optimize(&l.ir)
+    let l = profile::time(Stage::Lift, || {
+        bunkai_llvm::lift_abi(p, f, locs, &lang.abi(p))
+    })?;
+    profile::time(Stage::Optimize, || bunkai_llvm::optimize(&l.ir))
 }
 
 /// Decompile the function into AST form (statements carry `Stmt::Loc` markers, see [`line_addrs`]).
@@ -161,9 +167,11 @@ fn with_structs(
             },
             model,
         };
-        for d in &mut fs {
-            legalize::legalize(d, &env);
-        }
+        profile::time(Stage::Legalize, || {
+            for d in &mut fs {
+                legalize::legalize(d, &env);
+            }
+        });
     }
     Ok((fs, table))
 }
@@ -237,18 +245,26 @@ pub fn standalone(
     ))
 }
 
+/// Do the work that every function of the program shares (the structures and
+/// signatures decided from all of them), so that later calls only do their own.
+pub fn prepare(p: &Program, lang: &dyn Lang) {
+    let _ = program(p, lang);
+}
+
 /// Everything but the structures, which are decided from this form.
 fn plain(p: &Program, f: &Function, lang: &dyn Lang) -> Result<Vec<ast::Function>, String> {
     let module = analysis(p, lang).module(p, f, lang)?;
     let o = options(p, &module, lang);
-    Ok(finish(
-        p,
-        lang,
-        module
-            .iter()
-            .map(|m| bunkai_decomp::decompile_func(m, &o))
-            .collect(),
-    ))
+    Ok(profile::time(Stage::Decompile, || {
+        finish(
+            p,
+            lang,
+            module
+                .iter()
+                .map(|m| bunkai_decomp::decompile_func(m, &o))
+                .collect(),
+        )
+    }))
 }
 
 /// Structures are shared between functions in programs of at most this many; beyond,
@@ -306,11 +322,13 @@ fn program(p: &Program, lang: &dyn Lang) -> Option<Arc<Whole>> {
             }
         }
         Some(Arc::new(Whole {
-            structs: Arc::new(structs::solve(
-                &facts,
-                &|name| targets.get(name).copied().flatten(),
-                pointer,
-            )),
+            structs: Arc::new(profile::time(Stage::Structs, || {
+                structs::solve(
+                    &facts,
+                    &|name| targets.get(name).copied().flatten(),
+                    pointer,
+                )
+            })),
             signatures,
             valued,
         }))

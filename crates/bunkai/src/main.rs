@@ -1,5 +1,7 @@
 mod server;
 
+mod batch;
+
 use anyhow::{Result, anyhow};
 use bunkai_core::{LoadOptions, Program};
 use clap::{Parser, Subcommand};
@@ -99,9 +101,12 @@ enum Cmd {
         /// print the IR as lifted, without optimization
         #[arg(long)]
         raw_ir: bool,
-        /// lift every function and report how much could not be lifted
+        /// lift every function (on all cores) and report how much could not be lifted
         #[arg(long)]
         all: bool,
+        /// with --all: report where the time went (stages, slowest functions, memory)
+        #[arg(long)]
+        profile: bool,
         /// source language profile: auto (detect), c, rust or go
         #[arg(long, default_value = "auto")]
         lang: String,
@@ -114,9 +119,12 @@ enum Cmd {
         /// print the AST instead of C
         #[arg(long)]
         ast: bool,
-        /// decompile every function and report how many needed gotos
+        /// decompile every function (on all cores) and report how many needed gotos
         #[arg(long)]
         all: bool,
+        /// with --all: report where the time went (stages, slowest functions, memory)
+        #[arg(long)]
+        profile: bool,
         /// show the machine address each line was made from
         #[arg(long)]
         addrs: bool,
@@ -347,56 +355,17 @@ fn main() -> Result<()> {
             target,
             raw_ir,
             all,
+            profile,
             lang,
         } => {
             let p = analyze_file(&file, &opts)?;
             let lang = bunkai_lang::select(&p, Some(&lang)).map_err(anyhow::Error::msg)?;
             let abi = lang.abi(&p);
             if all {
-                let (mut ok, mut failed, mut insns, mut unlifted) = (0, 0, 0, 0);
-                let mut missing: std::collections::HashMap<String, usize> = Default::default();
-                for f in p.functions.values().filter(|f| f.thunk_of.is_none()) {
-                    match bunkai_llvm::lift_abi(&p, f, false, &abi).and_then(|l| {
-                        if raw_ir {
-                            Ok(l)
-                        } else {
-                            bunkai_llvm::optimize(&l.ir).map(|_| l)
-                        }
-                    }) {
-                        Ok(l) => {
-                            ok += 1;
-                            unlifted += l.unlifted;
-                            for m in &l.unlifted_mnemonics {
-                                *missing.entry(m.clone()).or_default() += 1;
-                            }
-                            insns += f.insn_count();
-                        }
-                        Err(e) => {
-                            failed += 1;
-                            eprintln!(
-                                "{} @ 0x{:x}: {}",
-                                f.name,
-                                f.addr,
-                                e.lines().next().unwrap_or("")
-                            );
-                        }
-                    }
+                if profile {
+                    bunkai_service::profile::enable();
                 }
-                println!(
-                    "{ok} functions lifted{}, {failed} failed; {unlifted} of {insns} instructions not lifted ({:.1}%)",
-                    if raw_ir { "" } else { " and optimized" },
-                    100.0 * unlifted as f64 / insns.max(1) as f64
-                );
-                let mut top: Vec<_> = missing.into_iter().collect();
-                top.sort_by_key(|x| std::cmp::Reverse(x.1));
-                if !top.is_empty() {
-                    let t: Vec<String> = top
-                        .iter()
-                        .take(25)
-                        .map(|(m, n)| format!("{m} {n}"))
-                        .collect();
-                    println!("not lifted: {}", t.join(", "));
-                }
+                batch::lift_all(&p, &abi, raw_ir, profile);
                 return Ok(());
             }
             let addr = match target {
@@ -427,6 +396,7 @@ fn main() -> Result<()> {
             target,
             ast,
             all,
+            profile,
             addrs,
             types,
             lang,
@@ -450,48 +420,10 @@ fn main() -> Result<()> {
                 return Ok(());
             }
             if all {
-                let (mut ok, mut failed, mut with_goto, mut lines, mut broken) = (0, 0, 0, 0, 0);
-                for f in p.functions.values().filter(|f| f.thunk_of.is_none()) {
-                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        let style = Default::default();
-                        bunkai_service::decompile::render(&p, f, lang, style, &|_| None, &[])
-                    }));
-                    match r {
-                        Ok(Ok(r)) => {
-                            ok += 1;
-                            let (fs, c) = (r.functions, r.text);
-                            lines += c.lines().count();
-                            with_goto += c.contains("goto ") as usize;
-                            let undefined: Vec<String> =
-                                fs.iter().flat_map(bunkai_decomp::undefined_vars).collect();
-                            if !undefined.is_empty() {
-                                broken += 1;
-                                eprintln!(
-                                    "{} @ 0x{:x}: reads an undefined variable ({})",
-                                    f.name,
-                                    f.addr,
-                                    undefined.join(", ")
-                                );
-                            }
-                        }
-                        Ok(Err(e)) => {
-                            failed += 1;
-                            eprintln!(
-                                "{} @ 0x{:x}: {}",
-                                f.name,
-                                f.addr,
-                                e.lines().next().unwrap_or("")
-                            );
-                        }
-                        Err(_) => {
-                            failed += 1;
-                            eprintln!("{} @ 0x{:x}: panic", f.name, f.addr);
-                        }
-                    }
+                if profile {
+                    bunkai_service::profile::enable();
                 }
-                println!(
-                    "{ok} functions decompiled, {failed} failed; {broken} read undefined variables; {with_goto} still use goto; {lines} lines"
-                );
+                batch::decompile_all(&p, lang, profile);
                 return Ok(());
             }
             let addr = match target {
