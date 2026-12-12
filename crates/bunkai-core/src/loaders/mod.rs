@@ -1,5 +1,6 @@
 //! Built-in file format loaders.
 
+pub mod dex;
 pub mod elf;
 pub mod java;
 pub mod macho;
@@ -14,6 +15,8 @@ pub(crate) fn register(r: &mut PluginRegistry) {
     r.add_loader(elf::ElfLoader);
     r.add_loader(pe::PeLoader);
     r.add_loader(java::ClassLoader);
+    r.add_loader(dex::DexLoader);
+    r.add_loader(dex::ApkLoader);
     r.add_loader(java::JarLoader);
     r.add_loader(macho::MachOLoader);
     r.add_loader(wasm::WasmLoader);
@@ -50,6 +53,7 @@ pub(crate) fn empty(
         arm_modes: vec![],
         handlers: vec![],
         jvm: None,
+        dex: None,
         wasm: None,
     }
 }

@@ -63,6 +63,17 @@ impl Class {
     }
 }
 
+/// A range of code and where exceptions raised in it go.
+#[derive(Debug, Clone)]
+pub struct Try {
+    /// units
+    pub start: u32,
+    pub len: u32,
+    /// (caught class descriptor, handler position in units); no class catches everything
+    pub handlers: Vec<(Option<String>, u32)>,
+}
+
+#[derive(Debug)]
 pub struct Dex {
     data: Vec<u8>,
     strings: Vec<u32>,
@@ -362,16 +373,98 @@ impl Dex {
         Some(class)
     }
 
-    /// Disassemble a method's bytecode (empty for a method without code).
-    pub fn disassemble(&self, m: &Method) -> Vec<Insn> {
+    /// The bytecode of a method (empty for a method without code).
+    pub fn code(&self, m: &Method) -> Vec<u16> {
         let Some(off) = m.code_off else {
             return vec![];
         };
         let start = off as usize + 16;
-        let units: Vec<u16> = (0..m.size as usize)
+        (0..m.size as usize)
             .map_while(|i| u16_at(&self.data, start + i * 2))
-            .collect();
-        disassemble(self, &units)
+            .collect()
+    }
+
+    /// Disassemble a method's bytecode (empty for a method without code).
+    pub fn disassemble(&self, m: &Method) -> Vec<Insn> {
+        disassemble(self, &self.code(m))
+    }
+
+    /// (class, name, prototype) of a method id.
+    pub fn method_parts(&self, idx: u32) -> Option<(String, String, String)> {
+        let &(class, proto, name) = self.methods.get(idx as usize)?;
+        Some((
+            self.type_name(class.into())?,
+            self.string(name)?,
+            self.proto(proto.into())?,
+        ))
+    }
+
+    /// (class, name, type) of a field id.
+    pub fn field_parts(&self, idx: u32) -> Option<(String, String, String)> {
+        let &(class, ty, name) = self.fields.get(idx as usize)?;
+        Some((
+            self.type_name(class.into())?,
+            self.string(name)?,
+            self.type_name(ty.into())?,
+        ))
+    }
+
+    /// The try blocks of a method: the range they protect and where the exceptions go.
+    pub fn tries(&self, m: &Method) -> Vec<Try> {
+        self.read_tries(m).unwrap_or_default()
+    }
+
+    fn read_tries(&self, m: &Method) -> Option<Vec<Try>> {
+        let d = &self.data;
+        let code = m.code_off? as usize;
+        let count = u16_at(d, code + 6)? as usize;
+        if count == 0 {
+            return Some(vec![]);
+        }
+        // after the code, aligned to four bytes
+        let mut at = code + 16 + m.size as usize * 2;
+        at = at.next_multiple_of(4);
+        let handlers = at + count * 8;
+        let mut out = vec![];
+        for i in 0..count {
+            let t = at + i * 8;
+            let start = u32_at(d, t)?;
+            let len = u32::from(u16_at(d, t + 4)?);
+            let mut o = handlers + u16_at(d, t + 6)? as usize;
+            // a negative size: the number of typed handlers, then a catch-all
+            let (mut shift, mut v) = (0, 0u64);
+            let size = loop {
+                let b = *d.get(o)?;
+                o += 1;
+                v |= u64::from(b & 0x7f) << shift;
+                shift += 7;
+                if b & 0x80 == 0 {
+                    break if b & 0x40 != 0 {
+                        (v | (!0u64 << shift)) as i64
+                    } else {
+                        v as i64
+                    };
+                }
+                if shift > 35 {
+                    return None;
+                }
+            };
+            let mut h = vec![];
+            for _ in 0..size.unsigned_abs().min(MAX_ITEMS as u64) {
+                let ty = uleb(d, &mut o)?;
+                let addr = uleb(d, &mut o)?;
+                h.push((self.type_name(ty), addr));
+            }
+            if size <= 0 {
+                h.push((None, uleb(d, &mut o)?));
+            }
+            out.push(Try {
+                start,
+                len,
+                handlers: h,
+            });
+        }
+        Some(out)
     }
 }
 
@@ -393,6 +486,15 @@ pub struct Insn {
     /// where a branch goes, in units
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub targets: Vec<u32>,
+    /// for a switch: where its payload is, in units
+    #[serde(skip)]
+    pub payload: Option<u32>,
+    /// the opcode
+    #[serde(skip)]
+    pub op: u8,
+    /// the index operand (of a string, type, field or method)
+    #[serde(skip)]
+    pub index: Option<u32>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -621,7 +723,91 @@ fn lit(v: i64) -> String {
     }
 }
 
-fn disassemble(dex: &Dex, u: &[u16]) -> Vec<Insn> {
+/// The length in units of the instruction at `pos`, with the pseudo instructions that hold
+/// switch and array data.
+pub fn insn_units(u: &[u16], pos: usize) -> usize {
+    let Some(&u0) = u.get(pos) else { return 1 };
+    let at = |i: usize| u.get(pos + i).copied().map(usize::from);
+    if u0 & 0xff == 0 && matches!(u0 >> 8, 1..=3) {
+        let len = match (u0 >> 8, at(1)) {
+            (1, Some(n)) => n * 2 + 4,
+            (2, Some(n)) => n * 4 + 2,
+            (3, Some(width)) => match at(2).zip(at(3)) {
+                Some((a, b)) => (width * (a | b << 16)).div_ceil(2) + 4,
+                None => u.len() - pos,
+            },
+            _ => u.len() - pos,
+        };
+        return len.clamp(1, u.len() - pos);
+    }
+    match table()[(u0 & 0xff) as usize].as_ref().map(|t| t.1) {
+        Some(f) => format_units(f),
+        None => 1,
+    }
+}
+
+fn format_units(f: F) -> usize {
+    match f {
+        F::X10 | F::X12 | F::N11 | F::X11 | F::T10 => 1,
+        F::T20
+        | F::X22
+        | F::T21
+        | F::S21
+        | F::H21
+        | F::C21
+        | F::X23
+        | F::B22
+        | F::T22
+        | F::S22
+        | F::C22 => 2,
+        F::T30 | F::X32 | F::I31 | F::T31 | F::C31 | F::C35 | F::Rc3 => 3,
+        F::Cc45 | F::Rc4 => 4,
+        F::L51 => 5,
+    }
+}
+
+/// What an instruction's index operand names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RefKind {
+    String,
+    Type,
+    Field,
+    Method,
+}
+
+/// The indices of strings, types, fields and methods that the code refers to, without
+/// decoding it fully.
+pub fn scan_refs(u: &[u16]) -> Vec<(RefKind, u32)> {
+    let mut out = vec![];
+    let mut pos = 0;
+    while pos < u.len() {
+        let op = (u[pos] & 0xff) as u8;
+        let len = insn_units(u, pos);
+        let kind = match ref_kind(op) {
+            Ref::None => None,
+            Ref::Str => Some(RefKind::String),
+            Ref::Type => Some(RefKind::Type),
+            Ref::Field => Some(RefKind::Field),
+            Ref::Method => Some(RefKind::Method),
+        };
+        let valid = !(op == 0 && matches!(u[pos] >> 8, 1..=3));
+        if let (Some(k), true, Some(&lo)) = (kind, valid && pos + len <= u.len(), u.get(pos + 1)) {
+            let idx = if op == 0x1b {
+                u32::from(lo) | u32::from(u.get(pos + 2).copied().unwrap_or(0)) << 16
+            } else {
+                u32::from(lo)
+            };
+            out.push((k, idx));
+        }
+        pos += len;
+    }
+    out
+}
+
+/// How to print the target of a branch given its position in units.
+pub type Label<'a> = &'a dyn Fn(i64) -> String;
+
+pub fn disassemble(dex: &Dex, u: &[u16]) -> Vec<Insn> {
     let mut out = vec![];
     let mut pos = 0usize;
     // payload position -> the switch instruction it belongs to (case offsets are relative to it)
@@ -631,59 +817,27 @@ fn disassemble(dex: &Dex, u: &[u16]) -> Vec<Insn> {
         let op = (u0 & 0xff) as u8;
         let hi = u0 >> 8;
         let at = |i: usize| u.get(pos + i).copied();
-        let mut ins = Insn {
-            offset: pos as u32,
-            units: 1,
-            text: String::new(),
-            call: None,
-            string: None,
-            targets: vec![],
-        };
         // data payloads are embedded after the code, behind a pseudo-opcode
         if op == 0 && matches!(hi, 1..=3) {
+            let mut ins = Insn::new(pos);
             let n = at(1).map(usize::from);
-            let (len, text) = match (hi, n) {
-                (1, Some(n)) => (n * 2 + 4, format!("packed-switch-payload ({n} cases)")),
-                (2, Some(n)) => (n * 4 + 2, format!("sparse-switch-payload ({n} cases)")),
-                (3, Some(width)) => {
-                    let count = at(2)
-                        .zip(at(3))
-                        .map(|(a, b)| usize::from(a) | usize::from(b) << 16);
-                    match count {
-                        Some(c) => (
-                            (width * c).div_ceil(2) + 4,
-                            format!("fill-array-data-payload ({c} elements of {width} bytes)"),
-                        ),
-                        None => (u.len() - pos, "truncated payload".into()),
-                    }
-                }
-                _ => (u.len() - pos, "truncated payload".into()),
+            ins.units = insn_units(u, pos) as u32;
+            let text = match (hi, n) {
+                (1, Some(n)) => format!("packed-switch-payload ({n} cases)"),
+                (2, Some(n)) => format!("sparse-switch-payload ({n} cases)"),
+                (3, Some(width)) => match at(2).zip(at(3)) {
+                    Some((a, b)) => format!(
+                        "fill-array-data-payload ({} elements of {width} bytes)",
+                        usize::from(a) | usize::from(b) << 16
+                    ),
+                    None => "truncated payload".into(),
+                },
+                _ => "truncated payload".into(),
             };
-            ins.units = len.min(u.len() - pos) as u32;
-            let i32_at = |i: usize| {
-                Some(i64::from(
-                    (u32::from(*u.get(pos + i)?) | u32::from(*u.get(pos + i + 1)?) << 16) as i32,
-                ))
-            };
-            let base = switches.get(&pos).copied().unwrap_or(0) as i64;
             let n = n.unwrap_or(0);
-            let mut cases = vec![];
-            match hi {
-                1 => {
-                    let first = i32_at(2).unwrap_or(0);
-                    for k in 0..n {
-                        cases.extend(i32_at(4 + k * 2).map(|t| (first + k as i64, t)));
-                    }
-                }
-                2 => {
-                    for k in 0..n {
-                        cases.extend(i32_at(2 + k * 2).zip(i32_at(2 + n * 2 + k * 2)));
-                    }
-                }
-                _ => {}
-            }
+            let base = switches.get(&pos).copied().unwrap_or(0) as i64;
             let mut text = text;
-            for (key, rel) in cases {
+            for (key, rel) in switch_cases(u, pos, hi, n) {
                 let t = (base + rel) as u32;
                 ins.targets.push(t);
                 text += &format!("\n          {}: :{t:04x}", lit(key));
@@ -693,170 +847,216 @@ fn disassemble(dex: &Dex, u: &[u16]) -> Vec<Insn> {
             out.push(ins);
             continue;
         }
-        let Some((name, f)) = table()[op as usize].clone() else {
-            ins.text = format!(".unused 0x{op:02x}");
-            pos += 1;
-            out.push(ins);
-            continue;
-        };
-        let len = match f {
-            F::X10 | F::X12 | F::N11 | F::X11 | F::T10 => 1,
-            F::T20
-            | F::X22
-            | F::T21
-            | F::S21
-            | F::H21
-            | F::C21
-            | F::X23
-            | F::B22
-            | F::T22
-            | F::S22
-            | F::C22 => 2,
-            F::T30 | F::X32 | F::I31 | F::T31 | F::C31 | F::C35 | F::Rc3 => 3,
-            F::Cc45 | F::Rc4 => 4,
-            F::L51 => 5,
-        };
-        if pos + len > u.len() {
-            ins.text = format!("{name} <truncated>");
-            ins.units = (u.len() - pos) as u32;
-            out.push(ins);
-            break;
+        let label = |t: i64| format!(":{t:04x}");
+        let ins = decode_one(dex, u, pos, &label);
+        if let Some(p) = ins.payload {
+            switches.insert(p as usize, pos);
         }
-        ins.units = len as u32;
-        let a8 = hi as usize;
-        let (a4, b4) = (a8 & 0xf, a8 >> 4);
-        let w = |i: usize| u[pos + i];
-        let sw = |i: usize| i64::from(w(i) as i16);
-        let w32 = |i: usize| i64::from((u32::from(w(i)) | u32::from(w(i + 1)) << 16) as i32);
-        let target = |rel: i64| {
-            let t = (pos as i64 + rel) as u32;
-            (t, format!(":{t:04x}"))
-        };
-        let rk = ref_kind(op);
-        let ref_text = |idx: u32, ins: &mut Insn| -> String {
-            let text = match rk {
-                Ref::Str => dex.string(idx).map(|s| {
-                    let q = quote(&s);
-                    ins.string = Some(s);
-                    q
-                }),
-                Ref::Type => dex.type_name(idx),
-                Ref::Field => dex.field_ref(idx),
-                Ref::Method => dex.method_ref(idx).inspect(|m| ins.call = Some(m.clone())),
-                Ref::None => None,
-            };
-            text.unwrap_or_else(|| format!("#{idx}"))
-        };
-        let range = |first: usize, n: usize| match n {
-            0 => "{}".to_string(),
-            1 => format!("{{v{first}}}"),
-            _ => format!("{{v{first} .. v{}}}", first + n - 1),
-        };
-        let list = |n: usize, regs: [usize; 5]| {
-            format!(
-                "{{{}}}",
-                regs[..n.min(5)]
-                    .iter()
-                    .map(|r| format!("v{r}"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        };
-        let args = match f {
-            F::X10 => String::new(),
-            F::X12 => format!("v{a4}, v{b4}"),
-            F::N11 => format!("v{a4}, {}", lit(i64::from((b4 as i8) << 4 >> 4))),
-            F::X11 => format!("v{a8}"),
-            F::T10 => {
-                let (t, s) = target(i64::from(hi as u8 as i8));
-                ins.targets.push(t);
-                s
-            }
-            F::T20 => {
-                let (t, s) = target(sw(1));
-                ins.targets.push(t);
-                s
-            }
-            F::X22 => format!("v{a8}, v{}", w(1)),
-            F::T21 => {
-                let (t, s) = target(sw(1));
-                ins.targets.push(t);
-                format!("v{a8}, {s}")
-            }
-            F::S21 => format!("v{a8}, {}", lit(sw(1))),
-            F::H21 => {
-                let shift = if op == 0x19 { 48 } else { 16 };
-                format!("v{a8}, {}", lit(sw(1) << shift))
-            }
-            F::C21 => format!("v{a8}, {}", ref_text(u32::from(w(1)), &mut ins)),
-            F::X23 => format!("v{a8}, v{}, v{}", w(1) & 0xff, w(1) >> 8),
-            F::B22 => format!(
-                "v{a8}, v{}, {}",
-                w(1) & 0xff,
-                lit(i64::from((w(1) >> 8) as u8 as i8))
-            ),
-            F::T22 => {
-                let (t, s) = target(sw(1));
-                ins.targets.push(t);
-                format!("v{a4}, v{b4}, {s}")
-            }
-            F::S22 => format!("v{a4}, v{b4}, {}", lit(sw(1))),
-            F::C22 => format!("v{a4}, v{b4}, {}", ref_text(u32::from(w(1)), &mut ins)),
-            F::T30 => {
-                let (t, s) = target(w32(1));
-                ins.targets.push(t);
-                s
-            }
-            F::X32 => format!("v{}, v{}", w(1), w(2)),
-            F::I31 => format!("v{a8}, {}", lit(w32(1))),
-            F::T31 => {
-                let (t, s) = target(w32(1));
-                if matches!(op, 0x2b | 0x2c) {
-                    switches.insert(t as usize, pos);
-                }
-                ins.targets.push(t);
-                format!("v{a8}, {s}")
-            }
-            F::C31 => format!(
-                "v{a8}, {}",
-                ref_text(u32::from(w(1)) | u32::from(w(2)) << 16, &mut ins)
-            ),
-            F::C35 | F::Cc45 => {
-                let c = w(2) as usize;
-                let regs = [c & 0xf, (c >> 4) & 0xf, (c >> 8) & 0xf, c >> 12, a4];
-                let mut s = format!(
-                    "{}, {}",
-                    list(b4, regs),
-                    ref_text(u32::from(w(1)), &mut ins)
-                );
-                if f == F::Cc45 {
-                    s += &format!(", proto@{}", w(3));
-                }
-                s
-            }
-            F::Rc3 | F::Rc4 => {
-                let mut s = format!(
-                    "{}, {}",
-                    range(w(2) as usize, a8),
-                    ref_text(u32::from(w(1)), &mut ins)
-                );
-                if f == F::Rc4 {
-                    s += &format!(", proto@{}", w(3));
-                }
-                s
-            }
-            F::L51 => {
-                let v = (0..4).fold(0u64, |v, i| v | u64::from(w(1 + i)) << (16 * i));
-                format!("v{a8}, {}", lit(v as i64))
-            }
-        };
-        ins.text = if args.is_empty() {
-            name
-        } else {
-            format!("{name} {args}")
-        };
-        pos += len;
+        pos += ins.units as usize;
         out.push(ins);
     }
     out
+}
+
+/// The (key, offset relative to the switch) pairs of a switch payload at `pos`.
+fn switch_cases(u: &[u16], pos: usize, kind: u16, n: usize) -> Vec<(i64, i64)> {
+    let i32_at = |i: usize| {
+        Some(i64::from(
+            (u32::from(*u.get(pos + i)?) | u32::from(*u.get(pos + i + 1)?) << 16) as i32,
+        ))
+    };
+    let mut cases = vec![];
+    match kind {
+        1 => {
+            let first = i32_at(2).unwrap_or(0);
+            for k in 0..n {
+                cases.extend(i32_at(4 + k * 2).map(|t| (first + k as i64, t)));
+            }
+        }
+        2 => {
+            for k in 0..n {
+                cases.extend(i32_at(2 + k * 2).zip(i32_at(2 + n * 2 + k * 2)));
+            }
+        }
+        _ => {}
+    }
+    cases
+}
+
+impl Insn {
+    fn new(pos: usize) -> Insn {
+        Insn {
+            offset: pos as u32,
+            units: 1,
+            text: String::new(),
+            call: None,
+            string: None,
+            targets: vec![],
+            payload: None,
+            op: 0,
+            index: None,
+        }
+    }
+}
+
+/// Decode the instruction at `pos` of `u`. Branch targets are positions in `u` (in units),
+/// printed by `label`; a switch also lists its cases when the payload follows in `u`.
+pub fn decode_one(dex: &Dex, u: &[u16], pos: usize, label: Label) -> Insn {
+    let u0 = u[pos];
+    let op = (u0 & 0xff) as u8;
+    let hi = u0 >> 8;
+    let mut ins = Insn::new(pos);
+    ins.op = op;
+    let Some((name, f)) = table()[op as usize].clone() else {
+        ins.text = format!(".unused 0x{op:02x}");
+        return ins;
+    };
+    let len = format_units(f);
+    if pos + len > u.len() {
+        ins.text = format!("{name} <truncated>");
+        ins.units = (u.len() - pos) as u32;
+        return ins;
+    }
+    ins.units = len as u32;
+    let a8 = hi as usize;
+    let (a4, b4) = (a8 & 0xf, a8 >> 4);
+    let w = |i: usize| u[pos + i];
+    let sw = |i: usize| i64::from(w(i) as i16);
+    let w32 = |i: usize| i64::from((u32::from(w(i)) | u32::from(w(i + 1)) << 16) as i32);
+    let target = |rel: i64| {
+        let t = pos as i64 + rel;
+        (t as u32, label(t))
+    };
+    let rk = ref_kind(op);
+    let ref_text = |idx: u32, ins: &mut Insn| -> String {
+        ins.index = Some(idx);
+        let text = match rk {
+            Ref::Str => dex.string(idx).map(|s| {
+                let q = quote(&s);
+                ins.string = Some(s);
+                q
+            }),
+            Ref::Type => dex.type_name(idx),
+            Ref::Field => dex.field_ref(idx),
+            Ref::Method => dex.method_ref(idx).inspect(|m| ins.call = Some(m.clone())),
+            Ref::None => None,
+        };
+        text.unwrap_or_else(|| format!("#{idx}"))
+    };
+    let range = |first: usize, n: usize| match n {
+        0 => "{}".to_string(),
+        1 => format!("{{v{first}}}"),
+        _ => format!("{{v{first} .. v{}}}", first + n - 1),
+    };
+    let list = |n: usize, regs: [usize; 5]| {
+        format!(
+            "{{{}}}",
+            regs[..n.min(5)]
+                .iter()
+                .map(|r| format!("v{r}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    let args = match f {
+        F::X10 => String::new(),
+        F::X12 => format!("v{a4}, v{b4}"),
+        F::N11 => format!("v{a4}, {}", lit(i64::from((b4 as i8) << 4 >> 4))),
+        F::X11 => format!("v{a8}"),
+        F::T10 => {
+            let (t, s) = target(i64::from(hi as u8 as i8));
+            ins.targets.push(t);
+            s
+        }
+        F::T20 => {
+            let (t, s) = target(sw(1));
+            ins.targets.push(t);
+            s
+        }
+        F::X22 => format!("v{a8}, v{}", w(1)),
+        F::T21 => {
+            let (t, s) = target(sw(1));
+            ins.targets.push(t);
+            format!("v{a8}, {s}")
+        }
+        F::S21 => format!("v{a8}, {}", lit(sw(1))),
+        F::H21 => {
+            let shift = if op == 0x19 { 48 } else { 16 };
+            format!("v{a8}, {}", lit(sw(1) << shift))
+        }
+        F::C21 => format!("v{a8}, {}", ref_text(u32::from(w(1)), &mut ins)),
+        F::X23 => format!("v{a8}, v{}, v{}", w(1) & 0xff, w(1) >> 8),
+        F::B22 => format!(
+            "v{a8}, v{}, {}",
+            w(1) & 0xff,
+            lit(i64::from((w(1) >> 8) as u8 as i8))
+        ),
+        F::T22 => {
+            let (t, s) = target(sw(1));
+            ins.targets.push(t);
+            format!("v{a4}, v{b4}, {s}")
+        }
+        F::S22 => format!("v{a4}, v{b4}, {}", lit(sw(1))),
+        F::C22 => format!("v{a4}, v{b4}, {}", ref_text(u32::from(w(1)), &mut ins)),
+        F::T30 => {
+            let (t, s) = target(w32(1));
+            ins.targets.push(t);
+            s
+        }
+        F::X32 => format!("v{}, v{}", w(1), w(2)),
+        F::I31 => format!("v{a8}, {}", lit(w32(1))),
+        F::T31 => {
+            let (t, s) = target(w32(1));
+            if matches!(op, 0x2b | 0x2c) {
+                ins.payload = Some(t);
+                // the cases, when the payload comes after the switch
+                let p = t as usize;
+                if p >= pos && u.get(p).is_some_and(|&x| x == (op as u16 - 0x2a) << 8) {
+                    let n = usize::from(u.get(p + 1).copied().unwrap_or(0));
+                    for (_, rel) in switch_cases(u, p, op as u16 - 0x2a, n) {
+                        ins.targets.push((pos as i64 + rel) as u32);
+                    }
+                }
+            }
+            format!("v{a8}, {s}")
+        }
+        F::C31 => format!(
+            "v{a8}, {}",
+            ref_text(u32::from(w(1)) | u32::from(w(2)) << 16, &mut ins)
+        ),
+        F::C35 | F::Cc45 => {
+            let c = w(2) as usize;
+            let regs = [c & 0xf, (c >> 4) & 0xf, (c >> 8) & 0xf, c >> 12, a4];
+            let mut s = format!(
+                "{}, {}",
+                list(b4, regs),
+                ref_text(u32::from(w(1)), &mut ins)
+            );
+            if f == F::Cc45 {
+                s += &format!(", proto@{}", w(3));
+            }
+            s
+        }
+        F::Rc3 | F::Rc4 => {
+            let mut s = format!(
+                "{}, {}",
+                range(w(2) as usize, a8),
+                ref_text(u32::from(w(1)), &mut ins)
+            );
+            if f == F::Rc4 {
+                s += &format!(", proto@{}", w(3));
+            }
+            s
+        }
+        F::L51 => {
+            let v = (0..4).fold(0u64, |v, i| v | u64::from(w(1 + i)) << (16 * i));
+            format!("v{a8}, {}", lit(v as i64))
+        }
+    };
+    ins.text = if args.is_empty() {
+        name
+    } else {
+        format!("{name} {args}")
+    };
+    ins
 }

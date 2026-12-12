@@ -667,6 +667,7 @@ fn synthetic_go_elf(arch: Arch, code: Vec<u8>, syms: Vec<(u64, &str, u64)>) -> P
         arm_modes: vec![],
         handlers: vec![],
         jvm: None,
+        dex: None,
         wasm: None,
         sections: vec![Section {
             name: ".text".into(),

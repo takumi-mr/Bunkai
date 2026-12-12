@@ -15,6 +15,10 @@ pub enum Format {
     Class,
     /// a Java archive
     Jar,
+    /// a Dalvik executable
+    Dex,
+    /// an Android package
+    Apk,
     Wasm,
 }
 
@@ -34,6 +38,8 @@ pub enum Arch {
     RiscV64,
     /// Java bytecode
     Jvm,
+    /// Dalvik bytecode
+    Dalvik,
     Wasm,
     Unknown,
 }
@@ -164,6 +170,8 @@ pub struct Binary {
     pub handlers: Vec<Handler>,
     /// what the JVM decoder needs besides the bytes
     pub jvm: Option<std::sync::Arc<crate::arch::jvm::JvmImage>>,
+    /// what a Dalvik program refers to (see [`crate::arch::dalvik`])
+    pub dex: Option<std::sync::Arc<crate::arch::dalvik::DexImage>>,
     /// Validated WebAssembly index spaces and decoded instructions.
     pub wasm: Option<std::sync::Arc<crate::arch::wasm::WasmImage>>,
 }

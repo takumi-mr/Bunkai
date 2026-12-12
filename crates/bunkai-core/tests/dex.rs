@@ -105,3 +105,118 @@ fn reads_a_manifest_made_by_aapt2() {
     );
     assert_eq!(m.components[0].kind, ComponentKind::Activity);
 }
+
+mod program {
+    use bunkai_core::{Arch, Binary, Flow, Format, Function, LoadOptions, Program, XrefKind};
+
+    const DEX_PATH: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../samples/android/classes.dex"
+    );
+    const APK_PATH: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../samples/android/sample.apk"
+    );
+
+    fn load(path: &str) -> Program {
+        let data = std::fs::read(path).unwrap();
+        Program::analyze(Binary::load(path, data, &LoadOptions::default()).unwrap()).unwrap()
+    }
+
+    fn function<'a>(p: &'a Program, name: &str) -> &'a Function {
+        p.functions
+            .values()
+            .find(|f| f.name == name)
+            .unwrap_or_else(|| panic!("no {name}"))
+    }
+
+    #[test]
+    fn dex_and_apk_have_the_same_functions() {
+        let (dex, apk) = (load(DEX_PATH), load(APK_PATH));
+        assert_eq!(dex.bin.info.format, Format::Dex);
+        assert_eq!(apk.bin.info.format, Format::Apk);
+        assert_eq!(apk.bin.info.arch, Arch::Dalvik);
+        let names = |p: &Program| {
+            p.functions
+                .values()
+                .map(|f| f.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(&dex),
+            ["com.example.Demo.<init>", "com.example.Demo.run"]
+        );
+        assert_eq!(names(&dex), names(&apk));
+    }
+
+    #[test]
+    fn the_graph_follows_branches_switches_and_handlers() {
+        let p = load(DEX_PATH);
+        let run = function(&p, "com.example.Demo.run");
+        // a loop and two switches: every case starts a block
+        assert!(run.blocks.len() >= 15, "{}", run.blocks.len());
+        let switch = run.insns().find(|i| i.mnemonic == "packed-switch").unwrap();
+        assert_eq!(switch.flow, Flow::IndirectJump);
+        // three cases and the fall through
+        assert_eq!(switch.targets.len(), 4);
+        // the try block of `Thread.sleep`
+        assert!(run.blocks.iter().any(|b| !b.handlers.is_empty()));
+    }
+
+    #[test]
+    fn calls_fields_and_strings_are_cross_referenced() {
+        let p = load(DEX_PATH);
+        let run = function(&p, "com.example.Demo.run");
+        let name = |a: u64| p.labels[&a].clone();
+        let calls: Vec<_> = run
+            .insns()
+            .filter(|i| i.flow == Flow::Call)
+            .filter_map(|i| i.target)
+            .map(name)
+            .collect();
+        assert!(
+            calls.contains(&"java.lang.Thread.sleep".to_string()),
+            "{calls:?}"
+        );
+        let refs: Vec<_> = run.insns().filter_map(|i| i.mem_ref).map(name).collect();
+        assert!(refs.contains(&"com.example.Demo.count".to_string()));
+        let strings = bunkai_core::strings::extract(&p.bin, 4);
+        assert!(strings.iter().any(|s| s.value == "demo\n\"x\""));
+        let sleep = p
+            .bin
+            .imports
+            .iter()
+            .find(|i| i.name == "java.lang.Thread.sleep")
+            .unwrap();
+        assert_eq!(sleep.library, "java.lang.Thread");
+        let call = p
+            .bin
+            .symbols
+            .iter()
+            .find(|s| s.name == "java.lang.Thread.sleep")
+            .unwrap();
+        let from = p.xrefs_to.get(&call.addr).expect("xrefs to sleep");
+        assert!(from.iter().any(|x| x.kind == XrefKind::Call));
+    }
+
+    #[test]
+    fn damaged_files_do_not_panic() {
+        for path in [DEX_PATH, APK_PATH] {
+            let data = std::fs::read(path).unwrap();
+            for n in (0..data.len()).step_by(37) {
+                let mut cut = data.clone();
+                cut.truncate(n);
+                if let Ok(bin) = Binary::load(path, cut, &LoadOptions::default()) {
+                    let _ = Program::analyze(bin);
+                }
+            }
+            for at in (0..data.len()).step_by(53) {
+                let mut bad = data.clone();
+                bad[at] ^= 0xff;
+                if let Ok(bin) = Binary::load(path, bad, &LoadOptions::default()) {
+                    let _ = Program::analyze(bin);
+                }
+            }
+        }
+    }
+}

@@ -2876,6 +2876,7 @@ mod tests {
             arm_modes: vec![],
             handlers: vec![],
             jvm: None,
+            dex: None,
             wasm: None,
             sections: vec![
                 Section {
@@ -3950,6 +3951,7 @@ done:
             arm_modes: vec![],
             handlers: vec![],
             jvm: None,
+            dex: None,
             wasm: None,
             sections: vec![
                 Section {
@@ -4020,6 +4022,7 @@ done:
                 arm_modes: vec![],
                 handlers: vec![],
                 jvm: None,
+                dex: None,
                 wasm: None,
                 sections: vec![],
                 symbols: vec![Symbol {
