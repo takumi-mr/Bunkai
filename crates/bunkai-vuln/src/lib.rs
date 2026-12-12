@@ -202,6 +202,8 @@ pub struct IrContext<'a> {
     defs: HashMap<&'a str, &'a ir::Inst>,
     /// the address of each global of the module, by the name the IR gives it
     globals: &'a HashMap<String, u64>,
+    /// the offset in `%frame` where the caller's stack begins (see `bunkai_llvm::Lifted`)
+    pub frame_entry: Option<i64>,
 }
 
 impl<'a> IrContext<'a> {
@@ -212,6 +214,7 @@ impl<'a> IrContext<'a> {
         ir_text: &'a str,
         optimized: bool,
         globals: &'a HashMap<String, u64>,
+        frame_entry: Option<i64>,
     ) -> Self {
         let base = func
             .blocks
@@ -243,6 +246,7 @@ impl<'a> IrContext<'a> {
             imports_by_slot,
             defs,
             globals,
+            frame_entry,
         }
     }
 
@@ -483,26 +487,28 @@ impl Scanner {
             let per_function: Vec<Option<(bool, Vec<Finding>)>> = candidates
                 .par_iter()
                 .map(|f| {
-                    let (ir_text, is_opt) =
+                    let (ir_text, is_opt, frame_entry) =
                         if let Some(cached) = pre_opt.and_then(|m| m.0.get(&f.addr)) {
-                            (cached.clone(), true)
+                            (cached.clone(), true, None)
                         } else if let Some(cached) = pre_raw.and_then(|m| m.0.get(&f.addr)) {
-                            (cached.clone(), false)
+                            (cached.clone(), false, None)
                         } else {
                             let lifted = bunkai_llvm::lift_abi(prog, f, true, &abi).ok()?;
+                            let entry = Some(lifted.frame_entry);
                             if can_opt
                                 && let Ok(opt_ir) = bunkai_llvm::optimize(&keep_calls(&lifted.ir))
                             {
-                                (opt_ir, true)
+                                (opt_ir, true, entry)
                             } else {
-                                (lifted.ir, false)
+                                (lifted.ir, false, entry)
                             }
                         };
                     let parsed = ir::parse_module(&ir_text).ok()?;
                     let ir_fn = parsed.first()?;
                     let mut found = Vec::new();
                     if !self.detectors.is_empty() {
-                        let ctx = IrContext::new(prog, f, ir_fn, &ir_text, is_opt, &globals);
+                        let ctx =
+                            IrContext::new(prog, f, ir_fn, &ir_text, is_opt, &globals, frame_entry);
                         for det in &self.detectors {
                             det.check_ir(&ctx, &mut found);
                         }
