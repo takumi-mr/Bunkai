@@ -92,7 +92,7 @@ fn the_suite_is_scored_per_cwe() {
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/vuln_eval");
     let r = evaluate(&root, &EvalOptions::default()).unwrap();
-    assert_eq!(r.cases, 18, "{r:#?}");
+    assert_eq!(r.cases, 23, "{r:#?}");
     assert!(r.skipped.is_empty(), "{:?}", r.skipped);
     let at = |cwe: u32, min: f32| {
         let c = r.scores.iter().find(|c| c.cwe == cwe).unwrap();
@@ -130,6 +130,16 @@ fn the_suite_is_scored_per_cwe() {
         assert_eq!((s.bad_detected, s.bad_total), (bad, bad), "{cwe}: {s:?}");
         assert_eq!(s.good_flagged, 0, "{cwe}: {s:?}");
     }
+    // a block freed twice, a product that wraps around in a size
+    for (cwe, bad) in [(415, 2), (190, 1)] {
+        let s = at(cwe, 0.5);
+        assert_eq!((s.bad_detected, s.bad_total), (bad, bad), "{cwe}: {s:?}");
+        assert_eq!(s.good_flagged, 0, "{cwe}: {s:?}");
+    }
+    // a use of a freed block by a function of the program is less sure than by a library function
+    let freed = at(416, 0.0);
+    assert_eq!((freed.bad_detected, freed.bad_total), (2, 2), "{freed:?}");
+    assert_eq!(freed.good_flagged, 0, "{freed:?}");
     // more confidence: fewer false alarms
     assert!(at(120, 0.5).good_flagged < copy.good_flagged);
 }

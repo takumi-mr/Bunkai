@@ -7,6 +7,7 @@
 
 pub mod detectors;
 pub mod eval;
+mod memory;
 pub mod sarif;
 
 use bunkai_core::{
