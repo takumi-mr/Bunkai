@@ -113,7 +113,11 @@ pub fn jump_table(
         return None;
     };
     // an entry that is not code means this is not a table of destinations
-    is_exec_all(bin, &entries).then_some(JumpTable { index_at, entries })
+    is_exec_all(bin, &entries).then_some(JumpTable {
+        index_at,
+        index_reg: None,
+        entries,
+    })
 }
 
 /// `jmp reg` after `add reg, base` of a value loaded from `[base + idx*4]`, with

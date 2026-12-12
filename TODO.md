@@ -174,12 +174,13 @@ LLVM は WASM プラグインの中では動かせないため、ネイティブ
 - [x] `endbr64` / `endbr32` の直後が 16 バイト境界のとき、関数が 2 つに割れないようにする
 - [ ] 🟡 switch テーブルの解決と、間接ジャンプの解析
   - [x] x86 / x86-64 のジャンプテーブル（gcc / clang の相対項目、アドレスの項目）を、関数の探索中に解いて CFG の辺にする（`CodeDecoder::jump_table`、`x86_switch.rs`）。あわせて、`notrack jmp`（CET）が条件ジャンプ扱いになっていたのを直した
-  - [ ] AArch64（`adr` + `ldrb` + `add ... sxtb` + `br`）、RISC-V（`auipc` + `lw` + `add` + `jr`）、ARM / Thumb（`tbb` / `tbh`、`ldr pc`）、MIPS のテーブル
+  - [x] AArch64（`adr` + `ldrb` + `add ... sxtb` + `br`、`arm64_switch.rs`）、RISC-V（`auipc` + `lw` + `add` + `jr`、圧縮命令を含む、`riscv_switch.rs`）のテーブル
+  - [ ] ARM / Thumb（`tbb` / `tbh`、`ldr pc`）、MIPS のテーブル
   - [ ] 範囲の絞り込みが離れた基本ブロックにある場合（今は直前の 24 命令まで）と、`cmp` が無い形（テーブルの終端を表の内容から決める）、32 ビット PIC（GOT 基準）の形
   - [x] デコンパイル：解いたテーブルを LLVM の `switch` に落とす（`Function::jump_tables` がインデックスの順の分岐先と、インデックスを読む命令を持ち、x86 のリフタがそこでインデックスのレジスタを取って `switch i64` を出す。範囲外は `unreachable`）
-  - [ ] 他のアーキテクチャのリフタ（`integer.rs`：AArch64 / RISC-V）で同じ `switch` を出す（テーブルの解決が先）
+  - [x] AArch64 / RISC-V のリフタ（`integer.rs`）で同じ `switch` を出す（`JumpTable::index_reg` がインデックスのレジスタを持つ）
   - [ ] 出力の見た目：`default: __builtin_unreachable();` を省く、`case` の値が `switch (v1)` の `v1` の元の式（`n - 1` を引いた前の値）で出るようにする
-  - [ ] 検討：条件の連なりや二分探索になった `switch`（密でない場合）を `switch` に戻すか。元のソースの形はコンパイラの最適化で変わるので、戻せるとは限らない
+  - [ ] 密でない `switch`（条件の連なり、二分探索）は、ここでは扱わず「読みやすいコードへの書き換え」の項目で対応する
   - [ ] レジスタ経由の間接ジャンプ・間接呼び出し（関数ポインタ、vtable）の候補を、データ参照から求める
 - [x] 🟡 ライブラリ関数の識別の骨組み（FLIRT 風）：リンカが埋める部分を空にしたコードのハッシュで照合する（`signature.rs`、`bunkai-service/src/signatures.rs`）。`bunkai sigs` で名前のあるバイナリからシグネチャを作る。同じ libc を静的リンクした別のバイナリでは、名前を消した 1,094 関数のうち 849 に名前が付き、827 が元の名前と一致した（残りは同じコードの別名）
 - [ ] 🟡 シグネチャの拡充：主要な libc（glibc / musl / MSVC CRT / MinGW）の版ごとのシグネチャを `catalog/sigs/` に入れる、x86-64 以外のアーキテクチャでの確認、部分一致（関数の一部だけが違う版の違い）、外部のシグネチャファイルの読み込み（`--sigs`）、`bunkai sigs` の入力にライブラリ（`.a` / `.lib`）を直接取る

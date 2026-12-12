@@ -10,13 +10,18 @@ gcc -O1 -o app_dyn.elf app_dyn.c -L. -lgreet
 # jump tables (relative entries: gcc with CET's `notrack jmp`, and clang's plain `jmp`)
 gcc -O1 -o switch_gcc.elf switch.c
 clang -O1 -o switch_clang.elf switch.c
+# the same on AArch64 and RISC-V: tables with different shapes (the functions called are not defined)
+aarch64-linux-gnu-gcc -O2 -nostdlib -static -Wl,-e,main -o switch_arm64.elf switch_calls.c
+riscv64-linux-gnu-gcc -O2 -nostdlib -static -Wl,-e,main -o switch_rv64_gcc.elf switch_calls.c
+clang -O2 --target=riscv64-linux-gnu -march=rv64gc -ffreestanding -c switch_calls.c -o /tmp/switch_rv64.o
+riscv64-linux-gnu-ld -e main -o switch_rv64_clang.elf /tmp/switch_rv64.o
 # DWARF names: with the symbol table, and without it
 gcc -g -O1 -o dbg.elf dbg.c
 objcopy --strip-all --keep-section='.debug*' dbg.elf dbg_nosym.elf
 for t in aarch64-linux-gnu:arm64 riscv64-linux-gnu:rv64 mips-linux-gnu:mips armv7-linux-gnueabihf:thumb; do
   tt=${t%%:*}; n=${t##*:}; extra=""; [ "$n" = thumb ] && extra=-mthumb
   clang -O1 --target=$tt $extra -w -c hello_nohdr.c -o hello_$n.o
-  ld.lld -o hello_$n.elf hello_$n.o --unresolved-symbols=ignore-all -e main --pie -z notext
+  ld.lld -o hello_$n.elf hello_$n.o -e main --pie -z notext
 done
 # a freestanding RV32IM program that the emulator can run (no libc)
 clang -O1 --target=riscv32 -march=rv32im -mabi=ilp32 -ffreestanding -fno-pic -fno-builtin -w -c emu_rv32.c -o emu_rv32.o

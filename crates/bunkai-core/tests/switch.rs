@@ -140,3 +140,28 @@ fn a_table_without_a_bound_or_with_data_entries_is_left_alone() {
             .is_empty()
     );
 }
+
+/// `dispatch` of `switch_calls.c`: 12 cases, one per function `f0`..`f11`
+fn check_dispatch(file: &str) {
+    let p = load(file);
+    let f = function(&p, "dispatch");
+    let b = dispatch(f);
+    let jump = b.insns.last().unwrap();
+    let table = &f.jump_tables[&jump.addr];
+    assert_eq!(table.entries.len(), 12, "{file}: {:x?}", table.entries);
+    assert!(table.index_reg.is_some(), "{file}");
+    check_table(&p, "dispatch", 12);
+}
+
+#[test]
+fn aarch64_tables_are_resolved() {
+    // gcc: ldrb + adr + add ..., sxtb #2
+    check_dispatch("switch_arm64.elf");
+}
+
+#[test]
+fn riscv_tables_are_resolved() {
+    // gcc and clang: slli + add + lw + add + jr, in the 16-bit forms
+    check_dispatch("switch_rv64_gcc.elf");
+    check_dispatch("switch_rv64_clang.elf");
+}

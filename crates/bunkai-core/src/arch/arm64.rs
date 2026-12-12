@@ -1,11 +1,12 @@
 //! AArch64.
 
+use super::arm64_switch;
 use super::capstone::{CsDecoder, CsEngine, Semantics};
 use super::{operands, parse_imm};
-use crate::disasm::{Insn, last_operand_value};
+use crate::disasm::{Insn, JumpTable, last_operand_value};
 use crate::loader::{Arch, Binary};
 use crate::plugin::{ArchPlugin, CodeDecoder, PluginInfo, PluginKind};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[path = "arm64_lift.rs"]
 mod lift;
@@ -29,6 +30,15 @@ impl Semantics for Arm64 {
     }
     fn is_halt(&self, m: &str) -> bool {
         matches!(m, "brk" | "udf")
+    }
+    fn jump_table(
+        &self,
+        _mode: Arch,
+        bin: &Binary,
+        before: &BTreeMap<u64, Insn>,
+        jump: &Insn,
+    ) -> Option<JumpTable> {
+        arm64_switch::jump_table(bin, before, jump)
     }
     fn mem_ref(&self, _mode: Arch, i: &Insn) -> Option<u64> {
         let op = i.op_str.as_str();

@@ -2,11 +2,13 @@
 
 pub mod arm;
 pub mod arm64;
+mod arm64_switch;
 pub mod capstone;
 pub mod jvm;
 pub mod mips;
 pub mod ppc;
 pub mod riscv;
+mod riscv_switch;
 pub mod x86;
 mod x86_switch;
 
