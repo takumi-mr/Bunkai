@@ -242,6 +242,25 @@ impl Program {
         self.xrefs_to.entry(x.to).or_default().push(x);
     }
 
+    /// The functions that call `addr`, or refer to it from an instruction that
+    /// counts it among its calls (a JVM lambda is created, not called, there).
+    pub fn callers_of(&self, addr: u64) -> std::collections::BTreeSet<u64> {
+        self.xrefs_to
+            .get(&addr)
+            .into_iter()
+            .flatten()
+            .filter_map(|x| {
+                let from = x.func?;
+                let calls = || {
+                    self.functions
+                        .get(&from)
+                        .is_some_and(|f| f.calls.contains(&addr))
+                };
+                (x.kind == XrefKind::Call || (x.kind == XrefKind::Data && calls())).then_some(from)
+            })
+            .collect()
+    }
+
     /// Data references made by a function's instructions, as `(insn, address)`.
     pub fn data_refs(&self, f: &Function) -> Vec<(u64, u64)> {
         f.blocks

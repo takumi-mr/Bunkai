@@ -657,6 +657,33 @@ fn build(
         }
     }
 
+    // where a method is: its code, or a slot for what lives elsewhere
+    let method_slot = |imports: &mut Slots,
+                       libraries: &mut BTreeMap<u64, String>,
+                       owner: &str,
+                       name: &str,
+                       descriptor: &str|
+     -> u64 {
+        let key = |class: &str| format!("{class} {name} {descriptor}");
+        let declares = |c: &Class| {
+            c.methods
+                .iter()
+                .any(|m| m.name == name && m.descriptor == descriptor)
+        };
+        let defined = builder
+            .declaring(owner, &declares)
+            .and_then(|k| builder.code.get(&key(classes[k].name())));
+        match defined {
+            Some(&a) => a,
+            // library, abstract and native methods
+            None => {
+                let a = imports.get(&key(owner), || overloads.method(owner, name, descriptor));
+                libraries.entry(a).or_insert_with(|| dotted(owner));
+                a
+            }
+        }
+    };
+
     for c in &classes {
         let mut pool = HashMap::new();
         for (i, p) in c.pool.iter().enumerate() {
@@ -670,11 +697,13 @@ fn build(
                         _ => String::new(),
                     },
                     addr: None,
+                    reference: None,
                     value: n.clone(),
                 },
                 Pool::Str(s) => Constant {
                     text: String::new(),
                     addr: string_at.get(c.utf8(*s)).copied(),
+                    reference: None,
                     value: Value::String(c.utf8(*s).to_string()),
                 },
                 Pool::Class(n) => {
@@ -682,6 +711,7 @@ fn build(
                     Constant {
                         text: String::new(),
                         addr: Some(types.get(&name.clone(), || name)),
+                        reference: None,
                         value: Value::Class(c.utf8(*n).to_string()),
                     }
                 }
@@ -709,25 +739,7 @@ fn build(
                             }
                         }
                     } else {
-                        let key = |class: &str| format!("{class} {name} {descriptor}");
-                        let declares = |c: &Class| {
-                            c.methods
-                                .iter()
-                                .any(|m| m.name == name && m.descriptor == descriptor)
-                        };
-                        let defined = builder
-                            .declaring(owner, &declares)
-                            .and_then(|k| builder.code.get(&key(classes[k].name())));
-                        match defined {
-                            Some(&a) => a,
-                            // library, abstract and native methods
-                            None => {
-                                let a = imports
-                                    .get(&key(owner), || overloads.method(owner, name, descriptor));
-                                libraries.entry(a).or_insert_with(|| dotted(owner));
-                                a
-                            }
-                        }
+                        method_slot(imports, &mut libraries, owner, name, descriptor)
                     };
                     let member = jvm::Member {
                         class: owner.to_string(),
@@ -737,6 +749,7 @@ fn build(
                     Constant {
                         text: String::new(),
                         addr: Some(addr),
+                        reference: None,
                         value: if *field {
                             Value::Field(member)
                         } else {
@@ -746,13 +759,33 @@ fn build(
                 }
                 Pool::InvokeDynamic(bootstrap, nt) => {
                     let (name, descriptor) = c.name_and_type(*nt);
+                    let bootstrap = c.bootstrap(*bootstrap);
+                    // a lambda or method reference: the method that is its body
+                    let reference = match &bootstrap {
+                        Some(jvm::Bootstrap { method, args })
+                            if method.class == "java/lang/invoke/LambdaMetafactory" =>
+                        {
+                            match args.get(1) {
+                                Some(BootstrapArg::Handle(m, _)) => Some(method_slot(
+                                    imports,
+                                    &mut libraries,
+                                    &m.class,
+                                    &m.name,
+                                    &m.descriptor,
+                                )),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
                     Constant {
                         text: format!("{name}({})", parameters(descriptor)),
                         addr: None,
+                        reference,
                         value: Value::Dynamic {
                             name: name.to_string(),
                             descriptor: descriptor.to_string(),
-                            bootstrap: c.bootstrap(*bootstrap),
+                            bootstrap,
                         },
                     }
                 }

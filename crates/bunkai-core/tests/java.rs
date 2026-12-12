@@ -153,3 +153,26 @@ fn universal_binaries_are_not_taken_for_classes() {
     assert_eq!(probe(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2]), ["macho"]);
     assert_eq!(probe(&[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 61]), ["class"]);
 }
+
+#[test]
+fn a_lambda_is_a_reference_to_its_body() {
+    let p = load(JAR);
+    let main = function(&p, "Hello.main");
+    let body = function(&p, "Hello.lambda$main$0");
+    // the instruction that creates the lambda refers to its body ...
+    let create = main
+        .insns()
+        .find(|i| i.mnemonic == "invokedynamic" && i.mem_ref == Some(body.addr))
+        .expect("invokedynamic refers to the lambda body");
+    // ... without becoming a call, and its text still says what is made
+    assert_eq!(create.flow, Flow::IndirectCall);
+    assert!(create.op_str.contains('('), "{}", create.op_str);
+    // the body has a cross reference from there, and counts main among its callers
+    assert!(
+        p.xrefs_to[&body.addr]
+            .iter()
+            .any(|x| x.from == create.addr && x.kind == XrefKind::Data)
+    );
+    assert!(main.calls.contains(&body.addr));
+    assert!(p.callers_of(body.addr).contains(&main.addr));
+}

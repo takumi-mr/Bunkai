@@ -195,7 +195,7 @@ LLVM は WASM プラグインの中では動かせないため、ネイティブ
 - [ ] 🟢 `try` を復元できない形（大きい JAR で例外ハンドラを持つメソッドの 0.1〜2.3%）の対応と、try-with-resources（今は `addSuppressed` を含む `catch (Throwable)`）
 - [ ] 🟢 `javac` が `finally` の複製内の分岐先を書き換える形（Guava の `Monitor.enterWhen` など）。今は `catch (Throwable ..)` になり、通常の経路のコードが別に出る
 - [ ] 🟢 `catch` の変数と同じスロットを使う値の分離（デバッグ情報がないと型が `Object` になる）
-- [ ] 🟢 `invokedynamic`：ラムダの実体（`lambda$..`）を参照の xref にする（逆アセンブルとコールグラフ。デコンパイル結果には実体の名前が出る）
+- [x] 🟢 `invokedynamic`：ラムダの実体（`lambda$..`）を参照の xref にする（逆アセンブルに参照先の名前、データの xref、コールグラフと呼び出し元に実体を出す。デコンパイル結果は変わらない）
 - [ ] 🟢 `LineNumberTable`（元の行番号の表示）、`Signature`（ジェネリクスの型）、`MethodParameters`、チェック例外の `throws`
 - [ ] 🟢 クラス単位の一覧（継承、フィールド、メソッドのシグネチャ）と、GUI のクラスツリー。仮想呼び出しの実装候補の表示
 - [ ] 🟢 読みやすさ：`for` 文、拡張 `for`、文字列と enum の `switch`、`StringBuilder` の連結、`switch` 式
