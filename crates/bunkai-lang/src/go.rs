@@ -78,6 +78,9 @@ impl Lang for Go {
     fn c_strings(&self) -> bool {
         false
     }
+    fn known_arity(&self, name: &str) -> Option<usize> {
+        go_runtime_arity(name)
+    }
     fn rewrite(&self, p: &Program, f: &mut ast::Function) {
         // the identifiers the output uses for labelled addresses (both raw/LLVM and sanitized C)
         let mut named: HashMap<String, u64> = HashMap::new();
@@ -118,6 +121,30 @@ impl Lang for Go {
         catalog::select_abi(ABI_CATALOG, p.bin.info.arch, version::compiler_metadata(p))
             .unwrap_or_else(|| crate::default_abi(p))
     }
+}
+
+/// The parameters of the runtime's panic functions. The compiler hands them the failed values
+/// in registers and they build the error from them on the stack, which the lifter does not see
+/// being read, so the bodies seem to take nothing.
+fn go_runtime_arity(name: &str) -> Option<usize> {
+    let n = name.strip_prefix("runtime.")?;
+    let n = n
+        .strip_suffix(".abi0")
+        .or_else(|| n.strip_suffix(".abiinternal"))
+        .unwrap_or(n);
+    // `panicIndex` is the assembly stub of `goPanicIndex`: (index, length), (low, high)...
+    let bounds = n
+        .strip_prefix("goPanic")
+        .or_else(|| n.strip_prefix("panic"))
+        .is_some_and(|r| r.starts_with("Index") || r.starts_with("Slice"));
+    Some(match n {
+        _ if bounds => 2,
+        "panicdivide" | "panicshift" | "panicoverflow" | "panicfloat" | "panicmem"
+        | "panicwrap" => 0,
+        "panicnildottype" => 1,
+        "panicdottypeE" | "panicdottypeI" => 3,
+        _ => return None,
+    })
 }
 
 /// The address an expression holds, when it is a constant (including pointer-width casts).
@@ -2725,6 +2752,17 @@ pub fn pclntab_symbols(bin: &Binary) -> Vec<Symbol> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_panic_functions_of_the_runtime_have_their_arguments() {
+        let arity = super::go_runtime_arity;
+        assert_eq!(arity("runtime.panicIndex"), Some(2));
+        assert_eq!(arity("runtime.goPanicSlice3AlenU"), Some(2));
+        assert_eq!(arity("runtime.panicdivide"), Some(0));
+        assert_eq!(arity("runtime.panicdottypeE"), Some(3));
+        assert_eq!(arity("runtime.panicking"), None);
+        assert_eq!(arity("main.panicIndex"), None);
+    }
+
     use super::*;
 
     #[test]

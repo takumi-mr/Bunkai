@@ -90,6 +90,11 @@ pub trait Lang: Sync {
     fn ignore_indirect_args(&self) -> bool {
         false
     }
+    /// How many parameters a function of the language's runtime takes, when its body does not
+    /// show it (a function that only panics never reads its arguments back).
+    fn known_arity(&self, _name: &str) -> Option<usize> {
+        None
+    }
     /// Upper bound of the number of parameters of functions, by address, when the binary says
     /// (Go's runtime table records the size of every function's arguments).
     fn max_params(&self, _p: &Program) -> std::collections::HashMap<u64, usize> {

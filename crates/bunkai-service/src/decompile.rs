@@ -650,6 +650,9 @@ struct Arities<'a> {
 
 impl Arities<'_> {
     fn of(&self, name: &str, depth: u32) -> Option<usize> {
+        if let Some(n) = self.lang.known_arity(name) {
+            return Some(n);
+        }
         let Some(g) = self
             .analysis
             .by_name
