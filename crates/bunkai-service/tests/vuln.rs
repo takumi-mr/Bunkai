@@ -92,7 +92,7 @@ fn the_suite_is_scored_per_cwe() {
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/vuln_eval");
     let r = evaluate(&root, &EvalOptions::default()).unwrap();
-    assert_eq!(r.cases, 12, "{r:#?}");
+    assert_eq!(r.cases, 18, "{r:#?}");
     assert!(r.skipped.is_empty(), "{:?}", r.skipped);
     let at = |cwe: u32, min: f32| {
         let c = r.scores.iter().find(|c| c.cwe == cwe).unwrap();
@@ -123,6 +123,13 @@ fn the_suite_is_scored_per_cwe() {
         "{stack:?}"
     );
     assert_eq!(stack.good_flagged, 0, "{stack:?}");
+    // a command from the environment or an argument, a block that is too small, a name that
+    // is not reserved: found, and the constant commands and the safe sizes are not
+    for (cwe, bad) in [(78, 2), (122, 2), (377, 1)] {
+        let s = at(cwe, 0.5);
+        assert_eq!((s.bad_detected, s.bad_total), (bad, bad), "{cwe}: {s:?}");
+        assert_eq!(s.good_flagged, 0, "{cwe}: {s:?}");
+    }
     // more confidence: fewer false alarms
     assert!(at(120, 0.5).good_flagged < copy.good_flagged);
 }

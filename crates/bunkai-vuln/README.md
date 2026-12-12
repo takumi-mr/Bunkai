@@ -2,7 +2,7 @@
 
 リフトした LLVM IR を調べて、脆弱性の候補を CWE・場所・根拠・確信度つきで報告します。ネイティブのバイナリでは、逆アセンブルや疑似 C の文字列ではなく、`bunkai-llvm` が作った IR（最適化できれば最適化後）を `bunkai-decomp` の IR パーサで読んで解析します。
 
-組み込みの検出器は [detectors.rs](src/detectors.rs) の 4 つです。ほかの検出は [TODO.md](../../TODO.md) の「脆弱性解析」にあります。
+組み込みの検出器は [detectors.rs](src/detectors.rs) の 8 つです。ほかの検出は [TODO.md](../../TODO.md) の「脆弱性解析」にあります。
 
 [全体の処理フロー](../../docs/architecture.md)
 
@@ -22,6 +22,10 @@
 | `unbounded-copy` | 120 | `strcpy` `stpcpy` `strcat` `wcscpy` `wcscat` `sprintf` `vsprintf`。コピー元が定数の文字列（長さが分かる）や数値だけの書式なら確信度を下げる（0.2〜0.3）。そうでなければ、値の出どころ（引数・入力関数の戻り値など）で 0.55〜0.85 |
 | `format-string` | 134 | `printf` 系（`vprintf` `fprintf` `snprintf` `syslog` `asprintf` と `_chk` 版など）の書式が定数でない。定数は、データ領域（書き込めない）の文字列を指すものと、`gettext` で翻訳した定数 |
 | `stack-overflow` | 121 | スタックのバッファへの書き込みで、長さが定数のもの（`strcpy` `stpcpy` `sprintf`（変換のない書式） `memcpy` `memmove` `memset` `strncpy` `fgets` `read` `recv` `fread`）。コピー先が `%frame` の中のどこかと、フレームの終わり（呼び出し元のスタックの始まり）までの距離を求め、長さがそれを超えれば確信度 0.9。超えないときは、フレームの中で次に番地を取られている物までの距離（8 バイト以上）を見て、超えれば 0.5 |
+| `heap-overflow` | 122 | `malloc` / `calloc` の戻り値（定数の大きさ）に、それより長い書き込み（`stack-overflow` と同じ関数）。確信度 0.85 |
+| `command-injection` | 78 | `system` `popen` `exec*` の命令が定数でない。確信度は値の出どころ（`format-string` と同じ） |
+| `unbounded-scan` | 120 | `scanf` 系の `%s` `%[` に幅がない（`*` の読み捨ては除く）。`scanf` / `fscanf` は 0.8、`sscanf` は 0.45 |
+| `insecure-temp` | 377 | `mktemp`（0.9）、`tmpnam`（0.85）、`tempnam`（0.8） |
 
 引数の値は、コピー・キャスト・`phi`・`select`・オフセットの加算をたどって出どころまで戻ります（`Evidence::path`）。出どころごとの確信度は、入力を返す関数（`getenv` `fgets` `read` など）が 0.9、関数の引数が 0.7、そのほかの呼び出しが 0.6、メモリからの読み出しが 0.5、不明が 0.4 です。
 

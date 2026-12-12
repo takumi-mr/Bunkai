@@ -286,7 +286,8 @@ LLVM は WASM プラグインの中では動かせないため、ネイティブ
 - [ ] 🟡 評価：NIST Juliet C/C++ 本体で実行して、CWE ごとの数字を `docs/` か README に載せる（今は小さなスイートでしか測っていない。本体は入っていないので、取得して `bunkai vuln-eval <dir>` を実行する。複数ファイルのケース（`a` `b` のような接尾辞）のビルドと、実行時間の確認が要る）
 - [ ] 🟢 評価：検出率の下限を CI で守る（`bunkai vuln-eval` の結果と、保存した基準値の比較）
 - [x] 🟡 危険な API の呼び出し（`gets` / `strcpy` / `sprintf` など）と、定数でない書式文字列（CWE-134）（`detectors.rs`。出どころは引数・呼び出し結果・メモリで分けて確信度に反映）
-- [ ] 🟢 危険な API の検出の拡充：`scanf("%s")`、`strncpy` / `memcpy` の長さが定数でないもの、`system` / `popen` の非定数の引数（CWE-78）、`mktemp` / `tmpnam`（CWE-377）、`strlcpy` や `strcpy_s` など別の名前の関数、関数をまたぐ出どころ（汚染解析の要約と合わせる）
+- [x] 🟢 危険な API の検出の拡充：`scanf("%s")`（幅なし）、`system` / `popen` / `exec*` の非定数の引数（CWE-78）、`mktemp` / `tmpnam` / `tempnam`（CWE-377）、`malloc` / `calloc` の定数の大きさを超える書き込み（CWE-122）。bash では実在の `mktemp` と `execve` が出て、ls は 0 件
+- [ ] 🟢 危険な API の検出：`strncpy` / `memcpy` の長さが定数でないもの、`strlcpy` や `strcpy_s` など別の名前の関数、`snprintf` の戻り値を長さに使う誤り、関数をまたぐ出どころ（汚染解析の要約と合わせる）、確保の大きさが定数でない `malloc` の後の書き込み（CWE-122）
 - [x] 🟡 スタックのバッファオーバーフロー（CWE-121）：長さが定数の書き込み（`strcpy` / `memcpy` / `fgets` など）のコピー先が、`%frame` の中でフレームの終わりまでより大きく書かれるものを 0.9、次の物までを超えるものを 0.5 で報告（`StackOverflow`。リフタが `Lifted.frame_entry` を返す。bash / ls では 0 件）
 - [ ] 🟡 CWE-121 の拡充：長さが定数でない書き込みと、添字（ループ）による書き込み（`reach.rs` の値の範囲の解析を IR 向けに使えるか検討する）、DWARF があるときの変数の大きさ、スロットに分かれている変数（フレームポインタなしのコードで、大きさを命令のアクセス幅から見積もる）
 - [ ] 🟡 汚染解析：入力元（`read` / `recv` / `argv` / `getenv`）から危険な操作まで値を追う。関数ごとの要約をコールグラフの末端から作る
