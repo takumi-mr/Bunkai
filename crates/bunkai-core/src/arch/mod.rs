@@ -8,6 +8,7 @@ pub mod mips;
 pub mod ppc;
 pub mod riscv;
 pub mod x86;
+mod x86_switch;
 
 use crate::plugin::PluginRegistry;
 

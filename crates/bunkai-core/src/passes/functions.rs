@@ -241,9 +241,12 @@ fn explore(p: &Program, dec: &dyn CodeDecoder, start: u64, known: &HashSet<u64>)
             if !bin.is_exec(a) {
                 break;
             }
-            let Some(i) = dec.decode(bin, code, a) else {
+            let Some(mut i) = dec.decode(bin, code, a) else {
                 break;
             };
+            if i.flow == Flow::IndirectJump && i.targets.is_empty() {
+                i.targets = dec.jump_table(bin, &insns, &i);
+            }
             for (k, h) in bin.handlers.iter().enumerate().skip(first_handler) {
                 if h.start > a {
                     break;
