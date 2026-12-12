@@ -1,26 +1,44 @@
 //! x86 / x86-64.
 
 use super::capstone::{CsDecoder, CsEngine, Semantics, abs_imm_ref};
+use super::x86_switch;
 use crate::disasm::{Insn, hex_or_dec};
 use crate::loader::{Arch, Binary};
 use crate::plugin::{ArchPlugin, CodeDecoder, PluginInfo, PluginKind};
+use std::collections::BTreeMap;
 
 pub struct X86Plugin;
 
 struct X86;
 
+/// The mnemonic without the prefix Capstone folds into it (`notrack jmp`, `bnd ret`, `rep ret`).
+fn core(m: &str) -> &str {
+    m.rsplit(' ').next().unwrap_or(m)
+}
+
 impl Semantics for X86 {
     fn is_call(&self, m: &str, _op: &str) -> bool {
-        m == "call"
+        core(m) == "call"
     }
     fn is_ret(&self, m: &str, _op: &str) -> bool {
+        let m = core(m);
         m.starts_with("ret") || m == "iretq" || m == "iretd"
     }
     fn is_jump(&self, m: &str, _op: &str) -> bool {
+        let m = core(m);
         m.starts_with('j') || m.starts_with("loop")
     }
     fn is_unconditional(&self, m: &str, _op: &str) -> bool {
-        m == "jmp" || m == "ljmp"
+        matches!(core(m), "jmp" | "ljmp")
+    }
+    fn jump_table(
+        &self,
+        mode: Arch,
+        bin: &Binary,
+        before: &BTreeMap<u64, Insn>,
+        jump: &Insn,
+    ) -> Vec<u64> {
+        x86_switch::jump_table(mode, bin, before, jump)
     }
     fn is_halt(&self, m: &str) -> bool {
         matches!(m, "hlt" | "ud2" | "int3")

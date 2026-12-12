@@ -7,6 +7,9 @@ gcc -O1 -o hello_x64.elf hello.c
 # a shared library and an app that imports from it (they are linked by the loader's directory lookup)
 gcc -O1 -shared -fPIC -Wl,-soname,libgreet.so -o libgreet.so libgreet.c
 gcc -O1 -o app_dyn.elf app_dyn.c -L. -lgreet
+# jump tables (relative entries: gcc with CET's `notrack jmp`, and clang's plain `jmp`)
+gcc -O1 -o switch_gcc.elf switch.c
+clang -O1 -o switch_clang.elf switch.c
 # DWARF names: with the symbol table, and without it
 gcc -g -O1 -o dbg.elf dbg.c
 objcopy --strip-all --keep-section='.debug*' dbg.elf dbg_nosym.elf

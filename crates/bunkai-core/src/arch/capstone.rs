@@ -8,6 +8,7 @@ use crate::disasm::{Flow, Insn, last_operand_value};
 use crate::loader::{Arch, Binary, Endian};
 use crate::plugin::CodeDecoder;
 use capstone::{Capstone, InsnGroupType};
+use std::collections::BTreeMap;
 
 /// Per-architecture interpretation of Capstone output.
 pub trait Semantics: Send + Sync + 'static {
@@ -42,6 +43,17 @@ pub trait Semantics: Send + Sync + 'static {
     /// Branch through a register: the last operand is not a target address.
     fn register_branch(&self, _m: &str) -> bool {
         false
+    }
+    /// Where the indirect jump `jump` can go when it is a jump table, found from the
+    /// instructions decoded before it (see [`CodeDecoder::jump_table`]).
+    fn jump_table(
+        &self,
+        _mode: Arch,
+        _bin: &Binary,
+        _before: &BTreeMap<u64, Insn>,
+        _jump: &Insn,
+    ) -> Vec<u64> {
+        Vec::new()
     }
 }
 
@@ -227,6 +239,9 @@ impl<S: Semantics> CodeDecoder for CsDecoder<S> {
     }
     fn align(&self, _bin: &Binary, _addr: u64) -> u64 {
         align_of(self.0.mode)
+    }
+    fn jump_table(&self, bin: &Binary, before: &BTreeMap<u64, Insn>, jump: &Insn) -> Vec<u64> {
+        self.0.sem.jump_table(self.0.mode, bin, before, jump)
     }
 }
 

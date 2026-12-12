@@ -975,7 +975,8 @@ impl Lifter<'_> {
             .into_iter()
             .map(parse)
             .collect::<Option<Vec<_>>>();
-        let m = i.mnemonic.as_str();
+        // the CET prefix of `notrack jmp rax` changes nothing about the jump
+        let m = i.mnemonic.strip_prefix("notrack ").unwrap_or(&i.mnemonic);
         let width = |o: &Operand| match o {
             Operand::Reg(r) => r.bits,
             Operand::Mem(m) => m.size * 8,

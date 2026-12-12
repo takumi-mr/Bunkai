@@ -65,6 +65,17 @@ pub trait CodeDecoder {
     fn has_delay_slot(&self) -> bool {
         false
     }
+    /// The places an indirect jump can go, when the instructions before it (those already
+    /// decoded of the function, by address) show that it indexes a jump table; empty when
+    /// it is not one or the table cannot be read.
+    fn jump_table(
+        &self,
+        _bin: &Binary,
+        _before: &std::collections::BTreeMap<u64, Insn>,
+        _jump: &Insn,
+    ) -> Vec<u64> {
+        Vec::new()
+    }
 }
 
 /// Everything that is specific to an instruction set.
