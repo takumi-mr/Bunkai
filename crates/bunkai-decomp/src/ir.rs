@@ -790,6 +790,13 @@ fn parse_line(line: &str) -> Result<Item, String> {
         }
         _ => {}
     }
+    // `zext nneg` extends a value that is not negative: sign and zero extension agree, and
+    // reading it as signed keeps `(unsigned int)` casts out of the code
+    let opc = if opc == "zext" && split_word(rest).0 == "nneg" {
+        "sext"
+    } else {
+        opc
+    };
     let rest = strip_flags(rest);
     match opc {
         "add" | "sub" | "mul" | "and" | "or" | "xor" | "shl" | "lshr" | "ashr" | "sdiv"
