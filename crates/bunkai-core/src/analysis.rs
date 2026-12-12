@@ -32,6 +32,9 @@ pub struct Function {
     pub calls: Vec<u64>,
     /// this function only jumps to an import (PLT / IAT thunk / Mach-O stub)
     pub thunk_of: Option<String>,
+    /// the indirect jumps that are `switch` tables, by the address of the jump
+    #[serde(default)]
+    pub jump_tables: BTreeMap<u64, crate::disasm::JumpTable>,
 }
 
 impl Function {

@@ -258,6 +258,8 @@ struct Lifter<'a> {
     registers: Option<Registers>,
     base: u64,
     cur: Option<u64>,
+    /// the index of the jump table that the block's jump is about to use (see [`JumpTable`])
+    table_index: Option<String>,
     /// registers that survive the call or jump of an instruction (see [`clobber`])
     kept: HashMap<u64, clobber::Set>,
     used: std::collections::BTreeSet<u64>,
@@ -982,6 +984,21 @@ impl Lifter<'_> {
             Operand::Mem(m) => m.size * 8,
             Operand::Imm(_) => 64,
         };
+        // the value of the index register of a jump table, where it is read
+        if self.f.jump_tables.values().any(|t| t.index_at == i.addr)
+            && let Some(ops) = &parsed
+            && let Some((r, _)) = ops.iter().find_map(|o| match o {
+                Operand::Mem(m) => m.index,
+                _ => None,
+            })
+        {
+            let v = self.read_reg(r);
+            self.table_index = Some(if r.bits < 64 {
+                self.calc(format!("zext i{} {v} to i64", r.bits))
+            } else {
+                v
+            });
+        }
         let ok = parsed.and_then(|ops| {
             let w0 = ops.first().map(width).unwrap_or(64);
             self.semantic(i, m, &ops, w0, fall, last && noreturn)
@@ -1257,6 +1274,30 @@ impl Lifter<'_> {
                     } else {
                         self.ret();
                     }
+                    return Some(true);
+                }
+                None if let (Some(t), Some(index)) =
+                    (self.f.jump_tables.get(&i.addr), self.table_index.take()) =>
+                {
+                    // a `switch`: the destinations by index, anything else cannot happen
+                    let dead = self.dead_block(i.addr);
+                    let cases: Vec<String> = t
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .map(|(k, e)| {
+                            let to = if self.blocks.contains(e) {
+                                Self::label(*e)
+                            } else {
+                                dead.clone()
+                            };
+                            format!("i64 {k}, label {to}")
+                        })
+                        .collect();
+                    self.emit(format!(
+                        "switch i64 {index}, label {dead} [ {} ]",
+                        cases.join(" ")
+                    ));
                     return Some(true);
                 }
                 None => {
@@ -1581,6 +1622,7 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         registers: None,
         base: f.blocks.iter().map(|b| b.start).min().unwrap_or(f.addr),
         cur: None,
+        table_index: None,
         kept: clobber::kept(prog, f, abi, 0),
         used: Default::default(),
         slot_vars: BTreeMap::new(),
@@ -1676,6 +1718,7 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         let _ = writeln!(lf.out, "bb_{:x}:", b.start);
         lf.flags = None;
         lf.cur = None;
+        lf.table_index = None;
         lf.outgoing.clear();
         lf.st = heights.get(&b.start).copied().unwrap_or(Stack {
             rsp: None,

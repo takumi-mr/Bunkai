@@ -7,7 +7,7 @@
 //!   `lea base, [rip + table]; movsxd r, dword ptr [base + idx*4]; add r, base; jmp r`
 //! - entries that are addresses (older or 32-bit code): `jmp [idx*8 + table]`
 
-use crate::disasm::{Insn, last_operand_value};
+use crate::disasm::{Insn, JumpTable, last_operand_value};
 use crate::loader::{Arch, Binary};
 use std::collections::BTreeMap;
 
@@ -24,7 +24,7 @@ fn is_register(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric()) && !s.starts_with("0x")
 }
 
-/// `[base + index*scale]`: (base register, scale), the part inside the brackets.
+/// `[base + index*scale]`: (base register, scale).
 fn base_scaled(mem: &str) -> Option<(&str, u32)> {
     let inner = mem.split_once('[')?.1.split_once(']')?.0;
     let (base, index) = inner.split_once('+')?;
@@ -73,7 +73,12 @@ fn is_exec_all(bin: &Binary, targets: &[u64]) -> bool {
     !targets.is_empty() && targets.iter().all(|&t| bin.is_exec(t))
 }
 
-pub fn jump_table(mode: Arch, bin: &Binary, before: &BTreeMap<u64, Insn>, jump: &Insn) -> Vec<u64> {
+pub fn jump_table(
+    mode: Arch,
+    bin: &Binary,
+    before: &BTreeMap<u64, Insn>,
+    jump: &Insn,
+) -> Option<JumpTable> {
     let window: Vec<&Insn> = before
         .range(..jump.addr)
         .rev()
@@ -82,46 +87,38 @@ pub fn jump_table(mode: Arch, bin: &Binary, before: &BTreeMap<u64, Insn>, jump: 
         .collect();
     let ops = operands(jump);
     let [target] = ops.as_slice() else {
-        return Vec::new();
+        return None;
     };
 
-    let mut found = if target.contains('[') {
-        // jmp [idx*8 + table]
-        let Some((scale, table)) = absolute_scaled(target) else {
-            return Vec::new();
-        };
+    let (index_at, entries) = if target.contains('[') {
+        // jmp [idx*8 + table]: the jump reads the index
+        let (scale, table) = absolute_scaled(target)?;
         let size = mode.bits() / 8;
         if scale != size {
-            return Vec::new();
+            return None;
         }
-        let Some(n) = bound(&window) else {
-            return Vec::new();
-        };
-        (0..n)
+        let n = bound(&window)?;
+        let entries = (0..n)
             .map(|k| {
                 let bytes = bin.read(table + k * size as u64, size as usize)?;
                 let mut v = [0u8; 8];
                 v[..bytes.len()].copy_from_slice(bytes);
                 Some(u64::from_le_bytes(v))
             })
-            .collect::<Option<Vec<u64>>>()
+            .collect::<Option<Vec<u64>>>()?;
+        (jump.addr, entries)
     } else if is_register(target) {
-        relative_table(bin, &window, target)
+        relative_table(bin, &window, target)?
     } else {
-        None
-    }
-    .unwrap_or_default();
-    if !is_exec_all(bin, &found) {
-        return Vec::new();
-    }
-    found.sort_unstable();
-    found.dedup();
-    found
+        return None;
+    };
+    // an entry that is not code means this is not a table of destinations
+    is_exec_all(bin, &entries).then_some(JumpTable { index_at, entries })
 }
 
 /// `jmp reg` after `add reg, base` of a value loaded from `[base + idx*4]`, with
 /// `base` pointing at the table.
-fn relative_table(bin: &Binary, window: &[&Insn], reg: &str) -> Option<Vec<u64>> {
+fn relative_table(bin: &Binary, window: &[&Insn], reg: &str) -> Option<(u64, Vec<u64>)> {
     let (add, base) = window.iter().enumerate().find_map(|(k, i)| {
         let ops = operands(i);
         (i.mnemonic == "add" && ops.len() == 2 && ops[0] == reg && is_register(ops[1]))
@@ -143,11 +140,13 @@ fn relative_table(bin: &Binary, window: &[&Insn], reg: &str) -> Option<Vec<u64>>
             .position(|i| i.mnemonic == "lea" && operands(i).first() == Some(&base.as_str()))?;
     let table = window[lea].mem_ref?;
     let n = bound(&window[lea + 1..])?;
-    (0..n)
+    let entries = (0..n)
         .map(|k| {
             let b = bin.read(table + k * 4, 4)?;
             let rel = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
             Some((table as i64 + rel as i64) as u64)
         })
-        .collect()
+        .collect::<Option<Vec<u64>>>()?;
+    // the index is what the load reads: the register of its address
+    Some((window[load].addr, entries))
 }

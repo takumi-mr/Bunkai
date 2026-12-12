@@ -29,6 +29,16 @@ impl Flow {
     }
 }
 
+/// An indirect jump that indexes a table of destinations (a `switch`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JumpTable {
+    /// the instruction that reads the index register in an address: the jump itself, or the
+    /// load of the table entry before it. The index is the register's value there.
+    pub index_at: u64,
+    /// where each index goes: entry `k` is the destination for index `k`
+    pub entries: Vec<u64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Insn {
     pub addr: u64,

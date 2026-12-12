@@ -4,7 +4,7 @@
 //! meaning of an instruction (call? return? data reference?) is supplied per
 //! architecture through [`Semantics`].
 
-use crate::disasm::{Flow, Insn, last_operand_value};
+use crate::disasm::{Flow, Insn, JumpTable, last_operand_value};
 use crate::loader::{Arch, Binary, Endian};
 use crate::plugin::CodeDecoder;
 use capstone::{Capstone, InsnGroupType};
@@ -52,8 +52,8 @@ pub trait Semantics: Send + Sync + 'static {
         _bin: &Binary,
         _before: &BTreeMap<u64, Insn>,
         _jump: &Insn,
-    ) -> Vec<u64> {
-        Vec::new()
+    ) -> Option<JumpTable> {
+        None
     }
 }
 
@@ -240,7 +240,12 @@ impl<S: Semantics> CodeDecoder for CsDecoder<S> {
     fn align(&self, _bin: &Binary, _addr: u64) -> u64 {
         align_of(self.0.mode)
     }
-    fn jump_table(&self, bin: &Binary, before: &BTreeMap<u64, Insn>, jump: &Insn) -> Vec<u64> {
+    fn jump_table(
+        &self,
+        bin: &Binary,
+        before: &BTreeMap<u64, Insn>,
+        jump: &Insn,
+    ) -> Option<JumpTable> {
         self.0.sem.jump_table(self.0.mode, bin, before, jump)
     }
 }

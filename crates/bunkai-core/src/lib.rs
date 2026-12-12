@@ -16,7 +16,7 @@ pub mod signature;
 pub mod strings;
 
 pub use analysis::{Artifacts, BasicBlock, Function, Program, Xref, XrefKind};
-pub use disasm::{Flow, Insn};
+pub use disasm::{Flow, Insn, JumpTable};
 pub use loader::{Arch, Binary, Endian, Format, LoadOptions};
 pub use plugin::{
     AnalysisPass, ArchPlugin, CodeDecoder, LoaderPlugin, PluginInfo, PluginKind, PluginRegistry,

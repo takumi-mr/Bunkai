@@ -1695,6 +1695,7 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
         unlifted_mn: Vec::new(),
         extra: String::new(),
         cur: None,
+        table_index: None,
         kept: Default::default(),
         used: Default::default(),
         slot_vars: Default::default(),

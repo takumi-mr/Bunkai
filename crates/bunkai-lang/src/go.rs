@@ -3307,6 +3307,7 @@ done:
                     blocks: vec![],
                     calls: vec![],
                     thunk_of: None,
+                    jump_tables: Default::default(),
                 },
             );
         }
