@@ -1538,46 +1538,65 @@ fn rewrite_deferproc_list(
 }
 
 fn remove_deferreturn(stmts: &mut Vec<ast::Stmt>) {
-    let mut removed = HashSet::new();
-    remove_deferreturn_in(stmts, &mut removed);
-    if removed.is_empty() {
+    let mut dead = HashSet::new();
+    remove_deferreturn_in(stmts, &mut dead);
+    if dead.is_empty() {
         return;
     }
-    // The call's result is not a result of the function (it is whatever `rax` held), and the
-    // assignment that carried it into a `return` is gone with the call: when nothing else
-    // assigns the variable, the `return v` returns nothing.
-    let mut written = HashSet::new();
+    // The call's result is not a result of the function (it is whatever `rax` held). What is
+    // left of it are variables assigned from it by copies (phis), and `return v`: when
+    // nothing else assigns such a variable, it holds nothing, and the `return v` returns nothing.
+    let mut other: HashSet<String> = HashSet::new();
+    let mut copies: Vec<(String, String)> = vec![];
     for st in stmts.iter() {
         st.walk(&mut |s| match s {
+            ast::Stmt::Assign(v, ast::Expr::Var(u)) => copies.push((v.clone(), u.clone())),
             ast::Stmt::Assign(v, _) => {
-                written.insert(v.clone());
+                other.insert(v.clone());
             }
-            ast::Stmt::Results(vs, _) => written.extend(vs.iter().cloned()),
+            ast::Stmt::Results(vs, _) => other.extend(vs.iter().cloned()),
             _ => {}
         });
     }
-    removed.retain(|v| !written.contains(v));
-    if !removed.is_empty() {
-        void_returns_of(stmts, &removed);
+    dead.retain(|v| !other.contains(v));
+    loop {
+        let before = dead.len();
+        let blocked: HashSet<&String> = copies
+            .iter()
+            .filter(|(_, u)| !dead.contains(u))
+            .map(|(v, _)| v)
+            .collect();
+        for (v, u) in &copies {
+            if dead.contains(u) && !other.contains(v) && !blocked.contains(v) {
+                dead.insert(v.clone());
+            }
+        }
+        if dead.len() == before {
+            break;
+        }
     }
+    prune_dead(stmts, &dead);
 }
 
-fn void_returns_of(stmts: &mut [ast::Stmt], vars: &HashSet<String>) {
-    for st in stmts {
+fn prune_dead(stmts: &mut Vec<ast::Stmt>, dead: &HashSet<String>) {
+    stmts.retain(|st| {
+        !matches!(st, ast::Stmt::Assign(v, ast::Expr::Var(u)) if dead.contains(v) && dead.contains(u))
+    });
+    for st in stmts.iter_mut() {
         match st {
-            ast::Stmt::Return(Some(ast::Expr::Var(v))) if vars.contains(v) => {
+            ast::Stmt::Return(Some(ast::Expr::Var(v))) if dead.contains(v) => {
                 *st = ast::Stmt::Return(None);
             }
             ast::Stmt::If { then, els, .. } => {
-                void_returns_of(then, vars);
-                void_returns_of(els, vars);
+                prune_dead(then, dead);
+                prune_dead(els, dead);
             }
             ast::Stmt::While { body, .. }
             | ast::Stmt::DoWhile { body, .. }
-            | ast::Stmt::Loop(body) => void_returns_of(body, vars),
+            | ast::Stmt::Loop(body) => prune_dead(body, dead),
             ast::Stmt::Switch { cases, .. } => {
                 for c in cases {
-                    void_returns_of(&mut c.body, vars);
+                    prune_dead(&mut c.body, dead);
                 }
             }
             _ => {}
