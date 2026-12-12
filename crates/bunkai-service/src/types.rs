@@ -241,6 +241,9 @@ pub struct WorkspaceFile {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct Workspace {
     pub path: String,
+    /// the id of the file that is open
+    #[schema(required)]
+    pub current: Option<String>,
     pub files: Vec<WorkspaceFile>,
 }
 

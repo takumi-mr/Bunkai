@@ -15,6 +15,8 @@ export const en = {
     open: "Open…",
     add: "Add file…",
     workspace: "Workspace…",
+    files: "Files of the workspace",
+    role: { binary: "[exe]", library: "[lib]", debug: "[dbg]" },
     import: "Import",
     importTitle: "Load annotations",
     export: "Export",

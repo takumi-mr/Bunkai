@@ -448,6 +448,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/workspace/select": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Desktop only: open another file of the open workspace. */
+        post: operations["selectWorkspaceFile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/xrefs/{addr}": {
         parameters: {
             query?: never;
@@ -610,6 +627,9 @@ export interface components {
             sec_start: string;
             section: string;
             string: string | null;
+        };
+        IdRequest: {
+            id: string;
         };
         Import: {
             library: string;
@@ -827,6 +847,8 @@ export interface components {
         };
         /** @description The open workspace: a directory that holds the analysed files. */
         Workspace: {
+            /** @description the id of the file that is open */
+            current: string | null;
             files: components["schemas"]["WorkspaceFile"][];
             path: string;
         };
@@ -1658,6 +1680,37 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["PathRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Workspace"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    selectWorkspaceFile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IdRequest"];
             };
         };
         responses: {

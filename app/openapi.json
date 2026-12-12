@@ -958,6 +958,42 @@
         }
       }
     },
+    "/api/workspace/select": {
+      "post": {
+        "summary": "Desktop only: open another file of the open workspace.",
+        "operationId": "selectWorkspaceFile",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IdRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Workspace"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/xrefs/{addr}": {
       "get": {
         "operationId": "xrefs",
@@ -1580,6 +1616,17 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "IdRequest": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
           }
         }
       },
@@ -2375,9 +2422,17 @@
         "description": "The open workspace: a directory that holds the analysed files.",
         "required": [
           "path",
+          "current",
           "files"
         ],
         "properties": {
+          "current": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "the id of the file that is open"
+          },
           "files": {
             "type": "array",
             "items": {

@@ -16,6 +16,8 @@ export const ja: typeof en = {
     open: "開く…",
     add: "ファイルを追加…",
     workspace: "ワークスペース…",
+    files: "ワークスペースのファイル",
+    role: { binary: "[実行]", library: "[lib]", debug: "[debug]" },
     import: "読み込み",
     importTitle: "アノテーションを読み込む",
     export: "書き出し",

@@ -115,3 +115,4 @@ button.mini { padding: 0 5px; font-size: 11px; }
 .recent { list-style: none; margin: 6px 0 0; padding: 0; max-height: 180px; overflow: auto; }
 .recent li { padding: 3px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .recent a { cursor: pointer; color: var(--acc); }
+header select.files { max-width: 240px; }
