@@ -1705,7 +1705,13 @@ impl<'a> S<'a> {
             names[0] = self.var(d);
         }
         for (n, v) in used {
-            names[n] = self.var(&v);
+            // Block splitting can copy a read of the same result register: all copies share
+            // the one variable the call statement assigns.
+            if names[n] == "_" {
+                names[n] = self.var(&v);
+            } else {
+                self.vars.insert(v, names[n].clone());
+            }
         }
         Some(Stmt::Results(names, call.clone()))
     }
