@@ -36,7 +36,7 @@ fn java_constants(bin: &Binary) -> Vec<StringEntry> {
 }
 
 pub fn extract(bin: &Binary, min_len: usize) -> Vec<StringEntry> {
-    if bin.jvm.is_some() {
+    if bin.jvm.is_some() || bin.dex.is_some() {
         return java_constants(bin);
     }
     let mut out = Vec::new();

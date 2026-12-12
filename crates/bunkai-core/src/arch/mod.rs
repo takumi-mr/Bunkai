@@ -4,6 +4,7 @@ pub mod arm;
 pub mod arm64;
 mod arm64_switch;
 pub mod capstone;
+pub mod dalvik;
 pub mod jvm;
 pub mod mips;
 pub mod ppc;
@@ -23,6 +24,7 @@ pub(crate) fn register(r: &mut PluginRegistry) {
     r.add_arch(ppc::PpcPlugin);
     r.add_arch(riscv::RiscVPlugin);
     r.add_arch(jvm::JvmPlugin);
+    r.add_arch(dalvik::DalvikPlugin);
     r.add_arch(wasm::WasmPlugin);
 }
 

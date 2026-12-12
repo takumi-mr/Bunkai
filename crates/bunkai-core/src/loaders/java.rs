@@ -19,8 +19,8 @@ const FIRST_VERSION: u32 = 45;
 const ZIP_MAGIC: [u8; 4] = *b"PK\x03\x04";
 /// Limit on the unpacked classes of an archive, against decompression bombs.
 const MAX_UNPACKED: u64 = 512 << 20;
-const PAGE: u64 = 0x1000;
-const SLOT: u64 = 4;
+pub(super) const PAGE: u64 = 0x1000;
+pub(super) const SLOT: u64 = 4;
 
 const ACC_PUBLIC: u16 = 0x0001;
 const ACC_STATIC: u16 = 0x0008;
@@ -414,12 +414,12 @@ impl Class {
 
 // ------------------------------------------------------------------ names
 
-fn dotted(internal: &str) -> String {
+pub(super) fn dotted(internal: &str) -> String {
     internal.replace('/', ".")
 }
 
 /// Short names of the parameter types of a method descriptor: `int,String[]`.
-fn parameters(descriptor: &str) -> String {
+pub(super) fn parameters(descriptor: &str) -> String {
     let mut out = vec![];
     let mut dims = 0;
     let mut chars = descriptor.trim_start_matches('(').chars();
@@ -498,14 +498,14 @@ impl Overloads {
 
 /// A section of equally sized slots, one per name.
 #[derive(Default)]
-struct Slots {
-    base: u64,
-    names: Vec<String>,
+pub(super) struct Slots {
+    pub(super) base: u64,
+    pub(super) names: Vec<String>,
     index: HashMap<String, u64>,
 }
 
 impl Slots {
-    fn get(&mut self, key: &str, name: impl FnOnce() -> String) -> u64 {
+    pub(super) fn get(&mut self, key: &str, name: impl FnOnce() -> String) -> u64 {
         if let Some(&a) = self.index.get(key) {
             return a;
         }
@@ -516,7 +516,7 @@ impl Slots {
     }
 }
 
-fn page_after(addr: u64) -> u64 {
+pub(super) fn page_after(addr: u64) -> u64 {
     (addr + 1).next_multiple_of(PAGE)
 }
 

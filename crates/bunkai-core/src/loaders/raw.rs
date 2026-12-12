@@ -37,6 +37,7 @@ pub fn load_raw(path: &str, data: &[u8], arch: Arch, base: u64, big: bool) -> Bi
         arm_modes: vec![],
         handlers: vec![],
         jvm: None,
+        dex: None,
         wasm: None,
     }
 }
