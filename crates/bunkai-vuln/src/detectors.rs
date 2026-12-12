@@ -563,6 +563,27 @@ const WRITES: &[(&str, usize, Len)] = &[
     ("fread", 0, Len::Product(1, 2)),
 ];
 
+/// How many bytes a call writes, when the arguments say.
+fn write_len(ctx: &IrContext<'_>, len: Len, args: &[Value]) -> Option<u64> {
+    match len {
+        Len::CString(i) => args
+            .get(i)
+            .and_then(|s| ctx.c_string(s))
+            .map(|s| s.len() as u64 + 1),
+        Len::Arg(i) => args.get(i).and_then(constant),
+        Len::Format(i) => args
+            .get(i)
+            .and_then(|s| ctx.c_string(s))
+            .filter(|f| !f.contains('%'))
+            .map(|f| f.len() as u64 + 1),
+        Len::Product(i, j) => args
+            .get(i)
+            .and_then(constant)
+            .zip(args.get(j).and_then(constant))
+            .map(|(a, b)| a * b),
+    }
+}
+
 impl StackOverflow {
     fn meta() -> RuleMeta {
         RuleMeta {
@@ -649,23 +670,7 @@ impl Detector for StackOverflow {
             let Some((offset, root)) = frame_offset(ctx, dest, DEPTH) else {
                 continue;
             };
-            let written = match len {
-                Len::CString(i) => args
-                    .get(i)
-                    .and_then(|s| ctx.c_string(s))
-                    .map(|s| s.len() as u64 + 1),
-                Len::Arg(i) => args.get(i).and_then(constant),
-                Len::Format(i) => args
-                    .get(i)
-                    .and_then(|s| ctx.c_string(s))
-                    .filter(|f| !f.contains('%'))
-                    .map(|f| f.len() as u64 + 1),
-                Len::Product(i, j) => args
-                    .get(i)
-                    .and_then(constant)
-                    .zip(args.get(j).and_then(constant))
-                    .map(|(a, b)| a * b),
-            };
+            let written = write_len(ctx, len, args);
             let Some(written) = written.filter(|&n| n > 0) else {
                 continue;
             };
@@ -715,6 +720,338 @@ impl Detector for StackOverflow {
     }
 }
 
+// ------------------------------------------------------------------ heap buffer
+
+/// A write that is longer than the block that `malloc` / `calloc` gave, when both are constants
+/// (CWE-122).
+pub struct HeapOverflow;
+
+/// (allocator, the arguments that multiply to the size)
+const ALLOCATORS: &[(&str, &[usize])] = &[
+    ("malloc", &[0]),
+    ("calloc", &[0, 1]),
+    ("xmalloc", &[0]),
+    ("g_malloc", &[0]),
+    ("operator new", &[0]),
+];
+
+/// The allocation that `v` points into, and how far into it.
+fn heap_block<'a>(ctx: &IrContext<'a>, v: &Value, depth: usize) -> Option<(&'a Inst, i64)> {
+    let Value::Local(n) = v else { return None };
+    if depth == 0 {
+        return None;
+    }
+    let def = ctx.def(n)?;
+    match &def.op {
+        Op::Cast { v: x, .. } | Op::Copy(x) => heap_block(ctx, x, depth - 1),
+        Op::Gep { ptr, idx } if matches!(def.opty, Ty::Int(8) | Ty::UInt(8)) => {
+            let [Value::Int(k)] = idx.as_slice() else {
+                return None;
+            };
+            heap_block(ctx, ptr, depth - 1).map(|(c, o)| (c, o + i64::try_from(*k).unwrap_or(0)))
+        }
+        Op::Bin { op, a, b } if op == "add" => match (a, b) {
+            (x, Value::Int(k)) | (Value::Int(k), x) => {
+                heap_block(ctx, x, depth - 1).map(|(c, o)| (c, o + i64::try_from(*k).unwrap_or(0)))
+            }
+            _ => None,
+        },
+        Op::Call { callee, .. } => {
+            let name = ctx.callee_name(callee)?;
+            base(&name, |n| ALLOCATORS.iter().any(|a| a.0 == n))?;
+            Some((def, 0))
+        }
+        _ => None,
+    }
+}
+
+impl HeapOverflow {
+    fn meta() -> RuleMeta {
+        RuleMeta {
+            id: "heap-overflow".into(),
+            name: "Write past the end of a heap block".into(),
+            cwe: 122,
+            severity: Severity::High,
+            description: "a call writes more bytes than the block that malloc / calloc gave".into(),
+        }
+    }
+}
+
+impl Detector for HeapOverflow {
+    fn info(&self) -> RuleMeta {
+        Self::meta()
+    }
+
+    fn check_ir(&self, ctx: &IrContext<'_>, out: &mut Vec<Finding>) {
+        let rule = Self::meta();
+        for (inst, name, args) in calls(ctx) {
+            let Some(callee) = base(&name, |n| WRITES.iter().any(|w| w.0 == n)) else {
+                continue;
+            };
+            let &(_, at, len) = WRITES.iter().find(|w| w.0 == callee).unwrap();
+            let Some(dest) = args.get(at) else { continue };
+            let Some((alloc, offset)) = heap_block(ctx, dest, DEPTH) else {
+                continue;
+            };
+            let Op::Call {
+                callee: alloc_callee,
+                args: alloc_args,
+            } = &alloc.op
+            else {
+                continue;
+            };
+            let alloc_name = ctx.callee_name(alloc_callee).unwrap_or_default();
+            let Some(&(_, factors)) = ALLOCATORS
+                .iter()
+                .find(|a| base(&alloc_name, |n| n == a.0).is_some())
+            else {
+                continue;
+            };
+            let size = factors
+                .iter()
+                .map(|&i| alloc_args.get(i).and_then(constant))
+                .try_fold(1u64, |acc, f| f.map(|f| acc.saturating_mul(f)));
+            let (Some(size), Some(written)) = (size, write_len(ctx, len, args)) else {
+                continue;
+            };
+            let room = i64::try_from(size).unwrap_or(i64::MAX) - offset;
+            if written == 0 || i64::try_from(written).unwrap_or(i64::MAX) <= room {
+                continue;
+            }
+            let hit = Hit {
+                severity: Severity::High,
+                confidence: 0.85,
+                message: format!(
+                    "`{callee}` writes {written} bytes into a block of {size} bytes from `{}`{}",
+                    alloc_name.trim_start_matches('_'),
+                    if offset != 0 {
+                        format!(", at offset {offset}")
+                    } else {
+                        String::new()
+                    }
+                ),
+                path: vec![step(
+                    ctx,
+                    Some(alloc),
+                    StepKind::Source,
+                    format!("a block of {size} bytes"),
+                )],
+                note: "the write runs into the memory after the block (the heap's own data, or another block)".into(),
+            };
+            out.push(finding(ctx, &rule, inst, hit));
+        }
+    }
+}
+
+// ------------------------------------------------------------------ system / popen
+
+/// A command that the program does not fix (CWE-78).
+pub struct CommandInjection;
+
+/// (callee, index of the command)
+const COMMANDS: &[(&str, usize)] = &[
+    ("system", 0),
+    ("popen", 0),
+    ("wsystem", 0),
+    ("execl", 0),
+    ("execlp", 0),
+    ("execle", 0),
+    ("execv", 0),
+    ("execvp", 0),
+    ("execve", 0),
+    ("WinExec", 0),
+    ("ShellExecuteA", 2),
+    ("ShellExecuteW", 2),
+];
+
+impl CommandInjection {
+    fn meta() -> RuleMeta {
+        RuleMeta {
+            id: "command-injection".into(),
+            name: "Command that is not a constant".into(),
+            cwe: 78,
+            severity: Severity::High,
+            description: "the command of system / popen / exec* is not a constant, so what runs can be chosen from outside".into(),
+        }
+    }
+}
+
+impl Detector for CommandInjection {
+    fn info(&self) -> RuleMeta {
+        Self::meta()
+    }
+
+    fn check_ir(&self, ctx: &IrContext<'_>, out: &mut Vec<Finding>) {
+        let rule = Self::meta();
+        for (inst, name, args) in calls(ctx) {
+            let Some(callee) = base(name.trim_start_matches('_'), |n| {
+                COMMANDS.iter().any(|c| c.0 == n)
+            }) else {
+                continue;
+            };
+            let &(_, at) = COMMANDS.iter().find(|c| c.0 == callee).unwrap();
+            let Some(command) = args.get(at) else {
+                continue;
+            };
+            if matches!(command, Value::Undef | Value::Null | Value::Int(_)) {
+                continue;
+            }
+            let (origin, path) = path_of(ctx, command);
+            let t = origin.iter().map(taint).fold(0.0, f32::max);
+            if t == 0.0 {
+                continue;
+            }
+            let hit = Hit {
+                severity: Severity::High,
+                confidence: t,
+                message: format!("the command of `{callee}` is not a constant"),
+                path,
+                note: "a shell metacharacter or another path in the command runs what the caller did not choose".into(),
+            };
+            out.push(finding(ctx, &rule, inst, hit));
+        }
+    }
+}
+
+// ------------------------------------------------------------------ scanf
+
+/// `scanf("%s")` with no width: the input has no bound (CWE-120).
+pub struct UnboundedScan;
+
+/// (callee, index of the format, does it read what the outside sent)
+const SCANNERS: &[(&str, usize, bool)] = &[
+    ("scanf", 0, true),
+    ("fscanf", 1, true),
+    ("isoc99_scanf", 0, true),
+    ("isoc99_fscanf", 1, true),
+    ("sscanf", 1, false),
+    ("isoc99_sscanf", 1, false),
+    ("wscanf", 0, true),
+];
+
+/// Does the format have a `%s` or `%[` that stores without a width?
+fn has_unbounded_scan(format: &str) -> bool {
+    let mut it = format.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '%' {
+            continue;
+        }
+        if it.peek() == Some(&'%') {
+            it.next();
+            continue;
+        }
+        let mut suppressed = false;
+        let mut width = false;
+        while let Some(&n) = it.peek() {
+            match n {
+                '*' => suppressed = true,
+                '0'..='9' => width = true,
+                'h' | 'l' | 'L' | 'q' | 'j' | 'z' | 't' | 'm' => {}
+                _ => break,
+            }
+            it.next();
+        }
+        if matches!(it.next(), Some('s' | 'S' | '[')) && !suppressed && !width {
+            return true;
+        }
+    }
+    false
+}
+
+impl UnboundedScan {
+    fn meta() -> RuleMeta {
+        RuleMeta {
+            id: "unbounded-scan".into(),
+            name: "scanf conversion without a width".into(),
+            cwe: 120,
+            severity: Severity::High,
+            description: "a `%s` or `%[` of scanf stores as much as the input holds".into(),
+        }
+    }
+}
+
+impl Detector for UnboundedScan {
+    fn info(&self) -> RuleMeta {
+        Self::meta()
+    }
+
+    fn check_ir(&self, ctx: &IrContext<'_>, out: &mut Vec<Finding>) {
+        let rule = Self::meta();
+        for (inst, name, args) in calls(ctx) {
+            let Some(callee) = base(name.trim_start_matches('_'), |n| {
+                SCANNERS.iter().any(|c| c.0 == n)
+            }) else {
+                continue;
+            };
+            let &(_, at, from_outside) = SCANNERS.iter().find(|c| c.0 == callee).unwrap();
+            let Some(format) = args.get(at).and_then(|f| ctx.c_string(f)) else {
+                continue;
+            };
+            if !has_unbounded_scan(&format) {
+                continue;
+            }
+            let hit = Hit {
+                severity: Severity::High,
+                // `sscanf` reads a string that the program already has
+                confidence: if from_outside { 0.8 } else { 0.45 },
+                message: format!("`{callee}` with {format:?} stores a string of any length"),
+                path: vec![],
+                note: "a width in the conversion (`%15s`) limits what is stored".into(),
+            };
+            out.push(finding(ctx, &rule, inst, hit));
+        }
+    }
+}
+
+// ------------------------------------------------------------------ mktemp
+
+/// A temporary file name that another process can take before it is opened (CWE-377).
+pub struct InsecureTemp;
+
+/// (callee, confidence)
+const TEMP_NAMES: &[(&str, f32)] = &[
+    ("mktemp", 0.9),
+    ("tmpnam", 0.85),
+    ("tmpnam_r", 0.85),
+    ("tempnam", 0.8),
+];
+
+impl InsecureTemp {
+    fn meta() -> RuleMeta {
+        RuleMeta {
+            id: "insecure-temp".into(),
+            name: "Predictable temporary file name".into(),
+            cwe: 377,
+            severity: Severity::Medium,
+            description: "mktemp / tmpnam / tempnam give a name, not a file: it can be taken before it is opened".into(),
+        }
+    }
+}
+
+impl Detector for InsecureTemp {
+    fn info(&self) -> RuleMeta {
+        Self::meta()
+    }
+
+    fn check_ir(&self, ctx: &IrContext<'_>, out: &mut Vec<Finding>) {
+        let rule = Self::meta();
+        for (inst, name, _) in calls(ctx) {
+            let Some(callee) = base(&name, |n| TEMP_NAMES.iter().any(|t| t.0 == n)) else {
+                continue;
+            };
+            let &(_, confidence) = TEMP_NAMES.iter().find(|t| t.0 == callee).unwrap();
+            let hit = Hit {
+                severity: Severity::Medium,
+                confidence,
+                message: format!("`{callee}` returns a name that is not reserved"),
+                path: vec![],
+                note: "use `mkstemp`, which creates the file with the name".into(),
+            };
+            out.push(finding(ctx, &rule, inst, hit));
+        }
+    }
+}
+
 /// The detectors that [`crate::Scanner::builtin`] runs.
 pub fn builtin() -> Vec<Arc<dyn Detector>> {
     vec![
@@ -722,6 +1059,10 @@ pub fn builtin() -> Vec<Arc<dyn Detector>> {
         Arc::new(UnboundedCopy),
         Arc::new(FormatString),
         Arc::new(StackOverflow),
+        Arc::new(HeapOverflow),
+        Arc::new(CommandInjection),
+        Arc::new(UnboundedScan),
+        Arc::new(InsecureTemp),
     ]
 }
 
@@ -738,6 +1079,17 @@ mod tests {
         assert!(!has_string_conversion("%d and %5.2f"));
         assert!(!has_string_conversion("100%% sure"));
         assert!(!has_string_conversion("%lu bytes"));
+    }
+
+    #[test]
+    fn a_scan_conversion_needs_a_width() {
+        assert!(has_unbounded_scan("%s"));
+        assert!(has_unbounded_scan("%d %ls"));
+        assert!(has_unbounded_scan("%[a-z]"));
+        assert!(!has_unbounded_scan("%15s"));
+        assert!(!has_unbounded_scan("%*s"));
+        assert!(!has_unbounded_scan("%d%%s"));
+        assert!(!has_unbounded_scan("%d"));
     }
 
     #[test]
