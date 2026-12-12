@@ -1465,11 +1465,23 @@
           "library",
           "slot",
           "stub",
-          "thunk"
+          "thunk",
+          "linked"
         ],
         "properties": {
           "library": {
             "type": "string"
+          },
+          "linked": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Linked",
+                "description": "the export of a library file that the import resolves to"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "name": {
             "type": "string"
@@ -1679,6 +1691,22 @@
             "type": "string"
           },
           "name": {
+            "type": "string"
+          }
+        }
+      },
+      "Linked": {
+        "type": "object",
+        "description": "An import's destination in a library file next to the analysed file.",
+        "required": [
+          "file",
+          "addr"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string"
+          },
+          "file": {
             "type": "string"
           }
         }

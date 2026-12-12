@@ -171,6 +171,18 @@ impl Project {
             .ok_or_else(|| Error::not_found("the project has no binary"))
     }
 
+    /// Where the libraries of the project's binaries are: its library files.
+    pub fn libraries(&self) -> crate::link::Libraries {
+        crate::link::Libraries::Files(
+            self.manifest
+                .files
+                .iter()
+                .filter(|e| e.role == Role::Library)
+                .map(|e| self.file_path(e))
+                .collect(),
+        )
+    }
+
     pub fn file_path(&self, e: &Entry) -> PathBuf {
         // resolve `../` against the parent, so it does not show up in titles
         if let Some(beside) = e.path.strip_prefix("../")

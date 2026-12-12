@@ -36,7 +36,7 @@ export function SymbolPanel() {
       case "imports":
         return {
           cols: [{ label: t("symbols.name"), cls: "n" }, { label: t("symbols.library"), cls: "d" }, { label: t("symbols.slot"), cls: "a" }],
-          rows: (syms?.imports ?? []).filter(i => m(i.name, i.library)).map(i => ({ key: i.slot + i.name, go: i.thunk ?? i.stub ?? i.slot, cells: [i.name, i.library, i.slot] })),
+          rows: (syms?.imports ?? []).filter(i => m(i.name, i.library)).map(i => ({ key: i.slot + i.name, go: i.thunk ?? i.stub ?? i.slot, cells: [i.name, i.linked ? i.linked.file.split(/[\\/]/).pop() ?? i.library : i.library, i.slot], title: i.linked ? `${i.linked.file} ${i.linked.addr}` : i.name })),
         };
       case "exports":
         return {
