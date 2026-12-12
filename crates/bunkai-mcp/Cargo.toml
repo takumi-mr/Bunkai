@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 bunkai-core = { version = "0.1.0", path = "../bunkai-core" } # x-release-please-version
 bunkai-debug = { version = "0.1.0", path = "../bunkai-debug" } # x-release-please-version

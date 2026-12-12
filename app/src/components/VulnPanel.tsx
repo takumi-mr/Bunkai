@@ -8,7 +8,8 @@ const RANK: Record<VulnSeverity, number> = { critical: 0, high: 1, medium: 2, lo
 const LEVELS = [0, 0.3, 0.5, 0.7, 0.9];
 
 /** the place a finding is reported at: `name+0x10` */
-const where = (f: VulnFinding) => (f.location.func_name ? `${f.location.func_name}  ${f.location.addr}` : f.location.addr);
+const where = (f: VulnFinding) =>
+  f.location.func_name ? `${f.location.func_name}  ${f.location.addr}` : f.location.addr;
 
 export function VulnPanel() {
   const { t } = useTranslation();
@@ -17,16 +18,31 @@ export function VulnPanel() {
   const [cwe, setCwe] = useState("");
   const [q, setQ] = useState("");
 
-  const cwes = useMemo(() => [...new Set((vulns?.findings ?? []).map(f => f.cwe))].sort((a, b) => parseInt(a.slice(4)) - parseInt(b.slice(4))), [vulns]);
+  const cwes = useMemo(
+    () =>
+      [...new Set((vulns?.findings ?? []).map(f => f.cwe))].sort((a, b) => parseInt(a.slice(4)) - parseInt(b.slice(4))),
+    [vulns],
+  );
 
   // (the finding, its index in the report) by severity, then confidence, then address
   const shown = useMemo(() => {
     const needle = q.toLowerCase();
     return (vulns?.findings ?? [])
       .map((f, i) => ({ f, i }))
-      .filter(({ f }) => f.confidence >= min && (!cwe || f.cwe === cwe)
-        && (!needle || f.message.toLowerCase().includes(needle) || (f.location.func_name ?? "").toLowerCase().includes(needle)))
-      .sort((a, b) => RANK[a.f.severity] - RANK[b.f.severity] || b.f.confidence - a.f.confidence || (big(a.f.location.addr) < big(b.f.location.addr) ? -1 : 1));
+      .filter(
+        ({ f }) =>
+          f.confidence >= min &&
+          (!cwe || f.cwe === cwe) &&
+          (!needle ||
+            f.message.toLowerCase().includes(needle) ||
+            (f.location.func_name ?? "").toLowerCase().includes(needle)),
+      )
+      .sort(
+        (a, b) =>
+          RANK[a.f.severity] - RANK[b.f.severity] ||
+          b.f.confidence - a.f.confidence ||
+          (big(a.f.location.addr) < big(b.f.location.addr) ? -1 : 1),
+      );
   }, [vulns, min, cwe, q]);
 
   const functions = useMemo(() => new Set(shown.map(({ f }) => f.location.func ?? f.location.addr)).size, [shown]);
@@ -45,14 +61,24 @@ export function VulnPanel() {
           {vulnsBusy ? t("vulns.scanning") : t(vulns ? "vulns.rescan" : "vulns.scan")}
         </button>
         <select value={min} onChange={e => setMin(Number(e.target.value))}>
-          {LEVELS.map(l => <option key={l} value={l}>{t("vulns.minConfidence", { value: l.toFixed(1) })}</option>)}
+          {LEVELS.map(l => (
+            <option key={l} value={l}>
+              {t("vulns.minConfidence", { value: l.toFixed(1) })}
+            </option>
+          ))}
         </select>
         <select value={cwe} onChange={e => setCwe(e.target.value)}>
           <option value="">{t("vulns.allCwe")}</option>
-          {cwes.map(c => <option key={c} value={c}>{c}</option>)}
+          {cwes.map(c => (
+            <option key={c} value={c}>
+              {c}
+            </option>
+          ))}
         </select>
       </div>
-      {vulns && <input className="filter" placeholder={t("vulns.filter")} value={q} onChange={e => setQ(e.target.value)} />}
+      {vulns && (
+        <input className="filter" placeholder={t("vulns.filter")} value={q} onChange={e => setQ(e.target.value)} />
+      )}
       {!vulns ? (
         <div className="empty">{vulnsBusy ? t("vulns.scanning") : t("vulns.notScanned")}</div>
       ) : (
@@ -72,14 +98,38 @@ export function VulnPanel() {
           </div>
           {sel && (
             <div className="vdetail">
-              <div className="vt"><span className={"sev " + sel.severity}>{t(`vulns.severity.${sel.severity}`)}</span> {sel.cwe} · {t("vulns.confidence")} {sel.confidence.toFixed(2)}</div>
+              <div className="vt">
+                <span className={"sev " + sel.severity}>{t(`vulns.severity.${sel.severity}`)}</span> {sel.cwe} ·{" "}
+                {t("vulns.confidence")} {sel.confidence.toFixed(2)}
+              </div>
               <div className="vmsg">{sel.message}</div>
               <dl>
-                <dt>{t("vulns.rule")}</dt><dd>{rule ? `${rule.name} (${sel.rule})` : sel.rule}</dd>
-                <dt>{t("vulns.where")}</dt><dd><span className="tok addr" onClick={() => void go(sel.location.addr)}>{where(sel)}</span></dd>
-                {sel.evidence.insn && <><dt>{t("vulns.instruction")}</dt><dd className="mono">{sel.evidence.insn}</dd></>}
-                {sel.evidence.ir && <><dt>{t("vulns.ir")}</dt><dd className="mono">{sel.evidence.ir}</dd></>}
-                {sel.evidence.note && <><dt>{t("vulns.note")}</dt><dd>{sel.evidence.note}</dd></>}
+                <dt>{t("vulns.rule")}</dt>
+                <dd>{rule ? `${rule.name} (${sel.rule})` : sel.rule}</dd>
+                <dt>{t("vulns.where")}</dt>
+                <dd>
+                  <span className="tok addr" onClick={() => void go(sel.location.addr)}>
+                    {where(sel)}
+                  </span>
+                </dd>
+                {sel.evidence.insn && (
+                  <>
+                    <dt>{t("vulns.instruction")}</dt>
+                    <dd className="mono">{sel.evidence.insn}</dd>
+                  </>
+                )}
+                {sel.evidence.ir && (
+                  <>
+                    <dt>{t("vulns.ir")}</dt>
+                    <dd className="mono">{sel.evidence.ir}</dd>
+                  </>
+                )}
+                {sel.evidence.note && (
+                  <>
+                    <dt>{t("vulns.note")}</dt>
+                    <dd>{sel.evidence.note}</dd>
+                  </>
+                )}
               </dl>
               {sel.evidence.path.length > 0 && (
                 <div className="vpath">

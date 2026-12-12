@@ -40,7 +40,8 @@ export const api = {
   rename: (addr: string, name: string) => body(client.POST("/api/rename", { body: { addr, name } })),
   setLang: (name: string) => body(client.POST("/api/lang", { body: { name } })),
   setDataModel: (name: string) => body(client.POST("/api/data_model", { body: { name } })),
-  renameVar: (addr: string, slot: string, name: string) => body(client.POST("/api/rename_var", { body: { addr, slot, name } })),
+  renameVar: (addr: string, slot: string, name: string) =>
+    body(client.POST("/api/rename_var", { body: { addr, slot, name } })),
   editStruct: (addr: string, change: StructChange) => body(client.POST("/api/struct", { body: { addr, ...change } })),
   suggestions: () => body(client.GET("/api/suggestions")),
   /** accept (becomes a user name / comment) or reject a provisional AI name; `slot` for a variable */
@@ -50,13 +51,22 @@ export const api = {
 
   /** analyse an in-memory file (picked or dropped) */
   openFile: async (file: File, raw: RawOptions = {}) =>
-    body(client.POST("/api/upload", {
-      params: { query: { name: file.name, arch: raw.arch ?? undefined, base: raw.base ?? undefined, big_endian: raw.big_endian } },
-      // sent as is; the generated type of a binary body is a number array
-      body: (await file.arrayBuffer()) as unknown as number[],
-      bodySerializer: b => b as unknown as ArrayBuffer,
-      headers: { "content-type": "application/octet-stream" },
-    })),
+    body(
+      client.POST("/api/upload", {
+        params: {
+          query: {
+            name: file.name,
+            arch: raw.arch ?? undefined,
+            base: raw.base ?? undefined,
+            big_endian: raw.big_endian,
+          },
+        },
+        // sent as is; the generated type of a binary body is a number array
+        body: (await file.arrayBuffer()) as unknown as number[],
+        bodySerializer: b => b as unknown as ArrayBuffer,
+        headers: { "content-type": "application/octet-stream" },
+      }),
+    ),
   /** the annotations of the open file (browser mode downloads them from `exportUrl`) */
   exportUrl: "/api/project",
   importAnnotations: (annotations: Record<string, never>) => body(client.POST("/api/project", { body: annotations })),

@@ -3,6 +3,9 @@ name = "bunkai-core"
 version.workspace = true
 edition.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 capstone = "0.14.0"
 gimli = { version = "0.34.1", default-features = false, features = ["read"] }

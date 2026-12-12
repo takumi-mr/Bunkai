@@ -1,0 +1,7 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "endOfLine": "lf",
+  "printWidth": 120,
+  "arrowParens": "avoid",
+  "ignorePatterns": ["dist", "src-tauri", "src/schema.d.ts", "**/*.css", "**/*.json", "**/*.md", "**/*.html"]
+}

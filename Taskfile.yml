@@ -136,14 +136,18 @@ tasks:
   # --- checks ---
 
   fmt:
-    desc: Format the Rust code
+    desc: Format the Rust code (rustfmt) and the frontend (oxfmt)
+    deps: [install]
     cmds:
       - cargo fmt --all
+      - cd app && bun run fmt
 
   fmt:check:
-    desc: Check formatting
+    desc: Check formatting (rustfmt and oxfmt)
+    deps: [install]
     cmds:
       - cargo fmt --all --check
+      - cd app && bun run fmt:check
 
   lint:
     desc: Generated types, oxlint, UI type check and clippy (warnings are errors)

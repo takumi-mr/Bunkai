@@ -8,6 +8,9 @@ license.workspace = true
 # `cdylib` is the WebAssembly module of the GUI; `rlib` is for the tests and Rust users
 crate-type = ["rlib", "cdylib"]
 
+[lints]
+workspace = true
+
 [dependencies]
 
 [dev-dependencies]

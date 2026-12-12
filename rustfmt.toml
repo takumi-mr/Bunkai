@@ -1,0 +1,12 @@
+# Stable options only, spelled out so the style does not depend on rustfmt's defaults.
+# These values equal the 2024 style edition's defaults, so they do not reformat the code.
+edition = "2024"
+style_edition = "2024"
+max_width = 100
+tab_spaces = 4
+hard_tabs = false
+use_small_heuristics = "Default"
+# "Auto" keeps CRLF checkouts on Windows passing the check; the repository itself stores LF
+newline_style = "Auto"
+reorder_imports = true
+reorder_modules = true

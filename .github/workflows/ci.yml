@@ -24,9 +24,9 @@ jobs:
         with:
           version: 3.x
           repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: oven-sh/setup-bun@v2
       - name: Format
         run: task fmt:check
-      - uses: oven-sh/setup-bun@v2
       # the workspace includes the Tauri app; LLVM 18 lets the decompiler tests run
       - name: System deps
         run: |

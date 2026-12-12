@@ -10,6 +10,9 @@ description = "Lift machine code to LLVM IR and simplify it with LLVM (decompile
 # Without it the lifter still works and `opt` from PATH is used when present.
 llvm = ["dep:inkwell"]
 
+[lints]
+workspace = true
+
 [dependencies]
 bunkai-core = { version = "0.1.0", path = "../bunkai-core" } # x-release-please-version
 inkwell = { version = "0.11.0", default-features = false, features = ["llvm18-1-prefer-dynamic", "target-x86", "target-aarch64", "target-riscv"], optional = true }

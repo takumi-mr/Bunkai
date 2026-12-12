@@ -7,7 +7,11 @@ import type { Workspace } from "../types";
 const RECENT_KEY = "bunkai.recentWorkspaces";
 
 function recent(): string[] {
-  try { return JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]") as string[]; } catch { return []; }
+  try {
+    return JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]") as string[];
+  } catch {
+    return [];
+  }
 }
 
 function remember(path: string) {
@@ -37,12 +41,19 @@ export function WorkspaceDialog() {
 
   const pick = async (make: boolean) => {
     const { open } = await import("@tauri-apps/plugin-dialog");
-    const path = await open({ directory: true, multiple: false, title: t(make ? "workspace.create" : "workspace.open") });
+    const path = await open({
+      directory: true,
+      multiple: false,
+      title: t(make ? "workspace.create" : "workspace.open"),
+    });
     if (typeof path === "string") await enter(path, make);
   };
 
   return (
-    <div className="overlay" onClick={e => e.target === e.currentTarget && info && workspaceDialog && setWorkspaceDialog(false)}>
+    <div
+      className="overlay"
+      onClick={e => e.target === e.currentTarget && info && workspaceDialog && setWorkspaceDialog(false)}
+    >
       <div className="card">
         <h2>{t("workspace.title")}</h2>
         <div className="dim">{t("workspace.lead")}</div>
@@ -54,11 +65,19 @@ export function WorkspaceDialog() {
           <>
             <div className="dim">{t("workspace.recent")}</div>
             <ul className="recent">
-              {paths.map(p => <li key={p}><a onClick={() => enter(p, false)} title={p}>{p}</a></li>)}
+              {paths.map(p => (
+                <li key={p}>
+                  <a onClick={() => enter(p, false)} title={p}>
+                    {p}
+                  </a>
+                </li>
+              ))}
             </ul>
           </>
         )}
-        <div className="row2 end">{info && workspaceDialog && <button onClick={() => setWorkspaceDialog(false)}>{t("common.close")}</button>}</div>
+        <div className="row2 end">
+          {info && workspaceDialog && <button onClick={() => setWorkspaceDialog(false)}>{t("common.close")}</button>}
+        </div>
       </div>
     </div>
   );

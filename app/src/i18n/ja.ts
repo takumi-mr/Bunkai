@@ -135,7 +135,14 @@ export const ja: typeof en = {
     ir: "IR",
     note: "理由",
     path: "経路",
-    step: { source: "出どころ", propagate: "受け渡し", branch: "分岐", call: "呼び出し", return: "戻り", sink: "到達点" },
+    step: {
+      source: "出どころ",
+      propagate: "受け渡し",
+      branch: "分岐",
+      call: "呼び出し",
+      return: "戻り",
+      sink: "到達点",
+    },
     marker: "{{rule}}（{{cwe}}）: {{message}}",
   },
   symbols: {

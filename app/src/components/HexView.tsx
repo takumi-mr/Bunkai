@@ -18,11 +18,21 @@ export function HexView() {
     let start = at - (at % 16n) - 256n;
     if (sec && start < big(sec.addr)) start = big(sec.addr);
     if (start < 0n) start = 0n;
-    api.hex(hex(start)).then(d => { setDump(d); setErr(null); }).catch(e => setErr(e.message));
+    api
+      .hex(hex(start))
+      .then(d => {
+        setDump(d);
+        setErr(null);
+      })
+      .catch(e => setErr(e.message));
   };
 
-  useEffect(() => { if (info) load(big(cur ?? info.sections[0]?.addr ?? "0x0")); }, [cur, info]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { selRef.current?.scrollIntoView({ block: "center" }); }, [dump]);
+  useEffect(() => {
+    if (info) load(big(cur ?? info.sections[0]?.addr ?? "0x0"));
+  }, [cur, info]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    selRef.current?.scrollIntoView({ block: "center" });
+  }, [dump]);
 
   if (err) return <div className="empty">{err}</div>;
   if (!dump) return null;
@@ -39,10 +49,26 @@ export function HexView() {
           {chunk.map((b, j) => {
             const addr = hex(a + BigInt(j));
             const sel = addr === cur;
-            return <span key={j} ref={sel ? selRef : undefined} className={"b" + (b === "00" ? " z" : "") + (sel ? " sel" : "")} onClick={() => select(addr)}>{b}</span>;
+            return (
+              <span
+                key={j}
+                ref={sel ? selRef : undefined}
+                className={"b" + (b === "00" ? " z" : "") + (sel ? " sel" : "")}
+                onClick={() => select(addr)}
+              >
+                {b}
+              </span>
+            );
           })}
         </span>
-        <span className="as">{chunk.map(b => { const c = parseInt(b, 16); return c >= 32 && c < 127 ? String.fromCharCode(c) : "."; }).join("")}</span>
+        <span className="as">
+          {chunk
+            .map(b => {
+              const c = parseInt(b, 16);
+              return c >= 32 && c < 127 ? String.fromCharCode(c) : ".";
+            })
+            .join("")}
+        </span>
       </div>,
     );
   }

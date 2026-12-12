@@ -115,23 +115,53 @@ export class Emulator {
     return this.scratch(this.x.emu_read(this.h, addr, len)).slice();
   }
 
-  reset(pc: bigint, sp: bigint) { this.x.emu_reset(this.h, pc, sp); }
+  reset(pc: bigint, sp: bigint) {
+    this.x.emu_reset(this.h, pc, sp);
+  }
   /** execute up to `max` instructions; returns the index into `STOPS` */
-  run(max: number): StopKind { return STOPS[this.x.emu_run(this.h, max)] ?? "fault"; }
+  run(max: number): StopKind {
+    return STOPS[this.x.emu_run(this.h, max)] ?? "fault";
+  }
   /** the address, word or exit code that goes with the last stop */
-  info(): bigint { return this.x.emu_info(this.h); }
-  steps(): bigint { return this.x.emu_steps(this.h); }
-  pc(): bigint { return this.x.emu_pc(this.h); }
-  setPc(pc: bigint) { this.x.emu_set_pc(this.h, pc); }
-  reg(i: number): bigint { return this.x.emu_reg(this.h, i); }
-  setReg(i: number, v: bigint) { this.x.emu_set_reg(this.h, i, v); }
-  regs(): bigint[] { return this.names.map((_, i) => this.reg(i)); }
+  info(): bigint {
+    return this.x.emu_info(this.h);
+  }
+  steps(): bigint {
+    return this.x.emu_steps(this.h);
+  }
+  pc(): bigint {
+    return this.x.emu_pc(this.h);
+  }
+  setPc(pc: bigint) {
+    this.x.emu_set_pc(this.h, pc);
+  }
+  reg(i: number): bigint {
+    return this.x.emu_reg(this.h, i);
+  }
+  setReg(i: number, v: bigint) {
+    this.x.emu_set_reg(this.h, i, v);
+  }
+  regs(): bigint[] {
+    return this.names.map((_, i) => this.reg(i));
+  }
   /** what the program printed since the last call */
-  output(): Uint8Array { return this.scratch(this.x.emu_output(this.h)).slice(); }
-  setBreakpoint(addr: bigint, on: boolean) { this.x.emu_breakpoint(this.h, addr, on ? 1 : 0); }
-  clearBreakpoints() { this.x.emu_clear_breakpoints(this.h); }
-  watch(addr: bigint, len: bigint, mode: number) { this.x.emu_watch(this.h, addr, len, mode); }
-  clearWatches() { this.x.emu_clear_watches(this.h); }
+  output(): Uint8Array {
+    return this.scratch(this.x.emu_output(this.h)).slice();
+  }
+  setBreakpoint(addr: bigint, on: boolean) {
+    this.x.emu_breakpoint(this.h, addr, on ? 1 : 0);
+  }
+  clearBreakpoints() {
+    this.x.emu_clear_breakpoints(this.h);
+  }
+  watch(addr: bigint, len: bigint, mode: number) {
+    this.x.emu_watch(this.h, addr, len, mode);
+  }
+  clearWatches() {
+    this.x.emu_clear_watches(this.h);
+  }
 
-  free() { this.x.emu_free(this.h); }
+  free() {
+    this.x.emu_free(this.h);
+  }
 }
