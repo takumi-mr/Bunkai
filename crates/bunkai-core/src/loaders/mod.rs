@@ -40,6 +40,7 @@ pub(crate) fn empty(
         sections: vec![],
         symbols: vec![],
         imports: vec![],
+        got: Default::default(),
         exports: vec![],
         data: vec![],
         arm_modes: vec![],

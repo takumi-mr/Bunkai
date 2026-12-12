@@ -687,6 +687,7 @@ fn synthetic_go_elf(arch: Arch, code: Vec<u8>, syms: Vec<(u64, &str, u64)>) -> P
             })
             .collect(),
         imports: vec![],
+        got: Default::default(),
         exports: vec![],
         data: code,
     };
@@ -998,4 +999,51 @@ fn go_arm64_and_go_riscv64_abis_wire_regs_stack_and_write_barrier() {
         assert!(opt.contains("call i64 @runtime.gcWriteBarrier1("), "{opt}");
         assert!(!opt.contains("ret i64 undef"), "{opt}");
     }
+}
+
+/// x86-64 code at 0x1000 with a GOT slot at 0x1100 that leads to `target`.
+fn with_got_slot(code: &[u8], target: u64) -> Program {
+    let opts = LoadOptions {
+        raw_arch: Some(Arch::X86_64),
+        raw_base: 0x1000,
+        raw_big_endian: false,
+    };
+    let mut bin = Binary::load("test", code.to_vec(), &opts).unwrap();
+    bin.got.insert(0x1100, target);
+    Program::analyze(bin).unwrap()
+}
+
+#[test]
+fn calls_through_the_got_to_this_binary_are_direct() {
+    let p = with_got_slot(
+        &[
+            0xbe, 3, 0, 0, 0, // mov esi, 3
+            0xff, 0x15, 0xf5, 0, 0, 0, // call qword ptr [rip + slot]
+            0xe8, 0x0a, 0, 0, 0, // call second
+            0xe8, 0x01, 0, 0, 0,    // call first
+            0xc3, // ret
+            0x83, 0x07, 0x01, 0xc3, // first: add dword ptr [rdi], 1; ret
+            0x89, 0xf0, 0xc3, // second: mov eax, esi; ret
+        ],
+        0x1016,
+    );
+    let ir = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap().ir;
+    assert_eq!(ir.matches("call i64 @\"sub_1016\"").count(), 2, "{ir}");
+    // and what the callee leaves alone is known to survive
+    let lost = lost_by_the_first_call(&p);
+    assert!(!lost.contains(&"rsi".to_string()), "{lost:?}");
+
+    // a `jmp` through the slot is a tail call
+    let p = with_got_slot(
+        &[
+            0xe8, 0x07, 0, 0, 0, // call 0x100c
+            0xff, 0x25, 0xf5, 0, 0, 0,    // jmp qword ptr [rip + slot]
+            0x90, // nop
+            0xc3, // ret
+        ],
+        0x100c,
+    );
+    let ir = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap().ir;
+    assert_eq!(ir.matches("call i64 @\"sub_100c\"").count(), 2, "{ir}");
+    assert!(!ir.contains("__bunkai_indirect_jump"), "{ir}");
 }
