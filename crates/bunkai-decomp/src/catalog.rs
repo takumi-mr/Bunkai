@@ -17,9 +17,20 @@
 //! ```
 //!
 //! Lines starting with `@` set the library's attributes; the other lines are entries.
-//! Kinds of entries to come (function signatures matched against code bytes, type and
-//! structure definitions) get their own directory and their own entry type next to
-//! [`Decl`].
+//!
+//! Function signatures (`catalog/sigs/`) identify library code that a stripped binary
+//! carries (a statically linked `memcpy`). One file holds the functions of one library
+//! build for one architecture; an entry is the name, the size and the hash of the code
+//! with the linker-filled bytes blanked (see `bunkai_core::signature`):
+//!
+//! ```text
+//! @name glibc-2.39
+//! @description GNU C library 2.39, Ubuntu 24.04
+//! @arch x86_64
+//! memcpy 112 9f3a6c01d2e47b58
+//! ```
+//!
+//! Type and structure definitions get their own directory and entry type the same way.
 
 use std::sync::OnceLock;
 
@@ -45,6 +56,26 @@ pub struct Library {
     pub protos: Vec<Decl>,
 }
 
+/// A function of a library build, known by its code.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sig {
+    pub name: String,
+    /// size of the function in bytes
+    pub size: u64,
+    /// hash of its code (`bunkai_core::signature::Key::hash`)
+    pub hash: u64,
+}
+
+/// The functions of one library build for one architecture.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SigLibrary {
+    pub name: String,
+    pub description: String,
+    /// as `Arch` prints it (`x86_64`)
+    pub arch: String,
+    pub sigs: Vec<Sig>,
+}
+
 const PROTOS: [&str; 3] = [
     include_str!("../catalog/protos/libc.txt"),
     include_str!("../catalog/protos/msvcrt.txt"),
@@ -56,6 +87,46 @@ const PROTOS: [&str; 3] = [
 pub fn libraries() -> &'static [Library] {
     static L: OnceLock<Vec<Library>> = OnceLock::new();
     L.get_or_init(|| PROTOS.iter().map(|t| parse(t)).collect())
+}
+
+const SIGS: [&str; 0] = [];
+
+/// Every signature library of the catalog.
+pub fn signatures() -> &'static [SigLibrary] {
+    static L: OnceLock<Vec<SigLibrary>> = OnceLock::new();
+    L.get_or_init(|| SIGS.iter().map(|t| parse_sigs(t)).collect())
+}
+
+/// Read a signature file. Lines that are not entries are skipped.
+pub fn parse_sigs(text: &str) -> SigLibrary {
+    let mut lib = SigLibrary::default();
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with("//") {
+            continue;
+        }
+        if let Some(attr) = line.strip_prefix('@') {
+            let (key, value) = attr.split_once(' ').unwrap_or((attr, ""));
+            let value = value.trim().to_string();
+            match key {
+                "name" => lib.name = value,
+                "description" => lib.description = value,
+                "arch" => lib.arch = value,
+                _ => {}
+            }
+            continue;
+        }
+        let mut f = line.split_whitespace();
+        if let (Some(name), Some(size), Some(hash)) = (f.next(), f.next(), f.next())
+            && let (Ok(size), Ok(hash)) = (size.parse(), u64::from_str_radix(hash, 16))
+        {
+            lib.sigs.push(Sig {
+                name: name.to_string(),
+                size,
+                hash,
+            });
+        }
+    }
+    lib
 }
 
 fn parse(text: &'static str) -> Library {
@@ -133,6 +204,22 @@ mod tests {
         let sscanf = libc.protos.iter().find(|d| d.name == "sscanf").unwrap();
         assert!(sscanf.variadic);
         assert_eq!(sscanf.params, vec!["const char *", "const char *"]);
+    }
+
+    #[test]
+    fn a_signature_file_is_read() {
+        let lib = parse_sigs(
+            "@name t\n@arch x86_64\n// c\nmemcpy 112 9f3a6c01d2e47b58\nbad line\nfoo 8 zz\n",
+        );
+        assert_eq!((lib.name.as_str(), lib.arch.as_str()), ("t", "x86_64"));
+        assert_eq!(
+            lib.sigs,
+            vec![Sig {
+                name: "memcpy".into(),
+                size: 112,
+                hash: 0x9f3a6c01d2e47b58
+            }]
+        );
     }
 
     #[test]

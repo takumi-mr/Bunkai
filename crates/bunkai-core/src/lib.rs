@@ -11,6 +11,7 @@ pub mod loader;
 pub mod loaders;
 pub mod passes;
 pub mod plugin;
+pub mod signature;
 pub mod strings;
 
 pub use analysis::{Artifacts, BasicBlock, Function, Program, Xref, XrefKind};
