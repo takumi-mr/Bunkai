@@ -673,8 +673,14 @@ fn main() -> Result<()> {
         Cmd::Imports { file } => {
             let p = analyze_file(&file, &opts)?;
             println!("Imports:");
+            let libs = bunkai_service::link::Libraries::beside(std::path::Path::new(&file));
+            let links = bunkai_service::link::link(&p.bin, &libs);
             for i in &p.bin.imports {
-                println!("  {:>#14x}  {:<40} {}", i.slot, i.name, i.library);
+                print!("  {:>#14x}  {:<40} {}", i.slot, i.name, i.library);
+                if let Some(l) = links.get(&i.slot) {
+                    print!("  -> {}:{:#x}", l.file, l.addr);
+                }
+                println!();
             }
             println!("Exports:");
             for e in &p.bin.exports {

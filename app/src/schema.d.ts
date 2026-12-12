@@ -545,6 +545,7 @@ export interface components {
         };
         Import: {
             library: string;
+            linked: components["schemas"]["Linked"] | null;
             name: string;
             slot: string;
             stub: string | null;
@@ -601,6 +602,11 @@ export interface components {
         LangChoice: {
             id: string;
             name: string;
+        };
+        /** @description An import's destination in a library file next to the analysed file. */
+        Linked: {
+            addr: string;
+            file: string;
         };
         /** @description A name given to a function or data item the pseudo-C mentions. */
         NameRef: {

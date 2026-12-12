@@ -14,6 +14,7 @@ use types::*;
 use utoipa::ToSchema;
 
 pub mod decompile;
+pub mod link;
 pub mod naming;
 pub mod project;
 pub mod signatures;
@@ -273,6 +274,8 @@ pub struct Session {
     pub ann: Annotations,
     /// where annotations are persisted; None for in-memory (uploaded) files
     pub sidecar: Option<PathBuf>,
+    /// imports found in the libraries next to the file, by import slot
+    pub links: BTreeMap<u64, link::Link>,
 }
 
 impl Session {
@@ -282,7 +285,12 @@ impl Session {
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
-        Session { prog, ann, sidecar }
+        Session {
+            prog,
+            ann,
+            sidecar,
+            links: BTreeMap::new(),
+        }
     }
 
     pub fn name_of(&self, a: u64) -> Option<String> {
@@ -363,7 +371,21 @@ impl Service {
     }
 
     pub fn set_program(&self, prog: Program, sidecar: Option<PathBuf>) -> Opened {
-        let s = Session::new(prog, sidecar);
+        self.set_linked(prog, sidecar, None)
+    }
+
+    /// Like [`Service::set_program`], and connects the imports to the exports
+    /// of the libraries that `libs` finds.
+    pub fn set_linked(
+        &self,
+        prog: Program,
+        sidecar: Option<PathBuf>,
+        libs: Option<&link::Libraries>,
+    ) -> Opened {
+        let mut s = Session::new(prog, sidecar);
+        if let Some(libs) = libs {
+            s.links = link::link(&s.prog.bin, libs);
+        }
         let v = s.summary();
         *self.inner.write().unwrap() = Some(s);
         v
@@ -377,14 +399,19 @@ impl Service {
             return self.open_entry(&p, p.main_entry()?);
         }
         let prog = analyze_file(path, &raw.to_load_options()?)?;
-        Ok(self.set_program(prog, Some(PathBuf::from(format!("{path}.{SIDECAR_EXT}")))))
+        let libs = link::Libraries::beside(std::path::Path::new(path));
+        Ok(self.set_linked(
+            prog,
+            Some(PathBuf::from(format!("{path}.{SIDECAR_EXT}"))),
+            Some(&libs),
+        ))
     }
 
     /// Analyse one file of a project; annotations are persisted in the project.
     pub fn open_entry(&self, p: &project::Project, e: &project::Entry) -> Result<Opened> {
         let file = p.file_path(e);
         let prog = analyze_file(&file.to_string_lossy(), &e.raw.to_load_options()?)?;
-        Ok(self.set_program(prog, Some(p.annotations_path(e))))
+        Ok(self.set_linked(prog, Some(p.annotations_path(e)), Some(&p.libraries())))
     }
 
     /// Analyse bytes (uploads); annotations live in memory.
@@ -573,6 +600,10 @@ impl Service {
                         slot: h(i.slot),
                         stub: i.stub.map(h),
                         thunk: thunks.get(i.name.as_str()).map(|a| h(*a)),
+                        linked: s.links.get(&i.slot).map(|l| Linked {
+                            file: l.file.clone(),
+                            addr: h(l.addr),
+                        }),
                     })
                     .collect(),
                 exports: b

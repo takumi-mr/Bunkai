@@ -216,6 +216,16 @@ pub struct Import {
     pub stub: Option<String>,
     #[schema(required)]
     pub thunk: Option<String>,
+    /// the export of a library file that the import resolves to
+    #[schema(required)]
+    pub linked: Option<Linked>,
+}
+
+/// An import's destination in a library file next to the analysed file.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct Linked {
+    pub file: String,
+    pub addr: String,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
