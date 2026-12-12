@@ -480,3 +480,110 @@ pub struct Decompiled {
     /// per line of `c`: the machine address it was made from (null: none)
     pub lines: Vec<Option<String>>,
 }
+
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum VulnSeverity {
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+impl From<bunkai_vuln::Severity> for VulnSeverity {
+    fn from(s: bunkai_vuln::Severity) -> Self {
+        match s {
+            bunkai_vuln::Severity::Low => Self::Low,
+            bunkai_vuln::Severity::Medium => Self::Medium,
+            bunkai_vuln::Severity::High => Self::High,
+            bunkai_vuln::Severity::Critical => Self::Critical,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VulnStepKind {
+    Source,
+    Propagate,
+    Branch,
+    Call,
+    Return,
+    Sink,
+}
+
+impl From<bunkai_vuln::StepKind> for VulnStepKind {
+    fn from(k: bunkai_vuln::StepKind) -> Self {
+        match k {
+            bunkai_vuln::StepKind::Source => Self::Source,
+            bunkai_vuln::StepKind::Propagate => Self::Propagate,
+            bunkai_vuln::StepKind::Branch => Self::Branch,
+            bunkai_vuln::StepKind::Call => Self::Call,
+            bunkai_vuln::StepKind::Return => Self::Return,
+            bunkai_vuln::StepKind::Sink => Self::Sink,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct VulnStep {
+    pub kind: VulnStepKind,
+    #[schema(required)]
+    pub addr: Option<String>,
+    #[schema(required)]
+    pub func: Option<String>,
+    #[schema(required)]
+    pub func_name: Option<String>,
+    #[schema(required)]
+    pub ir: Option<String>,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct VulnEvidence {
+    #[schema(required)]
+    pub ir: Option<String>,
+    #[schema(required)]
+    pub insn: Option<String>,
+    pub note: String,
+    pub path: Vec<VulnStep>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct VulnLocation {
+    pub addr: String,
+    #[schema(required)]
+    pub func: Option<String>,
+    #[schema(required)]
+    pub func_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct VulnFinding {
+    pub rule: String,
+    /// e.g. `CWE-134`
+    pub cwe: String,
+    pub severity: VulnSeverity,
+    pub confidence: f32,
+    pub message: String,
+    pub location: VulnLocation,
+    pub evidence: VulnEvidence,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct VulnRule {
+    pub id: String,
+    pub name: String,
+    /// e.g. `CWE-134`
+    pub cwe: String,
+    pub severity: VulnSeverity,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct VulnReport {
+    pub findings: Vec<VulnFinding>,
+    pub rules: Vec<VulnRule>,
+    pub analyzed_functions: usize,
+    pub optimized_ir: bool,
+}

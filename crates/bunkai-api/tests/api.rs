@@ -228,3 +228,25 @@ async fn the_memory_image_is_what_an_emulator_loads() {
     assert_eq!(bss["bytes"], "");
     assert!(bss["size"].as_u64().unwrap() > 0);
 }
+
+#[tokio::test]
+async fn vulnerability_scan_is_a_report_and_a_sarif_document() {
+    let router = bunkai_api::router(Arc::new(Service::new()), None);
+    let data = std::fs::read(SAMPLE).unwrap();
+    call(&router, Method::POST, "/api/upload?name=a.elf", data).await;
+
+    let (status, body) = call(&router, Method::GET, "/api/vulns", vec![]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["findings"].is_array(), "{body}");
+    assert!(body["analyzed_functions"].as_u64().unwrap() > 0, "{body}");
+
+    let (status, body) = call(&router, Method::GET, "/api/vulns/sarif", vec![]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["version"], "2.1.0", "{body}");
+
+    // a bad filter is the caller's mistake
+    let (status, body) = call(&router, Method::GET, "/api/vulns?min_confidence=2", vec![]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, _) = call(&router, Method::GET, "/api/vulns?cwe=abc", vec![]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

@@ -1454,6 +1454,128 @@ impl Service {
             Ok(Ack { ok: true })
         })
     }
+
+    fn run_vuln_scan(
+        &self,
+        target: Option<&str>,
+        min_confidence: Option<f32>,
+        cwe: Option<&str>,
+    ) -> Result<(bunkai_vuln::Report, String)> {
+        let cwe = match cwe.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => Some(bunkai_vuln::parse_cwe(raw).map_err(Error::bad)?),
+            None => None,
+        };
+        let min_confidence = match min_confidence {
+            Some(c) if c.is_nan() || !(0.0..=1.0).contains(&c) => {
+                return Err(Error::bad("min_confidence must be between 0.0 and 1.0"));
+            }
+            Some(c) => c,
+            None => 0.0,
+        };
+        let target_addr = match target.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(t) => Some(addr(&self.resolve(t)?.addr)?),
+            None => None,
+        };
+        self.read(|s| {
+            let lang = s.display_lang();
+            let opts = bunkai_vuln::ScanOptions {
+                target: target_addr,
+                min_confidence,
+                cwe,
+                lang: s.ann.lang.clone(),
+                raw_ir: false,
+            };
+            let mut report = bunkai_vuln::scan(&s.prog, &opts).map_err(Error::internal)?;
+            for f in &mut report.findings {
+                if let Some(fa) = f.location.func
+                    && let Some((shown, _)) = s.display_name(fa, lang)
+                {
+                    f.location.func_name = Some(shown);
+                }
+                for step in &mut f.evidence.path {
+                    if let Some(fa) = step.func
+                        && let Some((shown, _)) = s.display_name(fa, lang)
+                    {
+                        step.func_name = Some(shown);
+                    }
+                }
+            }
+            Ok((report, s.prog.bin.info.path.clone()))
+        })
+    }
+
+    /// Scan lifted LLVM IR for vulnerabilities (whole binary, or the function at `target`).
+    pub fn vulns(
+        &self,
+        target: Option<&str>,
+        min_confidence: Option<f32>,
+        cwe: Option<&str>,
+    ) -> Result<VulnReport> {
+        let (report, _) = self.run_vuln_scan(target, min_confidence, cwe)?;
+        Ok(VulnReport {
+            findings: report
+                .findings
+                .into_iter()
+                .map(|f| {
+                    let cwe_tag = f.cwe_tag();
+                    VulnFinding {
+                        rule: f.rule,
+                        cwe: cwe_tag,
+                        severity: f.severity.into(),
+                        confidence: f.confidence,
+                        message: f.message,
+                        location: VulnLocation {
+                            addr: h(f.location.addr),
+                            func: f.location.func.map(h),
+                            func_name: f.location.func_name,
+                        },
+                        evidence: VulnEvidence {
+                            ir: f.evidence.ir,
+                            insn: f.evidence.insn,
+                            note: f.evidence.note,
+                            path: f
+                                .evidence
+                                .path
+                                .into_iter()
+                                .map(|st| VulnStep {
+                                    kind: st.kind.into(),
+                                    addr: st.addr.map(h),
+                                    func: st.func.map(h),
+                                    func_name: st.func_name,
+                                    ir: st.ir,
+                                    note: st.note,
+                                })
+                                .collect(),
+                        },
+                    }
+                })
+                .collect(),
+            rules: report
+                .rules
+                .into_iter()
+                .map(|r| VulnRule {
+                    id: r.id,
+                    name: r.name,
+                    cwe: format!("CWE-{}", r.cwe),
+                    severity: r.severity.into(),
+                    description: r.description,
+                })
+                .collect(),
+            analyzed_functions: report.analyzed_functions,
+            optimized_ir: report.optimized_ir,
+        })
+    }
+
+    /// Vulnerability scan results serialized as an OASIS SARIF 2.1.0 JSON document.
+    pub fn vulns_sarif(
+        &self,
+        target: Option<&str>,
+        min_confidence: Option<f32>,
+        cwe: Option<&str>,
+    ) -> Result<Value> {
+        let (report, path) = self.run_vuln_scan(target, min_confidence, cwe)?;
+        Ok(bunkai_vuln::to_sarif(&report, &path))
+    }
 }
 
 #[cfg(test)]

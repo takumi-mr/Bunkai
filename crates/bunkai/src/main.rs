@@ -111,6 +111,27 @@ enum Cmd {
         #[arg(long, default_value = "auto")]
         lang: String,
     },
+    /// Scan the lifted LLVM IR for vulnerabilities (CWE, location, evidence, confidence)
+    Vuln {
+        file: String,
+        /// scan only the function with this name or address (default: every function)
+        target: Option<String>,
+        /// hide findings below this confidence (0.0 to 1.0)
+        #[arg(long, default_value_t = 0.0)]
+        min_confidence: f32,
+        /// keep only this CWE (`134` or `CWE-134`)
+        #[arg(long)]
+        cwe: Option<String>,
+        /// output: text, json or sarif (SARIF 2.1.0)
+        #[arg(long, default_value = "text")]
+        format: String,
+        /// scan the IR as lifted, without optimization
+        #[arg(long)]
+        raw_ir: bool,
+        /// source language profile: auto (detect), c, rust or go
+        #[arg(long, default_value = "auto")]
+        lang: String,
+    },
     /// Decompile a function to pseudo-C (x86-64, AArch64, RISC-V) or Java
     Decompile {
         file: String,
@@ -284,6 +305,44 @@ fn analyze_file(path: &str, opts: &LoadOptions) -> Result<Program> {
     bunkai_service::analyze_file(path, opts).map_err(|e| anyhow!(e))
 }
 
+fn print_vulns(r: &bunkai_vuln::Report) {
+    println!(
+        "{} findings in {} functions{}",
+        r.findings.len(),
+        r.analyzed_functions,
+        if r.optimized_ir {
+            " (optimized IR)"
+        } else {
+            ""
+        }
+    );
+    for f in &r.findings {
+        println!(
+            "\n[{}] {} {} (confidence {:.2}) at 0x{:x}{}",
+            f.severity.as_str(),
+            f.cwe_tag(),
+            f.rule,
+            f.confidence,
+            f.location.addr,
+            f.location
+                .func_name
+                .as_deref()
+                .map(|n| format!(" in {n}"))
+                .unwrap_or_default()
+        );
+        println!("  {}", f.message);
+        if let Some(i) = &f.evidence.insn {
+            println!("  insn: {i}");
+        }
+        if let Some(i) = &f.evidence.ir {
+            println!("  ir:   {i}");
+        }
+        for (k, st) in f.evidence.path.iter().enumerate() {
+            println!("  {:>2}. {:?}: {}", k + 1, st.kind, st.note);
+        }
+    }
+}
+
 fn resolve(p: &Program, s: &str, lang: &dyn bunkai_lang::Lang) -> Result<u64> {
     if let Some(f) = p.functions.values().find(|f| f.name == s) {
         return Ok(f.addr);
@@ -389,6 +448,43 @@ fn main() -> Result<()> {
                     "{}",
                     bunkai_llvm::optimize(&l.ir).map_err(anyhow::Error::msg)?
                 );
+            }
+        }
+        Cmd::Vuln {
+            file,
+            target,
+            min_confidence,
+            cwe,
+            format,
+            raw_ir,
+            lang,
+        } => {
+            if !(0.0..=1.0).contains(&min_confidence) {
+                return Err(anyhow!("--min-confidence must be between 0.0 and 1.0"));
+            }
+            let p = analyze_file(&file, &opts)?;
+            let lang = bunkai_lang::select(&p, Some(&lang)).map_err(anyhow::Error::msg)?;
+            let target = match &target {
+                Some(t) => Some(resolve(&p, t, lang)?),
+                None => None,
+            };
+            let cwe = match cwe.as_deref() {
+                Some(c) => Some(bunkai_vuln::parse_cwe(c).map_err(anyhow::Error::msg)?),
+                None => None,
+            };
+            let scan = bunkai_vuln::ScanOptions {
+                target,
+                min_confidence,
+                cwe,
+                lang: Some(lang.id().to_string()),
+                raw_ir,
+            };
+            let report = bunkai_vuln::scan(&p, &scan).map_err(anyhow::Error::msg)?;
+            match format.as_str() {
+                "json" => println!("{}", serde_json::to_string_pretty(&report)?),
+                "sarif" => println!("{}", bunkai_vuln::to_sarif_string(&report, &file)),
+                "text" => print_vulns(&report),
+                other => return Err(anyhow!("unknown format `{other}` (text, json, sarif)")),
             }
         }
         Cmd::Decompile {

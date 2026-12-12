@@ -145,3 +145,26 @@ fn naming_tools() {
     let (t, _) = call(&mut s, "suggestions", json!({}));
     assert!(t.contains("fibonacci_number") && t.contains("argc"), "{t}");
 }
+
+#[test]
+fn the_vulns_tool_reports_in_three_formats() {
+    let mut s = server(false);
+    let (text, err) = call(&mut s, "vulns", json!({}));
+    assert!(!err, "{text}");
+    assert!(text.contains("findings in"), "{text}");
+
+    let (json_text, err) = call(&mut s, "vulns", json!({ "format": "json" }));
+    assert!(!err, "{json_text}");
+    let v: Value = serde_json::from_str(&json_text).unwrap();
+    assert!(v["findings"].is_array());
+
+    let (sarif, err) = call(&mut s, "vulns", json!({ "format": "sarif" }));
+    assert!(!err, "{sarif}");
+    let v: Value = serde_json::from_str(&sarif).unwrap();
+    assert_eq!(v["version"], "2.1.0");
+
+    let (text, err) = call(&mut s, "vulns", json!({ "format": "xml" }));
+    assert!(err && text.contains("unknown format"), "{text}");
+    let (_, err) = call(&mut s, "vulns", json!({ "min_confidence": 3 }));
+    assert!(err);
+}

@@ -90,6 +90,36 @@ const TOOLS: &[Tool] = &[
         run: disasm,
     },
     Tool {
+        name: "vulns",
+        title: "Scan for vulnerabilities",
+        desc: "Vulnerability findings from the lifted LLVM IR: each has a CWE, a location, evidence (the instruction and the path the value took) and a confidence. `format` is `text` (default), `json` or `sarif`.",
+        params: &[
+            (
+                "target",
+                "string",
+                "function name or address (default: every function)",
+                false,
+            ),
+            (
+                "min_confidence",
+                "number",
+                "hide findings below this confidence, 0.0 to 1.0",
+                false,
+            ),
+            (
+                "cwe",
+                "string",
+                "keep only this CWE (`134` or `CWE-134`)",
+                false,
+            ),
+            ("format", "string", "text, json or sarif", false),
+        ],
+        hw: false,
+        read_only: true,
+        destructive: false,
+        run: vulns,
+    },
+    Tool {
         name: "xrefs",
         title: "Cross references",
         desc: "Code and data references to an address or name.",
@@ -870,6 +900,61 @@ fn listing_opts(
 
 fn disasm(s: &mut Server, a: &Args) -> Result<String, String> {
     listing(s, a.str("target")?, None, None)
+}
+
+fn vulns(s: &mut Server, a: &Args) -> Result<String, String> {
+    let confidence = match a.0.get("min_confidence") {
+        Some(Value::Number(n)) => n.as_f64().map(|c| c as f32),
+        _ => None,
+    };
+    let (target, cwe) = (a.opt("target"), a.opt("cwe"));
+    let format = a.opt("format").unwrap_or("text");
+    if format == "sarif" {
+        let v = svc(s.service.vulns_sarif(target, confidence, cwe))?;
+        return serde_json::to_string_pretty(&v).map_err(|e| e.to_string());
+    }
+    let v = svc(s.service.vulns(target, confidence, cwe))?;
+    match format {
+        "json" => return serde_json::to_string_pretty(&v).map_err(|e| e.to_string()),
+        "text" => {}
+        other => return Err(format!("unknown format `{other}` (text, json, sarif)")),
+    }
+    let rows = v["findings"].as_array().cloned().unwrap_or_default();
+    let mut o = format!(
+        "{} findings in {} functions\n",
+        rows.len(),
+        v["analyzed_functions"]
+    );
+    for f in rows {
+        let loc = &f["location"];
+        let _ = writeln!(
+            o,
+            "\n[{}] {} {} (confidence {:.2}) at {} in {}\n  {}",
+            s_of(&f, "severity"),
+            s_of(&f, "cwe"),
+            s_of(&f, "rule"),
+            f["confidence"].as_f64().unwrap_or(0.0),
+            s_of(loc, "addr"),
+            s_of(loc, "func_name"),
+            s_of(&f, "message")
+        );
+        for (k, st) in f["evidence"]["path"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+        {
+            let _ = writeln!(
+                o,
+                "  {:>2}. {}: {}",
+                k + 1,
+                s_of(st, "kind"),
+                s_of(st, "note")
+            );
+        }
+    }
+    Ok(o)
 }
 
 fn xrefs(s: &mut Server, a: &Args) -> Result<String, String> {
