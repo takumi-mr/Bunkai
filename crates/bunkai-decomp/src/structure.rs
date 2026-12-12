@@ -560,6 +560,20 @@ fn signedness(f: &ir::Func, c: &mut Classes) -> (HashSet<String>, HashMap<String
     // class -> (seen as signed, seen as unsigned)
     let mut seen: HashMap<usize, (bool, bool)> = HashMap::new();
     let mut loads: HashMap<String, bool> = HashMap::new();
+    let mut weak: HashSet<usize> = HashSet::new();
+    let widths32: HashSet<&str> = f
+        .params
+        .iter()
+        .map(|(n, t)| (n, t))
+        .chain(
+            f.blocks
+                .iter()
+                .flat_map(|b| &b.insts)
+                .filter_map(|i| Some((i.dest.as_ref()?, &i.ty))),
+        )
+        .filter(|(_, t)| **t == Ty::Int(32))
+        .map(|(n, _)| n.as_str())
+        .collect();
     for i in f.blocks.iter().flat_map(|b| &b.insts) {
         for (k, v) in i.op.values().into_iter().enumerate() {
             let Value::Local(n) = v else { continue };
@@ -570,6 +584,13 @@ fn signedness(f: &ir::Func, c: &mut Classes) -> (HashSet<String>, HashMap<String
                 && let Some(s) = sign.or((zero_extended && bits < 32).then_some(false))
             {
                 *loads.entry(n.clone()).or_insert(s) |= s;
+            }
+            // a 32-bit value that is zero-extended is, unless something reads it as signed,
+            // best an `unsigned int`: `(unsigned long)v` then says what `(unsigned long)(unsigned
+            // int)v` does
+            if zero_extended && i.opty == Ty::Int(32) {
+                let x = c.node(n);
+                weak.insert(c.find(x));
             }
             let Some(s) = sign else { continue };
             let x = c.node(n);
@@ -584,7 +605,11 @@ fn signedness(f: &ir::Func, c: &mut Classes) -> (HashSet<String>, HashMap<String
     let names: Vec<(String, usize)> = c.id.iter().map(|(n, x)| (n.clone(), *x)).collect();
     let unsigned = names
         .into_iter()
-        .filter(|(_, x)| seen.get(&c.find(*x)) == Some(&(false, true)))
+        .filter(|(n, x)| {
+            let r = c.find(*x);
+            let e = seen.get(&r).copied().unwrap_or_default();
+            e == (false, true) || (!e.0 && weak.contains(&r) && widths32.contains(n.as_str()))
+        })
         .map(|(n, _)| n)
         .collect();
     (unsigned, loads)
@@ -1213,6 +1238,33 @@ fn drop_known_casts(f: &mut Function) {
     };
     for st in &mut f.body {
         st.each_expr_mut(&mut |e| e.walk_mut(&mut rewrite));
+    }
+    drop_assigned_casts(&mut f.body, &vars);
+}
+
+/// Where a value is assigned or stored, C converts it to the type of the target by itself:
+/// `v = (unsigned long)n;` says no more than `v = n;` when `v` is an `unsigned long` and `n`
+/// another integer that is not wider.
+fn drop_assigned_casts(body: &mut [Stmt], vars: &HashMap<String, Ty>) {
+    for s in body.iter_mut() {
+        let (bits, val) = match s {
+            Stmt::Assign(v, val) => (vars.get(v).map(Ty::bits), val),
+            Stmt::Store { ty, val, .. } => (Some(ty.bits()), val),
+            _ => {
+                for b in s.blocks_mut() {
+                    drop_assigned_casts(b, vars);
+                }
+                continue;
+            }
+        };
+        if let Expr::Cast { ty, e: inner, .. } = val
+            && matches!(ty, Ty::Int(_) | Ty::UInt(_))
+            && Some(ty.bits()) == bits
+            && c_type(inner, vars).is_some_and(|(b, _)| b <= ty.bits())
+        {
+            let inner = std::mem::replace(&mut **inner, Expr::Int(0));
+            *val = inner;
+        }
     }
 }
 
