@@ -2,7 +2,7 @@
 
 リフトした LLVM IR を調べて、脆弱性の候補を CWE・場所・根拠・確信度つきで報告します。ネイティブのバイナリでは、逆アセンブルや疑似 C の文字列ではなく、`bunkai-llvm` が作った IR（最適化できれば最適化後）を `bunkai-decomp` の IR パーサで読んで解析します。
 
-組み込みの検出器は [detectors.rs](src/detectors.rs) の 8 つです。ほかの検出は [TODO.md](../../TODO.md) の「脆弱性解析」にあります。
+組み込みの検出器は [detectors.rs](src/detectors.rs) の 11 つです。ほかの検出は [TODO.md](../../TODO.md) の「脆弱性解析」にあります。
 
 [全体の処理フロー](../../docs/architecture.md)
 
@@ -26,6 +26,9 @@
 | `command-injection` | 78 | `system` `popen` `exec*` の命令が定数でない。確信度は値の出どころ（`format-string` と同じ） |
 | `unbounded-scan` | 120 | `scanf` 系の `%s` `%[` に幅がない（`*` の読み捨ては除く）。`scanf` / `fscanf` は 0.8、`sscanf` は 0.45 |
 | `insecure-temp` | 377 | `mktemp`（0.9）、`tmpnam`（0.85）、`tempnam`（0.8） |
+| `use-after-free` | 416 | `free` の後に（CFG で行ける道で）同じポインタを読み書きする、ライブラリ関数（`strlen` `memcpy` `puts` など）に渡す（0.7〜0.75）。プログラム自身の関数に渡す場合は、引数の数が分からず使わないレジスタの古い値と区別できないので 0.4 |
+| `double-free` | 415 | `free` の後に同じポインタをもう一度 `free` する。0.85 |
+| `allocation-overflow` | 190 | `malloc` / `realloc` などの大きさが `mul` / `shl` の結果で、変数の因数が値の出どころを持つもの。32 ビットの積（`and 0xFFFFFFFF` で切られるもの）は 0.45 + 0.4×出どころ、64 ビットは 0.15 + 0.35×出どころ。因数を比較する `icmp` があれば半分、コンパイラの `*.with.overflow` があれば報告しない |
 
 引数の値は、コピー・キャスト・`phi`・`select`・オフセットの加算をたどって出どころまで戻ります（`Evidence::path`）。出どころごとの確信度は、入力を返す関数（`getenv` `fgets` `read` など）が 0.9、関数の引数が 0.7、そのほかの呼び出しが 0.6、メモリからの読み出しが 0.5、不明が 0.4 です。
 

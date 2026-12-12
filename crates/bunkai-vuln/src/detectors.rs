@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 /// How far back a value is followed.
-const DEPTH: usize = 24;
+pub(crate) const DEPTH: usize = 24;
 
 /// Functions that return what the outside world sent.
 const INPUT: &[&str] = &[
@@ -43,7 +43,7 @@ const GETTEXT: &[(&str, usize)] = &[
 ];
 
 /// `name` as the table spells it: without a PLT / version suffix and a leading underscore.
-fn base(name: &str, known: impl Fn(&str) -> bool) -> Option<&str> {
+pub(crate) fn base(name: &str, known: impl Fn(&str) -> bool) -> Option<&str> {
     let n = name.split('@').next().unwrap_or(name);
     [n, n.strip_prefix('_').unwrap_or(n)]
         .into_iter()
@@ -51,7 +51,7 @@ fn base(name: &str, known: impl Fn(&str) -> bool) -> Option<&str> {
 }
 
 /// A call instruction with its callee's name and arguments.
-fn calls<'a, 'b>(
+pub(crate) fn calls<'a, 'b>(
     ctx: &'b IrContext<'a>,
 ) -> impl Iterator<Item = (&'a Inst, String, &'a [Value])> + 'b {
     ctx.ir
@@ -64,7 +64,12 @@ fn calls<'a, 'b>(
         })
 }
 
-fn step(ctx: &IrContext<'_>, inst: Option<&Inst>, kind: StepKind, note: String) -> TraceStep {
+pub(crate) fn step(
+    ctx: &IrContext<'_>,
+    inst: Option<&Inst>,
+    kind: StepKind,
+    note: String,
+) -> TraceStep {
     let addr = inst.and_then(|i| ctx.insn_addr(i.loc));
     TraceStep {
         kind,
@@ -78,7 +83,7 @@ fn step(ctx: &IrContext<'_>, inst: Option<&Inst>, kind: StepKind, note: String) 
 
 /// Where a value came from.
 #[derive(Debug, Clone, PartialEq)]
-enum Origin {
+pub(crate) enum Origin {
     /// a string of the binary's own data
     Const,
     /// an argument of the function
@@ -239,7 +244,7 @@ fn fmt(v: &Value) -> String {
 }
 
 /// How much a non-constant value is believed to be the program's input.
-fn taint(o: &Origin) -> f32 {
+pub(crate) fn taint(o: &Origin) -> f32 {
     match o {
         Origin::Const => 0.0,
         Origin::Call(n) if INPUT.contains(&n.trim_start_matches('_')) => 0.9,
@@ -251,16 +256,16 @@ fn taint(o: &Origin) -> f32 {
 }
 
 /// What a detector knows about one place it flags.
-struct Hit {
-    severity: Severity,
-    confidence: f32,
-    message: String,
+pub(crate) struct Hit {
+    pub(crate) severity: Severity,
+    pub(crate) confidence: f32,
+    pub(crate) message: String,
     /// where the value came from, before the sink
-    path: Vec<TraceStep>,
-    note: String,
+    pub(crate) path: Vec<TraceStep>,
+    pub(crate) note: String,
 }
 
-fn finding(ctx: &IrContext<'_>, rule: &RuleMeta, inst: &Inst, hit: Hit) -> Finding {
+pub(crate) fn finding(ctx: &IrContext<'_>, rule: &RuleMeta, inst: &Inst, hit: Hit) -> Finding {
     let addr = ctx.insn_addr(inst.loc).unwrap_or(ctx.func.addr);
     let mut path = hit.path;
     path.push(step(ctx, Some(inst), StepKind::Sink, hit.message.clone()));
@@ -285,7 +290,7 @@ fn finding(ctx: &IrContext<'_>, rule: &RuleMeta, inst: &Inst, hit: Hit) -> Findi
 }
 
 /// The steps of the path that led to a value, in the order the value took.
-fn path_of(ctx: &IrContext<'_>, v: &Value) -> (Vec<Origin>, Vec<TraceStep>) {
+pub(crate) fn path_of(ctx: &IrContext<'_>, v: &Value) -> (Vec<Origin>, Vec<TraceStep>) {
     let mut steps = vec![];
     let o = origins(ctx, v, &mut steps, &mut HashSet::new(), DEPTH);
     steps.reverse();
@@ -627,7 +632,7 @@ fn frame_offset<'a>(ctx: &IrContext<'a>, v: &Value, depth: usize) -> Option<(i64
     }
 }
 
-fn constant(v: &Value) -> Option<u64> {
+pub(crate) fn constant(v: &Value) -> Option<u64> {
     match v {
         Value::Int(k) => u64::try_from(*k).ok().filter(|&n| n <= u64::from(u32::MAX)),
         _ => None,
@@ -1063,6 +1068,8 @@ pub fn builtin() -> Vec<Arc<dyn Detector>> {
         Arc::new(CommandInjection),
         Arc::new(UnboundedScan),
         Arc::new(InsecureTemp),
+        Arc::new(crate::memory::UseAfterFree),
+        Arc::new(crate::memory::AllocationOverflow),
     ]
 }
 
