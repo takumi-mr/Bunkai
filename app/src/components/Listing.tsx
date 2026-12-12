@@ -6,6 +6,7 @@ import { useEmu } from "../emu/store";
 import { useStore } from "../store";
 import type { Insn } from "../types";
 import { big, hex, pad } from "../util";
+import type { VulnSeverity } from "../types";
 import { Operands } from "./Operands";
 
 type Row = { kind: "header" } | { kind: "label"; addr: string; text: string; xrefs: number } | { kind: "insn"; ins: Insn } | { kind: "gap" };
@@ -20,6 +21,20 @@ export function Listing() {
   const emuOpen = useEmu(s => s.open);
   const emuPc = useEmu(s => (s.open && s.status !== "error" && s.status !== "loading" ? hex(s.pc) : null));
   const breakpoints = useEmu(s => s.breakpoints);
+  // the places that the last vulnerability scan reported: address -> the worst severity and the text
+  const vulns = useStore(s => s.vulns);
+  const marks = useMemo(() => {
+    const order: VulnSeverity[] = ["low", "medium", "high", "critical"];
+    const m = new Map<string, { sev: VulnSeverity; text: string }>();
+    for (const f of vulns?.findings ?? []) {
+      const a = hex(f.location.addr);
+      const text = t("vulns.marker", { rule: f.rule, cwe: f.cwe, message: f.message });
+      const old = m.get(a);
+      if (!old) m.set(a, { sev: f.severity, text });
+      else m.set(a, { sev: order.indexOf(f.severity) > order.indexOf(old.sev) ? f.severity : old.sev, text: old.text + "\n" + text });
+    }
+    return m;
+  }, [vulns, t]);
   const toggleBreakpoint = useEmu(s => s.toggleBreakpoint);
 
   const rows = useMemo((): Row[] => {
@@ -79,8 +94,9 @@ export function Listing() {
           const ac = displayComment(ins, func);
           const isPc = emuPc === ins.a;
           const isBp = breakpoints.includes(ins.a);
+          const mark = marks.get(ins.a);
           return (
-            <div key={it.key} className={"lrow" + (cur === ins.a ? " sel" : "") + (isPc ? " pc" : "")} style={style}
+            <div key={it.key} className={"lrow" + (cur === ins.a ? " sel" : "") + (isPc ? " pc" : "") + (mark ? " vuln " + mark.sev : "")} style={style} title={mark?.text}
               onClick={() => select(ins.a)} onDoubleClick={() => ins.t && go(ins.t)}>
               {emuOpen && (
                 <span className={"gt" + (isBp ? " bp" : "")} title={t("emu.breakpointTitle")}

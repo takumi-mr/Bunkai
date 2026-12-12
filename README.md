@@ -15,8 +15,9 @@ Ghidra / IDA のようなバイナリ解析プラットフォームです。Rust
 | ローダ | セクション/セグメント、シンボル、インポート（PLT / IAT / Mach-O stubs）、エクスポート、依存ライブラリ |
 | 自動解析 | 再帰下降による関数の発見（エントリ、シンボル、call 先、PLT/stub、init_array、プロローグ探索）、基本ブロックと CFG、末尾呼び出しの検出、noreturn ヒューリスティック、インポートサンクの名前解決 |
 | 相互参照 | call / jump / data。rip 相対、ARM64 の `adrp+add/ldr`、RISC-V の `auipc+addi/ld`、ARM のリテラルプールと PIC の `add rX, pc`、ARM PLT のエミュレーションに対応 |
+| 脆弱性 | 左の「脆弱性」タブの「スキャン」で、検出結果の一覧（重大度・CWE・確信度）と、根拠・値の経路を表示。行や経路の各段階をクリックすると、その命令へ移動する。リスティングの該当行には印が付く |
 | 文字列 | ASCII / UTF-16LE。参照元の命令に注釈を表示 |
-| GUI | シンボルツリー（関数・Imports・Exports・Strings・Sections）、リスティング、関数グラフ（CFG）、コールグラフ、Hex ビュー、インスペクタ（xref・呼び出し元/先） |
+| GUI | シンボルツリー（関数・Imports・Exports・Strings・Sections・脆弱性）、リスティング、関数グラフ（CFG）、コールグラフ、Hex ビュー、インスペクタ（xref・呼び出し元/先） |
 | アノテーション | 名前の変更・コメント・構造体の定義。`<file>.bunkai.json` に自動保存し、エクスポート/インポートも可能 |
 | CLI | `info` `funcs` `disasm` `strings` `imports` `xrefs` `export` (JSON) `plugins` `mcp` `label` `lift` `vuln` `project` |
 | AI による仮ラベル | `bunkai label` が、関数・変数・グローバルの名前を Claude に推測させ、確信度つきの仮の名前（`name?`）として付ける |

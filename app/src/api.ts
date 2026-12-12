@@ -26,6 +26,8 @@ export const api = {
   functions: () => body(client.GET("/api/functions")),
   func: (addr: string) => body(client.GET("/api/function/{addr}", at(addr))),
   decompile: (addr: string) => body(client.GET("/api/decompile/{addr}", at(addr))),
+  /** scan every function; the confidence filter is applied by the panel */
+  vulns: () => body(client.GET("/api/vulns")),
   symbols: () => body(client.GET("/api/symbols")),
   strings: () => body(client.GET("/api/strings")),
   xrefs: (addr: string) => body(client.GET("/api/xrefs/{addr}", at(addr))),

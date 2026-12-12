@@ -281,7 +281,8 @@ LLVM は WASM プラグインの中では動かせないため、ネイティブ
 新しいクレート `bunkai-vuln` に、解析パスとして追加します。検出結果には、根拠（該当の命令と、値がたどった経路）と確信度を付けます。ネイティブは逆アセンブルや疑似 C ではなく、LLVM IR を解析します。
 
 - [x] 🟡 `bunkai-vuln` の骨組み：検出結果の型（CWE、場所、根拠、確信度）、CLI `bunkai vuln`、API・MCP、SARIF 出力（検出器の trait `Detector` と、`Scanner`・`VulnPass` まで。組み込みの検出器はまだない）
-- [ ] 🟢 脆弱性解析の GUI：検出結果の一覧と、該当の命令・経路へのジャンプ
+- [x] 🟢 脆弱性解析の GUI：左の「脆弱性」タブに、検出結果の一覧（重大度・確信度・CWE で絞り込み）と、根拠・経路の詳細、該当の命令・経路の各段階へのジャンプ。リスティングの該当行に印（`VulnPanel.tsx`。ブラウザでの表示確認はまだ）
+- [ ] 🟢 脆弱性の GUI の拡充：デコンパイル表示の該当行の印、関数をスキャン対象にしたスキャン（`target`）、改名後の一覧の更新、SARIF の書き出し、結果の保存（`*.bunkai.json`）
 - [x] 🟡 評価の土台：Juliet 形式のスイートで、CWE ごとの検出率と誤検出率を測る（`bunkai vuln-eval`、`task vuln:eval`。`bunkai-vuln/src/eval.rs` が採点、`bunkai-service/src/vuln_eval.rs` がビルドとスキャン。リポジトリには同じレイアウトで書いた小さなスイート `samples/vuln_eval` が入っている）
 - [ ] 🟡 評価：NIST Juliet C/C++ 本体で実行して、CWE ごとの数字を `docs/` か README に載せる（今は小さなスイートでしか測っていない。本体は入っていないので、取得して `bunkai vuln-eval <dir>` を実行する。複数ファイルのケース（`a` `b` のような接尾辞）のビルドと、実行時間の確認が要る）
 - [ ] 🟢 評価：検出率の下限を CI で守る（`bunkai vuln-eval` の結果と、保存した基準値の比較）
