@@ -332,6 +332,7 @@ dependencies = [
  "clap",
  "libc",
  "mime_guess",
+ "rayon",
  "rust-embed",
  "serde",
  "serde_json",
