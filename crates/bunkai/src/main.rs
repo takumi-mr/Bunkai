@@ -45,6 +45,23 @@ enum Cmd {
         #[arg(long)]
         out: Option<String>,
     },
+    /// List the classes and methods of a DEX file (or of every classes*.dex in an APK), and
+    /// disassemble their Dalvik bytecode
+    Dex {
+        file: String,
+        /// keep only classes whose Java name contains this text
+        #[arg(long)]
+        class: Option<String>,
+        /// keep only methods whose name contains this text
+        #[arg(long)]
+        method: Option<String>,
+        /// print the bytecode of the methods
+        #[arg(long)]
+        disasm: bool,
+        /// output: text or json
+        #[arg(long, default_value = "text")]
+        format: String,
+    },
     /// List discovered functions
     Funcs {
         file: String,
@@ -390,6 +407,124 @@ fn print_vuln_eval(r: &bunkai_service::vuln_eval::EvalReport) {
             println!("  {}: {}", s.file, s.reason);
         }
     }
+}
+
+/// A modifier list followed by a space, or nothing.
+fn mods(s: String) -> String {
+    if s.is_empty() { s } else { s + " " }
+}
+
+fn dex_cmd(
+    file: &str,
+    class: Option<&str>,
+    method: Option<&str>,
+    disasm: bool,
+    format: &str,
+) -> Result<()> {
+    use bunkai_core::{android, dex};
+    let (archive, entry) = match android::split_entry(file) {
+        Some((a, e)) if !std::path::Path::new(file).exists() => (a, Some(e)),
+        _ => (file, None),
+    };
+    let data = std::fs::read(archive)?;
+    let data = match entry {
+        Some(e) => android::extract(&data, e).map_err(anyhow::Error::msg)?,
+        None => data,
+    };
+    // an APK holds one DEX per classes*.dex
+    let mut files: Vec<(String, Vec<u8>)> = vec![];
+    if dex::is_dex(&data) {
+        files.push((file.to_string(), data));
+    } else {
+        let report = android::inspect(&data).map_err(anyhow::Error::msg)?;
+        for e in report
+            .entries
+            .iter()
+            .filter(|e| e.kind == android::EntryKind::Dex)
+        {
+            files.push((
+                e.name.clone(),
+                android::extract(&data, &e.name).map_err(anyhow::Error::msg)?,
+            ));
+        }
+        if files.is_empty() {
+            return Err(anyhow!("{file} has no DEX file"));
+        }
+    }
+    let mut json = vec![];
+    for (name, bytes) in &files {
+        let d = dex::Dex::parse(bytes).map_err(|e| anyhow!("{name}: {e}"))?;
+        for c in &d.classes {
+            if class.is_some_and(|f| !c.java_name().contains(f)) {
+                continue;
+            }
+            let methods: Vec<_> = c
+                .methods
+                .iter()
+                .filter(|m| method.is_none_or(|f| m.name.contains(f)))
+                .collect();
+            if method.is_some() && methods.is_empty() {
+                continue;
+            }
+            if format == "json" {
+                let mut v = serde_json::to_value(c)?;
+                v["dex"] = name.clone().into();
+                v["methods"] = serde_json::to_value(&methods)?;
+                if disasm {
+                    for (i, m) in methods.iter().enumerate() {
+                        v["methods"][i]["code"] = serde_json::to_value(d.disassemble(m))?;
+                    }
+                }
+                json.push(v);
+                continue;
+            }
+            let kw = if c.access & 0x200 != 0 {
+                "interface"
+            } else {
+                "class"
+            };
+            print!("{} {} ({name})", kw, c.java_name());
+            if let Some(s) = &c.superclass {
+                print!(" extends {}", dex::java_type(s));
+            }
+            if !c.interfaces.is_empty() {
+                let i: Vec<_> = c.interfaces.iter().map(|i| dex::java_type(i)).collect();
+                print!(" implements {}", i.join(", "));
+            }
+            println!();
+            if method.is_none() {
+                for f in &c.fields {
+                    println!(
+                        "  {}{} {}",
+                        mods(dex::access_string(f.access, false)),
+                        dex::java_type(&f.ty),
+                        f.name
+                    );
+                }
+            }
+            for m in methods {
+                println!(
+                    "  {}{}{}  [{} regs, {} units]",
+                    mods(dex::access_string(m.access, true)),
+                    m.name,
+                    m.proto,
+                    m.registers,
+                    m.size
+                );
+                if disasm {
+                    for i in d.disassemble(m) {
+                        println!("    {:04x}: {}", i.offset, i.text);
+                    }
+                }
+            }
+        }
+    }
+    if format == "json" {
+        println!("{}", serde_json::to_string_pretty(&json)?);
+    } else if format != "text" {
+        return Err(anyhow!("unknown format `{format}` (text, json)"));
+    }
+    Ok(())
 }
 
 fn print_apk(r: &bunkai_core::android::ApkReport) {
@@ -814,6 +949,13 @@ fn main() -> Result<()> {
                 other => return Err(anyhow!("unknown format `{other}` (text, json)")),
             }
         }
+        Cmd::Dex {
+            file,
+            class,
+            method,
+            disasm,
+            format,
+        } => dex_cmd(&file, class.as_deref(), method.as_deref(), disasm, &format)?,
         Cmd::Funcs { file, lang } => {
             let p = analyze_file(&file, &opts)?;
             let lang = bunkai_lang::select(&p, Some(&lang)).map_err(anyhow::Error::msg)?;

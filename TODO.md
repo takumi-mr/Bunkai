@@ -196,7 +196,7 @@
 ## Android（APK）
 
 - [ ] 🟡 APK の `.so` をプロジェクト機能（`project add`）・API・MCP・GUI から選べるようにする。今は CLI の `app.apk!/lib/<abi>/x.so` 指定と `bunkai apk --extract` のみ。一覧とマニフェストの復号も CLI だけ。実物の APK で確認できていない（マニフェストのテストは手で組んだバイナリ XML）
-- [ ] 🟡 DEX の読み込みと逆アセンブル（クラス・メソッド一覧、CFG、呼び出し・フィールド・文字列の xref）。Dalvik はレジスタ型のバイトコードで、JVM とは命令が違う
+- [ ] 🟡 DEX を `Program`（関数・CFG・xref）に載せる。クラス・メソッド一覧と Dalvik の逆アセンブルは `bunkai dex`（`bunkai-core/src/dex.rs`）で済んでいる。残りは、メソッドをアドレス空間に並べて関数として扱うこと（`jvm.rs` と同じ作り）、CFG、呼び出し・フィールド・文字列の xref、`try/catch` 表（`tries` と `encoded_catch_handler` は未読）、API・MCP・GUI への公開。debug info（行番号・ローカル変数名）、アノテーション、`static_values` も未読
 - [ ] 🟡 DEX の Java 風コードへのデコンパイル（`structurize.rs` と AST、`try` の復元、`reach.rs` は `bunkai-java` と共有する）
 - [ ] 🟢 `resources.arsc` の復号（文字列・リソース参照の解決）。マニフェストは済み。`@0x7f...` の参照（ラベル、`networkSecurityConfig` など）は未解決のまま出る
 - [ ] 🟢 JNI：`Java_<パッケージ>_<クラス>_<メソッド>` と `RegisterNatives` から、Java の `native` メソッドと `.so` の関数を相互に参照する
