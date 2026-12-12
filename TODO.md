@@ -195,7 +195,7 @@
 
 ## Android（APK）
 
-- [ ] 🟡 APK の中の `classes*.dex` と `lib/<abi>/*.so` を解析対象として選べるようにする（プロジェクト機能の複数バイナリと合わせる）。一覧と、マニフェストの復号は `bunkai apk`（`bunkai-core/src/android.rs`）で済んでいるが、API・MCP・GUI にはまだ出していない。実物の APK で確認できていない（テストは手で組んだバイナリ XML）
+- [ ] 🟡 APK の `.so` をプロジェクト機能（`project add`）・API・MCP・GUI から選べるようにする。今は CLI の `app.apk!/lib/<abi>/x.so` 指定と `bunkai apk --extract` のみ。一覧とマニフェストの復号も CLI だけ。実物の APK で確認できていない（マニフェストのテストは手で組んだバイナリ XML）
 - [ ] 🟡 DEX の読み込みと逆アセンブル（クラス・メソッド一覧、CFG、呼び出し・フィールド・文字列の xref）。Dalvik はレジスタ型のバイトコードで、JVM とは命令が違う
 - [ ] 🟡 DEX の Java 風コードへのデコンパイル（`structurize.rs` と AST、`try` の復元、`reach.rs` は `bunkai-java` と共有する）
 - [ ] 🟢 `resources.arsc` の復号（文字列・リソース参照の解決）。マニフェストは済み。`@0x7f...` の参照（ラベル、`networkSecurityConfig` など）は未解決のまま出る

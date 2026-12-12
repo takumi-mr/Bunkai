@@ -122,7 +122,16 @@ pub fn analyze_bytes(name: &str, data: Vec<u8>, opts: &LoadOptions) -> Result<Pr
     Ok(p)
 }
 
+/// Analyze a file. `app.apk!/lib/arm64-v8a/libx.so` names an entry of an APK (or other zip).
 pub fn analyze_file(path: &str, opts: &LoadOptions) -> Result<Program> {
+    if !std::path::Path::new(path).exists()
+        && let Some((archive, entry)) = bunkai_core::android::split_entry(path)
+    {
+        let data = std::fs::read(archive)
+            .map_err(|e| Error::not_found(format!("reading {archive}: {e}")))?;
+        let inner = bunkai_core::android::extract(&data, entry).map_err(Error::bad)?;
+        return analyze_bytes(path, inner, opts);
+    }
     let data = std::fs::read(path).map_err(|e| Error::not_found(format!("reading {path}: {e}")))?;
     analyze_bytes(path, data, opts)
 }

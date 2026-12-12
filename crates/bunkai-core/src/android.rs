@@ -135,14 +135,40 @@ pub fn inspect(data: &[u8]) -> Result<ApkReport, String> {
     })
 }
 
+/// The separator between an archive path and the entry inside it: `app.apk!/lib/arm64-v8a/libx.so`.
+pub const ENTRY_SEP: &str = "!/";
+/// Limit on one extracted entry.
+const MAX_ENTRY: u64 = 512 << 20;
+
+/// Split `app.apk!/lib/x.so` into the archive path and the entry name.
+pub fn split_entry(path: &str) -> Option<(&str, &str)> {
+    path.split_once(ENTRY_SEP)
+        .filter(|(a, e)| !a.is_empty() && !e.is_empty())
+}
+
+/// Unpack one entry of an APK (or any zip archive).
+pub fn extract(data: &[u8], name: &str) -> Result<Vec<u8>, String> {
+    let mut zip =
+        zip::ZipArchive::new(Cursor::new(data)).map_err(|e| format!("bad archive: {e}"))?;
+    read_limited(&mut zip, name, MAX_ENTRY)
+}
+
 fn read_entry(zip: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str) -> Result<Vec<u8>, String> {
+    read_limited(zip, name, MAX_MANIFEST)
+}
+
+fn read_limited(
+    zip: &mut zip::ZipArchive<Cursor<&[u8]>>,
+    name: &str,
+    limit: u64,
+) -> Result<Vec<u8>, String> {
     let entry = zip.by_name(name).map_err(|e| format!("{name}: {e}"))?;
     let mut out = vec![];
     entry
-        .take(MAX_MANIFEST + 1)
+        .take(limit + 1)
         .read_to_end(&mut out)
         .map_err(|e| format!("{name}: {e}"))?;
-    if out.len() as u64 > MAX_MANIFEST {
+    if out.len() as u64 > limit {
         return Err(format!("{name} unpacks to too much data"));
     }
     Ok(out)

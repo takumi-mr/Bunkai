@@ -38,6 +38,12 @@ enum Cmd {
         /// output: text or json
         #[arg(long, default_value = "text")]
         format: String,
+        /// write this entry (`lib/arm64-v8a/libx.so`) to --out instead of listing. Other commands
+        /// also take an entry directly: `bunkai funcs app.apk!/lib/arm64-v8a/libx.so`
+        #[arg(long, requires = "out")]
+        extract: Option<String>,
+        #[arg(long)]
+        out: Option<String>,
     },
     /// List discovered functions
     Funcs {
@@ -787,8 +793,20 @@ fn main() -> Result<()> {
                 );
             }
         }
-        Cmd::Apk { file, format } => {
+        Cmd::Apk {
+            file,
+            format,
+            extract,
+            out,
+        } => {
             let data = std::fs::read(&file)?;
+            if let (Some(entry), Some(out)) = (extract, out) {
+                let bytes =
+                    bunkai_core::android::extract(&data, &entry).map_err(anyhow::Error::msg)?;
+                std::fs::write(&out, &bytes)?;
+                println!("wrote {} bytes to {out}", bytes.len());
+                return Ok(());
+            }
             let r = bunkai_core::android::inspect(&data).map_err(anyhow::Error::msg)?;
             match format.as_str() {
                 "json" => println!("{}", serde_json::to_string_pretty(&r)?),

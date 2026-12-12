@@ -228,3 +228,18 @@ fn rejects_truncated_xml() {
         assert!(android::parse_manifest(&m[..n]).is_err());
     }
 }
+
+#[test]
+fn extracts_an_entry_and_splits_entry_paths() {
+    let data = apk();
+    assert_eq!(
+        android::extract(&data, "lib/arm64-v8a/libnative.so").unwrap(),
+        [0; 4]
+    );
+    assert!(android::extract(&data, "nope").is_err());
+    assert_eq!(
+        android::split_entry("a.apk!/lib/x.so"),
+        Some(("a.apk", "lib/x.so"))
+    );
+    assert_eq!(android::split_entry("a.apk"), None);
+}
