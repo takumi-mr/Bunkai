@@ -39,6 +39,8 @@ struct Whole {
     signatures: HashMap<u64, (ast::Ty, Vec<(String, ast::Ty)>)>,
     /// functions that look as if they returned nothing, but whose result is used
     valued: HashSet<u64>,
+    /// each function as [`plain`] makes it, which is what the signatures were taken from
+    plain: HashMap<u64, Vec<ast::Function>>,
 }
 
 fn analysis(p: &Program, lang: &dyn Lang) -> Arc<Analysis> {
@@ -156,9 +158,16 @@ fn with_structs(
     lang: &dyn Lang,
     edits: &[structs::Edit],
 ) -> Result<(Vec<ast::Function>, Arc<structs::Table>), String> {
-    // first, so that argument counts are worked out in the same order every time
     let whole = program(p, lang);
-    let mut fs = plain(p, f, lang)?;
+    let same = p.functions.get(&f.addr).is_some_and(|g| std::ptr::eq(f, g));
+    let mut fs = match whole
+        .as_ref()
+        .filter(|_| same)
+        .and_then(|w| w.plain.get(&f.addr))
+    {
+        Some(fs) => fs.clone(),
+        None => plain(p, f, lang)?,
+    };
     let model = model_for(p);
     let table = match &whole {
         Some(w) => Arc::clone(&w.structs),
@@ -342,6 +351,7 @@ fn program(p: &Program, lang: &dyn Lang) -> Option<Arc<Whole>> {
         let mut signatures = HashMap::new();
         let mut facts = vec![];
         let mut used = HashSet::new();
+        let mut plain = HashMap::new();
         // The options are decided one function after the other, as they depend on
         // what was decided before; decompiling with them is independent, so a chunk
         // of functions is decompiled at a time on all cores.
@@ -368,6 +378,9 @@ fn program(p: &Program, lang: &dyn Lang) -> Option<Arc<Whole>> {
                 signatures.insert(f.addr, (d.ret.clone(), d.params.clone()));
                 facts.push((f.addr, structs::facts(d, pointer)));
                 used_results(d, &mut used);
+                if let Some(fs) = fs {
+                    plain.insert(f.addr, fs);
+                }
             }
         }
         let targets = analysis.targets.get_or_init(|| call_targets(p, lang));
@@ -393,6 +406,7 @@ fn program(p: &Program, lang: &dyn Lang) -> Option<Arc<Whole>> {
             })),
             signatures,
             valued,
+            plain,
         }))
     });
     whole.clone()
