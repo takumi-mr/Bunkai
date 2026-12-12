@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 capstone = "0.14.0"
+gimli = { version = "0.34.1", default-features = false, features = ["read"] }
 goblin = "0.10.7"
 rayon = "1.12.0"
 serde = { version = "1.0.230", features = ["derive"] }

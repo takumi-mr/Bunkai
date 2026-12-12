@@ -5,6 +5,7 @@
 
 pub mod analysis;
 pub mod arch;
+pub mod debuginfo;
 pub mod disasm;
 pub mod lift;
 pub mod loader;

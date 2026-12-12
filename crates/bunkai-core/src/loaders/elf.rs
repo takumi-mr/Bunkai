@@ -26,6 +26,39 @@ impl LoaderPlugin for ElfLoader {
 
 // ---------------------------------------------------------------- ELF
 
+/// `SHF_COMPRESSED`: the section starts with a compression header
+const SHF_COMPRESSED: u64 = 0x800;
+
+/// DWARF of the file (compressed sections are not read yet). Functions that have
+/// no symbol take the name the debug information gives them.
+fn read_debug_info(b: &mut Binary, e: &elf::Elf, data: &[u8]) {
+    let section = |name: &str| {
+        let sh = e
+            .section_headers
+            .iter()
+            .find(|sh| e.shdr_strtab.get_at(sh.sh_name) == Some(name))?;
+        if sh.sh_type == elf::section_header::SHT_NOBITS || sh.sh_flags & SHF_COMPRESSED != 0 {
+            return None;
+        }
+        let start = usize::try_from(sh.sh_offset).ok()?;
+        data.get(start..start.checked_add(usize::try_from(sh.sh_size).ok()?)?)
+    };
+    let debug = crate::debuginfo::read_dwarf(section, e.little_endian);
+    let known: std::collections::HashSet<u64> = b.symbols.iter().map(|s| s.addr).collect();
+    for (&addr, f) in &debug.functions {
+        if !known.contains(&addr) && b.is_exec(addr) {
+            b.symbols.push(Symbol {
+                name: f.name.clone(),
+                addr,
+                size: 0,
+                kind: SymbolKind::Function,
+            });
+        }
+    }
+    b.symbols.sort_by_key(|s| s.addr);
+    b.debug = debug;
+}
+
 fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
     use elf::header::*;
     use elf::section_header::*;
@@ -217,6 +250,7 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
         }
     }
     b.symbols = syms;
+    read_debug_info(&mut b, e, data);
     let mut modes = modes.into_inner();
     if matches!(arch, Arch::Arm | Arch::Thumb) {
         // PLT stubs are always ARM code; the code after them returns to the default mode

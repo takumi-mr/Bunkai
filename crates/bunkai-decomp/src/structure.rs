@@ -43,6 +43,9 @@ pub struct Options {
     pub ignore_indirect_args: bool,
     /// the function has at most this many parameters (known from the binary)
     pub max_params: Option<usize>,
+    /// names of the parameters passed in integer registers, in the order of the registers
+    /// (known from debug information; `""` for one that has no name)
+    pub param_names: Vec<String>,
 }
 
 /// What `arity_in` needs to know about the world around a function.
@@ -301,12 +304,13 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
 
     let mut params = HashMap::new();
     let mut taken = HashSet::new();
-    for (n, _) in &f.params {
+    for (k, (n, _)) in f.params.iter().enumerate() {
         let mut c = n.strip_prefix("arg_").unwrap_or(n).to_string();
-        if f.name == "main"
-            && let Some(k) = f.params.iter().position(|p| p.0 == *n).filter(|k| *k < 3)
-        {
+        if f.name == "main" && k < 3 {
             c = ["argc", "argv", "envp"][k].to_string();
+        }
+        if let Some(named) = o.param_names.get(k).filter(|n| is_identifier(n)) {
+            c = named.clone();
         }
         while !taken.insert(c.clone()) {
             c.push('_');
@@ -1895,4 +1899,13 @@ fn retype(f: &mut Function, model: &DataModel) {
     for st in &mut f.body {
         st.each_expr_mut(&mut |e| e.walk_mut(&mut scale));
     }
+}
+
+/// A name that can be a C variable as it is.
+fn is_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }

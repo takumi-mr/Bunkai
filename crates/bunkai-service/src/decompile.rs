@@ -118,6 +118,12 @@ pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
         && let Some(addr) = analysis.by_name.get(&m.name)
     {
         o.max_params = analysis.caps.get(addr).copied();
+        // the registers of a Windows function mix the kinds of its parameters
+        if p.bin.info.format != bunkai_core::Format::Pe
+            && let Some(f) = p.bin.debug.functions.get(addr)
+        {
+            o.param_names = f.integer_names();
+        }
     }
     for callee in module.iter().flat_map(|m| m.callees()) {
         if let Some(n) = ar.of(&callee, ARITY_DEPTH) {

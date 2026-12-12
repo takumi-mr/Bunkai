@@ -31,6 +31,7 @@ pub fn load_raw(path: &str, data: &[u8], arch: Arch, base: u64, big: bool) -> Bi
         imports: vec![],
         got: Default::default(),
         exports: vec![],
+        debug: Default::default(),
         data: vec![],
         arm_modes: vec![],
         handlers: vec![],
