@@ -195,9 +195,9 @@
 
 ## Android（APK）
 
-- [ ] 🟡 APK の `.so` をプロジェクト機能（`project add`）・API・MCP・GUI から選べるようにする。今は CLI の `app.apk!/lib/<abi>/x.so` 指定と `bunkai apk --extract` のみ。一覧とマニフェストの復号も CLI だけ
+- [ ] 🟡 APK の `.so` をプロジェクト機能（`project add`）の複数バイナリとして扱う。今は、メモリ上の APK から 1 つずつ切り替える方式（`/api/package`、`bunkai-service/src/package.rs`）で、注釈はファイルに保存しない
 - [ ] 🟢 DEX の残りの読み込み：debug info（行番号・ローカル変数名）、アノテーション、`static_values`、`invoke-polymorphic` / `invoke-custom` の呼び出し先。逆アセンブル・関数・CFG・`try/catch`・xref は済み。`Program` に載せたが、GUI での見え方（Listing など）は確認していない
-- [ ] 🟡 APK の API・MCP・GUI での扱い：マニフェスト・コンポーネントの表示、`app.apk` を開いたときの Java（DEX）と `.so` の切り替え
+- [ ] 🟢 APK の GUI の仕上げ：目で確認できていない（型検査と API の確認のみ）。コンポーネントからクラスへの移動は `funcs` の名前の前方一致で、Java の `native` メソッドと `.so` の関数の相互参照はない
 - [ ] 🟡 DEX の Java 風コードへのデコンパイル（`structurize.rs` と AST、`try` の復元、`reach.rs` は `bunkai-java` と共有する）
 - [ ] 🟢 `resources.arsc` の復号（文字列・リソース参照の解決）。マニフェストは済み。`@0x7f...` の参照（ラベル、`networkSecurityConfig` など）は未解決のまま出る
 - [ ] 🟢 JNI：`Java_<パッケージ>_<クラス>_<メソッド>` と `RegisterNatives` から、Java の `native` メソッドと `.so` の関数を相互に参照する

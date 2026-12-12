@@ -116,6 +116,17 @@ button.mini { padding: 0 5px; font-size: 11px; }
 .recent li { padding: 3px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .recent a { cursor: pointer; color: var(--acc); }
 header select.files { max-width: 240px; }
+.card.pkg { width: min(760px, 92vw); max-height: 84vh; overflow: auto; }
+.pkg h3 { margin: 16px 0 6px; font-size: 13px; color: var(--dim); font-weight: 600; }
+.pkg dl { display: grid; grid-template-columns: max-content 1fr; gap: 3px 14px; margin: 0; }
+.pkg dt { color: var(--dim); } .pkg dd { margin: 0; font-family: var(--mono); overflow-wrap: anywhere; }
+.pkg dd.bad { color: var(--red); } .pkg dd.ok { color: var(--green); }
+.pkg ul { list-style: none; margin: 0; padding: 0; }
+.pkg li { display: flex; gap: 8px; align-items: baseline; padding: 2px 0; font-family: var(--mono); }
+.pkg li .grow { flex: 1; overflow-wrap: anywhere; }
+.pkg li.cur { color: var(--acc); }
+.pkg .tag { padding: 0 6px; border-radius: 8px; font-size: 11px; font-family: system-ui, sans-serif; color: #111; background: var(--dim); }
+.pkg .tag.exposed { background: var(--yellow); } .pkg .tag.launcher { background: var(--green); }
 
 /* emulator */
 header button.on { border-color: var(--acc); color: var(--acc); }

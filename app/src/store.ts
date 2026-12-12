@@ -2,7 +2,17 @@ import { create } from "zustand";
 import { api } from "./api";
 import i18n from "./i18n";
 import { findInsn } from "./insn";
-import type { FieldRef, Func, FuncSummary, Info, StringEntry, Symbols, VulnReport, Workspace } from "./types";
+import type {
+  FieldRef,
+  Func,
+  FuncSummary,
+  Info,
+  PackageInfo,
+  StringEntry,
+  Symbols,
+  VulnReport,
+  Workspace,
+} from "./types";
 import { hex } from "./util";
 
 export type LeftTab = "functions" | "imports" | "exports" | "strings" | "sections" | "vulns";
@@ -33,6 +43,9 @@ interface State {
   /** the directory that holds the analysed files (desktop) */
   workspace: Workspace | null;
   workspaceDialog: boolean;
+  /** the Android package that is open (an APK or one of its parts) */
+  pkg: PackageInfo | null;
+  pkgDialog: boolean;
   /** bumps whenever annotations change so views refetch */
   rev: number;
   /** the findings of the last scan of the open file; `null` before the first scan */
@@ -64,6 +77,9 @@ interface State {
   setOpenDialog(v: boolean): void;
   setWorkspace(w: Workspace | null): void;
   setWorkspaceDialog(v: boolean): void;
+  setPkgDialog(v: boolean): void;
+  /** analyse a DEX file or native library of the package, or all of it (`null`) */
+  openPackageEntry(entry: string | null): Promise<void>;
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -85,6 +101,8 @@ export const useStore = create<State>((set, get) => ({
   openDialog: false,
   workspace: null,
   workspaceDialog: false,
+  pkg: null,
+  pkgDialog: false,
   rev: 0,
   vulns: null,
   vulnsBusy: false,
@@ -98,9 +116,15 @@ export const useStore = create<State>((set, get) => ({
       set({ info: null, openDialog: true });
       return;
     }
-    const [funcs, syms, strings] = await Promise.all([api.functions(), api.symbols(), api.strings()]);
+    const [funcs, syms, strings, pkg] = await Promise.all([
+      api.functions(),
+      api.symbols(),
+      api.strings(),
+      api.package().catch(() => null),
+    ]);
     set({
       info,
+      pkg,
       funcs,
       syms,
       strings,
@@ -296,6 +320,21 @@ export const useStore = create<State>((set, get) => ({
   },
   setWorkspace(workspace) {
     set({ workspace, workspaceDialog: false });
+  },
+  setPkgDialog(pkgDialog) {
+    set({ pkgDialog });
+  },
+  async openPackageEntry(entry) {
+    get().setBusy(entry ?? get().pkg?.name ?? "");
+    try {
+      await api.selectPackageEntry(entry);
+      set({ pkgDialog: false });
+      await get().loadAll();
+    } catch (e) {
+      get().showToast((e as Error).message, 5000);
+    } finally {
+      get().setBusy(null);
+    }
   },
   setWorkspaceDialog(workspaceDialog) {
     set({ workspaceDialog });

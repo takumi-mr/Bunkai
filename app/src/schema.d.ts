@@ -183,6 +183,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/package": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The open Android package: its entries and decoded manifest. */
+        get: operations["package"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/package/select": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Analyse a part of the open package: a DEX file, a native library, or all of it. */
+        post: operations["selectPackageEntry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/project": {
         parameters: {
             query?: never;
@@ -779,6 +813,65 @@ export interface components {
             functions: number;
             path: string;
         };
+        PackageComponent: {
+            actions: string[];
+            categories: string[];
+            /** @description other apps can start it */
+            exposed: boolean;
+            /** @description `activity`, `service`, `receiver` or `provider` */
+            kind: string;
+            /** @description the activity the launcher starts */
+            launcher: boolean;
+            /** @description the class, with its package */
+            name: string;
+            permission: string | null;
+        };
+        PackageEntry: {
+            /** @description the ABI directory of a native library */
+            abi: string | null;
+            /** @description `dex`, `native`, `manifest`, `resources`, `signature` or `other` */
+            kind: string;
+            name: string;
+            /** Format: int64 */
+            size: number;
+        };
+        /** @description An Android package (APK) and what is analysed of it. */
+        PackageInfo: {
+            /** @description the entry that is open (a DEX file or a native library); none for the whole package */
+            current: string | null;
+            /** @description the parts that matter: DEX files, native libraries, manifest, resources, signatures */
+            entries: components["schemas"]["PackageEntry"][];
+            manifest: components["schemas"]["PackageManifest"] | null;
+            /** @description why the manifest could not be read */
+            manifest_error: string | null;
+            name: string;
+        };
+        PackageManifest: {
+            allow_backup: boolean | null;
+            /** @description the `Application` class */
+            application: string | null;
+            components: components["schemas"]["PackageComponent"][];
+            debuggable: boolean;
+            /** @description permissions the app defines itself */
+            defined_permissions: string[];
+            /** Format: int32 */
+            min_sdk: number | null;
+            package: string;
+            permissions: string[];
+            /** Format: int32 */
+            target_sdk: number | null;
+            uses_cleartext_traffic: boolean | null;
+            /** Format: int32 */
+            version_code: number | null;
+            version_name: string | null;
+        };
+        PackageSelectRequest: {
+            /** @description a DEX file or native library of the package; none for the whole package */
+            entry: string | null;
+        };
+        PackageState: {
+            package: components["schemas"]["PackageInfo"] | null;
+        };
         PathRequest: {
             path: string;
         };
@@ -1304,6 +1397,56 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["OpenPathRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Opened"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    package: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PackageState"];
+                };
+            };
+        };
+    };
+    selectPackageEntry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PackageSelectRequest"];
             };
         };
         responses: {

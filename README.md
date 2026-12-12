@@ -200,6 +200,8 @@ APK は `bunkai apk <file>`（`--format json` も可）で、`classes*.dex`・`l
 
 `bunkai dex <file>` は DEX（または APK 内のすべての `classes*.dex`）のクラス・フィールド・メソッドを一覧し、`--disasm` で Dalvik のバイトコードを逆アセンブルします（定数文字列・型・フィールド・呼び出し先を解決して表示。`--class` / `--method` で絞り込み、`--format json` も可）。`funcs` / `disasm` / `xrefs` / `strings` など他のコマンドでも、`.dex` と `.apk` をそのまま開けます（APK は全 `classes*.dex` を 1 つのプログラムとして扱い、CFG には `try/catch` の辺も出ます）。DEX のデコンパイルは未対応です。
 
+APK を GUI（または `/api/package`、MCP の `package` / `package_select`）で開くと、ヘッダーの「パッケージ…」にマニフェスト（権限、コンポーネントと公開状態、`debuggable` などの設定）と中身の一覧が出ます。解析の対象は、すべての DEX、1 つの DEX、`lib/<abi>/*.so` から切り替えられます。
+
 ```sh
 bunkai decompile samples/java/hello.jar Hello.fib
 ```

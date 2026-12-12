@@ -247,6 +247,74 @@ pub struct Workspace {
     pub files: Vec<WorkspaceFile>,
 }
 
+/// An Android package (APK) and what is analysed of it.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct PackageInfo {
+    pub name: String,
+    /// the entry that is open (a DEX file or a native library); none for the whole package
+    #[schema(required)]
+    pub current: Option<String>,
+    /// the parts that matter: DEX files, native libraries, manifest, resources, signatures
+    pub entries: Vec<PackageEntry>,
+    #[schema(required)]
+    pub manifest: Option<PackageManifest>,
+    /// why the manifest could not be read
+    #[schema(required)]
+    pub manifest_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct PackageEntry {
+    pub name: String,
+    /// `dex`, `native`, `manifest`, `resources`, `signature` or `other`
+    pub kind: String,
+    /// the ABI directory of a native library
+    #[schema(required)]
+    pub abi: Option<String>,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct PackageManifest {
+    pub package: String,
+    #[schema(required)]
+    pub version_code: Option<u32>,
+    #[schema(required)]
+    pub version_name: Option<String>,
+    #[schema(required)]
+    pub min_sdk: Option<u32>,
+    #[schema(required)]
+    pub target_sdk: Option<u32>,
+    /// the `Application` class
+    #[schema(required)]
+    pub application: Option<String>,
+    pub debuggable: bool,
+    #[schema(required)]
+    pub allow_backup: Option<bool>,
+    #[schema(required)]
+    pub uses_cleartext_traffic: Option<bool>,
+    pub permissions: Vec<String>,
+    /// permissions the app defines itself
+    pub defined_permissions: Vec<String>,
+    pub components: Vec<PackageComponent>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct PackageComponent {
+    /// `activity`, `service`, `receiver` or `provider`
+    pub kind: String,
+    /// the class, with its package
+    pub name: String,
+    /// other apps can start it
+    pub exposed: bool,
+    pub actions: Vec<String>,
+    pub categories: Vec<String>,
+    #[schema(required)]
+    pub permission: Option<String>,
+    /// the activity the launcher starts
+    pub launcher: bool,
+}
+
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct Export {
     pub name: String,
