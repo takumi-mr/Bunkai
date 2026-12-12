@@ -517,3 +517,51 @@ define i32 @f(i32 %a) {
 "#);
     assert!(out.contains("-(int32_t)(a == 0)"), "{out}");
 }
+
+/// Two arms of an `if` lead to the same small block: a copy of it for each, not a `goto`.
+const SHARED_BLOCK: &str = r#"
+define i64 @f(i64 %arg_rdi, i64 %arg_rsi) {
+entry:
+  %c1 = icmp eq i64 %arg_rdi, 0
+  br i1 %c1, label %t, label %b
+b:
+  store i64 1, ptr @g_a
+  %c2 = icmp eq i64 %arg_rsi, 0
+  br i1 %c2, label %t, label %c
+c:
+  store i64 2, ptr @g_b
+  br label %d
+t:
+  %tv = add i64 %arg_rdi, 1
+  store i64 3, ptr @g_k
+  br label %d
+d:
+  %r = phi i64 [ 7, %c ], [ %tv, %t ]
+  ret i64 %r
+}
+"#;
+
+#[test]
+fn a_small_block_that_two_arms_share_is_repeated() {
+    let out = c(SHARED_BLOCK);
+    println!("{out}");
+    assert!(!out.contains("goto"), "{out}");
+    assert_eq!(out.matches("= 3;").count(), 2, "{out}");
+    for f in decompile(SHARED_BLOCK, &Options::default()).unwrap() {
+        assert_eq!(bunkai_decomp::undefined_vars(&f), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn a_big_block_that_two_arms_share_keeps_its_goto() {
+    let big = SHARED_BLOCK.replace(
+        "  store i64 3, ptr @g_k\n",
+        &(0..10)
+            .map(|k| format!("  store i64 {}, ptr @g_k{k}\n", 4 + k))
+            .collect::<String>(),
+    );
+    let out = c(&big);
+    println!("{out}");
+    assert!(out.contains("goto"), "{out}");
+    assert_eq!(out.matches("= 4;").count(), 1, "{out}");
+}

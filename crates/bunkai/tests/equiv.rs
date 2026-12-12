@@ -46,6 +46,22 @@ const CASES: &[(&str, &str)] = &[
         r#"long a = rnd(), b = rnd(), c = rnd(); CHECK(name, clamp(a, b, c), D(clamp)(a, b, c));"#,
     ),
     (
+        "shared_tail",
+        r#"int a = (int)(rnd() & 15), b = (int)(rnd() & 15), c = (int)(rnd() & 15); memset(i1, 0, sizeof i1); memset(i2, 0, sizeof i2); int x = shared_tail(a, b, c, i1); int y = (int)D(shared_tail)(a, b, c, i2); CHECK(name, x, y); CHECK(name, memcmp(i1, i2, sizeof i1), 0);"#,
+    ),
+    (
+        "shared_x",
+        r#"int a = (int)(rnd() & 15), b = (int)(rnd() & 15), c = (int)(rnd() & 15); memset(i1, 0, sizeof i1); memset(i2, 0, sizeof i2); int x = shared_x(a, b, i1); int y = (int)D(shared_x)(a, b, i2); CHECK(name, x, y); CHECK(name, memcmp(i1, i2, sizeof i1), 0);"#,
+    ),
+    (
+        "shared_e",
+        r#"int a = (int)(rnd() & 15), b = (int)(rnd() & 15), c = (int)(rnd() & 15); memset(i1, 0, sizeof i1); memset(i2, 0, sizeof i2); int x = shared_e(a, b, i1); int y = (int)D(shared_e)(a, b, i2); CHECK(name, x, y); CHECK(name, memcmp(i1, i2, sizeof i1), 0);"#,
+    ),
+    (
+        "shared_z",
+        r#"int a = (int)(rnd() & 15), b = (int)(rnd() & 15), c = (int)(rnd() & 15); memset(i1, 0, sizeof i1); memset(i2, 0, sizeof i2); int x = shared_z(a, b, c, i1); int y = (int)D(shared_z)(a, b, c, i2); CHECK(name, x, y); CHECK(name, memcmp(i1, i2, sizeof i1), 0);"#,
+    ),
+    (
         "loop",
         r#"long a = rnd(); CHECK(name, loop(a), D(loop)(a));"#,
     ),
