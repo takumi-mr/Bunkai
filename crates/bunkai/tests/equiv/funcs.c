@@ -15,6 +15,12 @@ F unsigned rot(unsigned a, unsigned b) { return (a << (b & 31)) | (a >> ((32 - b
 F int compare(long a, long b) { return (a < b) + 2 * ((unsigned long)a < (unsigned long)b) + 4 * ((int)a > (int)b); }
 F long clamp(long v, long lo, long hi) { return v < lo ? lo : v > hi ? hi : v; }
 
+/* several branches reach the same small block */
+F int shared_tail(int a, int b, int c, int *o) { int r = 0; if (a > 5) goto t; r += 1; o[0] = r; if (b > 5) goto t; r += 2; o[1] = r; if (c > 5) { o[2] = r; return r; } return r * 3; t: o[0] = a; o[1] = b; return r + 10; }
+F int shared_x(int a, int b, int *o) { if (a > 3) { if (b > 3) goto x; o[0] = 1; } else { if (b < 0) goto x; o[1] = 2; } return 0; x: o[2] = a + b; return 1; }
+F int shared_e(int a, int b, int *o) { int r = 0; if (a > 5) { r = 1; if (b > 5) goto e; r = 2; } else { if (b > 9) goto e; r = 3; } o[1] = r; return r; e: o[0] = r + a; o[2] = b; return -r; }
+F int shared_z(int a, int b, int c, int *o) { switch (a) { case 1: if (b) goto z; return 5; case 2: if (c) goto z; return 6; case 3: o[0] = 1; goto z; default: return 0; } z: o[1] = b + c; return 9; }
+
 F long loop(long n) { long s = 0; for (long i = 0; i < (n & 1023); i++) { if (i % 3 == 0) continue; if (i > 700) break; s += i * i; } return s; }
 F int popcount(unsigned long v) { int c = 0; while (v) { v &= v - 1; c++; } return c; }
 F long fib(long n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); }

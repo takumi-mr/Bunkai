@@ -182,7 +182,7 @@ tasks:
       - echo "written to {{.OUT}}"
 
   regress:decomp:
-    desc: "Lift and decompile every function of a large binary: task regress:decomp -- <binary>"
+    desc: "Lift and decompile every function of a binary of up to about 5 MB (bigger ones are for manual benchmarks): task regress:decomp -- <binary>"
     deps: [build]
     cmds:
       - '"{{.BIN}}" lift --all {{.CLI_ARGS}}'

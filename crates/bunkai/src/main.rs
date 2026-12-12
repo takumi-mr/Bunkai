@@ -462,14 +462,15 @@ fn main() -> Result<()> {
                             let (fs, c) = (r.functions, r.text);
                             lines += c.lines().count();
                             with_goto += c.contains("goto ") as usize;
-                            if fs
-                                .iter()
-                                .any(|d| !bunkai_decomp::undefined_vars(d).is_empty())
-                            {
+                            let undefined: Vec<String> =
+                                fs.iter().flat_map(bunkai_decomp::undefined_vars).collect();
+                            if !undefined.is_empty() {
                                 broken += 1;
                                 eprintln!(
-                                    "{} @ 0x{:x}: reads an undefined variable",
-                                    f.name, f.addr
+                                    "{} @ 0x{:x}: reads an undefined variable ({})",
+                                    f.name,
+                                    f.addr,
+                                    undefined.join(", ")
                                 );
                             }
                         }
