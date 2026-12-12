@@ -10,8 +10,11 @@
 mod c;
 mod catalog;
 mod go;
+mod objc;
 pub mod rust;
+mod swift;
 mod v0;
+mod zig;
 
 pub use catalog::{CompilerMetadata, Version, VersionEvidence};
 
@@ -45,20 +48,22 @@ impl Evidence {
     }
 }
 
-/// Add the symbols a language's runtime tables hold but the binary's symbol table lacks (Go keeps
-/// every function name in `.gopclntab`, even when stripped). Names already in the symbol table win.
+/// Add function names retained in runtime metadata after stripping. Names already in the symbol
+/// table win.
 pub fn recover_symbols(bin: &mut bunkai_core::Binary) -> usize {
-    let found = go::pclntab_symbols(bin);
+    let found = go::pclntab_symbols(bin)
+        .into_iter()
+        .chain(objc::method_symbols(bin));
     let known: std::collections::HashSet<u64> = bin.symbols.iter().map(|s| s.addr).collect();
     let before = bin.symbols.len();
     bin.symbols
-        .extend(found.into_iter().filter(|s| !known.contains(&s.addr)));
+        .extend(found.filter(|s| !known.contains(&s.addr)));
     bin.symbols.sort_by_key(|s| s.addr);
     bin.symbols.len() - before
 }
 
 pub trait Lang: Sync {
-    /// Short stable identifier (`c`, `rust`, `go`), as stored in the sidecar.
+    /// Short stable identifier, as stored in the sidecar.
     fn id(&self) -> &'static str;
     fn name(&self) -> &'static str;
     /// How sure the evidence makes us that the binary is of this language (0..=100).
@@ -103,7 +108,14 @@ pub fn default_abi(p: &Program) -> Abi {
     Abi::of(p.bin.info.format)
 }
 
-static LANGS: [&dyn Lang; 3] = [&c::C, &rust::Rust, &go::Go];
+static LANGS: [&dyn Lang; 6] = [
+    &c::C,
+    &rust::Rust,
+    &go::Go,
+    &zig::Zig,
+    &objc::ObjC,
+    &swift::Swift,
+];
 
 /// Every profile, `c` first.
 pub fn all() -> &'static [&'static dyn Lang] {
@@ -202,5 +214,37 @@ mod tests {
     #[test]
     fn choice_overrides_detection() {
         assert!(by_id("rust").is_some() && by_id("nope").is_none());
+    }
+
+    #[test]
+    fn recovers_stripped_objective_c_methods() {
+        let data = include_bytes!("../../../samples/objc_arm64.macho").to_vec();
+        let mut bin =
+            bunkai_core::Binary::load("objc_arm64.macho", data, &Default::default()).unwrap();
+        let names = [
+            "+[BunkaiCounter counter]",
+            "-[BunkaiCounter add:]",
+            "-[BunkaiCounter value]",
+            "-[BunkaiCounter setValue:]",
+        ];
+        assert!(!bin.symbols.iter().any(|s| names.contains(&s.name.as_str())));
+        assert_eq!(recover_symbols(&mut bin), names.len());
+        assert_eq!(recover_symbols(&mut bin), 0);
+        let program = Program::analyze(bin).unwrap();
+        assert_eq!(detect(&program).0.id(), "objc");
+        for name in names {
+            assert!(program.functions.values().any(|f| f.name == name), "{name}");
+        }
+    }
+
+    #[test]
+    fn swift_sections_take_precedence_over_objective_c_metadata() {
+        let data = include_bytes!("../../../samples/swift_arm64.macho").to_vec();
+        let bin =
+            bunkai_core::Binary::load("swift_arm64.macho", data, &Default::default()).unwrap();
+        let program = Program::analyze(bin).unwrap();
+        let evidence = Evidence::of(&program);
+        assert!(objc::ObjC.detect(&evidence) > 0);
+        assert_eq!(detect(&program).0.id(), "swift");
     }
 }

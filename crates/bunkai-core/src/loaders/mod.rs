@@ -43,6 +43,7 @@ pub(crate) fn empty(
         symbols: vec![],
         imports: vec![],
         got: Default::default(),
+        rebases: Default::default(),
         exports: vec![],
         debug: Default::default(),
         data: vec![],

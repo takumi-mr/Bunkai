@@ -153,6 +153,8 @@ pub struct Binary {
     /// GOT slots that the dynamic loader fills with an address of this binary:
     /// slot address -> that address (PIE calls its own functions through them)
     pub got: std::collections::BTreeMap<u64, u64>,
+    /// On-disk chained pointers resolved to their unslid addresses.
+    pub rebases: std::collections::BTreeMap<u64, u64>,
     pub exports: Vec<Export>,
     /// what the compiler recorded about the functions
     pub debug: crate::debuginfo::DebugInfo,
@@ -259,6 +261,9 @@ impl Binary {
     }
 
     pub fn read_ptr(&self, addr: u64) -> Option<u64> {
+        if let Some(&target) = self.rebases.get(&addr) {
+            return Some(target);
+        }
         let n = (self.info.bits / 8) as usize;
         let b = self.read(addr, n)?;
         if b.len() < n {
