@@ -36,6 +36,17 @@ enum Cmd {
         #[arg(long, default_value = "auto")]
         lang: String,
     },
+    /// Print signatures of the named functions of an unstripped binary, to add to the
+    /// catalog (`crates/bunkai-decomp/catalog/sigs/`)
+    Sigs {
+        file: String,
+        /// library name written in the file
+        #[arg(long)]
+        name: String,
+        /// one line description of the library build
+        #[arg(long, default_value = "")]
+        description: String,
+    },
     /// Disassemble a function (name or address) or the entry point
     Disasm {
         file: String,
@@ -589,6 +600,17 @@ fn main() -> Result<()> {
                     lang.demangle(&f.name).as_deref().unwrap_or(&f.name)
                 );
             }
+        }
+        Cmd::Sigs {
+            file,
+            name,
+            description,
+        } => {
+            let p = analyze_file(&file, &opts)?;
+            print!(
+                "{}",
+                bunkai_service::signatures::make(&p, &name, &description)
+            );
         }
         Cmd::Disasm { file, target, lang } => {
             let p = analyze_file(&file, &opts)?;

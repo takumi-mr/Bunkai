@@ -10,6 +10,7 @@
 //! ```
 
 pub mod ast;
+pub mod catalog;
 pub mod cfg;
 pub mod datamodel;
 pub mod ir;

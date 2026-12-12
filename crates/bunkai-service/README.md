@@ -11,6 +11,7 @@ GUI と MCP は `Service` のメソッドを使い、CLI の一部は同じク�
 - [lib.rs](src/lib.rs) の `analyze_bytes` が読み込み、言語由来のシンボル補完、静的解析をつなぎます。`Service` がセッション、名前、コメント、解析結果の取得を扱います。
 - [decompile.rs](src/decompile.rs) の `render` が JVM とネイティブの経路を選びます。ネイティブでは最適化済みのパース結果と引数推定を `Program::artifacts` に共有し、言語別の AST 書き換えや型復元を経て出力します。行と元の命令アドレスも対応づけます。
 - [types.rs](src/types.rs) に API 境界へ渡す型、[project.rs](src/project.rs) にファイル一覧・注釈・解析キャッシュの永続化があります。
+- [signatures.rs](src/signatures.rs) は、静的リンクされた libc などの名前のない関数を、コードのキー（呼び出し先やデータのアドレスなどリンカが埋める部分を空にしたハッシュ。`bunkai-core` の `signature.rs`）でカタログのシグネチャと照合して名付けます。`bunkai sigs <unstripped binary> --name <lib>` が、名前のある関数からシグネチャのファイルを作ります。出力を `crates/bunkai-decomp/catalog/sigs/` に置き、`catalog.rs` の `SIGS` に加えるとカタログに入ります。同じコードの別名（`strtoimax` と `strtoumax` など）は区別できず、先に載っている名前になります。
 - [naming.rs](src/naming.rs) が AI 向けの推測材料を組み立てます。候補は注釈として保持し、表示では人が付けた名前を優先します。
 
 ## 設計上の要点

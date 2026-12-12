@@ -16,6 +16,7 @@ use utoipa::ToSchema;
 pub mod decompile;
 pub mod naming;
 pub mod project;
+pub mod signatures;
 pub mod types;
 pub use naming::Suggestion;
 
@@ -112,7 +113,9 @@ impl RawOptions {
 pub fn analyze_bytes(name: &str, data: Vec<u8>, opts: &LoadOptions) -> Result<Program> {
     let mut bin = Binary::load(name, data, opts).map_err(|e| Error::bad(e.to_string()))?;
     bunkai_lang::recover_symbols(&mut bin);
-    Program::analyze(bin).map_err(Error::bad)
+    let mut p = Program::analyze(bin).map_err(Error::bad)?;
+    signatures::identify_builtin(&mut p);
+    Ok(p)
 }
 
 pub fn analyze_file(path: &str, opts: &LoadOptions) -> Result<Program> {
