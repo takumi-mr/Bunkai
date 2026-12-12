@@ -1538,11 +1538,60 @@ fn rewrite_deferproc_list(
 }
 
 fn remove_deferreturn(stmts: &mut Vec<ast::Stmt>) {
+    let mut removed = HashSet::new();
+    remove_deferreturn_in(stmts, &mut removed);
+    if removed.is_empty() {
+        return;
+    }
+    // The call's result is not a result of the function (it is whatever `rax` held), and the
+    // assignment that carried it into a `return` is gone with the call: when nothing else
+    // assigns the variable, the `return v` returns nothing.
+    let mut written = HashSet::new();
+    for st in stmts.iter() {
+        st.walk(&mut |s| match s {
+            ast::Stmt::Assign(v, _) => {
+                written.insert(v.clone());
+            }
+            ast::Stmt::Results(vs, _) => written.extend(vs.iter().cloned()),
+            _ => {}
+        });
+    }
+    removed.retain(|v| !written.contains(v));
+    if !removed.is_empty() {
+        void_returns_of(stmts, &removed);
+    }
+}
+
+fn void_returns_of(stmts: &mut [ast::Stmt], vars: &HashSet<String>) {
+    for st in stmts {
+        match st {
+            ast::Stmt::Return(Some(ast::Expr::Var(v))) if vars.contains(v) => {
+                *st = ast::Stmt::Return(None);
+            }
+            ast::Stmt::If { then, els, .. } => {
+                void_returns_of(then, vars);
+                void_returns_of(els, vars);
+            }
+            ast::Stmt::While { body, .. }
+            | ast::Stmt::DoWhile { body, .. }
+            | ast::Stmt::Loop(body) => void_returns_of(body, vars),
+            ast::Stmt::Switch { cases, .. } => {
+                for c in cases {
+                    void_returns_of(&mut c.body, vars);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn remove_deferreturn_in(stmts: &mut Vec<ast::Stmt>, removed: &mut HashSet<String>) {
     let mut out = Vec::with_capacity(stmts.len());
     for mut st in std::mem::take(stmts) {
-        if let Some((ast::Expr::Global(g), ..)) = as_call_stmt(&st)
+        if let Some((ast::Expr::Global(g), _, res)) = as_call_stmt(&st)
             && g == "runtime_deferreturn"
         {
+            removed.extend(res.map(String::from));
             strip_trailing_loc(&mut out);
             continue;
         }
@@ -1554,17 +1603,17 @@ fn remove_deferreturn(stmts: &mut Vec<ast::Stmt>) {
         }
         match &mut st {
             ast::Stmt::If { then, els, .. } => {
-                remove_deferreturn(then);
-                remove_deferreturn(els);
+                remove_deferreturn_in(then, removed);
+                remove_deferreturn_in(els, removed);
             }
             ast::Stmt::While { body, .. }
             | ast::Stmt::DoWhile { body, .. }
             | ast::Stmt::Loop(body) => {
-                remove_deferreturn(body);
+                remove_deferreturn_in(body, removed);
             }
             ast::Stmt::Switch { cases, .. } => {
                 for c in cases {
-                    remove_deferreturn(&mut c.body);
+                    remove_deferreturn_in(&mut c.body, removed);
                 }
             }
             _ => {}
@@ -2596,6 +2645,17 @@ fn rewrite_defers(p: &Program, named: &HashMap<String, u64>, f: &mut ast::Functi
 
     let single = collect_single_assigns(&f.body);
     let body_snapshot = f.body.clone();
+    // the further result registers `runtime_deferproc` leaves, read by what follows it
+    let mut proc_results = Vec::new();
+    for st in &f.body {
+        st.walk(&mut |s| {
+            if let ast::Stmt::Results(vs, ast::Expr::Call { callee, .. }) = s
+                && matches!(&**callee, ast::Expr::Global(g) if g.starts_with("runtime_deferproc"))
+            {
+                proc_results.extend(vs.iter().skip(1).filter(|v| *v != "_").cloned());
+            }
+        });
+    }
     let mut proc_changed = false;
     rewrite_deferproc_list(
         p,
@@ -2609,6 +2669,14 @@ fn rewrite_defers(p: &Program, named: &HashMap<String, u64>, f: &mut ast::Functi
     if proc_changed {
         remove_deferreturn(&mut f.body);
         changed = true;
+        // `defer f(..)` replaced the call that set those registers: they hold nothing now
+        let lost: Vec<String> = bunkai_decomp::undefined_vars(f)
+            .into_iter()
+            .filter(|v| proc_results.contains(v))
+            .collect();
+        for v in lost.into_iter().rev() {
+            f.body.insert(0, ast::Stmt::Assign(v, ast::Expr::Undef));
+        }
     }
 
     let single = collect_single_assigns(&f.body);
