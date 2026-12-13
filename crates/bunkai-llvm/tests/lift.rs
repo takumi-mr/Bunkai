@@ -1051,3 +1051,51 @@ fn calls_through_the_got_to_this_binary_are_direct() {
     assert_eq!(ir.matches("call i64 @\"sub_100c\"").count(), 2, "{ir}");
     assert!(!ir.contains("__bunkai_indirect_jump"), "{ir}");
 }
+
+#[test]
+fn rep_movs_and_stos_become_memcpy_and_memset_or_a_loop() {
+    // rep movsq; rep stosb; rep stosq; movsb; stosd; ret
+    let code = [
+        0xf3, 0x48, 0xa5, 0xf3, 0xaa, 0xf3, 0x48, 0xab, 0xa4, 0xab, 0xc3,
+    ];
+    let p = raw(&code);
+    let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+    assert_eq!(
+        l.unlifted,
+        0,
+        "{}: {}",
+        l.unlifted_mnemonics.join(","),
+        l.ir
+    );
+    assert!(l.ir.contains("call i64 @\"memcpy\"("), "{}", l.ir);
+    assert!(l.ir.contains("call i64 @\"memset\"("), "{}", l.ir);
+    // rep stosq has no memset form for a 64-bit value: a loop
+    assert!(l.ir.contains("rep_head_"), "{}", l.ir);
+    if llvm() {
+        bunkai_llvm::optimize(&l.ir).unwrap();
+    }
+}
+
+#[test]
+fn eight_bit_mul_and_div_use_ax() {
+    // mul cl; imul cl; div cl; idiv cl; ret
+    let code = [0xf6, 0xe1, 0xf6, 0xe9, 0xf6, 0xf1, 0xf6, 0xf9, 0xc3];
+    let p = raw(&code);
+    let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+    assert_eq!(
+        l.unlifted,
+        0,
+        "{}: {}",
+        l.unlifted_mnemonics.join(","),
+        l.ir
+    );
+    assert!(l.ir.contains("mul i16"), "{}", l.ir);
+    assert!(
+        l.ir.contains("udiv i16") && l.ir.contains("srem i16"),
+        "{}",
+        l.ir
+    );
+    if llvm() {
+        bunkai_llvm::optimize(&l.ir).unwrap();
+    }
+}
