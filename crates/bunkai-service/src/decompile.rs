@@ -172,12 +172,16 @@ fn with_structs(
     let table = match &whole {
         Some(w) => Arc::clone(&w.structs),
         None => {
-            let facts: Vec<_> = fs
-                .iter()
-                .take(1)
-                .map(|d| (f.addr, structs::facts(d, model.pointer)))
-                .collect();
-            Arc::new(structs::solve(&facts, &|_| None, model.pointer))
+            let analysis = analysis(p, lang);
+            let targets = analysis.targets.get_or_init(|| call_targets(p, lang));
+            Arc::new(fs.first().map_or_else(structs::Table::default, |d| {
+                structs::solve_one(
+                    f.addr,
+                    structs::facts(d, model.pointer),
+                    &|name| targets.get(name).copied().flatten(),
+                    model.pointer,
+                )
+            }))
         }
     };
     for d in fs.iter_mut().take(1) {
