@@ -576,8 +576,8 @@ fn fold_concatstrings_in(body: &mut Vec<ast::Stmt>, mut env: HashMap<String, Pla
     // the last store to each place before the statement: (index, value)
     let mut stores: HashMap<Place, (usize, ast::Expr)> = HashMap::new();
     let mut remove = vec![];
-    for i in 0..body.len() {
-        let call = match &mut body[i] {
+    for (i, stmt) in body.iter_mut().enumerate() {
+        let call = match &mut *stmt {
             ast::Stmt::Assign(_, e)
             | ast::Stmt::Results(_, e)
             | ast::Stmt::Expr(e)
@@ -614,7 +614,7 @@ fn fold_concatstrings_in(body: &mut Vec<ast::Stmt>, mut env: HashMap<String, Pla
             }
         }
         // a nested block starts from what is known here (a place named before the branch)
-        match &mut body[i] {
+        match &mut *stmt {
             ast::Stmt::If { then, els, .. } => {
                 fold_concatstrings_in(then, env.clone());
                 fold_concatstrings_in(els, env.clone());
@@ -629,7 +629,7 @@ fn fold_concatstrings_in(body: &mut Vec<ast::Stmt>, mut env: HashMap<String, Pla
             }
             _ => {}
         }
-        match &body[i] {
+        match &*stmt {
             ast::Stmt::Assign(v, e) => match place_of(e, &env) {
                 Some(pl) if matches!(e, ast::Expr::PtrAdd(..) | ast::Expr::Var(_)) => {
                     env.insert(v.clone(), pl);
