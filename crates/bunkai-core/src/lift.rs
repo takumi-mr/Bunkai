@@ -170,6 +170,12 @@ pub enum Effect {
         /// RV64 word operations sign-extend their 32-bit result.
         signed: bool,
     },
+    AddWithCarry {
+        dst: Reg,
+        a: Value,
+        b: Value,
+        flags: bool,
+    },
     MultiplyAdd(Reg, Value, Value, Value, bool),
     Bitfield {
         dst: Reg,

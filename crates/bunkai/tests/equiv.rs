@@ -198,19 +198,16 @@ const REQUIRED_CASES: &[(&str, &str)] = &[
         r#"struct value_pair value = { (uint64_t)rnd(), (uint64_t)rnd() }; uint64_t key = rnd();
            CHECK(name, pair_score(value, key), D(pair_score)(value.first, value.second, key));"#,
     ),
-];
-
-// AArch64 ADC is not lifted yet and one x86-64 lowering loses the carry.
-// The RISC-V case checks both halves of the input and output, including carries.
-const WIDE_ADD: (&str, &str) = (
-    "wide_add",
-    r#"uint64_t al = it & 1 ? UINT64_MAX : (uint64_t)rnd(), ah = rnd();
+    (
+        "wide_add",
+        r#"uint64_t al = it & 1 ? UINT64_MAX : (uint64_t)rnd(), ah = rnd();
        uint64_t bl = it & 1 ? ((uint64_t)rnd() | 1) : (uint64_t)rnd(), bh = rnd();
        uint64_t lhs[2] = {0}, rhs[2] = {0};
        wide_add(((unsigned __int128)ah << 64) | al, ((unsigned __int128)bh << 64) | bl, lhs);
        D(wide_add)(al, ah, bl, bh, rhs);
        CHECK(name, lhs[0], rhs[0]); CHECK(name, lhs[1], rhs[1]);"#,
-);
+    ),
+];
 
 /// gcc settings, and what plain `char` is for clang: the output must not depend on
 /// it. `-O2` turns on `-fipa-ra`, which keeps values in registers that a call may
@@ -291,17 +288,14 @@ fn recompiled_functions_behave_like_the_originals() {
         let mut tests = String::new();
         let mut objects = vec![];
         let mut skipped = vec![];
-        let required = REQUIRED_CASES
-            .iter()
-            .chain((cpu == "riscv64").then_some(&WIDE_ADD));
-        for (name, body) in CASES.iter().chain(required.clone()) {
+        for (name, body) in CASES.iter().chain(REQUIRED_CASES) {
             let c = run(Command::new(env!("CARGO_BIN_EXE_bunkai"))
                 .args(["decompile", "orig", name, "--standalone"])
                 .current_dir(&dir));
             // jump tables and some instructions are not lifted yet
             if c.contains("__bunkai_unlifted") || c.contains("__bunkai_indirect_jump") {
                 assert!(
-                    !required.clone().any(|(case, _)| case == name),
+                    !REQUIRED_CASES.iter().any(|(case, _)| case == name),
                     "{cpu} {flags:?}: {name} must be fully lifted\n{c}"
                 );
                 skipped.push(*name);
