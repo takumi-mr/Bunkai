@@ -10,6 +10,26 @@ fn c(ir: &str) -> String {
 }
 
 #[test]
+fn fprintf_types_its_stream_and_keeps_a_format_argument() {
+    let ir = r#"
+@fmt = external global i8
+define i64 @report(i64 %stream, i64 %value) {
+entry:
+  %r = call i64 @fprintf(i64 %stream, ptr @fmt, i64 %value, i64 99)
+  ret i64 %r
+}
+"#;
+    let options = Options {
+        strings: std::collections::HashMap::from([("fmt".into(), "%d".into())]).into(),
+        ..Default::default()
+    };
+    let out = decompile(ir, &options).unwrap()[0].to_c();
+    assert!(out.contains("FILE *stream"), "{out}");
+    assert!(out.contains("fprintf(stream, \"%d\", value)"), "{out}");
+    assert!(!out.contains("99"), "{out}");
+}
+
+#[test]
 fn diamond_phi() {
     let out = c(r#"
 define i64 @max(i64 %arg_rdi, i64 %arg_rsi) {

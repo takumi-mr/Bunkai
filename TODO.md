@@ -103,7 +103,7 @@
 - [ ] 🟢 フィールドの型（`strdup` の戻り値を入れるフィールドは `char *` など）、構造体の配列、固定長配列の復元
 - [ ] 🟢 最初のデコンパイルを待たせない（今は全関数を解析してから表示する。ファイルを開いた時点で裏で進め、`SHARE_LIMIT` を超えるバイナリでも共有できるようにする）
 - [ ] 🟢 データモデルの判定材料を増やす（`.comment` のコンパイラ、PE のリンカ版、ELF の OS ABI。MinGW や Cygwin、`-mabi=ilp32` の x32 などの例外）
-- [ ] 🟢 カタログの拡充：プロトタイプ（libc の `printf` 系、POSIX の残り、macOS / Darwin、Linux 固有、C++ 標準ライブラリ、Windows API の残り）、対象 OS による絞り込み、カタログ一覧の CLI / API / GUI 表示
+- [ ] 🟢 カタログの拡充：プロトタイプ（`va_list` やワイド文字を取る `printf` 系、POSIX の残り、macOS / Darwin、Linux 固有、C++ 標準ライブラリ、Windows API の残り）、対象 OS による絞り込み、カタログ一覧の CLI / API / GUI 表示
 - [ ] 🟡 型ライブラリ：`struct stat` や `FILE`、Windows の構造体の定義（フィールドの名前・型・オフセット）をカタログに持ち、`p->field_8` を `st->st_size` のように表示する
 
 ### 言語ごとの復元
