@@ -5,6 +5,7 @@ use bunkai_core::{Function, Program};
 use bunkai_decomp::{DataModel, Options, TypeStyle, ast, ir, legalize, proto, structs, unit};
 use bunkai_lang::Lang;
 use rayon::prelude::*;
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -510,7 +511,7 @@ pub fn render(
         });
     }
     let (functions, structs) = with_structs(p, f, lang, edits)?;
-    let (text, lines) = line_addrs(f, &functions, style);
+    let (text, lines) = native_line_addrs(f, &functions, style);
     Ok(Rendered {
         structs,
         functions,
@@ -633,15 +634,28 @@ pub fn line_addrs(
     bunkai_decomp::with_style(style, || line_addrs_now(f, fs))
 }
 
-fn line_addrs_now(f: &Function, fs: &[ast::Function]) -> (String, Vec<Option<u64>>) {
+fn native_line_addrs(
+    f: &Function,
+    fs: &[ast::Function],
+    style: TypeStyle,
+) -> (String, Vec<Option<u64>>) {
+    bunkai_decomp::with_style(style, || {
+        line_addrs_now(f, fs.iter().map(bunkai_rewrite::rewrite))
+    })
+}
+
+fn line_addrs_now(
+    f: &Function,
+    fs: impl IntoIterator<Item: Borrow<ast::Function>>,
+) -> (String, Vec<Option<u64>>) {
     let base = f.blocks.iter().map(|b| b.start).min().unwrap_or(f.addr);
     let (mut text, mut map) = (String::new(), vec![]);
-    for (k, d) in fs.iter().enumerate() {
+    for (k, d) in fs.into_iter().enumerate() {
         if k > 0 {
             text.push('\n');
             map.push(None);
         }
-        let (t, m) = d.to_c_mapped();
+        let (t, m) = d.borrow().to_c_mapped();
         text.push_str(&t);
         map.extend(m.into_iter().map(|l| l.map(|l| base + l as u64 - 1)));
     }
@@ -721,6 +735,48 @@ impl Arities<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_display_removes_the_jump_line_without_moving_instruction_addresses() {
+        use ast::Stmt;
+
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/hello_x64.elf");
+        let p = crate::analyze_file(file, &bunkai_core::LoadOptions::default()).unwrap();
+        let f = p.functions.values().find(|f| f.name == "fib").unwrap();
+        let base = f.blocks.iter().map(|b| b.start).min().unwrap();
+        let mut insns = f.insns();
+        let before = insns.next().unwrap().addr;
+        let jump = insns.next().unwrap().addr;
+        let after = insns.next().unwrap().addr;
+        let loc = |addr| Stmt::Loc(u32::try_from(addr - base + 1).unwrap());
+        let functions = [ast::Function {
+            name: "fib".into(),
+            ret: ast::Ty::Void,
+            params: vec![],
+            locals: vec![],
+            slots: vec![],
+            body: vec![
+                loc(before),
+                Stmt::Comment("before".into()),
+                loc(jump),
+                Stmt::Goto("done".into()),
+                Stmt::Label("done".into()),
+                loc(after),
+                Stmt::Return(None),
+            ],
+            structs: vec![],
+        }];
+        let (original, original_addrs) = line_addrs(f, &functions, TypeStyle::Fixed);
+        let (text, addrs) = native_line_addrs(f, &functions, TypeStyle::Fixed);
+        let (expected, removed): (Vec<_>, Vec<_>) = original
+            .lines()
+            .zip(original_addrs)
+            .partition(|(line, _)| line.trim() != "goto done;");
+        assert_eq!(removed, vec![("    goto done;", Some(jump))]);
+        assert_eq!(text.lines().count(), addrs.len());
+        assert_eq!(text.lines().zip(addrs).collect::<Vec<_>>(), expected);
+        assert_eq!(line_addrs(f, &functions, TypeStyle::Fixed).0, original);
+    }
 
     #[test]
     fn calls_are_found_by_the_name_they_are_printed_with() {

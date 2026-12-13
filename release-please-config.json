@@ -42,6 +42,10 @@
         },
         {
           "type": "generic",
+          "path": "crates/bunkai-rewrite/Cargo.toml"
+        },
+        {
+          "type": "generic",
           "path": "crates/bunkai-service/Cargo.toml"
         },
         {
@@ -111,6 +115,11 @@
           "type": "toml",
           "path": "Cargo.lock",
           "jsonpath": "$.package[?(@.name.value=='bunkai-mcp')].version"
+        },
+        {
+          "type": "toml",
+          "path": "Cargo.lock",
+          "jsonpath": "$.package[?(@.name.value=='bunkai-rewrite')].version"
         },
         {
           "type": "toml",

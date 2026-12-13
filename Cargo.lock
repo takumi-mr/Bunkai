@@ -458,6 +458,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bunkai-rewrite"
+version = "0.1.0"
+dependencies = [
+ "bunkai-decomp",
+]
+
+[[package]]
 name = "bunkai-service"
 version = "0.1.0"
 dependencies = [
@@ -466,6 +473,7 @@ dependencies = [
  "bunkai-java",
  "bunkai-lang",
  "bunkai-llvm",
+ "bunkai-rewrite",
  "bunkai-vuln",
  "rayon",
  "regex",
