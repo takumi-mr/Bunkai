@@ -40,11 +40,22 @@ pub struct Hit {
     pub write: bool,
 }
 
+/// What a write of the program replaced: up to 16 bytes at an address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Overwritten {
+    pub addr: u64,
+    pub len: u8,
+    pub old: [u8; 16],
+}
+
 #[derive(Default)]
 pub struct Memory {
     pages: BTreeMap<u64, Box<[u8; PAGE as usize]>>,
     watches: Vec<Watch>,
     hit: Option<Hit>,
+    /// the writes of the program since the last [`Memory::drain_journal`], when kept
+    journal: Vec<Overwritten>,
+    journaling: bool,
 }
 
 impl Memory {
@@ -158,7 +169,39 @@ impl Memory {
         if !self.watches.is_empty() {
             self.watched(addr, bytes.len() as u64, true);
         }
+        if self.journaling {
+            self.remember(addr, bytes.len());
+        }
         self.copy_in(addr, bytes)
+    }
+
+    /// Keeps the bytes that a write of `len` bytes is about to replace.
+    fn remember(&mut self, addr: u64, len: usize) {
+        let old = self.peek(addr, len);
+        // a write that is not fully mapped fails without changing anything
+        if old.len() != len {
+            return;
+        }
+        for (i, chunk) in old.chunks(16).enumerate() {
+            let mut kept = Overwritten {
+                addr: addr.wrapping_add(i as u64 * 16),
+                len: chunk.len() as u8,
+                old: [0; 16],
+            };
+            kept.old[..chunk.len()].copy_from_slice(chunk);
+            self.journal.push(kept);
+        }
+    }
+
+    /// Keeps (or stops keeping) what the program's writes replace.
+    pub fn set_journaling(&mut self, on: bool) {
+        self.journaling = on;
+        self.journal.clear();
+    }
+
+    /// What the program's writes replaced since the last call, oldest first.
+    pub fn drain_journal(&mut self) -> std::vec::Drain<'_, Overwritten> {
+        self.journal.drain(..)
     }
 
     /// An instruction fetch: not an access that watchpoints see.

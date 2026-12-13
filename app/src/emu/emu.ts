@@ -17,6 +17,9 @@ interface Exports {
   emu_write(h: number, addr: bigint, len: number): number;
   emu_read(h: number, addr: bigint, len: number): number;
   emu_run(h: number, max: number): number;
+  emu_history(h: number, limit: number): void;
+  emu_history_len(h: number): number;
+  emu_back(h: number, max: number): number;
   emu_goal(h: number, kind: number, addr: bigint): void;
   emu_info(h: number): bigint;
   emu_steps(h: number): bigint;
@@ -45,6 +48,7 @@ export const STOPS = [
   "trap",
   "misaligned",
   "reached",
+  "history",
 ] as const;
 export type StopKind = (typeof STOPS)[number];
 
@@ -135,6 +139,18 @@ export class Emulator {
   /** execute up to `max` instructions; returns the index into `STOPS` */
   run(max: number): StopKind {
     return STOPS[this.x.emu_run(this.h, max)] ?? "fault";
+  }
+  /** keep the last `limit` instructions to go back over (0: none) */
+  setHistory(limit: number) {
+    this.x.emu_history(this.h, limit);
+  }
+  /** how many instructions `back` can still go back over */
+  historyLength(): number {
+    return this.x.emu_history_len(this.h);
+  }
+  /** go back over up to `max` instructions; `history` means there is no more to go back over */
+  back(max: number): StopKind {
+    return STOPS[this.x.emu_back(this.h, max)] ?? "fault";
   }
   /** make the next runs head for a goal; they end with the stop `reached` */
   setGoal(goal: Goal) {

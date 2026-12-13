@@ -486,3 +486,94 @@ fn run_to_an_address_and_a_goal_that_survives_the_limit() {
     assert_eq!(m.run(100), Stop::Reached);
     assert_eq!(m.steps(), 5 + 8);
 }
+
+/// t0 = 0; a0 = 3; do { t0 += a0; a0 -= 1 } while (a0 != 0); [sp - 16] = t0; ebreak
+fn sum_and_store() -> Machine {
+    machine(&[
+        addi(T0, 0, 0),
+        addi(A0, 0, 3),
+        add(T0, T0, A0),
+        addi(A0, A0, -1),
+        b(1, A0, 0, -8),
+        s(2, 2, T0, -16),
+        EBREAK,
+    ])
+}
+
+fn word_at_stack(m: &Machine) -> u32 {
+    let b = m.mem.peek(0x8000_0000 - 16, 4);
+    u32::from_le_bytes(b.try_into().unwrap())
+}
+
+#[test]
+fn going_back_restores_registers_memory_and_the_pc() {
+    let mut m = sum_and_store();
+    m.set_history(1000);
+    assert_eq!(m.run(100), Stop::Trap);
+    assert_eq!((reg(&m, "t0"), word_at_stack(&m)), (6, 6));
+    let steps = m.steps();
+    // the ebreak, then the store
+    assert_eq!(m.back(1), Stop::Limit);
+    assert_eq!(m.cpu().pc(), BASE + 24);
+    assert_eq!(word_at_stack(&m), 6, "only the ebreak is undone");
+    assert_eq!(m.back(1), Stop::Limit);
+    assert_eq!(m.cpu().pc(), BASE + 20);
+    assert_eq!(word_at_stack(&m), 0);
+    assert_eq!(m.steps(), steps - 2);
+    // forward again from there gives the same result
+    assert_eq!(m.run(100), Stop::Trap);
+    assert_eq!((reg(&m, "t0"), word_at_stack(&m)), (6, 6));
+    // all the way back
+    assert_eq!(m.back(1000), Stop::History);
+    assert_eq!(m.cpu().pc(), BASE);
+    assert_eq!(
+        (reg(&m, "t0"), reg(&m, "a0"), reg(&m, "sp")),
+        (0, 0, 0x8000_0000)
+    );
+    assert_eq!(m.steps(), 0);
+    assert_eq!(m.history_len(), 0);
+}
+
+#[test]
+fn going_back_stops_at_a_breakpoint() {
+    let mut m = sum_and_store();
+    m.set_history(1000);
+    m.run(100);
+    m.set_breakpoint(BASE + 8, true);
+    assert_eq!(m.back(1000), Stop::Breakpoint);
+    assert_eq!(m.cpu().pc(), BASE + 8);
+    assert_eq!(reg(&m, "a0"), 1);
+    // one more back from the breakpoint moves on
+    assert_eq!(m.back(1000), Stop::Breakpoint);
+    assert_eq!(reg(&m, "a0"), 2);
+}
+
+#[test]
+fn the_history_is_limited_and_outside_changes_clear_it() {
+    let mut m = sum_and_store();
+    m.set_history(3);
+    m.run(100);
+    assert_eq!(m.history_len(), 3);
+    assert_eq!(m.back(100), Stop::History);
+    // no history is kept unless asked for
+    let mut m = sum_and_store();
+    m.run(100);
+    assert_eq!(m.back(1), Stop::History);
+    // an edit from outside cannot be accounted for
+    let mut m = sum_and_store();
+    m.set_history(100);
+    m.run(2);
+    assert_eq!(m.history_len(), 2);
+    m.reset(BASE, 0x8000_0000);
+    assert_eq!(m.history_len(), 0);
+}
+
+#[test]
+fn going_back_over_the_exit_makes_the_program_run_again() {
+    let mut m = machine(&exit(7));
+    m.set_history(10);
+    assert_eq!(m.run(10), Stop::Exited);
+    assert_eq!(m.back(1), Stop::Limit);
+    assert_eq!(m.run(10), Stop::Exited);
+    assert_eq!(m.info(), 7);
+}

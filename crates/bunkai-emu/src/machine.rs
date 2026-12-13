@@ -1,8 +1,8 @@
 //! A processor with its memory, and what a debugger does with it.
 
 use crate::cpu::{Cpu, Flow, Trap, create};
-use crate::memory::{Fault, Memory, Watch};
-use std::collections::BTreeSet;
+use crate::memory::{Fault, Memory, Overwritten, Watch};
+use std::collections::{BTreeSet, VecDeque};
 
 /// Why [`Machine::run`] returned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +25,8 @@ pub enum Stop {
     Misaligned,
     /// the goal of [`Machine::set_goal`] was reached
     Reached,
+    /// [`Machine::back`] went as far back as the history goes
+    History,
 }
 
 /// Where a run is headed, besides the next stop of the usual kinds.
@@ -46,6 +48,45 @@ impl Stop {
     }
 }
 
+/// Most registers whose changes the history keeps track of.
+const HISTORY_REGS: usize = 64;
+
+/// What one executed instruction changed, to undo it: the pc it started at; the registers
+/// and the memory it replaced are in [`History::regs`] and [`History::mems`].
+struct Entry {
+    pc: u64,
+    regs: u8,
+    mems: u8,
+}
+
+/// The instructions run so far, newest last, as far as the limit lets it go back.
+#[derive(Default)]
+struct History {
+    limit: usize,
+    entries: VecDeque<Entry>,
+    /// (register, value before), in the order of the entries
+    regs: VecDeque<(u8, u64)>,
+    mems: VecDeque<Overwritten>,
+}
+
+impl History {
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.regs.clear();
+        self.mems.clear();
+    }
+
+    fn trim(&mut self) {
+        while self.entries.len() > self.limit {
+            let Some(e) = self.entries.pop_front() else {
+                break;
+            };
+            self.regs.drain(..e.regs as usize);
+            self.mems.drain(..e.mems as usize);
+        }
+    }
+}
+
 pub struct Machine {
     cpu: Box<dyn Cpu>,
     pub mem: Memory,
@@ -57,6 +98,7 @@ pub struct Machine {
     goal: Goal,
     /// calls made minus returns since the goal was set
     depth: i64,
+    history: History,
 }
 
 impl Machine {
@@ -71,6 +113,7 @@ impl Machine {
             exited: false,
             goal: Goal::None,
             depth: 0,
+            history: History::default(),
         })
     }
 
@@ -91,6 +134,78 @@ impl Machine {
         self.info = 0;
         self.exited = false;
         self.goal = Goal::None;
+        self.history.clear();
+    }
+
+    /// Keeps the last `limit` instructions to go back over with [`Machine::back`]
+    /// (0: none). It costs time and memory for every instruction that runs.
+    pub fn set_history(&mut self, limit: usize) {
+        self.history.limit = limit;
+        self.history.clear();
+        self.mem.set_journaling(limit > 0);
+    }
+
+    /// Forgets the history: what was changed from outside (a register, memory) is not
+    /// something that going back can account for.
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+    }
+
+    /// instructions that can be gone back over
+    pub fn history_len(&self) -> usize {
+        self.history.entries.len()
+    }
+
+    /// Goes back over up to `max` instructions: registers and memory (as the program
+    /// wrote it) are what they were before. What the program printed stays printed.
+    /// [`Stop::Breakpoint`] when it arrives at one, [`Stop::History`] when there is
+    /// nothing more to go back over.
+    pub fn back(&mut self, max: u64) -> Stop {
+        self.goal = Goal::None;
+        let mut done = 0;
+        loop {
+            let Some(e) = self.history.entries.pop_back() else {
+                return Stop::History;
+            };
+            for _ in 0..e.mems {
+                if let Some(w) = self.history.mems.pop_back() {
+                    let _ = self.mem.poke(w.addr, &w.old[..w.len as usize]);
+                }
+            }
+            for _ in 0..e.regs {
+                if let Some((i, v)) = self.history.regs.pop_back() {
+                    self.cpu.set_reg(i as usize, v);
+                }
+            }
+            self.cpu.set_pc(e.pc);
+            self.steps = self.steps.saturating_sub(1);
+            self.exited = false;
+            done += 1;
+            if done == max {
+                return Stop::Limit;
+            }
+            if self.breakpoints.contains(&e.pc) {
+                return Stop::Breakpoint;
+            }
+        }
+    }
+
+    /// Notes what the instruction that just ran changed, given the state before it.
+    fn record(&mut self, pc: u64, before: &[u64]) {
+        let mut regs = 0;
+        let mut after = [0; HISTORY_REGS];
+        self.cpu.regs(&mut after);
+        for (i, old) in before.iter().enumerate() {
+            if after[i] != *old {
+                self.history.regs.push_back((i as u8, *old));
+                regs += 1;
+            }
+        }
+        let first = self.history.mems.len();
+        self.history.mems.extend(self.mem.drain_journal());
+        let mems = (self.history.mems.len() - first) as u8;
+        self.history.entries.push_back(Entry { pc, regs, mems });
+        self.history.trim();
     }
 
     /// Makes the next [`Machine::run`] (and the ones after it, while they return
@@ -159,20 +274,38 @@ impl Machine {
                 Goal::Over | Goal::Out => self.cpu.flow(&self.mem),
                 _ => Flow::Other,
             };
+            // the state before the instruction, for the history
+            let mut before = [0; HISTORY_REGS];
+            let (before_pc, n) = if self.history.limit > 0 {
+                let n = self.cpu.regs(&mut before);
+                self.mem.drain_journal().for_each(drop);
+                (self.cpu.pc(), n)
+            } else {
+                (0, 0)
+            };
             let r = self.cpu.step(&mut self.mem);
             done += 1;
             self.steps += 1;
+            if n > 0 && matches!(r, Ok(()) | Err(Trap::Break)) {
+                self.record(before_pc, &before[..n]);
+            }
             match r {
                 Ok(()) => {}
-                Err(Trap::Syscall) => match self.cpu.syscall(&mut self.mem, &mut self.output) {
-                    Ok(None) => {}
-                    Ok(Some(code)) => {
-                        self.exited = true;
-                        self.info = code as u64;
-                        break Stop::Exited;
+                Err(Trap::Syscall) => {
+                    let served = self.cpu.syscall(&mut self.mem, &mut self.output);
+                    if n > 0 {
+                        self.record(before_pc, &before[..n]);
                     }
-                    Err(f) => break self.fault(f),
-                },
+                    match served {
+                        Ok(None) => {}
+                        Ok(Some(code)) => {
+                            self.exited = true;
+                            self.info = code as u64;
+                            break Stop::Exited;
+                        }
+                        Err(f) => break self.fault(f),
+                    }
+                }
                 Err(Trap::Break) => break Stop::Trap,
                 Err(Trap::Illegal(w)) => {
                     // the instruction did not run

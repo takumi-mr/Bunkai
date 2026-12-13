@@ -13,6 +13,8 @@ const CHUNK = 200_000;
 /** bytes of the memory view: 16 per row */
 export const MEM_BYTES = 256;
 const OUTPUT_LIMIT = 1 << 16;
+/** instructions that can be gone back over */
+const HISTORY = 500_000;
 
 /** top of the stack of a program that starts without an operating system */
 const stackTop = (bits: number) => (bits <= 32 ? 0x8000_0000n : 0x7fff_ffff_0000n);
@@ -34,6 +36,8 @@ interface EmuState {
   prev: bigint[];
   pc: bigint;
   steps: bigint;
+  /** instructions that can be gone back over */
+  history: number;
   /** why the last run stopped (null: not run yet, or it was a single step) */
   stop: StopKind | null;
   info: bigint;
@@ -50,6 +54,8 @@ interface EmuState {
   /** load the program again and go back to its entry */
   reset(): Promise<void>;
   step(): void;
+  /** undo the last instruction, or go back until a breakpoint */
+  back(untilBreakpoint?: boolean): void;
   /** one instruction; a call runs until it returns */
   stepOver(): void;
   /** until the current function returns */
@@ -82,6 +88,7 @@ const empty = {
   prev: [] as bigint[],
   pc: 0n,
   steps: 0n,
+  history: 0,
   stop: null,
   info: 0n,
   output: "",
@@ -103,6 +110,7 @@ export const useEmu = create<EmuState>((set, get) => {
       prev: s.regs.length ? s.regs : regs,
       pc: e.pc(),
       steps: e.steps(),
+      history: e.historyLength(),
       stop,
       info: e.info(),
       output,
@@ -134,6 +142,7 @@ export const useEmu = create<EmuState>((set, get) => {
       const top = stackTop(e.bits);
       e.map(top - STACK_SIZE, STACK_SIZE);
       e.reset(BigInt(image.entry), top);
+      e.setHistory(HISTORY);
       for (const b of get().breakpoints) e.setBreakpoint(BigInt(b), true);
       for (const w of get().watches) e.watch(w.addr, BigInt(w.len), w.mode);
       machine = e;
@@ -202,6 +211,10 @@ export const useEmu = create<EmuState>((set, get) => {
       if (!machine || get().status !== "ready") return;
       machine.setGoal("none");
       finish(machine.run(1));
+    },
+    back(untilBreakpoint = false) {
+      if (!machine || get().status !== "ready") return;
+      finish(machine.back(untilBreakpoint ? 0xffff_ffff : 1));
     },
     stepOver() {
       if (get().status === "ready") start("over");

@@ -15,4 +15,4 @@ pub mod riscv;
 
 pub use cpu::{ARCHS, Cpu, Flow, Trap, create};
 pub use machine::{Goal, Machine, Stop};
-pub use memory::{Fault, Hit, LIMIT, Memory, PAGE, Watch};
+pub use memory::{Fault, Hit, LIMIT, Memory, Overwritten, PAGE, Watch};

@@ -51,6 +51,10 @@ export const ja: typeof en = {
     resetTitle: "プログラムを読み込み直して、開始位置に戻す",
     step: "ステップ",
     stepTitle: "1 命令だけ実行する（F7）",
+    back: "戻る",
+    backTitle: "直前の 1 命令を取り消す。レジスタとメモリが実行前の値に戻る（Shift+F7）",
+    backRun: "ブレークポイントまで戻る",
+    backRunTitle: "ブレークポイントか、記録している履歴の先頭まで戻る（Shift+F9）",
     stepOver: "ステップオーバー",
     stepOverTitle: "1 命令だけ実行する。呼び出しは戻るまで実行する（F10）",
     stepOut: "ステップアウト",
@@ -83,6 +87,7 @@ export const ja: typeof en = {
     stop: {
       limit: "",
       reached: "",
+      history: "記録している履歴の先頭に着きました",
       breakpoint: "ブレークポイントで停止",
       watch: "{{addr}} のメモリにアクセスがありました",
       exited: "終了コード {{code}} で終了",
