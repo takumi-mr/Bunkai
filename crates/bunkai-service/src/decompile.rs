@@ -737,7 +737,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_display_removes_the_jump_line_without_moving_instruction_addresses() {
+    fn native_display_removes_jump_and_label_without_moving_instruction_addresses() {
         use ast::Stmt;
 
         let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/hello_x64.elf");
@@ -747,6 +747,7 @@ mod tests {
         let mut insns = f.insns();
         let before = insns.next().unwrap().addr;
         let jump = insns.next().unwrap().addr;
+        let label = insns.next().unwrap().addr;
         let after = insns.next().unwrap().addr;
         let loc = |addr| Stmt::Loc(u32::try_from(addr - base + 1).unwrap());
         let functions = [ast::Function {
@@ -760,7 +761,9 @@ mod tests {
                 Stmt::Comment("before".into()),
                 loc(jump),
                 Stmt::Goto("done".into()),
+                loc(label),
                 Stmt::Label("done".into()),
+                Stmt::Comment("unmapped".into()),
                 loc(after),
                 Stmt::Return(None),
             ],
@@ -771,8 +774,12 @@ mod tests {
         let (expected, removed): (Vec<_>, Vec<_>) = original
             .lines()
             .zip(original_addrs)
-            .partition(|(line, _)| line.trim() != "goto done;");
-        assert_eq!(removed, vec![("    goto done;", Some(jump))]);
+            .partition(|(line, _)| !matches!(line.trim(), "goto done;" | "done:"));
+        assert_eq!(
+            removed,
+            vec![("    goto done;", Some(jump)), ("done:", Some(label))]
+        );
+        assert!(expected.contains(&("    /* unmapped */", None)));
         assert_eq!(text.lines().count(), addrs.len());
         assert_eq!(text.lines().zip(addrs).collect::<Vec<_>>(), expected);
         assert_eq!(line_addrs(f, &functions, TypeStyle::Fixed).0, original);
