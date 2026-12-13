@@ -87,21 +87,34 @@ fn retarget(t: &mut Term, from: &str, to: &str) {
 /// are small and have no other effect on the rest of the function. `None` if nothing
 /// was copied.
 pub fn split(f: &Func, targets: &HashSet<String>) -> Option<Func> {
+    split_targets(f, targets, false)
+}
+
+pub(crate) fn split_conditionals(f: &Func, targets: &HashSet<String>) -> Option<Func> {
+    split_targets(f, targets, true)
+}
+
+fn split_targets(f: &Func, targets: &HashSet<String>, conditional: bool) -> Option<Func> {
     let mut g = f.clone();
     let mut changed = false;
     let mut labels: Vec<&String> = targets.iter().collect();
     labels.sort();
     for label in labels {
-        changed |= split_one(&mut g, label);
+        changed |= split_one(&mut g, label, conditional);
     }
     changed.then_some(g)
 }
 
-fn split_one(g: &mut Func, label: &str) -> bool {
+fn split_one(g: &mut Func, label: &str, conditional: bool) -> bool {
     let Some(ti) = g.blocks.iter().position(|b| b.label == label) else {
         return false;
     };
     if ti == 0 {
+        return false;
+    }
+    let t = &g.blocks[ti];
+    let branches = matches!(&t.term, Term::CondBr(_, a, b) if a != b);
+    if branches != conditional {
         return false;
     }
     let index: HashMap<&str, usize> = g
@@ -136,7 +149,6 @@ fn split_one(g: &mut Func, label: &str) -> bool {
     if preds.len() < 2 || cfg.loops.contains_key(&ti) {
         return false;
     }
-    let t = &g.blocks[ti];
     let small = t
         .insts
         .iter()
@@ -157,9 +169,24 @@ fn split_one(g: &mut Func, label: &str) -> bool {
             _ => return false,
         }
     }
-    // a block that branches would have its successors repeated into more places
-    if nexts.len() > 1 {
+    if !conditional && nexts.len() > 1 {
         return false;
+    }
+    if conditional {
+        // Limit the extra edges and leave cycles (including irreducible ones) alone.
+        if preds.len() != 2 {
+            return false;
+        }
+        let mut seen = vec![false; cfg.n];
+        let mut pending = nexts.clone();
+        while let Some(b) = pending.pop() {
+            if b == ti {
+                return false;
+            }
+            if !std::mem::replace(&mut seen[b], true) {
+                pending.extend(&cfg.succs[b]);
+            }
+        }
     }
     // what the block defines may only be read inside it, or by the phis of its successor
     let defs: HashSet<String> = t.insts.iter().filter_map(|i| i.dest.clone()).collect();
@@ -202,6 +229,7 @@ fn split_one(g: &mut Func, label: &str) -> bool {
         .blocks
         .iter()
         .flat_map(|b| b.insts.iter().filter_map(|i| i.dest.clone()))
+        .chain(g.params.iter().map(|(name, _)| name.clone()))
         .collect();
     for (k, &p) in preds.iter().skip(1).enumerate() {
         let plabel = g.blocks[p].label.clone();

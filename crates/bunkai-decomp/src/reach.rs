@@ -1,7 +1,8 @@
 //! Prove which way branches go, to drop code that cannot run.
 //!
-//! The values of integer variables are followed through the blocks as ranges (and
-//! parity). This is for front ends that do not go through LLVM, whose own passes
+//! The values of integer variables are followed through the blocks as ranges,
+//! parity and pairwise comparisons. Reference locals can be known null or non-null.
+//! This is for front ends that do not go through LLVM, whose own passes
 //! do this for native code. It relies on two things the front end must ensure:
 //! variables change only by the assignments in the blocks (nothing points to
 //! them), and integers wrap on overflow (two's complement).
@@ -44,6 +45,10 @@ impl Int {
 pub trait Semantics {
     /// The type of a variable, `None` if it is not a followed integer.
     fn variable(&self, name: &str) -> Option<Int>;
+    /// Whether a local holds a reference that can be compared with `null`.
+    fn reference(&self, _name: &str) -> bool {
+        false
+    }
     /// A constant written as a name (`5L`).
     fn literal(&self, name: &str) -> Option<(i128, Int)>;
     /// The target of a conversion between primitive types, which cannot fail.
@@ -134,8 +139,45 @@ impl Value {
     }
 }
 
-/// What is known about the variables; one that is absent can be anything.
-type State = HashMap<String, Value>;
+/// Absent entries impose no constraint.
+#[derive(Clone, Default)]
+struct State {
+    integers: HashMap<String, Value>,
+    nulls: HashMap<String, bool>,
+    comparisons: HashMap<(String, String), u8>,
+}
+
+impl State {
+    fn forget(&mut self, var: &str) {
+        self.integers.remove(var);
+        self.nulls.remove(var);
+        self.comparisons.retain(|(a, b), _| a != var && b != var);
+    }
+}
+
+const LESS: u8 = 1;
+const EQUAL: u8 = 2;
+const GREATER: u8 = 4;
+const ANY_ORDER: u8 = LESS | EQUAL | GREATER;
+
+/// The possible outcomes of comparing a pair of locals in canonical order.
+fn comparison<'a>(op: BinOp, a: &'a str, b: &'a str) -> Option<((&'a str, &'a str), u8)> {
+    let (pair, less, greater) = if a <= b {
+        ((a, b), LESS, GREATER)
+    } else {
+        ((b, a), GREATER, LESS)
+    };
+    let outcomes = match op {
+        BinOp::Eq => EQUAL,
+        BinOp::Ne => less | greater,
+        BinOp::SLt => less,
+        BinOp::SLe => less | EQUAL,
+        BinOp::SGt => greater,
+        BinOp::SGe => greater | EQUAL,
+        _ => return None,
+    };
+    Some((pair, outcomes))
+}
 
 fn compare(op: BinOp, a: Value, b: Value) -> Option<bool> {
     let apart = a.hi < b.lo || b.hi < a.lo || a.even.zip(b.even).is_some_and(|(x, y)| x != y);
@@ -293,6 +335,18 @@ struct Analysis<'a> {
 }
 
 impl Analysis<'_> {
+    fn null_test<'a>(&self, op: BinOp, a: &'a Expr, b: &'a Expr) -> Option<(&'a str, bool)> {
+        match (op, a, b) {
+            (BinOp::Eq | BinOp::Ne, Expr::Var(v), Expr::Name(n))
+            | (BinOp::Eq | BinOp::Ne, Expr::Name(n), Expr::Var(v))
+                if n == "null" && self.sem.reference(v) =>
+            {
+                Some((v, op == BinOp::Eq))
+            }
+            _ => None,
+        }
+    }
+
     /// `None` for what is not a followed integer.
     fn eval(&self, e: &Expr, s: &State) -> Option<Value> {
         Some(match e {
@@ -304,7 +358,7 @@ impl Analysis<'_> {
             }
             Expr::Var(v) => {
                 let ty = self.sem.variable(v)?;
-                s.get(v).copied().unwrap_or_else(|| Value::any(ty))
+                s.integers.get(v).copied().unwrap_or_else(|| Value::any(ty))
             }
             Expr::Un(op, a) => {
                 let a = self.eval(a, s)?;
@@ -320,8 +374,29 @@ impl Analysis<'_> {
                 }
             }
             Expr::Bin(op, a, b) => {
+                if let Some((var, is_eq)) = self.null_test(*op, a, b) {
+                    return Some(Value::truth(
+                        s.nulls.get(var).map(|is_null| *is_null == is_eq),
+                    ));
+                }
+                let (x, y) = (self.eval(a, s)?, self.eval(b, s)?);
+                if let (Expr::Var(a), Expr::Var(b)) = (&**a, &**b)
+                    && let Some(((first, second), outcomes)) = comparison(*op, a, b)
+                {
+                    let possible = if a == b {
+                        EQUAL
+                    } else {
+                        s.comparisons
+                            .get(&(first.to_owned(), second.to_owned()))
+                            .copied()
+                            .unwrap_or(ANY_ORDER)
+                    };
+                    if possible & outcomes == 0 || possible & !outcomes == 0 {
+                        return Some(Value::truth(Some(possible & outcomes != 0)));
+                    }
+                }
                 let related = related_parity(*op, a, b);
-                arithmetic(*op, self.eval(a, s)?, self.eval(b, s)?, related)?
+                arithmetic(*op, x, y, related)?
             }
             Expr::Cast { ty, e, .. } => {
                 let to = self.sem.cast(ty)?;
@@ -347,7 +422,6 @@ impl Analysis<'_> {
 
     fn assign(&self, s: &mut State, var: &str, value: Option<Value>) {
         let (Some(ty), Some(v)) = (self.sem.variable(var), value) else {
-            s.remove(var);
             return;
         };
         let (min, max) = ty.limits();
@@ -357,18 +431,29 @@ impl Analysis<'_> {
         } else {
             Value::any(ty)
         };
-        s.insert(var.to_string(), kept);
+        s.integers.insert(var.to_string(), kept);
     }
 
     fn run(&self, s: &mut State, stmt: &Stmt) {
         match stmt {
             Stmt::Assign(v, e) => {
                 let value = self.eval(e, s);
+                let is_null = match e {
+                    Expr::Name(name) if name == "null" => Some(true),
+                    Expr::Var(source) => s.nulls.get(source).copied(),
+                    _ => None,
+                };
+                s.forget(v);
                 self.assign(s, v, value);
+                if let Some(is_null) = is_null
+                    && self.sem.reference(v)
+                {
+                    s.nulls.insert(v.clone(), is_null);
+                }
             }
             Stmt::Results(vars, _) => {
                 for v in vars {
-                    s.remove(v);
+                    s.forget(v);
                 }
             }
             _ => {}
@@ -407,7 +492,7 @@ impl Analysis<'_> {
         if v.lo > v.hi {
             return false;
         }
-        s.insert(name.clone(), v);
+        s.integers.insert(name.clone(), v);
         true
     }
 
@@ -429,13 +514,25 @@ impl Analysis<'_> {
                 return self.assume(s, b, false);
             }
             Expr::Var(v) if self.sem.variable(v) == Some(Int::Bool) => {
-                s.insert(v.clone(), Value::truth(Some(truth)));
+                s.integers.insert(v.clone(), Value::truth(Some(truth)));
             }
             Expr::Bin(op, a, b) => {
+                if let Some((var, is_eq)) = self.null_test(*op, a, b) {
+                    s.nulls.insert(var.to_owned(), truth == is_eq);
+                    return Some(s);
+                }
                 let op = if truth { Some(*op) } else { op.negated() };
                 if let Some(op) = op
                     && let (Some(x), Some(y)) = (self.eval(a, &s), self.eval(b, &s))
                 {
+                    if let (Expr::Var(a), Expr::Var(b)) = (&**a, &**b)
+                        && a != b
+                        && let Some(((first, second), outcomes)) = comparison(op, a, b)
+                    {
+                        *s.comparisons
+                            .entry((first.to_owned(), second.to_owned()))
+                            .or_insert(ANY_ORDER) &= outcomes;
+                    }
                     // `a < b` is `b > a`
                     let mirrored = match op {
                         BinOp::SLt => BinOp::SGt,
@@ -507,7 +604,9 @@ impl Analysis<'_> {
             Expr::Bin(BinOp::SDiv | BinOp::SRem, a, b) => {
                 matches!(**b, Expr::Int(k) if k != 0) && self.harmless(a)
             }
-            Expr::Bin(_, a, b) => self.harmless(a) && self.harmless(b),
+            Expr::Bin(op, a, b) => {
+                self.null_test(*op, a, b).is_some() || self.harmless(a) && self.harmless(b)
+            }
             Expr::Cast { ty, e, .. } => self.sem.cast(ty).is_some() && self.harmless(e),
             Expr::Cond(c, a, b) => self.harmless(c) && self.harmless(a) && self.harmless(b),
             _ => false,
@@ -522,8 +621,8 @@ fn merge(into: &mut Option<State>, new: State, widen: bool) -> bool {
         return true;
     };
     let mut changed = false;
-    old.retain(|name, v| {
-        let Some(n) = new.get(name) else {
+    old.integers.retain(|name, v| {
+        let Some(n) = new.integers.get(name) else {
             changed = true;
             return false;
         };
@@ -544,6 +643,17 @@ fn merge(into: &mut Option<State>, new: State, widen: bool) -> bool {
         }
         true
     });
+    old.nulls.retain(|name, v| {
+        let keep = new.nulls.get(name) == Some(v);
+        changed |= !keep;
+        keep
+    });
+    old.comparisons.retain(|pair, outcomes| {
+        let joined = *outcomes | new.comparisons.get(pair).copied().unwrap_or(ANY_ORDER);
+        changed |= *outcomes != joined;
+        *outcomes = joined;
+        joined != ANY_ORDER
+    });
     changed
 }
 
@@ -562,7 +672,7 @@ pub fn decide(blocks: &[Block], entry: usize, sem: &dyn Semantics) -> Vec<Option
     let a = Analysis { sem };
     let mut inputs: Vec<Option<State>> = vec![None; blocks.len()];
     let mut grown = vec![0u32; blocks.len()];
-    inputs[entry] = Some(State::new());
+    inputs[entry] = Some(State::default());
     let mut work = std::collections::BTreeSet::from([entry]);
     let mut steps = blocks.len() * 64;
     while let Some(b) = work.pop_first() {
