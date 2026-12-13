@@ -17,7 +17,7 @@ fn server(allow_hw: bool) -> Server {
         svc,
         Options {
             allow_hw,
-            journal: None,
+            ..Options::default()
         },
     )
 }

@@ -92,6 +92,9 @@ claude mcp add bunkai -- /path/to/bunkai mcp
 
 # デバッガと UART も使う場合
 claude mcp add bunkai -- /path/to/bunkai mcp --allow-hw --journal bunkai-journal.jsonl
+
+# デバッガは使うが、メモリの書き込み・フラッシュ・リセットは禁止する
+claude mcp add bunkai -- /path/to/bunkai mcp --allow-hw --deny debug_write_memory,debug_monitor:flash*,debug_monitor:reset*
 ```
 
 | ツール | 内容 |
@@ -101,12 +104,15 @@ claude mcp add bunkai -- /path/to/bunkai mcp --allow-hw --journal bunkai-journal
 | `rename` `comment` | 解析結果の記録（GUI と共有） |
 | `naming_queue` `naming_context` `suggest_name` `suggestions` | 仮の名前付け。名前のない関数を呼ばれる側から順に並べ、推測に使う材料を渡し、確信度つきの仮の名前として記録する |
 | `debug_launch` `debug_connect` | gdbserver でローカル実行 / GDB スタブに接続（PIE のロードバイアスは自動検出） |
-| `debug_status` `debug_registers` `debug_read_memory` `debug_breakpoint` `debug_continue` `debug_step` | 停止位置をシンボルと逆アセンブルに対応づけて表示。`continue` はタイムアウトで割り込み |
+| `emu_start` `emu_status` `emu_run` `emu_step` `emu_back` `emu_breakpoint` `emu_watchpoint` `emu_read_memory` `emu_write` `emu_close` | 開いているプログラムを、サンドボックスのエミュレータ（今は RISC-V RV32IMC）で実行する。ファイル上のアドレスのまま、ブレークポイント・ウォッチポイント・ステップオーバー / アウト・逆方向の実行で仮説を確かめられる |
+| `debug_status` `debug_registers` `debug_read_memory` `debug_breakpoint` `debug_watchpoint` `debug_threads` `debug_continue` `debug_step` | 停止位置をシンボルと逆アセンブルに対応づけて表示。`continue` はタイムアウトで割り込み。ハードウェアブレークポイント（フラッシュ上のコード）、ウォッチポイント（書き込み・読み取り・アクセス）、スレッドの一覧と切り替え |
 | `debug_write_memory` `debug_monitor` | 書き込みやリセットを伴う操作（破壊的な操作として MCP の注釈を付けている） |
 | `serial_ports` `uart_open` `uart_read` `uart_expect` `uart_write` | UART コンソール（ブートログ、U-Boot、シェル）。`uart_expect` で正規表現のプロンプトを待つ |
 | `journal` | このセッションで行った操作の一覧 |
 
-デバッガと UART のツールは、実機やプロセスを操作するため、`--allow-hw` を付けたときだけ有効になります。
+デバッガと UART のツールは、実機やプロセスを操作するため、`--allow-hw` を付けたときだけ有効になります。エミュレータのツールは、ファイル・プロセス・デバイス・ネットワークに触れないので、`--allow-hw` なしで使えます。
+
+`--deny` で、エージェントに許さない操作を決められます（繰り返し指定するか、カンマで区切る）。ツール名（`debug_write_memory`）、グロブ（`uart_*`）、グループ（`@hw`・`@destructive`・`@write`）、送るコマンドのグロブつきのツール（`debug_monitor:flash*`、`uart_write:*erase*`）を書けます。ツール全体を禁止したものは一覧から消え、拒否した呼び出しは理由とともに失敗し、ジャーナルに残ります。コマンドの指定は文字列の照合なので、別名のコマンドでは回避できます。すべて禁止するには、ツール全体を指定します。
 
 接続先の例：
 

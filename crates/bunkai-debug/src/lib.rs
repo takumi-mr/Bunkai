@@ -15,6 +15,6 @@ pub mod transport;
 pub mod uart;
 
 pub use gdb::GdbRemote;
-pub use target::{DebugTarget, Register, StopReason};
+pub use target::{DebugTarget, Point, Register, StopReason, Thread, WatchKind};
 pub use transport::{Endpoint, Transport};
 pub use uart::Console;

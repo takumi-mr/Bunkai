@@ -886,6 +886,15 @@ impl Service {
                         .find(|(_, n)| n.as_str() == t)
                         .map(|(a, _)| *a)
                 })
+                .or_else(|| {
+                    // data symbols (global variables) are neither functions nor labels
+                    s.prog
+                        .bin
+                        .symbols
+                        .iter()
+                        .find(|x| x.name == t && x.addr != 0)
+                        .map(|x| x.addr)
+                })
                 .or_else(|| parse_addr(t));
             let found = match found {
                 Some(a) => a,

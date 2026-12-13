@@ -4,7 +4,7 @@
 //! OpenOCD, J-Link GDB Server, pyOCD, the Black Magic Probe (serial).
 //! The register layout comes from the target description (`target.xml`).
 
-use crate::target::{DebugTarget, Register, StopReason};
+use crate::target::{DebugTarget, Point, Register, StopReason, Thread, WatchKind};
 use crate::transport::{Endpoint, Transport};
 use regex::Regex;
 use std::time::{Duration, Instant};
@@ -32,6 +32,12 @@ pub struct GdbRemote {
     last_stop: Option<StopReason>,
     /// software / hardware breakpoints we inserted (address, Z type)
     breakpoints: std::collections::BTreeMap<u64, u8>,
+    /// watchpoints we inserted
+    watchpoints: std::collections::BTreeSet<(u64, u64, WatchKind)>,
+    /// thread chosen with [`DebugTarget::select_thread`] since the last stop
+    selected: Option<String>,
+    /// the stub resumes threads with `vCont` (continue and step)
+    vcont: bool,
     /// target console output (`O` packets) not yet collected
     console: String,
 }
@@ -110,6 +116,9 @@ impl GdbRemote {
             big_endian: false,
             last_stop: None,
             breakpoints: Default::default(),
+            watchpoints: Default::default(),
+            selected: None,
+            vcont: false,
             console: String::new(),
         };
         g.t.write_all(b"+").map_err(|e| e.to_string())?;
@@ -130,6 +139,9 @@ impl GdbRemote {
         if g.supports("qXfer:features:read+") {
             g.load_target_description()?;
         }
+        let vc = String::from_utf8_lossy(&g.command(b"vCont?")?).into_owned();
+        g.vcont =
+            vc.starts_with("vCont") && ["c", "s"].iter().all(|a| vc.split(';').any(|x| x == *a));
         Ok(g)
     }
 
@@ -452,6 +464,9 @@ impl GdbRemote {
         ) {
             return Err("the process has exited".into());
         }
+        // A step moves only the current thread (the others stay stopped, as GDB's
+        // scheduler locking does); a continue resumes all of them.
+        let thread = self.selected.take().or_else(|| self.stop_thread());
         // Resuming from a breakpoint would hit it again: step over it with the
         // breakpoint removed first (what GDB does).
         if let Ok(pc) = self.pc()
@@ -459,7 +474,7 @@ impl GdbRemote {
         {
             let k = self.breakpoint_kind(pc);
             self.command_ok(format!("z{z},{pc:x},{k}").as_bytes())?;
-            self.send_packet(b"s")?;
+            self.send_resume(b"s", thread.as_deref())?;
             let stepped = self
                 .wait_stop(REPLY_TIMEOUT)?
                 .ok_or("step over breakpoint timed out")?;
@@ -469,7 +484,7 @@ impl GdbRemote {
                 return Ok(stepped);
             }
         }
-        self.send_packet(cmd)?;
+        self.send_resume(cmd, thread.as_deref())?;
         self.last_stop = Some(StopReason::Running);
         if let Some(s) = self.wait_stop(timeout)? {
             return Ok(s);
@@ -480,6 +495,87 @@ impl GdbRemote {
             Some(_) => Ok(StopReason::Timeout),
             None => Err("target did not stop after interrupt".into()),
         }
+    }
+
+    /// The thread the last stop reply named.
+    fn stop_thread(&self) -> Option<String> {
+        match &self.last_stop {
+            Some(StopReason::Signal { thread, .. }) => thread.clone(),
+            _ => None,
+        }
+    }
+
+    /// Send `c` or `s`: a step runs `thread` alone, a continue runs every thread.
+    fn send_resume(&mut self, cmd: &[u8], thread: Option<&str>) -> Result<(), String> {
+        match (self.vcont, cmd, thread) {
+            (true, b"s", Some(t)) => self.send_packet(format!("vCont;s:{t}").as_bytes()),
+            (true, b"s", None) => self.send_packet(b"vCont;s"),
+            (true, _, _) => self.send_packet(b"vCont;c"),
+            (false, _, t) => {
+                // gdbserver runs the `Hg` thread, and every other one unless `Hc`
+                // names a thread. Stubs without threads may refuse `Hc`, which
+                // changes nothing for them.
+                if let Some(t) = t {
+                    let c = if cmd == b"s" { t } else { "0" };
+                    let _ = self.command(format!("Hc{c}").as_bytes());
+                }
+                self.send_packet(cmd)
+            }
+        }
+    }
+
+    fn insert_breakpoint(&mut self, addr: u64, hardware: bool) -> Result<(), String> {
+        let k = self.breakpoint_kind(addr);
+        let a = addr & !1 | if k == 2 { 0 } else { addr & 1 };
+        if let Some(&z) = self.breakpoints.get(&a) {
+            if (z == 1) == hardware {
+                return Ok(());
+            }
+            self.command_ok(format!("z{z},{a:x},{k}").as_bytes())?;
+            self.breakpoints.remove(&a);
+        }
+        let z = if hardware {
+            self.command_ok(format!("Z1,{a:x},{k}").as_bytes())
+                .map_err(|e| format!("hardware breakpoint: {e}"))?;
+            1
+        } else {
+            match self.command_ok(format!("Z0,{a:x},{k}").as_bytes()) {
+                Ok(()) => 0,
+                // e.g. code in flash: fall back to a hardware breakpoint
+                Err(_) => self
+                    .command_ok(format!("Z1,{a:x},{k}").as_bytes())
+                    .map(|_| 1)?,
+            }
+        };
+        self.breakpoints.insert(a, z);
+        Ok(())
+    }
+
+    fn watch_type(on: WatchKind) -> u8 {
+        match on {
+            WatchKind::Write => 2,
+            WatchKind::Read => 3,
+            WatchKind::Access => 4,
+        }
+    }
+
+    fn parse_threads_xml(xml: &str) -> Vec<(String, Option<String>)> {
+        let tag = Regex::new(r#"<thread\s([^>]*?)/?>"#).unwrap();
+        let attr = Regex::new(r#"(\w+)="([^"]*)""#).unwrap();
+        tag.captures_iter(xml)
+            .filter_map(|c| {
+                let mut id = None;
+                let mut name = None;
+                for a in attr.captures_iter(&c[1]) {
+                    match &a[1] {
+                        "id" => id = Some(a[2].to_string()),
+                        "name" => name = Some(a[2].to_string()).filter(|n| !n.is_empty()),
+                        _ => {}
+                    }
+                }
+                Some((id?, name))
+            })
+            .collect()
     }
 
     fn breakpoint_kind(&self, addr: u64) -> u32 {
@@ -593,17 +689,7 @@ impl DebugTarget for GdbRemote {
     }
 
     fn set_breakpoint(&mut self, addr: u64) -> Result<(), String> {
-        let k = self.breakpoint_kind(addr);
-        let a = addr & !1 | if k == 2 { 0 } else { addr & 1 };
-        let z = match self.command_ok(format!("Z0,{a:x},{k}").as_bytes()) {
-            Ok(()) => 0,
-            // e.g. code in flash: fall back to a hardware breakpoint
-            Err(_) => self
-                .command_ok(format!("Z1,{a:x},{k}").as_bytes())
-                .map(|_| 1)?,
-        };
-        self.breakpoints.insert(a, z);
-        Ok(())
+        self.insert_breakpoint(addr, false)
     }
 
     fn remove_breakpoint(&mut self, addr: u64) -> Result<(), String> {
@@ -611,6 +697,98 @@ impl DebugTarget for GdbRemote {
         let a = addr & !1 | if k == 2 { 0 } else { addr & 1 };
         let z = self.breakpoints.remove(&a).unwrap_or(0);
         self.command_ok(format!("z{z},{a:x},{k}").as_bytes())
+    }
+
+    fn set_hw_breakpoint(&mut self, addr: u64) -> Result<(), String> {
+        self.insert_breakpoint(addr, true)
+    }
+
+    fn set_watchpoint(&mut self, addr: u64, len: u64, on: WatchKind) -> Result<(), String> {
+        if len == 0 {
+            return Err("a watchpoint needs a length".into());
+        }
+        if self.watchpoints.contains(&(addr, len, on)) {
+            return Ok(());
+        }
+        let z = Self::watch_type(on);
+        self.command_ok(format!("Z{z},{addr:x},{len:x}").as_bytes())
+            .map_err(|e| format!("{} watchpoint: {e}", on.name()))?;
+        self.watchpoints.insert((addr, len, on));
+        Ok(())
+    }
+
+    fn remove_watchpoint(&mut self, addr: u64, len: u64, on: WatchKind) -> Result<(), String> {
+        if !self.watchpoints.remove(&(addr, len, on)) {
+            return Err(format!(
+                "no {} watchpoint of {len} bytes at 0x{addr:x}",
+                on.name()
+            ));
+        }
+        let z = Self::watch_type(on);
+        self.command_ok(format!("z{z},{addr:x},{len:x}").as_bytes())
+    }
+
+    fn points(&self) -> Vec<Point> {
+        let b = self
+            .breakpoints
+            .iter()
+            .map(|(&addr, &z)| Point::Breakpoint {
+                addr,
+                hardware: z == 1,
+            });
+        let w = self
+            .watchpoints
+            .iter()
+            .map(|&(addr, len, on)| Point::Watchpoint { addr, len, on });
+        b.chain(w).collect()
+    }
+
+    fn threads(&mut self) -> Result<Vec<Thread>, String> {
+        let mut found: Vec<(String, Option<String>)> = vec![];
+        if self.supports("qXfer:threads:read+")
+            && let Ok(xml) = self.qxfer("threads", "")
+        {
+            found = Self::parse_threads_xml(&String::from_utf8_lossy(&xml));
+        }
+        if found.is_empty() {
+            let mut r = self.command(b"qfThreadInfo")?;
+            // a stub without threads answers with an empty packet
+            while let Some(list) = r.strip_prefix(b"m") {
+                for id in String::from_utf8_lossy(list).split(',') {
+                    if !id.is_empty() {
+                        found.push((id.to_string(), None));
+                    }
+                }
+                r = self.command(b"qsThreadInfo")?;
+            }
+        }
+        let current = match self.selected.clone().or_else(|| self.stop_thread()) {
+            Some(t) => Some(t),
+            None => {
+                let r = self.command(b"qC")?;
+                r.strip_prefix(b"QC")
+                    .map(|t| String::from_utf8_lossy(t).into_owned())
+            }
+        };
+        let same = |a: &str, b: &str| {
+            let n = |s: &str| u64::from_str_radix(s.rsplit('.').next().unwrap_or(s), 16).ok();
+            a == b || (n(a).is_some() && n(a) == n(b))
+        };
+        Ok(found
+            .into_iter()
+            .map(|(id, name)| Thread {
+                current: current.as_deref().is_some_and(|c| same(c, &id)),
+                id,
+                name,
+            })
+            .collect())
+    }
+
+    fn select_thread(&mut self, id: &str) -> Result<(), String> {
+        self.command_ok(format!("Hg{id}").as_bytes())
+            .map_err(|e| format!("thread {id}: {e}"))?;
+        self.selected = Some(id.to_string());
+        Ok(())
     }
 
     fn cont(&mut self, timeout: Duration) -> Result<StopReason, String> {
