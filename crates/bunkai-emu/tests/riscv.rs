@@ -1,6 +1,6 @@
 //! RV32IM programs, assembled by hand.
 
-use bunkai_emu::{Machine, Stop, Watch, ffi};
+use bunkai_emu::{Goal, Machine, Stop, Watch, ffi};
 
 // --- a minimal assembler: the instruction formats ---
 
@@ -403,4 +403,86 @@ fn compressed_branches_and_logic() {
     assert_eq!(m.run(20), Stop::Trap);
     assert_eq!(reg(&m, "a1"), 0);
     assert_eq!(reg(&m, "a2"), 1);
+}
+
+const RA: u32 = 1;
+const RET: u32 = 0x0000_8067;
+
+/// 0x00 a0 = 0; 0x04 call f; 0x08 call f; 0x0c ebreak
+/// f (0x18): a0 += 1; call g; ret    g (0x2c): a0 += 10; ret
+fn calls() -> Machine {
+    machine(&[
+        addi(A0, 0, 0),
+        jal(RA, 0x14),
+        jal(RA, 0x10),
+        EBREAK,
+        addi(0, 0, 0),
+        addi(0, 0, 0),
+        addi(A0, A0, 1),
+        addi(T1, RA, 0),
+        jal(RA, 12),
+        addi(RA, T1, 0),
+        RET,
+        addi(A0, A0, 10),
+        RET,
+    ])
+}
+
+#[test]
+fn step_over_runs_a_call_to_its_end() {
+    let mut m = calls();
+    m.set_goal(Goal::Over);
+    assert_eq!(m.run(100), Stop::Reached);
+    assert_eq!(m.cpu().pc(), BASE + 4);
+    // over a call: f and g both run
+    m.set_goal(Goal::Over);
+    assert_eq!(m.run(100), Stop::Reached);
+    assert_eq!(m.cpu().pc(), BASE + 8);
+    assert_eq!(reg(&m, "a0"), 11);
+    assert_eq!(m.steps(), 1 + 8);
+    // the goal is spent: a plain run goes on to the end
+    assert_eq!(m.run(100), Stop::Trap);
+    assert_eq!(reg(&m, "a0"), 22);
+}
+
+#[test]
+fn step_over_stops_at_a_breakpoint_inside_the_call() {
+    let mut m = calls();
+    m.run(1);
+    m.set_breakpoint(BASE + 0x2c, true);
+    m.set_goal(Goal::Over);
+    assert_eq!(m.run(100), Stop::Breakpoint);
+    assert_eq!(m.cpu().pc(), BASE + 0x2c);
+}
+
+#[test]
+fn step_out_runs_until_the_function_returns() {
+    let mut m = calls();
+    m.cpu_mut().set_pc(BASE + 0x2c);
+    m.cpu_mut().set_reg(RA as usize, BASE + 0x24);
+    m.set_goal(Goal::Out);
+    assert_eq!(m.run(100), Stop::Reached);
+    assert_eq!(m.cpu().pc(), BASE + 0x24);
+    // out of f, which calls g on the way
+    let mut m = calls();
+    m.cpu_mut().set_pc(BASE + 0x18);
+    m.cpu_mut().set_reg(RA as usize, BASE + 8);
+    m.set_goal(Goal::Out);
+    assert_eq!(m.run(100), Stop::Reached);
+    assert_eq!(m.cpu().pc(), BASE + 8);
+    assert_eq!(reg(&m, "a0"), 11);
+}
+
+#[test]
+fn run_to_an_address_and_a_goal_that_survives_the_limit() {
+    let mut m = calls();
+    m.set_goal(Goal::To(BASE + 0x2c));
+    assert_eq!(m.run(2), Stop::Limit);
+    // still on its way after the limit
+    assert_eq!(m.run(100), Stop::Reached);
+    assert_eq!(m.cpu().pc(), BASE + 0x2c);
+    // running from the address itself moves on
+    m.set_goal(Goal::To(BASE + 0x2c));
+    assert_eq!(m.run(100), Stop::Reached);
+    assert_eq!(m.steps(), 5 + 8);
 }

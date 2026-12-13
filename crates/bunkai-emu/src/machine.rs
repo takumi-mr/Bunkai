@@ -1,6 +1,6 @@
 //! A processor with its memory, and what a debugger does with it.
 
-use crate::cpu::{Cpu, Trap, create};
+use crate::cpu::{Cpu, Flow, Trap, create};
 use crate::memory::{Fault, Memory, Watch};
 use std::collections::BTreeSet;
 
@@ -23,6 +23,20 @@ pub enum Stop {
     Trap,
     /// a jump to an address that cannot be fetched from (`info` is the address)
     Misaligned,
+    /// the goal of [`Machine::set_goal`] was reached
+    Reached,
+}
+
+/// Where a run is headed, besides the next stop of the usual kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Goal {
+    None,
+    /// one instruction, but a call runs until it returns
+    Over,
+    /// until the current function returns
+    Out,
+    /// until the pc is the address
+    To(u64),
 }
 
 impl Stop {
@@ -40,6 +54,9 @@ pub struct Machine {
     steps: u64,
     info: u64,
     exited: bool,
+    goal: Goal,
+    /// calls made minus returns since the goal was set
+    depth: i64,
 }
 
 impl Machine {
@@ -52,6 +69,8 @@ impl Machine {
             steps: 0,
             info: 0,
             exited: false,
+            goal: Goal::None,
+            depth: 0,
         })
     }
 
@@ -71,6 +90,14 @@ impl Machine {
         self.steps = 0;
         self.info = 0;
         self.exited = false;
+        self.goal = Goal::None;
+    }
+
+    /// Makes the next [`Machine::run`] (and the ones after it, while they return
+    /// [`Stop::Limit`]) head for a goal; it ends with [`Stop::Reached`] or any other stop.
+    pub fn set_goal(&mut self, goal: Goal) {
+        self.goal = goal;
+        self.depth = 0;
     }
 
     pub fn set_breakpoint(&mut self, addr: u64, on: bool) {
@@ -122,6 +149,16 @@ impl Machine {
             if done > 0 && self.breakpoints.contains(&self.cpu.pc()) {
                 break Stop::Breakpoint;
             }
+            if let Goal::To(addr) = self.goal
+                && done > 0
+                && self.cpu.pc() == addr
+            {
+                break Stop::Reached;
+            }
+            let flow = match self.goal {
+                Goal::Over | Goal::Out => self.cpu.flow(&self.mem),
+                _ => Flow::Other,
+            };
             let r = self.cpu.step(&mut self.mem);
             done += 1;
             self.steps += 1;
@@ -153,7 +190,21 @@ impl Machine {
                 self.info = hit.addr;
                 break Stop::Watch;
             }
+            match flow {
+                Flow::Call => self.depth += 1,
+                Flow::Return => self.depth -= 1,
+                Flow::Other => {}
+            }
+            match self.goal {
+                // a call has to come back; anything else is the one instruction
+                Goal::Over if self.depth <= 0 => break Stop::Reached,
+                Goal::Out if self.depth < 0 => break Stop::Reached,
+                _ => {}
+            }
         };
+        if stop != Stop::Limit {
+            self.goal = Goal::None;
+        }
         // a hit that came with another stop is not reported again at the next run
         self.mem.take_hit();
         stop

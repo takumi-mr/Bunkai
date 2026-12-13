@@ -10,7 +10,7 @@
 // the wasm exports need `#[unsafe(no_mangle)]`; the module has no other unsafe code
 #![allow(unsafe_code)]
 
-use crate::{Machine, Watch};
+use crate::{Goal, Machine, Watch};
 use std::cell::RefCell;
 
 #[derive(Default)]
@@ -123,6 +123,20 @@ pub extern "C" fn emu_read(h: u32, addr: u64, len: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn emu_run(h: u32, max: u32) -> u32 {
     with(h, |m, _| m.run(max as u64).code()).unwrap_or(u32::MAX)
+}
+
+/// Sets where the next runs head for: `kind` 0 nothing, 1 step over, 2 step out, 3 run to
+/// `addr`. They end with the stop `reached`.
+#[unsafe(no_mangle)]
+pub extern "C" fn emu_goal(h: u32, kind: u32, addr: u64) {
+    with(h, |m, _| {
+        m.set_goal(match kind {
+            1 => Goal::Over,
+            2 => Goal::Out,
+            3 => Goal::To(addr),
+            _ => Goal::None,
+        })
+    });
 }
 
 /// The address, word or exit code of the last stop.

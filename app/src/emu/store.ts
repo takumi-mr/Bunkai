@@ -5,7 +5,7 @@ import { api } from "../api";
 import i18n from "../i18n";
 import { useStore } from "../store";
 import { hex } from "../util";
-import { Emulator, type StopKind, WATCH_WRITE } from "./emu";
+import { Emulator, type Goal, type StopKind, WATCH_WRITE } from "./emu";
 
 const STACK_SIZE = 0x10000n;
 /** instructions between two looks at the UI while running */
@@ -50,6 +50,14 @@ interface EmuState {
   /** load the program again and go back to its entry */
   reset(): Promise<void>;
   step(): void;
+  /** one instruction; a call runs until it returns */
+  stepOver(): void;
+  /** until the current function returns */
+  stepOut(): void;
+  /** until the pc is `addr` (or something else stops it first) */
+  runTo(addr: string): void;
+  /** continue from another instruction */
+  setPc(addr: string): void;
   run(): void;
   pause(): void;
   toggleBreakpoint(addr: string): void;
@@ -140,10 +148,30 @@ export const useEmu = create<EmuState>((set, get) => {
   };
 
   const finish = (stop: StopKind) => {
-    sync(stop === "limit" ? null : stop);
+    // reaching a goal is not worth a message: the pc says it
+    sync(stop === "limit" || stop === "reached" ? null : stop);
     // exited and faulted machines stay readable; running again reports the same stop
     set({ status: "ready" });
     follow();
+  };
+
+  /** run in slices (so that the page stays responsive and Pause can get in) towards a goal */
+  const start = (goal: Goal) => {
+    if (!machine) return;
+    pauseRequested = false;
+    machine.setGoal(goal);
+    set({ status: "running" });
+    const slice = () => {
+      if (!machine || get().status !== "running") return;
+      const stop = machine.run(CHUNK);
+      if (stop === "limit" && !pauseRequested) {
+        sync(null);
+        setTimeout(slice, 0);
+      } else {
+        finish(stop);
+      }
+    };
+    setTimeout(slice, 0);
   };
 
   return {
@@ -172,24 +200,26 @@ export const useEmu = create<EmuState>((set, get) => {
 
     step() {
       if (!machine || get().status !== "ready") return;
+      machine.setGoal("none");
       finish(machine.run(1));
     },
-    run() {
+    stepOver() {
+      if (get().status === "ready") start("over");
+    },
+    stepOut() {
+      if (get().status === "ready") start("out");
+    },
+    runTo(addr) {
+      if (get().status === "ready") start({ to: BigInt(addr) });
+    },
+    setPc(addr) {
       if (!machine || get().status !== "ready") return;
-      pauseRequested = false;
-      set({ status: "running" });
-      // in slices, so that the page stays responsive and Pause can get in
-      const slice = () => {
-        if (!machine || get().status !== "running") return;
-        const stop = machine.run(CHUNK);
-        if (stop === "limit" && !pauseRequested) {
-          sync(null);
-          setTimeout(slice, 0);
-        } else {
-          finish(stop);
-        }
-      };
-      setTimeout(slice, 0);
+      machine.setPc(BigInt(addr));
+      sync(null);
+      follow();
+    },
+    run() {
+      if (get().status === "ready") start("none");
     },
     pause() {
       pauseRequested = true;

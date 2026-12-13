@@ -22,6 +22,16 @@ impl From<Fault> for Trap {
     }
 }
 
+/// What the instruction at the pc does to the call stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flow {
+    Other,
+    /// a jump that saves a return address
+    Call,
+    /// a jump through the return address
+    Return,
+}
+
 /// A processor: its registers and how one instruction changes them and the memory.
 pub trait Cpu {
     /// width of a register in bits
@@ -34,6 +44,8 @@ pub trait Cpu {
     fn set_pc(&mut self, pc: u64);
     /// zero the registers, then start at `pc` with the stack pointer at `sp`
     fn reset(&mut self, pc: u64, sp: u64);
+    /// what the instruction at the pc is, for stepping over calls (does not execute it)
+    fn flow(&self, mem: &Memory) -> Flow;
     /// executes the instruction at the pc
     fn step(&mut self, mem: &mut Memory) -> Result<(), Trap>;
     /// Serves the system call that [`Trap::Syscall`] reported. `out` collects what the
