@@ -22,7 +22,7 @@ Ghidra / IDA のようなバイナリ解析プラットフォームです。Rust
 | CLI | `info` `funcs` `disasm` `strings` `imports` `xrefs` `export` (JSON) `plugins` `mcp` `label` `lift` `vuln` `project` |
 | AI による仮ラベル | `bunkai label` が、関数・変数・グローバルの名前を Claude に推測させ、確信度つきの仮の名前（`name?`）として付ける |
 | AI エージェント | `bunkai mcp` で MCP サーバとして動作。静的解析・リネーム/コメント・デバッガ・UART をツールとして提供し、すべての操作を記録 |
-| エミュレータ | プログラムをブラウザ / アプリの中のサンドボックス（WebAssembly）で 1 命令ずつ実行し、レジスタとメモリを見ながらデバッグする。ブレークポイント・ウォッチポイントに対応し、リスティングと連動する。今は RISC-V RV32IM（OS なしで始まるプログラム）だけ |
+| エミュレータ | プログラムをブラウザ / アプリの中のサンドボックス（WebAssembly）で 1 命令ずつ実行し、レジスタとメモリを見ながらデバッグする。ブレークポイント・ウォッチポイントに対応し、リスティングと連動する。今は RISC-V RV32IM と C 拡張（OS なしで始まるプログラム）だけ |
 | デバッグ | GDB リモートプロトコル（gdbserver / QEMU / OpenOCD / J-Link / Black Magic Probe）と UART コンソール |
 
 ## 使い方
@@ -242,7 +242,7 @@ crates/
   bunkai-ai/           Claude API のクライアントと、仮の名前付け（bunkai label）
   bunkai-llvm/         LLVM IR へのリフト（x86-64 / AArch64 / RISC-V）と、LLVM による最適化
   bunkai-lang/         言語プロファイル：検出・呼び出し規約・デマングル・イディオム書き換え
-  bunkai-emu/          サンドボックス内で 1 命令ずつ実行するエミュレータ（RV32IM）。GUI へは WebAssembly で組み込む
+  bunkai-emu/          サンドボックス内で 1 命令ずつ実行するエミュレータ（RV32IMC）。GUI へは WebAssembly で組み込む
   bunkai-vuln/         リフトした IR からの脆弱性解析（検出結果の型、SARIF 出力、危険な API・書式文字列の検出器）
   bunkai-decomp/       最適化後の IR から AST（構造化）と疑似 C を作る（LLVM にも解析エンジンにも依存しない）
   bunkai/              CLI + ブラウザ版のサーバ。app/dist を埋め込む

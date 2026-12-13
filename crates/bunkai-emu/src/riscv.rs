@@ -1,7 +1,8 @@
-//! RISC-V RV32IM: the base integer instructions and multiply / divide.
+//! RISC-V RV32IMC: the base integer instructions, multiply / divide and the compressed
+//! (16-bit) instructions.
 //!
-//! Not emulated yet: the C extension (16-bit instructions), CSRs, atomics,
-//! floating point. Such instructions stop the program as illegal.
+//! Not emulated yet: CSRs, atomics, floating point (including the compressed loads and
+//! stores of floating-point registers). Such instructions stop the program as illegal.
 
 use crate::cpu::{Cpu, Trap};
 use crate::memory::{Fault, Memory};
@@ -49,7 +50,8 @@ impl Rv32 {
     }
 
     fn jump(&mut self, target: u32) -> Result<(), Trap> {
-        if target & 3 != 0 {
+        // 16-bit instructions are allowed, so only odd addresses cannot be fetched from
+        if target & 1 != 0 {
             return Err(Trap::Misaligned(target as u64));
         }
         self.pc = target;
@@ -99,7 +101,8 @@ impl Rv32 {
         Ok(())
     }
 
-    fn branch(&mut self, raw: u32) -> Result<(), Trap> {
+    /// `next` is the address after this instruction.
+    fn branch(&mut self, raw: u32, next: u32) -> Result<(), Trap> {
         let a = self.x[(raw >> 15) as usize & 31];
         let b = self.x[(raw >> 20) as usize & 31];
         let taken = match (raw >> 12) & 7 {
@@ -114,7 +117,7 @@ impl Rv32 {
         if taken {
             self.jump(self.pc.wrapping_add(imm_b(raw)))
         } else {
-            self.pc = self.pc.wrapping_add(4);
+            self.pc = next;
             Ok(())
         }
     }
@@ -162,6 +165,147 @@ impl Rv32 {
         };
         self.set((raw >> 7) as usize & 31, v);
         Ok(())
+    }
+}
+
+// --- the C extension: each instruction expands to the 32-bit one that does the same ---
+
+fn enc_i(op: u32, f3: u32, rd: u32, rs1: u32, imm: u32) -> u32 {
+    (imm & 0xfff) << 20 | rs1 << 15 | f3 << 12 | rd << 7 | op
+}
+
+fn enc_s(f3: u32, rs1: u32, rs2: u32, imm: u32) -> u32 {
+    (imm >> 5 & 0x7f) << 25 | rs2 << 20 | rs1 << 15 | f3 << 12 | (imm & 0x1f) << 7 | 0x23
+}
+
+fn enc_r(f7: u32, f3: u32, rd: u32, rs1: u32, rs2: u32) -> u32 {
+    f7 << 25 | rs2 << 20 | rs1 << 15 | f3 << 12 | rd << 7 | 0x33
+}
+
+fn enc_b(f3: u32, rs1: u32, rs2: u32, imm: u32) -> u32 {
+    (imm >> 12 & 1) << 31
+        | (imm >> 5 & 0x3f) << 25
+        | rs2 << 20
+        | rs1 << 15
+        | f3 << 12
+        | (imm >> 1 & 0xf) << 8
+        | (imm >> 11 & 1) << 7
+        | 0x63
+}
+
+fn enc_j(rd: u32, imm: u32) -> u32 {
+    (imm >> 20 & 1) << 31
+        | (imm >> 1 & 0x3ff) << 21
+        | (imm >> 11 & 1) << 20
+        | (imm >> 12 & 0xff) << 12
+        | rd << 7
+        | 0x6f
+}
+
+/// `bits` of `h` from `lo`, then shifted to `to`.
+fn bits(h: u32, hi: u32, lo: u32, to: u32) -> u32 {
+    (h >> lo & ((1 << (hi - lo + 1)) - 1)) << to
+}
+
+/// sign-extends the low `width` bits
+fn sext(v: u32, width: u32) -> u32 {
+    (((v << (32 - width)) as i32) >> (32 - width)) as u32
+}
+
+/// The 32-bit instruction that a 16-bit one stands for, or `None` when it is reserved or
+/// needs floating point.
+fn expand(half: u16) -> Option<u32> {
+    let h = half as u32;
+    let f3 = h >> 13;
+    // the registers x8..x15 that the short forms can name
+    let rd_ = 8 + bits(h, 4, 2, 0);
+    let rs1_ = 8 + bits(h, 9, 7, 0);
+    let rd = bits(h, 11, 7, 0);
+    let rs2 = bits(h, 6, 2, 0);
+    // the 6-bit immediate of c.addi, c.li, c.andi, c.lui
+    let imm6 = sext(bits(h, 12, 12, 5) | bits(h, 6, 2, 0), 6);
+    // word offset of c.lw / c.sw
+    let off_w = bits(h, 12, 10, 3) | bits(h, 6, 6, 2) | bits(h, 5, 5, 6);
+    match (h & 3, f3) {
+        (0, 0) => {
+            let imm = bits(h, 12, 11, 4) | bits(h, 10, 7, 6) | bits(h, 6, 6, 2) | bits(h, 5, 5, 3);
+            (imm != 0).then(|| enc_i(0x13, 0, rd_, 2, imm))
+        }
+        (0, 2) => Some(enc_i(0x03, 2, rd_, rs1_, off_w)),
+        (0, 6) => Some(enc_s(2, rs1_, rd_, off_w)),
+        (1, 0) => Some(enc_i(0x13, 0, rd, rd, imm6)),
+        (1, 1 | 5) => {
+            let imm = sext(
+                bits(h, 12, 12, 11)
+                    | bits(h, 11, 11, 4)
+                    | bits(h, 10, 9, 8)
+                    | bits(h, 8, 8, 10)
+                    | bits(h, 7, 7, 6)
+                    | bits(h, 6, 6, 7)
+                    | bits(h, 5, 3, 1)
+                    | bits(h, 2, 2, 5),
+                12,
+            );
+            Some(enc_j(if f3 == 1 { 1 } else { 0 }, imm))
+        }
+        (1, 2) => Some(enc_i(0x13, 0, rd, 0, imm6)),
+        (1, 3) if rd == 2 => {
+            let imm = sext(
+                bits(h, 12, 12, 9)
+                    | bits(h, 6, 6, 4)
+                    | bits(h, 5, 5, 6)
+                    | bits(h, 4, 3, 7)
+                    | bits(h, 2, 2, 5),
+                10,
+            );
+            (imm != 0).then(|| enc_i(0x13, 0, 2, 2, imm))
+        }
+        (1, 3) => (imm6 != 0 && rd != 0).then_some((imm6 & 0xfffff) << 12 | rd << 7 | 0x37),
+        (1, 4) => {
+            let r = rs1_;
+            let shamt = bits(h, 6, 2, 0);
+            // on RV32 a shift amount of 32 or more is reserved
+            let wide = h >> 12 & 1 != 0;
+            match h >> 10 & 3 {
+                0 if !wide => Some(enc_i(0x13, 5, r, r, shamt)),
+                1 if !wide => Some(enc_i(0x13, 5, r, r, 0x400 | shamt)),
+                2 => Some(enc_i(0x13, 7, r, r, imm6)),
+                3 if !wide => {
+                    let r2 = 8 + bits(h, 4, 2, 0);
+                    let (f7, f3) = [(0x20, 0), (0, 4), (0, 6), (0, 7)][(h >> 5 & 3) as usize];
+                    Some(enc_r(f7, f3, r, r, r2))
+                }
+                _ => None,
+            }
+        }
+        (1, 6 | 7) => {
+            let imm = sext(
+                bits(h, 12, 12, 8)
+                    | bits(h, 11, 10, 3)
+                    | bits(h, 6, 5, 6)
+                    | bits(h, 4, 3, 1)
+                    | bits(h, 2, 2, 5),
+                9,
+            );
+            Some(enc_b(if f3 == 6 { 0 } else { 1 }, rs1_, 0, imm))
+        }
+        (2, 0) if h >> 12 & 1 == 0 => Some(enc_i(0x13, 1, rd, rd, rs2)),
+        (2, 2) => {
+            let imm = bits(h, 12, 12, 5) | bits(h, 6, 4, 2) | bits(h, 3, 2, 6);
+            (rd != 0).then(|| enc_i(0x03, 2, rd, 2, imm))
+        }
+        (2, 4) => match (h >> 12 & 1, rs2) {
+            (0, 0) => (rd != 0).then(|| enc_i(0x67, 0, 0, rd, 0)),
+            (0, _) => Some(enc_r(0, 0, rd, 0, rs2)),
+            (_, 0) if rd == 0 => Some(0x0010_0073),
+            (_, 0) => Some(enc_i(0x67, 0, 1, rd, 0)),
+            _ => Some(enc_r(0, 0, rd, rd, rs2)),
+        },
+        (2, 6) => {
+            let imm = bits(h, 12, 9, 2) | bits(h, 8, 7, 6);
+            Some(enc_s(2, 2, rs2, imm))
+        }
+        _ => None,
     }
 }
 
@@ -222,14 +366,22 @@ impl Cpu for Rv32 {
     }
 
     fn step(&mut self, mem: &mut Memory) -> Result<(), Trap> {
-        if self.pc & 3 != 0 {
+        if self.pc & 1 != 0 {
             return Err(Trap::Misaligned(self.pc as u64));
         }
-        let mut word = [0; 4];
-        mem.fetch(self.pc as u64, &mut word)?;
-        let raw = u32::from_le_bytes(word);
+        let mut half = [0; 2];
+        mem.fetch(self.pc as u64, &mut half)?;
+        let low = u16::from_le_bytes(half);
+        let (raw, len) = if low & 3 == 3 {
+            // the second half is fetched on its own: the instruction may end a mapping
+            mem.fetch(self.pc as u64 + 2, &mut half)?;
+            ((u16::from_le_bytes(half) as u32) << 16 | low as u32, 4)
+        } else {
+            // a compressed instruction is the same operation as a 32-bit one
+            (expand(low).ok_or(Trap::Illegal(low as u32))?, 2)
+        };
         let rd = (raw >> 7) as usize & 31;
-        let next = self.pc.wrapping_add(4);
+        let next = self.pc.wrapping_add(len);
         match raw & 0x7f {
             0x37 => self.set(rd, raw & 0xffff_f000),
             0x17 => self.set(rd, self.pc.wrapping_add(raw & 0xffff_f000)),
@@ -242,7 +394,7 @@ impl Cpu for Rv32 {
                 self.set(rd, next);
                 return self.jump(target);
             }
-            0x63 => return self.branch(raw),
+            0x63 => return self.branch(raw, next),
             0x03 => self.load(mem, raw)?,
             0x23 => self.store(mem, raw)?,
             0x13 => self.alu(raw, false)?,

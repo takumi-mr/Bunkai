@@ -55,9 +55,13 @@ const T1: u32 = 6;
 const BASE: u64 = 0x1_0000;
 
 fn machine(code: &[u32]) -> Machine {
-    let mut m = Machine::new("riscv32").unwrap();
     let bytes: Vec<u8> = code.iter().flat_map(|w| w.to_le_bytes()).collect();
-    m.mem.load(BASE, &bytes).unwrap();
+    machine_bytes(&bytes)
+}
+
+fn machine_bytes(bytes: &[u8]) -> Machine {
+    let mut m = Machine::new("riscv32").unwrap();
+    m.mem.load(BASE, bytes).unwrap();
     m.mem.map(0x8000_0000 - 0x1000, 0x1000).unwrap();
     m.reset(BASE, 0x8000_0000);
     m
@@ -237,10 +241,11 @@ fn bad_programs_stop_instead_of_running_away() {
     let mut m = machine(&[lui(T0, 0x40000), i(0x03, 2, A0, T0, 0)]);
     assert_eq!(m.run(10), Stop::Fault);
     assert_eq!(m.info(), 0x4000_0000);
-    // a compressed instruction is not emulated: the pc stays at it
-    let mut m = machine(&[0x0001]);
+    // the all-zero halfword is not an instruction: the pc stays at it
+    let mut m = machine(&[0x0000]);
     assert_eq!(m.run(10), Stop::Illegal);
     assert_eq!(m.cpu().pc(), BASE);
+    assert_eq!(m.info(), 0);
     // running off the end of the code reaches zeroed memory, which is not an instruction
     let mut m = machine(&[addi(A0, 0, 1)]);
     assert_eq!(m.run(10), Stop::Illegal);
@@ -253,9 +258,11 @@ fn bad_programs_stop_instead_of_running_away() {
     let mut m = machine(&[jal(0, 0)]);
     assert_eq!(m.run(1000), Stop::Limit);
     assert_eq!(m.steps(), 1000);
-    // a jump to a misaligned address
-    let mut m = machine(&[jal(0, 2)]);
+    // a pc that is odd cannot be fetched from
+    let mut m = machine(&[addi(A0, 0, 1)]);
+    m.cpu_mut().set_pc(BASE + 1);
     assert_eq!(m.run(10), Stop::Misaligned);
+    assert_eq!(m.info(), BASE + 1);
     // an unknown system call is -ENOSYS, not a stop
     let mut m = machine(&[addi(A7, 0, 1234), ECALL, EBREAK]);
     assert_eq!(m.run(10), Stop::Trap);
@@ -316,4 +323,84 @@ fn the_wasm_interface_round_trips() {
     assert_eq!(n, 8);
     ffi::emu_free(h);
     assert_eq!(ffi::emu_run(h, 1), u32::MAX);
+}
+
+fn halves(h: &[u16]) -> Vec<u8> {
+    h.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+#[test]
+fn compressed_instructions_mix_with_32_bit_ones() {
+    let mut code = halves(&[
+        0x4515, // c.li a0, 5
+        0x050d, // c.addi a0, 3
+        0x85aa, // c.mv a1, a0
+        0x952e, // c.add a0, a1
+        0x0030, // c.addi4spn a2, sp, 8
+        0xc208, // c.sw a0, 0(a2)
+        0x4214, // c.lw a3, 0(a2)
+    ]);
+    // a 32-bit instruction at an address that is not a multiple of 4
+    code.extend(addi(14, 13, 1).to_le_bytes());
+    code.extend(halves(&[0x9002])); // c.ebreak
+    let mut m = machine_bytes(&code);
+    // the stack is mapped below its top only
+    m.cpu_mut().set_reg(2, 0x8000_0000 - 0x100);
+    assert_eq!(m.run(100), Stop::Trap);
+    assert_eq!(reg(&m, "a0"), 16);
+    assert_eq!(reg(&m, "a1"), 8);
+    assert_eq!(reg(&m, "a3"), 16);
+    assert_eq!(reg(&m, "a4"), 17);
+    assert_eq!(m.cpu().pc(), BASE + 20);
+}
+
+#[test]
+fn compressed_jumps_link_to_the_next_halfword() {
+    // c.j over a c.ebreak
+    let mut m = machine_bytes(&halves(&[0xa011, 0x9002, 0x4505, 0x9002]));
+    assert_eq!(m.run(10), Stop::Trap);
+    assert_eq!(reg(&m, "a0"), 1);
+    assert_eq!(m.cpu().pc(), BASE + 8);
+    // c.jalr a0 (ra = the address after it), then c.jr ra comes back
+    let mut m = machine_bytes(&halves(&[0x4529, 0x9502, 0x9002, 0x8082]));
+    // a0 = 10 is the c.li: not the target, so aim the call at BASE + 6 instead
+    m.cpu_mut().set_reg(10, BASE + 6);
+    m.cpu_mut().set_pc(BASE + 2);
+    assert_eq!(m.run(10), Stop::Trap);
+    assert_eq!(reg(&m, "ra"), BASE + 4);
+    assert_eq!(m.cpu().pc(), BASE + 6);
+}
+
+#[test]
+fn compressed_stack_frame() {
+    let mut m = machine_bytes(&halves(&[
+        0x1141, // c.addi sp, -16
+        0xc606, // c.swsp ra, 12(sp)
+        0x4505, // c.li a0, 1
+        0x40b2, // c.lwsp ra, 12(sp)
+        0x0141, // c.addi sp, 16
+        0x9002,
+    ]));
+    m.cpu_mut().set_reg(1, 0x1234);
+    assert_eq!(m.run(10), Stop::Trap);
+    assert_eq!(reg(&m, "ra"), 0x1234);
+    assert_eq!(reg(&m, "sp"), 0x8000_0000);
+    assert_eq!(reg(&m, "a0"), 1);
+}
+
+#[test]
+fn compressed_branches_and_logic() {
+    let mut m = machine_bytes(&halves(&[
+        0x4501, // c.li a0, 0
+        0xc111, // c.beqz a0, +4
+        0x9002, // c.ebreak (skipped)
+        0x4589, // c.li a1, 2
+        0x818d, // c.srli a1, 3  -> 0
+        0xe599, // c.bnez a1, +10 (not taken)
+        0x4605, // c.li a2, 1
+        0x9002,
+    ]));
+    assert_eq!(m.run(20), Stop::Trap);
+    assert_eq!(reg(&m, "a1"), 0);
+    assert_eq!(reg(&m, "a2"), 1);
 }
