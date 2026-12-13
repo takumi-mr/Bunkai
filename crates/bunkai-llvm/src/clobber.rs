@@ -336,6 +336,7 @@ fn effect_step(i: &Insn, sem: Option<&Semantics>, regs: Registers, blocks: &BTre
             | Effect::Extend(d, v, ..)
             | Effect::Unary { dst: d, src: v, .. } => (value(v), Some(d)),
             Effect::Binary { dst, a, b, .. } => (value(a) | value(b), dst),
+            Effect::AddWithCarry { dst, a, b, .. } => (value(a) | value(b), Some(dst)),
             Effect::MultiplyAdd(d, a, b, c, _) => (value(a) | value(b) | value(c), Some(d)),
             Effect::Bitfield {
                 dst: d,

@@ -774,6 +774,12 @@ pub(super) fn lower(i: &Insn) -> Option<Semantics> {
                 }
             }
         }
+        "adc" | "adcs" => Effect::AddWithCarry {
+            dst: r(0)?,
+            a: v(1)?,
+            b: v(2)?,
+            flags: m == "adcs",
+        },
         "madd" | "msub" => Effect::MultiplyAdd(r(0)?, v(1)?, v(2)?, v(3)?, m == "msub"),
         "mneg" => Effect::MultiplyAdd(r(0)?, v(1)?, v(2)?, Value::Imm(0), true),
         "smull" | "umull" => {

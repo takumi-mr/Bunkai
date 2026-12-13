@@ -102,6 +102,7 @@ fn track(stack: &mut StackOffsets, effect: Effect, regs: Registers) {
         | Effect::Extract { dst, .. }
         | Effect::Insert(dst, ..)
         | Effect::Select(dst, ..)
+        | Effect::AddWithCarry { dst, .. }
         | Effect::MultiplyAdd(dst, ..)
         | Effect::Load(dst, ..)
         | Effect::FloatBinary { dst, .. }
@@ -572,24 +573,16 @@ impl Lifter<'_> {
         (self.calc(format!("inttoptr i{bits} {addr} to ptr")), None)
     }
 
-    fn nzcv(&mut self, op: Binary, bits: u32, a: &str, b: &str, r: &str) {
+    fn nzcv(&mut self, op: Binary, bits: u32, a: &str, b: &str, r: &str, carry: Option<&str>) {
         let n = self.calc(format!("icmp slt i{bits} {r}, 0"));
         let z = self.calc(format!("icmp eq i{bits} {r}, 0"));
         let (c, v) = match op {
-            Binary::Add | Binary::Sub => {
-                let c = if matches!(op, Binary::Add) {
-                    self.calc(format!("icmp ult i{bits} {r}, {a}"))
-                } else {
-                    self.calc(format!("icmp uge i{bits} {a}, {b}"))
-                };
+            Binary::Add => self.add_flag_values(&ty(bits), a, b, r, carry),
+            Binary::Sub => {
+                let c = self.calc(format!("icmp uge i{bits} {a}, {b}"));
                 let ab = self.calc(format!("xor i{bits} {a}, {b}"));
-                let signs = if matches!(op, Binary::Add) {
-                    self.calc(format!("xor i{bits} {ab}, -1"))
-                } else {
-                    ab
-                };
                 let ar = self.calc(format!("xor i{bits} {a}, {r}"));
-                let mask = self.calc(format!("and i{bits} {signs}, {ar}"));
+                let mask = self.calc(format!("and i{bits} {ab}, {ar}"));
                 (c, self.calc(format!("icmp slt i{bits} {mask}, 0")))
             }
             _ => ("false".into(), "false".into()),
@@ -995,11 +988,21 @@ impl Lifter<'_> {
                 };
                 let r = self.bin_ir(op, bits, &a, b.clone());
                 if flags {
-                    self.nzcv(op, bits, &a, &b, &r);
+                    self.nzcv(op, bits, &a, &b, &r, None);
                 }
                 if let Some(dst) = dst {
                     self.int_write(dst, r, bits, signed, regs);
                 }
+            }
+            Effect::AddWithCarry { dst, a, b, flags } => {
+                let bits = dst.bits;
+                let a = self.int_value(a, bits, regs);
+                let b = self.int_value(b, bits, regs);
+                let (r, carry) = self.add_with_carry(&ty(bits), &a, &b);
+                if flags {
+                    self.nzcv(Binary::Add, bits, &a, &b, &r, Some(&carry));
+                }
+                self.int_write(dst, r, bits, false, regs);
             }
             Effect::MultiplyAdd(dst, a, b, c, sub) => {
                 let bits = dst.bits;

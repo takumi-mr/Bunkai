@@ -25,6 +25,48 @@ fn raw_arch(arch: Arch, code: &[u8]) -> Program {
 }
 
 #[test]
+fn add_with_carry_chains_at_the_operand_width() {
+    for (arch, code, expected) in [
+        (
+            Arch::X86_64,
+            &[
+                0xb8, 0xff, 0xff, 0xff, 0xff, // mov eax, -1
+                0x83, 0xc0, 0x01, // add eax, 1 (carry out)
+                0xba, 0x00, 0x00, 0x00, 0x00, // mov edx, 0 (preserves carry)
+                0x83, 0xd2, 0xff, // adc edx, -1 (carry out, unchanged result)
+                0x83, 0xd0, 0x00, // adc eax, 0
+                0xc3, // ret
+            ][..],
+            1,
+        ),
+        (
+            Arch::Arm64,
+            &[
+                0x00, 0x00, 0x80, 0x12, // mov w0, -1
+                0x00, 0x04, 0x00, 0x31, // adds w0, w0, 1 (carry out)
+                0x01, 0x00, 0x80, 0x12, // mov w1, -1
+                0x21, 0x00, 0x1f, 0x3a, // adcs w1, w1, wzr (carry out)
+                0xe2, 0x03, 0x1f, 0x1a, // adc w2, wzr, wzr (preserves carry)
+                0x40, 0x00, 0x1f, 0x1a, // adc w0, w2, wzr
+                0xc0, 0x03, 0x5f, 0xd6, // ret
+            ][..],
+            2,
+        ),
+    ] {
+        let p = raw_arch(arch, code);
+        let lifted = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+        assert_eq!(lifted.unlifted, 0, "{:?}", lifted.unlifted_mnemonics);
+        if llvm() {
+            let optimized = bunkai_llvm::optimize(&lifted.ir).unwrap();
+            assert!(
+                optimized.contains(&format!("ret i64 {expected}")),
+                "{optimized}"
+            );
+        }
+    }
+}
+
+#[test]
 fn aarch64_and_riscv_samples_lift_with_and_without_locations() {
     let optimize = llvm();
     for (file, main, fib, triple, arg) in [

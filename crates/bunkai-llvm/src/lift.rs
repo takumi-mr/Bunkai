@@ -1021,6 +1021,47 @@ impl Lifter<'_> {
     }
 
     // ---- flags
+    fn add_with_carry(&mut self, ty: &str, a: &str, b: &str) -> (String, String) {
+        let carry = self.calc("load i1, ptr %cf");
+        let extra = self.calc(format!("zext i1 {carry} to {ty}"));
+        let partial = self.calc(format!("add {ty} {a}, {b}"));
+        let result = self.calc(format!("add {ty} {partial}, {extra}"));
+        (result, carry)
+    }
+
+    /// Carry and signed overflow for a wrapping sum, including its carry-in.
+    fn add_flag_values(
+        &mut self,
+        ty: &str,
+        a: &str,
+        b: &str,
+        result: &str,
+        carry: Option<&str>,
+    ) -> (String, String) {
+        let lower = self.calc(format!("icmp ult {ty} {result}, {a}"));
+        let carry_out = if let Some(carry) = carry {
+            // b + carry may be exactly one full word, leaving a unchanged.
+            let same = self.calc(format!("icmp eq {ty} {result}, {a}"));
+            let full_word = self.calc(format!("and i1 {same}, {carry}"));
+            self.calc(format!("or i1 {lower}, {full_word}"))
+        } else {
+            lower
+        };
+        let ab = self.calc(format!("xor {ty} {a}, {b}"));
+        let same_sign = self.calc(format!("xor {ty} {ab}, -1"));
+        let changed_sign = self.calc(format!("xor {ty} {a}, {result}"));
+        let overflow = self.calc(format!("and {ty} {same_sign}, {changed_sign}"));
+        let overflow = self.calc(format!("icmp slt {ty} {overflow}, 0"));
+        (carry_out, overflow)
+    }
+
+    fn set_x86_add_flags(&mut self, ty: String, a: &str, b: &str, r: String, carry: Option<&str>) {
+        let (cf, of) = self.add_flag_values(&ty, a, b, &r, carry);
+        self.set_flags(Flags::Result { ty, r });
+        self.emit(format!("store i1 {cf}, ptr %cf"));
+        self.emit(format!("store i1 {of}, ptr %of"));
+    }
+
     fn set_flags(&mut self, fl: Flags) {
         let (zf, sf, cf, of) = match &fl {
             Flags::Sub { ty, a, b, r } => {
@@ -1438,26 +1479,14 @@ impl Lifter<'_> {
                     _ => ("xor", 2),
                 };
                 let r = self.calc(format!("{op} {t} {a}, {b}"));
-                let fl = match kind {
-                    0 => Flags::Result {
-                        ty: t.clone(),
-                        r: r.clone(),
-                    },
-                    1 => Flags::Sub {
-                        ty: t.clone(),
-                        a,
-                        b,
-                        r: r.clone(),
-                    },
-                    _ => Flags::Logic {
-                        ty: t.clone(),
-                        r: r.clone(),
-                    },
-                };
                 if m != "cmp" && m != "test" {
                     self.write(&ops[0], &r, w, i)?;
                 }
-                self.set_flags(fl);
+                match kind {
+                    0 => self.set_x86_add_flags(t, &a, &b, r, None),
+                    1 => self.set_flags(Flags::Sub { ty: t, a, b, r }),
+                    _ => self.set_flags(Flags::Logic { ty: t, r }),
+                }
             }
             "inc" | "dec" | "neg" | "not" => {
                 let a = self.read(&ops[0], w, i)?;
@@ -1874,14 +1903,20 @@ impl Lifter<'_> {
                 self.write_reg(dx, &r);
                 self.flags = None;
             }
-            "adc" | "sbb" => {
+            "adc" => {
+                let a = self.read(&ops[0], w, i)?;
+                let b = self.read(&ops[1], w, i)?;
+                let (r, carry) = self.add_with_carry(&t, &a, &b);
+                self.write(&ops[0], &r, w, i)?;
+                self.set_x86_add_flags(t, &a, &b, r, Some(&carry));
+            }
+            "sbb" => {
                 let a = self.read(&ops[0], w, i)?;
                 let b = self.read(&ops[1], w, i)?;
                 let c = self.calc("load i1, ptr %cf");
                 let c = self.calc(format!("zext i1 {c} to {t}"));
-                let op = if m == "adc" { "add" } else { "sub" };
-                let r = self.calc(format!("{op} {t} {a}, {b}"));
-                let r = self.calc(format!("{op} {t} {r}, {c}"));
+                let r = self.calc(format!("sub {t} {a}, {b}"));
+                let r = self.calc(format!("sub {t} {r}, {c}"));
                 self.write(&ops[0], &r, w, i)?;
                 self.set_flags(Flags::Result { ty: t, r });
             }
