@@ -363,6 +363,14 @@ impl Cpu for Rv32 {
         self.x.get(index).copied().unwrap_or(0) as u64
     }
 
+    fn regs(&self, out: &mut [u64]) -> usize {
+        let n = self.x.len().min(out.len());
+        for (o, r) in out.iter_mut().zip(&self.x) {
+            *o = *r as u64;
+        }
+        n
+    }
+
     fn set_reg(&mut self, index: usize, value: u64) {
         if index != 0
             && let Some(r) = self.x.get_mut(index)

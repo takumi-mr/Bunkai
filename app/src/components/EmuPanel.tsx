@@ -45,6 +45,12 @@ export function EmuPanel() {
         <button onClick={() => e.reset()} disabled={e.status === "loading"} title={t("emu.resetTitle")}>
           {t("emu.reset")}
         </button>
+        <button onClick={() => e.back()} disabled={!ready || e.history === 0} title={t("emu.backTitle")}>
+          {t("emu.back")}
+        </button>
+        <button onClick={() => e.back(true)} disabled={!ready || e.history === 0} title={t("emu.backRunTitle")}>
+          {t("emu.backRun")}
+        </button>
         <button onClick={() => e.step()} disabled={!ready} title={t("emu.stepTitle")}>
           {t("emu.step")}
         </button>

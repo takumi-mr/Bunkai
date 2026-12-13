@@ -40,6 +40,15 @@ pub trait Cpu {
     fn reg_names(&self) -> &'static [&'static str];
     fn reg(&self, index: usize) -> u64;
     fn set_reg(&mut self, index: usize, value: u64);
+    /// The registers in the order of [`Cpu::reg`], as many as fit in `out`; returns how
+    /// many. One call instead of a call per register, for what runs on every instruction.
+    fn regs(&self, out: &mut [u64]) -> usize {
+        let n = self.reg_names().len().min(out.len());
+        for (i, o) in out.iter_mut().enumerate().take(n) {
+            *o = self.reg(i);
+        }
+        n
+    }
     fn pc(&self) -> u64;
     fn set_pc(&mut self, pc: u64);
     /// zero the registers, then start at `pc` with the stack pointer at `sp`

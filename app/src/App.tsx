@@ -98,11 +98,13 @@ export default function App() {
       const st = useStore.getState();
       if ((e.target as HTMLElement).tagName === "INPUT" || st.prompt) return;
       const k = e.key;
-      // emulator: F7 step, F10 step over, F11 step out, F8 pause, F9 run
+      // emulator: F7 step (Shift: back), Shift+F9 back to a breakpoint, F10 step over, F11 step out, F8 pause, F9 run
       if ((k === "F7" || k === "F8" || k === "F9" || k === "F10" || k === "F11") && useEmu.getState().open) {
         e.preventDefault();
         const emu = useEmu.getState();
-        if (k === "F7") emu.step();
+        if (k === "F7" && e.shiftKey) emu.back();
+        else if (k === "F9" && e.shiftKey) emu.back(true);
+        else if (k === "F7") emu.step();
         else if (k === "F10") emu.stepOver();
         else if (k === "F11") emu.stepOut();
         else if (k === "F8") emu.pause();

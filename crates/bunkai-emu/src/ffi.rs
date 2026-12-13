@@ -98,8 +98,10 @@ pub extern "C" fn emu_load(h: u32, addr: u64, len: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn emu_write(h: u32, addr: u64, len: u32) -> u32 {
     with(h, |m, s| {
-        s.get(..len as usize)
-            .is_some_and(|b| m.mem.poke(addr, b).is_ok())
+        s.get(..len as usize).is_some_and(|b| {
+            m.clear_history();
+            m.mem.poke(addr, b).is_ok()
+        })
     })
     .unwrap_or(false) as u32
 }
@@ -158,7 +160,28 @@ pub extern "C" fn emu_pc(h: u32) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn emu_set_pc(h: u32, pc: u64) {
-    with(h, |m, _| m.cpu_mut().set_pc(pc));
+    with(h, |m, _| {
+        m.clear_history();
+        m.cpu_mut().set_pc(pc)
+    });
+}
+
+/// Keeps the last `limit` instructions to go back over (0: none).
+#[unsafe(no_mangle)]
+pub extern "C" fn emu_history(h: u32, limit: u32) {
+    with(h, |m, _| m.set_history(limit as usize));
+}
+
+/// How many instructions [`emu_back`] can still go back over.
+#[unsafe(no_mangle)]
+pub extern "C" fn emu_history_len(h: u32) -> u32 {
+    with(h, |m, _| m.history_len() as u32).unwrap_or(0)
+}
+
+/// Goes back over up to `max` instructions. The result is a [`Stop`](crate::Stop) code.
+#[unsafe(no_mangle)]
+pub extern "C" fn emu_back(h: u32, max: u32) -> u32 {
+    with(h, |m, _| m.back(max as u64).code()).unwrap_or(u32::MAX)
 }
 
 /// Width of the registers in bits.
@@ -179,7 +202,10 @@ pub extern "C" fn emu_reg(h: u32, index: u32) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn emu_set_reg(h: u32, index: u32, value: u64) {
-    with(h, |m, _| m.cpu_mut().set_reg(index as usize, value));
+    with(h, |m, _| {
+        m.clear_history();
+        m.cpu_mut().set_reg(index as usize, value)
+    });
 }
 
 /// The register names, one per line, in the scratch buffer; returns the length.

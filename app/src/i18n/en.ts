@@ -50,6 +50,10 @@ export const en = {
     resetTitle: "Load the program again and go back to its entry",
     step: "Step",
     stepTitle: "Execute one instruction (F7)",
+    back: "Back",
+    backTitle: "Undo the last instruction: registers and memory are what they were (Shift+F7)",
+    backRun: "Back to breakpoint",
+    backRunTitle: "Go back until a breakpoint or the start of the recorded history (Shift+F9)",
     stepOver: "Over",
     stepOverTitle: "Execute one instruction, running a call until it returns (F10)",
     stepOut: "Out",
@@ -82,6 +86,7 @@ export const en = {
     stop: {
       limit: "",
       reached: "",
+      history: "reached the start of the recorded history",
       breakpoint: "stopped at a breakpoint",
       watch: "memory at {{addr}} was accessed",
       exited: "exited with code {{code}}",
