@@ -41,3 +41,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0022](0022-deny-unsafe-code-in-the-workspace.md) | Deny unsafe code in the workspace | Accepted |
 | [0023](0023-cache-project-analysis-snapshots.md) | Cache project analysis snapshots | Accepted |
 | [0024](0024-keep-user-declared-fields-in-structure-annotations.md) | Keep user-declared fields in structure annotations | Accepted |
+| [0025](0025-emulator-tools-for-agents-and-a-deny-policy.md) | Emulator tools for agents without --allow-hw, and a deny policy for operations | Accepted |

@@ -105,7 +105,7 @@ AI の名前候補と実行中の対象へのデバッグ接続は、必要に�
 | [bunkai-api](../crates/bunkai-api/README.md) | 共通 HTTP ルータと OpenAPI |
 | [bunkai](../crates/bunkai/README.md) | CLI とブラウザ版の起動 |
 | [bunkai-app](../app/src-tauri/README.md) | Tauri デスクトップ版の起動と API の橋渡し |
-| [bunkai-mcp](../crates/bunkai-mcp/README.md) | MCP クライアント向けの解析・注釈操作 |
+| [bunkai-mcp](../crates/bunkai-mcp/README.md) | MCP クライアント向けの解析・注釈操作、エミュレータとデバッガの操作、操作の許可ポリシー |
 | [bunkai-ai](../crates/bunkai-ai/README.md) | AI による名前候補の推測 |
 | [bunkai-debug](../crates/bunkai-debug/README.md) | GDB RSP と UART によるデバッグ接続 |
 

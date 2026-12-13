@@ -1,7 +1,12 @@
 //! Tool definitions and handlers.
 
-use crate::{DebugSession, Server};
-use bunkai_debug::{Console, DebugTarget, Endpoint, GdbRemote, StopReason};
+use crate::emu::{
+    emu_back, emu_breakpoint, emu_close, emu_read_memory, emu_run, emu_start, emu_status, emu_step,
+    emu_watchpoint, emu_write,
+};
+use crate::policy::ToolInfo;
+use crate::{DebugSession, Options, Server};
+use bunkai_debug::{Console, DebugTarget, Endpoint, GdbRemote, Point, StopReason, WatchKind};
 use bunkai_service::{RawOptions, parse_addr};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -318,6 +323,167 @@ const TOOLS: &[Tool] = &[
         destructive: false,
         run: journal,
     },
+    // ---------------------------------------------------------------- emulator
+    Tool {
+        name: "emu_start",
+        title: "Start emulator",
+        desc: "Load the open program into a sandboxed emulator (no device, process, file or network is touched) and stop at its entry. Addresses are file addresses. Only RISC-V RV32IMC so far; programs without an OS (Linux exit / write / read syscalls only).",
+        params: &[
+            (
+                "entry",
+                "string",
+                "start address or symbol (default: the entry point)",
+                false,
+            ),
+            (
+                "stack",
+                "string",
+                "top of the stack (default 0x80000000 for 32-bit)",
+                false,
+            ),
+            (
+                "history",
+                "boolean",
+                "record history for emu_back (default true)",
+                false,
+            ),
+        ],
+        hw: false,
+        read_only: false,
+        destructive: false,
+        run: emu_start,
+    },
+    Tool {
+        name: "emu_status",
+        title: "Emulator status",
+        desc: "Why the emulator stopped, pc (symbolized), non-zero registers, code around pc and new program output.",
+        params: &[("id", "string", "emulator id", true)],
+        hw: false,
+        read_only: true,
+        destructive: false,
+        run: emu_status,
+    },
+    Tool {
+        name: "emu_run",
+        title: "Run emulator",
+        desc: "Run until a breakpoint, watchpoint, exit, fault or `max` instructions.",
+        params: &[
+            ("id", "string", "emulator id", true),
+            (
+                "until",
+                "string",
+                "stop when pc reaches this address or symbol",
+                false,
+            ),
+            (
+                "max",
+                "integer",
+                "instructions (default 1000000, max 50000000)",
+                false,
+            ),
+        ],
+        hw: false,
+        read_only: false,
+        destructive: false,
+        run: emu_run,
+    },
+    Tool {
+        name: "emu_step",
+        title: "Step emulator",
+        desc: "Execute instructions one at a time; `over` runs calls to their return, `out` runs to the return of the current function.",
+        params: &[
+            ("id", "string", "emulator id", true),
+            ("count", "integer", "steps (default 1, max 10000)", false),
+            ("mode", "string", "into (default), over or out", false),
+        ],
+        hw: false,
+        read_only: false,
+        destructive: false,
+        run: emu_step,
+    },
+    Tool {
+        name: "emu_back",
+        title: "Step back",
+        desc: "Undo executed instructions (registers and memory; printed output stays).",
+        params: &[
+            ("id", "string", "emulator id", true),
+            ("count", "integer", "instructions (default 1)", false),
+        ],
+        hw: false,
+        read_only: false,
+        destructive: false,
+        run: emu_back,
+    },
+    Tool {
+        name: "emu_breakpoint",
+        title: "Emulator breakpoint",
+        desc: "Set or remove a breakpoint; without `location`, list breakpoints and watchpoints.",
+        params: &[
+            ("id", "string", "emulator id", true),
+            ("location", "string", "address, symbol or register", false),
+            ("remove", "boolean", "remove instead", false),
+        ],
+        hw: false,
+        read_only: false,
+        destructive: false,
+        run: emu_breakpoint,
+    },
+    Tool {
+        name: "emu_watchpoint",
+        title: "Emulator watchpoint",
+        desc: "Stop when the program accesses memory (the access completes, then it stops).",
+        params: &[
+            ("id", "string", "emulator id", true),
+            ("addr", "string", "address, symbol or register", true),
+            ("len", "integer", "bytes (default 4)", false),
+            ("on", "string", "write (default), read or access", false),
+            ("remove", "boolean", "remove instead", false),
+        ],
+        hw: false,
+        read_only: false,
+        destructive: false,
+        run: emu_watchpoint,
+    },
+    Tool {
+        name: "emu_read_memory",
+        title: "Emulator memory",
+        desc: "Hex dump of emulator memory.",
+        params: &[
+            ("id", "string", "emulator id", true),
+            ("addr", "string", "address, symbol or register", true),
+            ("len", "integer", "bytes (default 64, max 4096)", false),
+        ],
+        hw: false,
+        read_only: true,
+        destructive: false,
+        run: emu_read_memory,
+    },
+    Tool {
+        name: "emu_write",
+        title: "Emulator write",
+        desc: "Change a register (`register` + `value`) or memory (`addr` + `hex`) of the emulator, e.g. to try another input. Clears the history.",
+        params: &[
+            ("id", "string", "emulator id", true),
+            ("register", "string", "register name (or pc)", false),
+            ("value", "string", "new register value", false),
+            ("addr", "string", "memory address or symbol", false),
+            ("hex", "string", "bytes as hex", false),
+        ],
+        hw: false,
+        read_only: false,
+        destructive: false,
+        run: emu_write,
+    },
+    Tool {
+        name: "emu_close",
+        title: "Close emulator",
+        desc: "Discard an emulator.",
+        params: &[("id", "string", "emulator id", true)],
+        hw: false,
+        read_only: false,
+        destructive: false,
+        run: emu_close,
+    },
     // ---------------------------------------------------------------- serial
     Tool {
         name: "serial_ports",
@@ -510,16 +676,56 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "debug_breakpoint",
         title: "Breakpoint",
-        desc: "Set (or remove) a breakpoint at a runtime address or symbol.",
+        desc: "Set (or remove) a breakpoint at a runtime address or symbol; without `location`, list breakpoints and watchpoints.",
         params: &[
             ("id", "string", "debug session id", true),
-            ("location", "string", "symbol or runtime address", true),
+            ("location", "string", "symbol or runtime address", false),
+            (
+                "hardware",
+                "boolean",
+                "use a hardware breakpoint (code in flash / ROM; the CPU has only a few)",
+                false,
+            ),
             ("remove", "boolean", "remove instead", false),
         ],
         hw: true,
         read_only: false,
         destructive: false,
         run: debug_breakpoint,
+    },
+    Tool {
+        name: "debug_watchpoint",
+        title: "Watchpoint",
+        desc: "Stop when the target writes, reads or accesses memory (hardware: few, and length / alignment rules of the CPU apply).",
+        params: &[
+            ("id", "string", "debug session id", true),
+            (
+                "addr",
+                "string",
+                "runtime address, register name or symbol",
+                true,
+            ),
+            ("len", "integer", "bytes (default 4)", false),
+            ("on", "string", "write (default), read or access", false),
+            ("remove", "boolean", "remove instead", false),
+        ],
+        hw: true,
+        read_only: false,
+        destructive: false,
+        run: debug_watchpoint,
+    },
+    Tool {
+        name: "debug_threads",
+        title: "Threads",
+        desc: "List threads (or cores); `select` makes one current for registers, memory and stepping until the next stop.",
+        params: &[
+            ("id", "string", "debug session id", true),
+            ("select", "string", "thread id to make current", false),
+        ],
+        hw: true,
+        read_only: false,
+        destructive: false,
+        run: debug_threads,
     },
     Tool {
         name: "debug_continue",
@@ -577,10 +783,32 @@ const TOOLS: &[Tool] = &[
     },
 ];
 
-pub(crate) fn list(allow_hw: bool) -> Vec<Value> {
+impl Tool {
+    fn info(&self) -> ToolInfo<'_> {
+        ToolInfo {
+            name: self.name,
+            hw: self.hw,
+            read_only: self.read_only,
+            destructive: self.destructive,
+        }
+    }
+}
+
+/// The text a call sends to the target, for policy rules on commands.
+fn command_of<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
+    let key = match tool {
+        "debug_monitor" => "command",
+        "uart_write" => "data",
+        _ => return None,
+    };
+    args.get(key).and_then(Value::as_str)
+}
+
+pub(crate) fn list(opts: &Options) -> Vec<Value> {
     TOOLS
         .iter()
-        .filter(|t| allow_hw || !t.hw)
+        .filter(|t| opts.allow_hw || !t.hw)
+        .filter(|t| !opts.policy.hides(&t.info()))
         .map(|t| {
             let mut props = serde_json::Map::new();
             let mut required = vec![];
@@ -615,28 +843,33 @@ pub(crate) fn run(s: &mut Server, name: &str, args: &Value) -> Result<String, St
             "hardware / debugging tools are disabled; start the server with --allow-hw".into(),
         );
     }
+    if let Some(rule) = s.opts.policy.refuses(&t.info(), command_of(name, args)) {
+        return Err(format!(
+            "refused by the policy rule `{rule}` set by the human (--deny); do not work around it, ask the human instead"
+        ));
+    }
     (t.run)(s, &Args(args))
 }
 
 // ------------------------------------------------------------------ helpers
 
-struct Args<'a>(&'a Value);
+pub(crate) struct Args<'a>(pub(crate) &'a Value);
 
 impl Args<'_> {
-    fn opt(&self, k: &str) -> Option<&str> {
+    pub(crate) fn opt(&self, k: &str) -> Option<&str> {
         self.0.get(k).and_then(Value::as_str)
     }
-    fn str(&self, k: &str) -> Result<&str, String> {
+    pub(crate) fn str(&self, k: &str) -> Result<&str, String> {
         self.opt(k).ok_or_else(|| format!("missing argument `{k}`"))
     }
-    fn num(&self, k: &str, default: u64) -> u64 {
+    pub(crate) fn num(&self, k: &str, default: u64) -> u64 {
         match self.0.get(k) {
             Some(Value::Number(n)) => n.as_u64().unwrap_or(default),
             Some(Value::String(s)) => parse_addr(s).unwrap_or(default),
             _ => default,
         }
     }
-    fn flag(&self, k: &str, default: bool) -> bool {
+    pub(crate) fn flag(&self, k: &str, default: bool) -> bool {
         self.0.get(k).and_then(Value::as_bool).unwrap_or(default)
     }
 }
@@ -667,13 +900,13 @@ fn matches(filter: Option<&str>, hay: &str) -> bool {
 
 impl Server {
     /// Static (file) address of a name or address.
-    fn resolve(&self, q: &str) -> Result<u64, String> {
+    pub(crate) fn resolve(&self, q: &str) -> Result<u64, String> {
         let r = svc(self.service.resolve(q))?;
         Ok(hexnum(&s_of(&r, "addr")))
     }
 
     /// `name+0xoff` for a static address, if inside a known function.
-    fn symbolize(&self, st: u64) -> Option<String> {
+    pub(crate) fn symbolize(&self, st: u64) -> Option<String> {
         let r = self.service.resolve(&format!("0x{st:x}")).ok()?;
         let f = hexnum(&r.func?);
         let name = self
@@ -834,7 +1067,7 @@ fn listing(
     listing_opts(s, target, mark, window, true)
 }
 
-fn listing_opts(
+pub(crate) fn listing_opts(
     s: &Server,
     target: &str,
     mark: Option<u64>,
@@ -1097,7 +1330,7 @@ fn callgraph(s: &mut Server, a: &Args) -> Result<String, String> {
     Ok(o)
 }
 
-fn dump(addr: u64, bytes: &[u8]) -> String {
+pub(crate) fn dump(addr: u64, bytes: &[u8]) -> String {
     let mut o = String::new();
     for (i, c) in bytes.chunks(16).enumerate() {
         let hex: Vec<String> = c.iter().map(|b| format!("{b:02x}")).collect();
@@ -1399,10 +1632,15 @@ fn stop_text(r: &StopReason) -> String {
         StopReason::Signal {
             name, signal, info, ..
         } => {
-            let why: Vec<&str> = info
+            let why: Vec<String> = info
                 .iter()
                 .filter(|(k, _)| k != "core")
-                .map(|(k, _)| k.as_str())
+                .map(|(k, v)| match k.as_str() {
+                    "watch" | "rwatch" | "awatch" => {
+                        format!("{k} 0x{:x}", u64::from_str_radix(v, 16).unwrap_or(0))
+                    }
+                    _ => k.clone(),
+                })
                 .collect();
             let why = if why.is_empty() {
                 String::new()
@@ -1410,6 +1648,9 @@ fn stop_text(r: &StopReason) -> String {
                 format!(" ({})", why.join(", "))
             };
             let hint = match signal {
+                5 if info.iter().any(|(k, _)| k.ends_with("watch")) => {
+                    " - watchpoint: the access has completed"
+                }
                 5 => " - breakpoint, step or initial stop",
                 2 => " - interrupted",
                 11 => " - segmentation fault",
@@ -1670,11 +1911,17 @@ fn debug_write_memory(s: &mut Server, a: &Args) -> Result<String, String> {
 
 fn debug_breakpoint(s: &mut Server, a: &Args) -> Result<String, String> {
     let id = a.str("id")?.to_string();
-    let addr = s.runtime_addr(&id, a.str("location")?)?;
+    let Some(loc) = a.opt("location") else {
+        return debug_points(s, a);
+    };
+    let addr = s.runtime_addr(&id, loc)?;
     let remove = a.flag("remove", false);
+    let hardware = a.flag("hardware", false);
     let sess = s.session(a)?;
     if remove {
         sess.target.remove_breakpoint(addr)?;
+    } else if hardware {
+        sess.target.set_hw_breakpoint(addr)?;
     } else {
         sess.target.set_breakpoint(addr)?;
     }
@@ -1684,9 +1931,96 @@ fn debug_breakpoint(s: &mut Server, a: &Args) -> Result<String, String> {
         .map(|n| format!(" ({n})"))
         .unwrap_or_default();
     Ok(format!(
-        "breakpoint {} at 0x{addr:x}{sym}",
+        "{}breakpoint {} at 0x{addr:x}{sym}",
+        if hardware && !remove { "hardware " } else { "" },
         if remove { "removed" } else { "set" }
     ))
+}
+
+fn debug_points(s: &mut Server, a: &Args) -> Result<String, String> {
+    let sess = s.session(a)?;
+    let bias = sess.bias;
+    let points = sess.target.points();
+    let mut o = String::new();
+    for p in points {
+        match p {
+            Point::Breakpoint { addr, hardware } => {
+                let st = (addr as i64).wrapping_sub(bias) as u64;
+                let sym = s
+                    .symbolize(st)
+                    .map(|n| format!(" ({n})"))
+                    .unwrap_or_default();
+                let hw = if hardware { "hardware " } else { "" };
+                let _ = writeln!(o, "{hw}breakpoint 0x{addr:x}{sym}");
+            }
+            Point::Watchpoint { addr, len, on } => {
+                let _ = writeln!(o, "watchpoint 0x{addr:x} {len} bytes on {}", on.name());
+            }
+        }
+    }
+    Ok(if o.is_empty() {
+        "no breakpoints or watchpoints".into()
+    } else {
+        o
+    })
+}
+
+fn debug_watchpoint(s: &mut Server, a: &Args) -> Result<String, String> {
+    let id = a.str("id")?.to_string();
+    let addr = s.runtime_addr(&id, a.str("addr")?)?;
+    let len = a.num("len", 4).clamp(1, 1 << 20);
+    let on =
+        WatchKind::parse(a.opt("on").unwrap_or("write")).ok_or("`on` is write, read or access")?;
+    let remove = a.flag("remove", false);
+    let sess = s.session(a)?;
+    if remove {
+        sess.target.remove_watchpoint(addr, len, on)?;
+    } else {
+        sess.target.set_watchpoint(addr, len, on)?;
+    }
+    Ok(format!(
+        "watchpoint {} at 0x{addr:x}, {len} bytes on {}",
+        if remove { "removed" } else { "set" },
+        on.name()
+    ))
+}
+
+fn debug_threads(s: &mut Server, a: &Args) -> Result<String, String> {
+    let id = a.str("id")?.to_string();
+    if let Some(t) = a.opt("select") {
+        s.session(a)?.target.select_thread(t)?;
+    }
+    let sess = s.session(a)?;
+    let threads = sess.target.threads()?;
+    if threads.is_empty() {
+        return Ok("the target reports no threads".into());
+    }
+    let bias = sess.bias;
+    let mut o = String::new();
+    for t in &threads {
+        let _ = write!(
+            o,
+            "{} thread {}{}",
+            if t.current { "*" } else { " " },
+            t.id,
+            t.name
+                .as_ref()
+                .map(|n| format!(" \"{n}\""))
+                .unwrap_or_default()
+        );
+        if t.current
+            && let Ok(pc) = s.debuggers.get_mut(&id).unwrap().target.pc()
+        {
+            let st = (pc as i64).wrapping_sub(bias) as u64;
+            let sym = s
+                .symbolize(st)
+                .map(|n| format!(" = {n}"))
+                .unwrap_or_default();
+            let _ = write!(o, "  pc 0x{pc:x}{sym}");
+        }
+        o.push('\n');
+    }
+    Ok(o)
 }
 
 fn debug_continue(s: &mut Server, a: &Args) -> Result<String, String> {

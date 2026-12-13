@@ -8,7 +8,11 @@
 //!
 //! Transport: JSON-RPC 2.0, one message per line on stdin / stdout.
 
+mod emu;
+mod policy;
 mod tools;
+
+pub use policy::Policy;
 
 use bunkai_debug::{Console, GdbRemote};
 use bunkai_service::Service;
@@ -27,6 +31,8 @@ pub struct Options {
     pub allow_hw: bool,
     /// append every tool call to this JSONL file
     pub journal: Option<PathBuf>,
+    /// operations refused even when their tools are enabled
+    pub policy: Policy,
 }
 
 pub(crate) struct DebugSession {
@@ -53,6 +59,7 @@ pub struct Server {
     pub(crate) opts: Options,
     pub(crate) consoles: BTreeMap<String, Console>,
     pub(crate) debuggers: BTreeMap<String, DebugSession>,
+    pub(crate) emulators: BTreeMap<String, emu::EmuSession>,
     pub(crate) next_id: u32,
     pub(crate) journal: Vec<Value>,
 }
@@ -66,6 +73,10 @@ Static analysis: `open` a file (or it is already open, see `info`), then explore
 To name a stripped binary, walk `naming_queue` (callees first), read `naming_context` for each \
 function and record `suggest_name` with an honest confidence; names you infer stay provisional \
 until the human accepts them. \
+To test a hypothesis without hardware, `emu_start` runs the open program in a sandboxed \
+emulator (RISC-V RV32 for now) at file addresses: set `emu_breakpoint` / `emu_watchpoint`, \
+`emu_run` (optionally `until` an address), `emu_step` into / over / out, `emu_back` to undo, \
+and read state with `emu_status` and `emu_read_memory`. \
 Addresses are file (static) addresses written as 0x-hex; names of functions, symbols and labels \
 are accepted wherever an address is.
 
@@ -73,12 +84,16 @@ Live debugging (only when the server runs with --allow-hw): `debug_launch` runs 
 under gdbserver, `debug_connect` attaches to any GDB remote stub (gdbserver, QEMU -s, OpenOCD, \
 J-Link, a Black Magic Probe on a serial port). Debug tools take runtime addresses; symbol names \
 are translated with the load bias automatically. Prefer breakpoint + continue (with a timeout) \
-over single-stepping long stretches. `uart_*` tools talk to serial consoles (boot logs, \
+over single-stepping long stretches; `debug_watchpoint` stops when memory is written or read, \
+`debug_breakpoint` with `hardware` works on code in flash, and `debug_threads` lists and selects \
+threads (or cores). `uart_*` tools talk to serial consoles (boot logs, \
 U-Boot, shells): use `uart_expect` to wait for prompts.
 
 Work hypothesis-driven: state what you expect before running the target, verify, and record \
 conclusions as comments. Ask the human before writing device memory or flash, and before \
-sending commands that could reset, erase or brick hardware. `journal` lists everything done so far.";
+sending commands that could reset, erase or brick hardware. The human may refuse some operations \
+by policy: such calls fail with the rule that refused them; do not try to get around it. \
+`journal` lists everything done so far.";
 
 impl Server {
     pub fn new(service: Service, opts: Options) -> Server {
@@ -87,6 +102,7 @@ impl Server {
             opts,
             consoles: BTreeMap::new(),
             debuggers: BTreeMap::new(),
+            emulators: BTreeMap::new(),
             next_id: 1,
             journal: vec![],
         }
@@ -127,7 +143,7 @@ impl Server {
                 }))
             }
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": tools::list(self.opts.allow_hw) })),
+            "tools/list" => Ok(json!({ "tools": tools::list(&self.opts) })),
             "tools/call" => {
                 let name = params
                     .get("name")

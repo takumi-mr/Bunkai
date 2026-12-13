@@ -120,6 +120,11 @@ enum Cmd {
         /// append every tool call to this JSONL file
         #[arg(long)]
         journal: Option<std::path::PathBuf>,
+        /// refuse operations: a tool (`debug_write_memory`), a glob (`uart_*`), a group
+        /// (`@hw`, `@destructive`, `@write`) or a tool with a command glob
+        /// (`debug_monitor:flash*`, `uart_write:*erase*`); repeat or separate with commas
+        #[arg(long, value_name = "RULE")]
+        deny: Vec<String>,
     },
     /// Lift a function to LLVM IR and simplify it with LLVM (x86-64, AArch64, RISC-V)
     ///
@@ -655,13 +660,22 @@ fn main() -> Result<()> {
             file,
             allow_hw,
             journal,
+            deny,
         } => {
+            let policy = bunkai_mcp::Policy::deny(&deny).map_err(|e| anyhow::anyhow!(e))?;
             let svc = bunkai_service::Service::new();
             if let Some(f) = file {
                 svc.open_path(&f, &raw)
                     .map_err(|e| anyhow::anyhow!(e.message))?;
             }
-            bunkai_mcp::serve_stdio(svc, bunkai_mcp::Options { allow_hw, journal })?;
+            bunkai_mcp::serve_stdio(
+                svc,
+                bunkai_mcp::Options {
+                    allow_hw,
+                    journal,
+                    policy,
+                },
+            )?;
         }
         Cmd::Label {
             file,
