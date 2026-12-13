@@ -210,6 +210,29 @@ fn set_struct_name(
     Ok(())
 }
 
+fn field_name(
+    shown: &bunkai_decomp::ast::Struct,
+    offset: u64,
+    name: &str,
+) -> Result<Option<String>> {
+    let name = name.trim();
+    if name.is_empty() || name == format!("field_{offset:x}") {
+        return Ok(None);
+    }
+    identifier(name)?;
+    if generated(name, "field_") || generated(name, "gap_") {
+        return Err(Error::bad("names like `field_8` are the decompiler's"));
+    }
+    if shown
+        .fields
+        .iter()
+        .any(|f| f.offset != offset && f.name == name)
+    {
+        return Err(Error::bad(format!("there is a field {name} already")));
+    }
+    Ok(Some(name.to_string()))
+}
+
 fn edit_field(
     edit: &mut structs::Edit,
     shown: &bunkai_decomp::ast::Struct,
@@ -218,29 +241,20 @@ fn edit_field(
     ty: Option<&str>,
     model: &bunkai_decomp::DataModel,
 ) -> Result<()> {
+    if ty.is_some_and(|ty| ty.trim().is_empty())
+        && edit.fields.get(&offset).is_some_and(|e| e.added)
+    {
+        edit.fields.remove(&offset);
+        return Ok(());
+    }
     let field = shown
         .fields
         .iter()
         .find(|f| f.offset == offset)
         .ok_or_else(|| Error::not_found(format!("no field at offset {offset:#x}")))?;
     let mut said = edit.fields.remove(&offset).unwrap_or_default();
-    if let Some(name) = name.map(str::trim) {
-        if name.is_empty() || name == format!("field_{offset:x}") {
-            said.name = None;
-        } else {
-            identifier(name)?;
-            if generated(name, "field_") || generated(name, "gap_") {
-                return Err(Error::bad("names like `field_8` are the decompiler's"));
-            }
-            if shown
-                .fields
-                .iter()
-                .any(|f| f.offset != offset && f.name == name)
-            {
-                return Err(Error::bad(format!("there is a field {name} already")));
-            }
-            said.name = Some(name.to_string());
-        }
+    if let Some(name) = name {
+        said.name = field_name(shown, offset, name)?;
     }
     if let Some(ty) = ty.map(str::trim) {
         if ty.is_empty() {
@@ -1017,6 +1031,29 @@ impl Service {
         name: Option<&str>,
         ty: Option<&str>,
     ) -> Result<Ack> {
+        self.change_struct(at, structure, offset, name, ty, false)
+    }
+
+    pub fn add_struct_field(
+        &self,
+        at: &str,
+        structure: &str,
+        offset: u64,
+        name: &str,
+        ty: &str,
+    ) -> Result<Ack> {
+        self.change_struct(at, structure, Some(offset), Some(name), Some(ty), true)
+    }
+
+    fn change_struct(
+        &self,
+        at: &str,
+        structure: &str,
+        offset: Option<u64>,
+        name: Option<&str>,
+        ty: Option<&str>,
+        add: bool,
+    ) -> Result<Ack> {
         let a = addr(at)?;
         self.write(|s| {
             let f = s
@@ -1042,6 +1079,7 @@ impl Service {
 
             // the edits that speak of this structure become one
             let mut edit = structs::Edit::default();
+            let previous = s.ann.structs.clone();
             let (about, others): (Vec<_>, Vec<_>) = std::mem::take(&mut s.ann.structs)
                 .into_iter()
                 .partition(|e| {
@@ -1049,7 +1087,6 @@ impl Service {
                         .iter()
                         .any(|(f, v)| r.structs.class_of(*f, v) == Some(shown.id))
                 });
-            let before = about.clone();
             for e in about {
                 edit.name = edit.name.or(e.name);
                 for (o, field) in e.fields {
@@ -1060,17 +1097,43 @@ impl Service {
             edit.sites.extend(r.structs.sites(shown.id).iter().cloned());
 
             let model = decompile::model_for(&s.prog);
-            let changed = match offset {
-                Some(offset) => edit_field(&mut edit, shown, offset, name, ty, &model),
-                None if ty.is_some() => Err(Error::bad("only fields have a type")),
-                None => {
+            let changed = match (offset, name, ty, add) {
+                (Some(offset), Some(name), Some(ty), true) => (|| {
+                    let name = field_name(shown, offset, name)?
+                        .ok_or_else(|| Error::bad("adding a field requires a name"))?;
+                    let (ty, bits, _) = structs::field_type_of(ty, &model).map_err(Error::bad)?;
+                    if edit.fields.get(&offset).is_some_and(|field| field.added)
+                        || !structs::field_fits(offset, bits, &shown.fields)
+                    {
+                        return Err(Error::bad(format!(
+                            "field at {offset:#x} overlaps the layout or is out of range"
+                        )));
+                    }
+                    edit.fields.insert(
+                        offset,
+                        structs::FieldEdit {
+                            name: Some(name),
+                            ty: Some(ty),
+                            added: true,
+                        },
+                    );
+                    Ok(())
+                })(),
+                (_, _, _, true) => Err(Error::bad(
+                    "adding a field requires an offset, name and type",
+                )),
+                (Some(offset), _, _, false) => {
+                    edit_field(&mut edit, shown, offset, name, ty, &model)
+                }
+                (None, _, Some(_), false) => Err(Error::bad("only fields have a type")),
+                (None, _, None, false) => {
                     let names = r.structs.names(&others);
                     set_struct_name(&mut edit, name, &names, shown.id)
                 }
             };
             s.ann.structs = others;
             if let Err(e) = changed {
-                s.ann.structs.extend(before);
+                s.ann.structs = previous;
                 return Err(e);
             }
             let kept = edit.name.is_some() || !edit.fields.is_empty();
@@ -1101,7 +1164,10 @@ impl Service {
             if kept {
                 s.ann.structs.push(edit);
             }
-            s.save()?;
+            if let Err(e) = s.save() {
+                s.ann.structs = previous;
+                return Err(e);
+            }
             Ok(Ack { ok: true })
         })
     }
@@ -1654,6 +1720,39 @@ mod tests {
             "{}",
             c("0x1000")
         );
+
+        svc.add_struct_field("0x100e", "Node", 0x19, "flags", "unsigned int")
+            .unwrap();
+        let saved = svc.project_export().unwrap();
+        assert_eq!(saved["structs"][0]["fields"]["25"]["added"], true);
+        svc.project_import(saved.clone()).unwrap();
+        for at in ["0x1000", "0x100e"] {
+            let d = svc.decompile(at).unwrap();
+            assert!(d.c.contains("unsigned int flags;"), "{}", d.c);
+            assert!(d.c.contains("#pragma pack(push, 1)"), "{}", d.c);
+            assert!(
+                d.structs[0]
+                    .fields
+                    .iter()
+                    .any(|f| f.offset == 0x19 && f.name == "flags")
+            );
+        }
+        for (offset, name) in [
+            (4, "overlap"),
+            (0x19, "same"),
+            (0x1c, "overlap"),
+            (0x20, "flags"),
+            (u64::MAX, "overflow"),
+        ] {
+            assert!(
+                svc.add_struct_field("0x1000", "Node", offset, name, "int")
+                    .is_err()
+            );
+        }
+        assert_eq!(saved, svc.project_export().unwrap());
+        svc.edit_struct("0x1000", "Node", Some(0x19), None, Some(""))
+            .unwrap();
+        assert!(!c("0x100e").contains("flags"));
 
         // nothing changes when an edit is refused
         let before = serde_json::to_value(svc.project_export().unwrap()).unwrap();

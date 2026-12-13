@@ -2717,6 +2717,10 @@
           "struct"
         ],
         "properties": {
+          "add": {
+            "type": "boolean",
+            "description": "Add a field at an unused offset. Requires offset, name and type."
+          },
           "addr": {
             "type": "string",
             "description": "a function whose pseudo-C declares the structure"
@@ -2745,7 +2749,7 @@
               "string",
               "null"
             ],
-            "description": "field type: a C number type or a pointer, of the field's width"
+            "description": "field type: a C number type or a pointer. Editing preserves the field width."
           }
         }
       },

@@ -543,6 +543,8 @@ pub struct Struct {
     /// which structure of the [`crate::structs::Table`] it is
     pub id: usize,
     pub name: String,
+    /// Byte offsets require packed layout when an added field is unaligned.
+    pub packed: bool,
     pub fields: Vec<Field>,
 }
 
@@ -651,6 +653,9 @@ pub fn global_name(g: &str) -> String {
 /// `struct s1 { ... };`, with the gaps between the known fields filled.
 pub fn struct_declaration(s: &Struct) -> String {
     let mut o = String::new();
+    if s.packed {
+        o.push_str("#pragma pack(push, 1)\n");
+    }
     let _ = writeln!(o, "struct {} {{", s.name);
     let mut end = 0;
     for Field {
@@ -670,6 +675,9 @@ pub fn struct_declaration(s: &Struct) -> String {
         end = offset + u64::from(bits / 8);
     }
     o.push_str("};\n");
+    if s.packed {
+        o.push_str("#pragma pack(pop)\n");
+    }
     o
 }
 

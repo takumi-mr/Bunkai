@@ -656,6 +656,23 @@ pub struct FieldEdit {
     pub name: Option<String>,
     #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
     pub ty: Option<String>,
+    /// A user-declared field that does not require a recovered access.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub added: bool,
+}
+
+/// Whether the new field has a representable byte range free of other fields.
+pub fn field_fits<'a>(offset: u64, bits: u32, fields: impl IntoIterator<Item = &'a Field>) -> bool {
+    let Some(end) = offset.checked_add(u64::from(bits.div_ceil(8))) else {
+        return false;
+    };
+    fields.into_iter().all(|field| {
+        end <= field.offset
+            || offset
+                >= field
+                    .offset
+                    .saturating_add(u64::from(field.bits.div_ceil(8)))
+    })
 }
 
 /// A field type as the user wrote it: its tidied spelling, width in bits, and
@@ -825,11 +842,17 @@ impl Table {
             let class = &self.classes[k];
             let user = edited.get(&k);
             let mut taken = HashSet::new();
-            class
+            let mut fields: BTreeMap<_, _> = class
                 .layout
                 .iter()
                 .map(|(&offset, &(bits, signed))| {
-                    let said = user.and_then(|e| e.fields.get(&offset));
+                    let said = user.and_then(|e| e.fields.get(&offset)).filter(|e| {
+                        !e.added
+                            || e.ty
+                                .as_deref()
+                                .and_then(|ty| field_type_of(ty, model).ok())
+                                .is_some_and(|(_, width, _)| width == bits)
+                    });
                     let mut name = said
                         .and_then(|s| s.name.clone())
                         .unwrap_or_else(|| default_field(offset));
@@ -853,7 +876,36 @@ impl Table {
                     };
                     (offset, (field, signed))
                 })
-                .collect()
+                .collect();
+            if let Some(user) = user {
+                for (&offset, edit) in user.fields.iter().filter(|(_, edit)| edit.added) {
+                    let Some((ty, bits, signed)) = edit
+                        .ty
+                        .as_deref()
+                        .and_then(|ty| field_type_of(ty, model).ok())
+                    else {
+                        continue;
+                    };
+                    let name = edit.name.clone().unwrap_or_else(|| default_field(offset));
+                    if field_fits(offset, bits, fields.values().map(|(f, _)| f))
+                        && taken.insert(name.clone())
+                    {
+                        fields.insert(
+                            offset,
+                            (
+                                Field {
+                                    offset,
+                                    bits,
+                                    name,
+                                    ty: Ty::Other(ty),
+                                },
+                                signed,
+                            ),
+                        );
+                    }
+                }
+            }
+            fields
         };
         let described: HashMap<usize, BTreeMap<u64, (Field, Option<bool>)>> =
             used.iter().map(|&k| (k, describe(k))).collect();
@@ -869,7 +921,9 @@ impl Table {
         let field = |ptr: &Expr| {
             let (v, offset) = split(ptr)?;
             let k = of_var.get(v)?;
-            let (field, signed) = described[k].get(&u64::try_from(offset).ok()?)?;
+            let offset = u64::try_from(offset).ok()?;
+            self.classes[*k].layout.get(&offset)?;
+            let (field, signed) = described[k].get(&offset)?;
             Some((v.to_string(), field.name.clone(), *signed, field.bits))
         };
         let at = |v: String, name: String| Expr::Field(Box::new(Expr::Var(v)), name);
@@ -934,6 +988,10 @@ impl Table {
             .map(|&k| Struct {
                 id: k,
                 name: names[k].clone(),
+                packed: described[&k].values().any(|(field, _)| {
+                    !self.classes[k].layout.contains_key(&field.offset)
+                        && !field.offset.is_multiple_of(u64::from(field.bits / 8))
+                }),
                 fields: described[&k].values().map(|f| f.0.clone()).collect(),
             })
             .collect();
