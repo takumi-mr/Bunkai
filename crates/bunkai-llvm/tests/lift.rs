@@ -1099,3 +1099,62 @@ fn eight_bit_mul_and_div_use_ax() {
         bunkai_llvm::optimize(&l.ir).unwrap();
     }
 }
+
+#[test]
+fn scalar_sse_arithmetic_conversions_and_comparisons_are_lifted() {
+    let code: &[&[u8]] = &[
+        &[0xf3, 0x0f, 0x58, 0xc1],       // addss xmm0, xmm1
+        &[0xf2, 0x0f, 0x5c, 0xc1],       // subsd xmm0, xmm1
+        &[0xf3, 0x0f, 0x59, 0xc1],       // mulss xmm0, xmm1
+        &[0xf2, 0x0f, 0x5e, 0xc1],       // divsd xmm0, xmm1
+        &[0xf2, 0x0f, 0x5f, 0xc1],       // maxsd xmm0, xmm1
+        &[0xf3, 0x0f, 0x51, 0xc1],       // sqrtss xmm0, xmm1
+        &[0xf2, 0x0f, 0x2a, 0xc7],       // cvtsi2sd xmm0, edi
+        &[0xf3, 0x48, 0x0f, 0x2a, 0xc7], // cvtsi2ss xmm0, rdi
+        &[0xf2, 0x0f, 0x2c, 0xc0],       // cvttsd2si eax, xmm0
+        &[0xf3, 0x0f, 0x2c, 0xc0],       // cvttss2si eax, xmm0
+        &[0xf3, 0x0f, 0x5a, 0xc1],       // cvtss2sd xmm0, xmm1
+        &[0xf2, 0x0f, 0x5a, 0xc1],       // cvtsd2ss xmm0, xmm1
+        &[0x0f, 0x2f, 0xc1],             // comiss xmm0, xmm1
+        &[0x7a, 0x01],                   // jp +1
+        &[0x66, 0x0f, 0x2e, 0xc1],       // ucomisd xmm0, xmm1
+        &[0x77, 0x01],                   // ja +1
+        &[0x66, 0x0f, 0x6c, 0xc1],       // punpcklqdq xmm0, xmm1
+        &[0x66, 0x0f, 0x6d, 0xc1],       // punpckhqdq xmm0, xmm1
+        &[0x0f, 0x16, 0xc1],             // movlhps xmm0, xmm1
+        &[0x0f, 0x12, 0xc1],             // movhlps xmm0, xmm1
+        &[0x0f, 0x16, 0x07],             // movhps xmm0, [rdi]
+        &[0x0f, 0x12, 0x07],             // movlps xmm0, [rdi]
+        &[0x66, 0x0f, 0x6c, 0x07],       // punpcklqdq xmm0, [rdi]
+        &[0x0f, 0x17, 0x07],             // movhps [rdi], xmm0
+        &[0xc5, 0xf3, 0x58, 0xc2],       // vaddss xmm0, xmm1, xmm2
+        &[0xc3],
+    ];
+    let code: Vec<u8> = code.concat();
+    let p = raw(&code);
+    let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+    assert_eq!(
+        l.unlifted,
+        0,
+        "{}: {}",
+        l.unlifted_mnemonics.join(","),
+        l.ir
+    );
+    for s in [
+        "fadd float",
+        "fsub double",
+        "fdiv double",
+        "llvm.sqrt.f32",
+        "sitofp i32",
+        "sitofp i64",
+        "fptosi double",
+        "fpext float",
+        "fptrunc double",
+        "fcmp uno double",
+    ] {
+        assert!(l.ir.contains(s), "{s}: {}", l.ir);
+    }
+    if llvm() {
+        bunkai_llvm::optimize(&l.ir).unwrap();
+    }
+}

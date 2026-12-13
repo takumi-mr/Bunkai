@@ -232,6 +232,8 @@ enum Flags {
     Logic { ty: String, r: String },
     /// result only (add, inc, dec, shifts, ...): ZF / SF reliable
     Result { ty: String, r: String },
+    /// `comiss` / `ucomisd` ...: zf, cf and pf are stored
+    Comis,
     /// floating-point comparison (AArch64 `fcmp`)
     FCmp { ty: String, a: String, b: String },
 }
@@ -512,6 +514,215 @@ impl Lifter<'_> {
         self.out.pop(); // append the disassembly after any !dbg attachment
         let _ = writeln!(self.out, " ; {} {}", i.mnemonic, i.op_str);
         self.flags = None;
+    }
+
+    /// The low `bits` of an xmm register, or a memory operand of that size, as an integer.
+    fn scalar(&mut self, op: &Operand, bits: u32, i: &Insn) -> Option<String> {
+        if matches!(op, Operand::Reg(r) if r.id >= XMM) {
+            let x = self.read(op, 128, i)?;
+            Some(self.calc(format!("trunc i128 {x} to i{bits}")))
+        } else {
+            self.read(op, bits, i)
+        }
+    }
+
+    /// Writes `v` (`bits` wide) to the low bits of the xmm register `dst`, and the rest of
+    /// `upper` (an i128: the register itself, or the first source of the `v` forms).
+    fn put_scalar(
+        &mut self,
+        dst: &Operand,
+        upper: &str,
+        v: &str,
+        bits: u32,
+        i: &Insn,
+    ) -> Option<()> {
+        let z = self.calc(format!("zext i{bits} {v} to i128"));
+        let kept = self.calc(format!("and i128 {upper}, {}", -(1i128 << bits)));
+        let full = self.calc(format!("or i128 {kept}, {z}"));
+        self.write(dst, &full, 128, i)
+    }
+
+    /// Scalar SSE arithmetic, conversions and comparisons, and a few shuffles.
+    /// `None`: not one of them; `Some(None)`: one that cannot be lifted this way.
+    fn sse(&mut self, m: &str, ops: &[Operand], i: &Insn) -> Option<Option<()>> {
+        let base = m.strip_prefix('v').unwrap_or(m);
+        let vex = base.len() != m.len();
+        // the double forms: addsd, comisd, cvtsi2sd, cvttsd2si, ...
+        let sd = base.contains("sd");
+        let (fty, bits) = if sd { ("double", 64) } else { ("float", 32) };
+        let is_xmm = |o: &Operand| matches!(o, Operand::Reg(r) if r.id >= XMM);
+        let arith = ["add", "sub", "mul", "div", "min", "max", "sqrt"]
+            .iter()
+            .find(|op| {
+                base.strip_prefix(**op)
+                    .is_some_and(|s| s == "ss" || s == "sd")
+            });
+        if let Some(op) = arith {
+            return Some((|| {
+                let n = ops.len();
+                if n < 2 || !is_xmm(&ops[0]) || (n == 3) != vex {
+                    return None;
+                }
+                // `d, a, b` of the v forms; `d, b` otherwise (a is d)
+                let (a, b) = if n == 3 {
+                    (&ops[1], &ops[2])
+                } else {
+                    (&ops[0], &ops[n - 1])
+                };
+                let upper = self.read(a, 128, i)?;
+                let y = self.scalar(b, bits, i)?;
+                let y = self.calc(format!("bitcast i{bits} {y} to {fty}"));
+                let r = if *op == "sqrt" {
+                    let f = format!("llvm.sqrt.{}", if sd { "f64" } else { "f32" });
+                    self.decls
+                        .entry(f.clone())
+                        .or_insert_with(|| format!("declare {fty} @{f}({fty})"));
+                    self.calc(format!("call {fty} @{f}({fty} {y})"))
+                } else {
+                    let x = self.scalar(a, bits, i)?;
+                    let x = self.calc(format!("bitcast i{bits} {x} to {fty}"));
+                    match *op {
+                        "min" | "max" => {
+                            // the second operand wins when they are equal or unordered
+                            let c = self.calc(format!(
+                                "fcmp {} {fty} {x}, {y}",
+                                if *op == "min" { "olt" } else { "ogt" }
+                            ));
+                            self.calc(format!("select i1 {c}, {fty} {x}, {fty} {y}"))
+                        }
+                        _ => self.calc(format!("f{op} {fty} {x}, {y}")),
+                    }
+                };
+                let r = self.calc(format!("bitcast {fty} {r} to i{bits}"));
+                self.put_scalar(&ops[0], &upper, &r, bits, i)
+            })());
+        }
+        match base {
+            "comiss" | "comisd" | "ucomiss" | "ucomisd" => Some((|| {
+                if ops.len() != 2 || !is_xmm(&ops[0]) {
+                    return None;
+                }
+                let x = self.scalar(&ops[0], bits, i)?;
+                let y = self.scalar(&ops[1], bits, i)?;
+                let x = self.calc(format!("bitcast i{bits} {x} to {fty}"));
+                let y = self.calc(format!("bitcast i{bits} {y} to {fty}"));
+                // unordered: zf = cf = pf = 1; a < b: cf; a == b: zf
+                let zf = self.calc(format!("fcmp ueq {fty} {x}, {y}"));
+                let cf = self.calc(format!("fcmp ult {fty} {x}, {y}"));
+                let pf = self.calc(format!("fcmp uno {fty} {x}, {y}"));
+                self.emit(format!("store i1 {zf}, ptr %zf"));
+                self.emit(format!("store i1 {cf}, ptr %cf"));
+                self.emit(format!("store i1 {pf}, ptr %pf"));
+                self.emit("store i1 false, ptr %sf");
+                self.emit("store i1 false, ptr %of");
+                self.flags = Some(Flags::Comis);
+                Some(())
+            })()),
+            // integer -> float: `cvtsi2sd xmm0, eax`; the v form has the register to keep first
+            "cvtsi2ss" | "cvtsi2sd" => Some((|| {
+                let n = ops.len();
+                if !(2..=3).contains(&n) || !is_xmm(&ops[0]) {
+                    return None;
+                }
+                let src = &ops[n - 1];
+                let iw = width_of(src);
+                if iw != 32 && iw != 64 {
+                    return None;
+                }
+                let upper = self.read(&ops[n - 2], 128, i)?;
+                let v = self.read(src, iw, i)?;
+                let f = self.calc(format!("sitofp i{iw} {v} to {fty}"));
+                let f = self.calc(format!("bitcast {fty} {f} to i{bits}"));
+                self.put_scalar(&ops[0], &upper, &f, bits, i)
+            })()),
+            // float -> integer, truncating
+            "cvttss2si" | "cvttsd2si" => Some((|| {
+                if ops.len() != 2 {
+                    return None;
+                }
+                let iw = width_of(&ops[0]);
+                if iw != 32 && iw != 64 {
+                    return None;
+                }
+                let x = self.scalar(&ops[1], bits, i)?;
+                let x = self.calc(format!("bitcast i{bits} {x} to {fty}"));
+                let v = self.calc(format!("fptosi {fty} {x} to i{iw}"));
+                self.write(&ops[0], &v, iw, i)
+            })()),
+            // float <-> double
+            "cvtss2sd" | "cvtsd2ss" => Some((|| {
+                let n = ops.len();
+                if !(2..=3).contains(&n) || !is_xmm(&ops[0]) {
+                    return None;
+                }
+                let (from, to) = if base == "cvtss2sd" {
+                    ((32, "float"), (64, "double"))
+                } else {
+                    ((64, "double"), (32, "float"))
+                };
+                let upper = self.read(&ops[n - 2], 128, i)?;
+                let x = self.scalar(&ops[n - 1], from.0, i)?;
+                let x = self.calc(format!("bitcast i{} {x} to {}", from.0, from.1));
+                let op = if from.0 < to.0 { "fpext" } else { "fptrunc" };
+                let r = self.calc(format!("{op} {} {x} to {}", from.1, to.1));
+                let r = self.calc(format!("bitcast {} {r} to i{}", to.1, to.0));
+                self.put_scalar(&ops[0], &upper, &r, to.0, i)
+            })()),
+            // 64-bit halves
+            "punpcklqdq" | "punpckhqdq" | "movhlps" | "movlhps" | "movhps" | "movlps"
+            | "movhpd" | "movlpd" => Some((|| {
+                if vex || ops.len() != 2 {
+                    return None;
+                }
+                let half = |lf: &mut Self, v: &str, hi: bool| {
+                    let s = if hi {
+                        lf.calc(format!("lshr i128 {v}, 64"))
+                    } else {
+                        v.to_string()
+                    };
+                    lf.calc(format!("and i128 {s}, {}", u64::MAX))
+                };
+                if is_xmm(&ops[0]) {
+                    let d = self.read(&ops[0], 128, i)?;
+                    let (s64, into_high, from_high) = match base {
+                        "punpcklqdq" | "movlhps" => (self.read(&ops[1], 128, i)?, true, false),
+                        "punpckhqdq" => (self.read(&ops[1], 128, i)?, true, true),
+                        "movhlps" => (self.read(&ops[1], 128, i)?, false, true),
+                        "movhps" | "movhpd" => (self.read(&ops[1], 64, i)?, true, false),
+                        _ => (self.read(&ops[1], 64, i)?, false, false),
+                    };
+                    // movhps / movlps move 64 bits from memory; the others take a whole register or 128 bits
+                    let mem = matches!(base, "movhps" | "movhpd" | "movlps" | "movlpd");
+                    let s = if mem {
+                        self.calc(format!("zext i64 {s64} to i128"))
+                    } else {
+                        half(self, &s64, from_high)
+                    };
+                    // punpckhqdq keeps the high half of the destination as the low half
+                    let (keep, put) = if base == "punpckhqdq" {
+                        (half(self, &d, true), self.calc(format!("shl i128 {s}, 64")))
+                    } else if into_high {
+                        (
+                            half(self, &d, false),
+                            self.calc(format!("shl i128 {s}, 64")),
+                        )
+                    } else {
+                        let hi = self.calc(format!("lshr i128 {d}, 64"));
+                        (self.calc(format!("shl i128 {hi}, 64")), s)
+                    };
+                    let r = self.calc(format!("or i128 {keep}, {put}"));
+                    self.write(&ops[0], &r, 128, i)
+                } else {
+                    // movhps / movlps to memory
+                    let s = self.read(&ops[1], 128, i)?;
+                    let hi = matches!(base, "movhps" | "movhpd");
+                    let v = half(self, &s, hi);
+                    let v = self.calc(format!("trunc i128 {v} to i64"));
+                    self.write(&ops[0], &v, 64, i)
+                }
+            })()),
+            _ => None,
+        }
     }
 
     /// `movs` / `stos` (with `rep`: the count is in rcx). The direction flag is taken as
@@ -832,7 +1043,7 @@ impl Lifter<'_> {
                 let sf = self.calc(format!("icmp slt {ty} {r}, 0"));
                 (zf, sf, None, None)
             }
-            Flags::FCmp { .. } => {
+            Flags::FCmp { .. } | Flags::Comis => {
                 self.flags = Some(fl);
                 return;
             }
@@ -929,6 +1140,8 @@ impl Lifter<'_> {
                         let le = self.calc(format!("or i1 {l}, {z}"));
                         self.calc(format!("xor i1 {le}, true"))
                     }
+                    // only a floating-point comparison sets the parity flag (unordered)
+                    "p" if matches!(self.flags, Some(Flags::Comis)) => ld(self, "pf"),
                     _ => self.calc("freeze i1 poison"), // parity
                 }
             }
@@ -1153,6 +1366,10 @@ impl Lifter<'_> {
         let t = ty(w);
         if let Some((rep, base)) = string_op(m, ops) {
             self.string_op(rep, base);
+            return Some(false);
+        }
+        if let Some(done) = self.sse(m, ops, i) {
+            done?;
             return Some(false);
         }
         match m {
@@ -1839,7 +2056,7 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
     for k in 0..16 {
         let _ = writeln!(head, "  %xmm{k} = alloca i128");
     }
-    for fl in ["zf", "sf", "cf", "of"] {
+    for fl in ["zf", "sf", "cf", "of", "pf"] {
         let _ = writeln!(head, "  %{fl} = alloca i1");
         let _ = writeln!(head, "  store i1 false, ptr %{fl}");
     }
