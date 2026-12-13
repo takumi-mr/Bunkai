@@ -553,6 +553,22 @@ fn a_small_block_that_two_arms_share_is_repeated() {
 }
 
 #[test]
+fn a_small_shared_conditional_block_can_be_repeated() {
+    let ir = SHARED_BLOCK
+        .replace(
+            "  store i64 3, ptr @g_k\n  br label %d",
+            "  store i64 3, ptr @g_k\n  %test = icmp eq i64 %tv, 0\n  br i1 %test, label %d, label %e",
+        )
+        .replace("  ret i64 %r\n}", "  ret i64 %r\ne:\n  ret i64 42\n}");
+    let out = c(&ir);
+    assert!(!out.contains("goto"), "{out}");
+    assert_eq!(out.matches("= 3;").count(), 2, "{out}");
+    for f in decompile(&ir, &Options::default()).unwrap() {
+        assert!(bunkai_decomp::undefined_vars(&f).is_empty(), "{out}");
+    }
+}
+
+#[test]
 fn a_big_block_that_two_arms_share_keeps_its_goto() {
     let big = SHARED_BLOCK.replace(
         "  store i64 3, ptr @g_k\n",

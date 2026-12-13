@@ -27,6 +27,12 @@ impl Semantics for Java<'_> {
         })
     }
 
+    fn reference(&self, name: &str) -> bool {
+        self.types
+            .get(name)
+            .is_some_and(|ty| *ty == crate::types::NULL || ty.starts_with(['L', '[']))
+    }
+
     fn literal(&self, name: &str) -> Option<(i128, Int)> {
         let long: i64 = name.strip_suffix('L')?.parse().ok()?;
         Some((long.into(), Int::Signed(64)))

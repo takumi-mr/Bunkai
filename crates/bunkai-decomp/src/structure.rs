@@ -202,21 +202,24 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
         n
     };
     let mut gotos = count(&best);
-    // where several jumps lead to a small block, give each its own copy
+    // Try ordinary shared tails first. A conditional copy adds incoming edges at
+    // both its successors, so only keep it if it improves on that result.
     let mut current: Option<ir::Func> = None;
-    for _ in 0..MAX_SPLITS {
-        if gotos == 0 {
-            break;
+    for split_targets in [split::split, split::split_conditionals] {
+        for _ in 0..MAX_SPLITS {
+            if gotos == 0 {
+                return best;
+            }
+            let Some(split) = split_targets(current.as_ref().unwrap_or(f), &targets) else {
+                break;
+            };
+            let (candidate, next) = structure_once(&split, o);
+            let remaining = count(&candidate);
+            if remaining >= gotos {
+                break;
+            }
+            (best, targets, gotos, current) = (candidate, next, remaining, Some(split));
         }
-        let Some(split) = split::split(current.as_ref().unwrap_or(f), &targets) else {
-            break;
-        };
-        let (candidate, next) = structure_once(&split, o);
-        let remaining = count(&candidate);
-        if remaining >= gotos {
-            break;
-        }
-        (best, targets, gotos, current) = (candidate, next, remaining, Some(split));
     }
     best
 }

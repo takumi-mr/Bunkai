@@ -162,7 +162,15 @@ fn no_statement_needs_a_comment_or_a_goto() {
 #[test]
 fn branches_that_go_one_way_are_removed() {
     let p = sample("Opaque.class");
-    for name in ["constant", "parity", "nested", "counted", "selected"] {
+    for name in [
+        "constant",
+        "parity",
+        "nested",
+        "counted",
+        "selected",
+        "compared",
+        "nullChecked",
+    ] {
         let text = java(&p, &format!("Opaque.{name}"));
         assert!(text.contains("always"), "{text}");
         // the code that cannot run is gone
@@ -175,7 +183,16 @@ fn branches_that_go_one_way_are_removed() {
 #[test]
 fn branches_that_can_go_both_ways_stay() {
     let p = sample("Opaque.class");
-    for name in ["overflow", "nan", "effect", "caught", "finished", "wrapped"] {
+    for name in [
+        "overflow",
+        "nan",
+        "effect",
+        "caught",
+        "finished",
+        "wrapped",
+        "reassigned",
+        "maybeNull",
+    ] {
         let text = java(&p, &format!("Opaque.{name}"));
         assert!(!text.contains("always"), "{text}");
     }

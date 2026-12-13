@@ -37,6 +37,24 @@ public class Opaque {
         return sum;
     }
 
+    static int compared(int x, int y) {
+        if (x < y) {
+            x += y;
+        } else if (x > y) {
+            x -= y;
+        } else {
+            if (y != x) return 1000;
+        }
+        return x;
+    }
+
+    static int nullChecked(Object value) {
+        if (value == null) return 0;
+        Object copy = value;
+        if (copy == null) return 1000;
+        return copy.hashCode();
+    }
+
     static int selected(int x) {
         int mode = 2;
         switch (mode) {
@@ -50,6 +68,20 @@ public class Opaque {
     }
 
     // not removable
+
+    static int reassigned(int x, int y) {
+        if (x < y) {
+            y--;
+            if (y <= x) return 1;
+        }
+        return 0;
+    }
+
+    static int maybeNull(Object value, Object replacement) {
+        if (value != null) value = replacement;
+        if (value == null) return 1;
+        return value.hashCode();
+    }
 
     // overflow makes the square negative
     static int overflow(int x) {
