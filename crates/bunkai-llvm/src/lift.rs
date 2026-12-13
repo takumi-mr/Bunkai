@@ -294,6 +294,31 @@ const LOC0: u64 = 100;
 /// first metadata id of the per-slot `DILocalVariable`s (each followed by its type)
 const VAR0: u64 = 2_000_000_000;
 
+/// `Some((rep, base))` for a string instruction that moves or fills memory: `movsb`,
+/// `rep stosq`, ... (`movsd` is also an SSE instruction: it has no memory-to-memory form).
+fn string_op<'a>(m: &'a str, ops: &[Operand]) -> Option<(bool, &'a str)> {
+    let (rep, base) = match m.strip_prefix("rep ") {
+        Some(b) => (true, b),
+        None => (false, m),
+    };
+    let ok = matches!(
+        base,
+        "movsb" | "movsw" | "movsd" | "movsq" | "stosb" | "stosw" | "stosd" | "stosq"
+    );
+    let memory = ops
+        .iter()
+        .all(|o| matches!(o, Operand::Mem(_) | Operand::Reg(_)));
+    let sse = ops
+        .iter()
+        .any(|o| matches!(o, Operand::Reg(r) if r.id >= XMM));
+    (ok && memory
+        && !sse
+        && ops.len() == 2
+        && matches!(ops[0], Operand::Mem(_))
+        && (base.starts_with("stos") || matches!(ops[1], Operand::Mem(_))))
+    .then_some((rep, base))
+}
+
 fn ty(bits: u32) -> String {
     format!("i{bits}")
 }
@@ -487,6 +512,91 @@ impl Lifter<'_> {
         self.out.pop(); // append the disassembly after any !dbg attachment
         let _ = writeln!(self.out, " ; {} {}", i.mnemonic, i.op_str);
         self.flags = None;
+    }
+
+    /// `movs` / `stos` (with `rep`: the count is in rcx). The direction flag is taken as
+    /// clear, which the System V and Microsoft ABIs guarantee at calls and returns.
+    fn string_op(&mut self, rep: bool, base: &str) {
+        let size: u32 = match base.as_bytes()[base.len() - 1] {
+            b'b' => 1,
+            b'w' => 2,
+            b'd' => 4,
+            _ => 8,
+        };
+        let bits = size * 8;
+        let t = ty(bits);
+        let reg = |id: usize, bits: u32| Reg { id, bits, shift: 0 };
+        let (rcx, rsi, rdi) = (reg(1, 64), reg(6, 64), reg(7, 64));
+        let movs = base.starts_with("movs");
+        let advance = |lf: &mut Self, r: Reg, bytes: &str| {
+            let v = lf.read_reg(r);
+            let v = lf.calc(format!("add i64 {v}, {bytes}"));
+            lf.write_reg(r, &v);
+        };
+        if rep && (movs || size == 1) {
+            // one call replaces the loop: memcpy(rdi, rsi, rcx * size) / memset(rdi, al, rcx)
+            let n = self.read_reg(rcx);
+            let bytes = if size > 1 {
+                self.calc(format!("mul i64 {n}, {size}"))
+            } else {
+                n
+            };
+            let dst = self.read_reg(rdi);
+            let (name, second) = if movs {
+                ("memcpy", self.read_reg(rsi))
+            } else {
+                let al = self.read_reg(reg(0, 8));
+                ("memset", self.calc(format!("zext i8 {al} to i64")))
+            };
+            let callee = self.import_ref(name);
+            let mut args = vec![
+                format!("i64 {dst}"),
+                format!("i64 {second}"),
+                format!("i64 {bytes}"),
+            ];
+            args.resize(self.abi.args.len().max(3), "i64 0".into());
+            self.emit(format!("call i64 {callee}({})", args.join(", ")));
+            advance(self, rdi, &bytes);
+            if movs {
+                advance(self, rsi, &bytes);
+            }
+            self.write_reg(rcx, "0");
+            return;
+        }
+        // a loop (or one element): the registers live in memory, so it is a plain loop
+        let id = self.tmp;
+        let body = format!("%rep_body_{id}");
+        let head = format!("%rep_head_{id}");
+        let end = format!("%rep_end_{id}");
+        if rep {
+            self.emit(format!("br label {head}"));
+            let _ = writeln!(self.out, "{}:", &head[1..]);
+            let n = self.read_reg(rcx);
+            let z = self.calc(format!("icmp eq i64 {n}, 0"));
+            self.emit(format!("br i1 {z}, label {end}, label {body}"));
+            let _ = writeln!(self.out, "{}:", &body[1..]);
+        }
+        let dst = self.read_reg(rdi);
+        let dst = self.calc(format!("inttoptr i64 {dst} to ptr"));
+        let v = if movs {
+            let s = self.read_reg(rsi);
+            let s = self.calc(format!("inttoptr i64 {s} to ptr"));
+            self.calc(format!("load {t}, ptr {s}"))
+        } else {
+            self.read_reg(reg(0, bits))
+        };
+        self.emit(format!("store {t} {v}, ptr {dst}"));
+        advance(self, rdi, &size.to_string());
+        if movs {
+            advance(self, rsi, &size.to_string());
+        }
+        if rep {
+            let n = self.read_reg(rcx);
+            let n = self.calc(format!("sub i64 {n}, 1"));
+            self.write_reg(rcx, &n);
+            self.emit(format!("br label {head}"));
+            let _ = writeln!(self.out, "{}:", &end[1..]);
+        }
     }
 
     // ---- registers
@@ -1041,6 +1151,10 @@ impl Lifter<'_> {
         noreturn: bool,
     ) -> Option<bool> {
         let t = ty(w);
+        if let Some((rep, base)) = string_op(m, ops) {
+            self.string_op(rep, base);
+            return Some(false);
+        }
         match m {
             "nop" | "endbr64" | "endbr32" | "pause" | "prefetcht0" | "prefetchnta" => {}
             "hlt" | "ud2" | "int3" => {
@@ -1442,6 +1556,56 @@ impl Lifter<'_> {
                 let x = self.calc(format!("lshr {t} {a}, {n}"));
                 let c = self.calc(format!("trunc {t} {x} to i1"));
                 self.emit(format!("store i1 {c}, ptr %cf"));
+                self.flags = None;
+            }
+            "mul" | "div" | "idiv" | "imul" if ops.len() == 1 && w == 8 => {
+                // ax = al * src, or al = ax / src and ah = ax % src
+                let ax = Reg {
+                    id: 0,
+                    bits: 16,
+                    shift: 0,
+                };
+                let src = self.read(&ops[0], 8, i)?;
+                let signed = m.starts_with('i');
+                let ext = if signed { "sext" } else { "zext" };
+                let y = self.calc(format!("{ext} i8 {src} to i16"));
+                if m.ends_with("mul") {
+                    let al = self.read_reg(Reg {
+                        id: 0,
+                        bits: 8,
+                        shift: 0,
+                    });
+                    let x = self.calc(format!("{ext} i8 {al} to i16"));
+                    let p = self.calc(format!("mul i16 {x}, {y}"));
+                    self.write_reg(ax, &p);
+                } else {
+                    let n = self.read_reg(ax);
+                    let (dv, rm) = if signed {
+                        ("sdiv", "srem")
+                    } else {
+                        ("udiv", "urem")
+                    };
+                    let q = self.calc(format!("{dv} i16 {n}, {y}"));
+                    let r = self.calc(format!("{rm} i16 {n}, {y}"));
+                    let q = self.calc(format!("trunc i16 {q} to i8"));
+                    let r = self.calc(format!("trunc i16 {r} to i8"));
+                    self.write_reg(
+                        Reg {
+                            id: 0,
+                            bits: 8,
+                            shift: 0,
+                        },
+                        &q,
+                    );
+                    self.write_reg(
+                        Reg {
+                            id: 0,
+                            bits: 8,
+                            shift: 8,
+                        },
+                        &r,
+                    );
+                }
                 self.flags = None;
             }
             "mul" | "div" | "idiv" | "imul" if ops.len() == 1 && w >= 16 => {
