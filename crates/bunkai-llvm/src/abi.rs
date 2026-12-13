@@ -33,7 +33,7 @@ fn no_custom_clobbers(_: &str) -> Option<&'static [usize]> {
     None
 }
 
-fn strip_go_abi(n: &str) -> &str {
+pub(crate) fn strip_go_abi(n: &str) -> &str {
     n.strip_suffix(".abi0")
         .or_else(|| n.strip_suffix(".abiinternal"))
         .unwrap_or(n)
@@ -70,8 +70,15 @@ fn go_never_returns(n: &str) -> bool {
 }
 
 /// Go amd64 GC write-barrier stubs preserve `rax..r10`; `gcWriteBarrier1..8` only write `r11`.
+/// `duffzero` moves `rdi` on (and zeroes with `xmm15`), `duffcopy` moves `rsi` and `rdi`
+/// (and goes through `xmm0`): every other register survives.
 fn go_custom_clobbers(n: &str) -> Option<&'static [usize]> {
     let n = strip_go_abi(n);
+    match n {
+        "runtime.duffzero" => return Some(&[7]),
+        "runtime.duffcopy" => return Some(&[7, 6]),
+        _ => {}
+    }
     if let Some(rest) = n.strip_prefix("runtime.gcWriteBarrier") {
         if rest.is_empty() {
             return Some(&[]);

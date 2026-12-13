@@ -96,6 +96,7 @@ impl Lang for Go {
                 .or_insert(func.addr);
             named.entry(c_ident(&func.name)).or_insert(func.addr);
         }
+        fold_concatstrings(&mut f.body);
         let mut string_types = HashSet::new();
         rewrite_stmts(p, &named, &mut string_types, &mut f.body);
         rewrite_defers(p, &named, f);
@@ -123,9 +124,12 @@ impl Lang for Go {
     }
 }
 
-/// The parameters of the runtime's panic functions. The compiler hands them the failed values
-/// in registers and they build the error from them on the stack, which the lifter does not see
-/// being read, so the bodies seem to take nothing.
+/// The parameters of the runtime's panic functions and of its string concatenations.
+///
+/// The compiler hands the panic functions the failed values in registers and they build the
+/// error from them on the stack, which the lifter does not see being read, so the bodies seem
+/// to take nothing. `concatstringN(buf, a, b, ..)` takes the buffer and N strings (with five
+/// or more some of the strings are on the stack).
 fn go_runtime_arity(name: &str) -> Option<usize> {
     let n = name.strip_prefix("runtime.")?;
     let n = n
@@ -137,6 +141,14 @@ fn go_runtime_arity(name: &str) -> Option<usize> {
         .strip_prefix("goPanic")
         .or_else(|| n.strip_prefix("panic"))
         .is_some_and(|r| r.starts_with("Index") || r.starts_with("Slice"));
+    // `concatstrings` (the slice form) does not parse
+    if let Some(k) = n
+        .strip_prefix("concatstring")
+        .and_then(|k| k.parse::<usize>().ok())
+        .filter(|k| *k >= 2)
+    {
+        return Some(1 + 2 * k);
+    }
     Some(match n {
         _ if bounds => 2,
         "panicdivide" | "panicshift" | "panicoverflow" | "panicfloat" | "panicmem"
@@ -535,8 +547,121 @@ fn go_strings(args: &[ast::Expr], n: usize) -> Option<Vec<ast::Expr>> {
     Some(out)
 }
 
+/// A place in the frame or behind a pointer: a base variable and a byte offset.
+type Place = (String, i128);
+
+fn place_of(e: &ast::Expr, env: &HashMap<String, Place>) -> Option<Place> {
+    match e {
+        ast::Expr::Var(v) => Some(env.get(v).cloned().unwrap_or((v.clone(), 0))),
+        ast::Expr::PtrAdd(b, o) => {
+            let (base, off) = place_of(b, env)?;
+            match &**o {
+                ast::Expr::Int(k) => Some((base, off.checked_add(*k)?)),
+                _ => None,
+            }
+        }
+        ast::Expr::Cast { e, .. } => place_of(e, env),
+        _ => None,
+    }
+}
+
+/// `runtime.concatstrings(buf, &parts, n, n)` takes the operands as a slice of strings that the
+/// caller builds in its frame: the stores that fill it are the operands of
+/// `runtime.concatstringN(buf, a, b, ..)`, which reads as `a + b + ..`.
+fn fold_concatstrings(body: &mut Vec<ast::Stmt>) {
+    fold_concatstrings_in(body, HashMap::new());
+}
+
+fn fold_concatstrings_in(body: &mut Vec<ast::Stmt>, mut env: HashMap<String, Place>) {
+    // the last store to each place before the statement: (index, value)
+    let mut stores: HashMap<Place, (usize, ast::Expr)> = HashMap::new();
+    let mut remove = vec![];
+    for i in 0..body.len() {
+        let call = match &mut body[i] {
+            ast::Stmt::Assign(_, e)
+            | ast::Stmt::Results(_, e)
+            | ast::Stmt::Expr(e)
+            | ast::Stmt::Return(Some(e)) => Some(e),
+            _ => None,
+        };
+        if let Some(e) = call
+            && let ast::Expr::Call { callee, args } = e
+            && matches!(&**callee, ast::Expr::Global(g) if g == "runtime_concatstrings")
+            && let [buf, base, ast::Expr::Int(n), _] = args.as_slice()
+            && let Ok(n) = usize::try_from(*n)
+            && (2..=64).contains(&n)
+            && let Some((b, off)) = place_of(base, &env)
+        {
+            let mut parts = vec![];
+            let mut used = vec![];
+            for k in 0..n as i128 {
+                let (pp, lp) = ((b.clone(), off + 16 * k), (b.clone(), off + 16 * k + 8));
+                let (Some((pi, pv)), Some((li, lv))) = (stores.get(&pp), stores.get(&lp)) else {
+                    break;
+                };
+                parts.push(pv.clone());
+                parts.push(lv.clone());
+                used.extend([*pi, *li]);
+            }
+            if parts.len() == 2 * n {
+                let mut new_args = vec![buf.clone()];
+                new_args.extend(parts);
+                *e = ast::Expr::Call {
+                    callee: Box::new(ast::Expr::Global(format!("runtime_concatstring{n}"))),
+                    args: new_args,
+                };
+                remove.extend(used);
+            }
+        }
+        // a nested block starts from what is known here (a place named before the branch)
+        match &mut body[i] {
+            ast::Stmt::If { then, els, .. } => {
+                fold_concatstrings_in(then, env.clone());
+                fold_concatstrings_in(els, env.clone());
+            }
+            ast::Stmt::While { body: b, .. }
+            | ast::Stmt::DoWhile { body: b, .. }
+            | ast::Stmt::Loop(b) => fold_concatstrings_in(b, env.clone()),
+            ast::Stmt::Switch { cases, .. } => {
+                for c in cases {
+                    fold_concatstrings_in(&mut c.body, env.clone());
+                }
+            }
+            _ => {}
+        }
+        match &body[i] {
+            ast::Stmt::Assign(v, e) => match place_of(e, &env) {
+                Some(pl) if matches!(e, ast::Expr::PtrAdd(..) | ast::Expr::Var(_)) => {
+                    env.insert(v.clone(), pl);
+                }
+                _ => {
+                    env.remove(v);
+                }
+            },
+            ast::Stmt::Store { ptr, val, .. } => {
+                if let Some(pl) = place_of(ptr, &env) {
+                    stores.insert(pl, (i, val.clone()));
+                }
+            }
+            st => {
+                // what a nested block or a call defines is no longer a known place
+                st.walk(&mut |s| {
+                    for v in s.defines() {
+                        env.remove(v);
+                    }
+                });
+            }
+        }
+    }
+    remove.sort_unstable();
+    remove.dedup();
+    for i in remove.into_iter().rev() {
+        body.remove(i);
+    }
+}
+
 /// Go's string runtime calls in the terms of the source:
-/// - `runtime.concatstringN(buf, a, b, ..)` (2 to 4 operands) is `a + b + ..`
+/// - `runtime.concatstringN(buf, a, b, ..)` (2 or more operands) is `a + b + ..`
 /// - `runtime.memequal(p, q, n)` is `memcmp(p, q, n) == 0`
 /// - `runtime.cmpstring(a, b)` takes its operands as strings
 ///
@@ -564,7 +689,7 @@ fn rewrite_string_call(e: &mut ast::Expr) {
         n => n
             .strip_prefix("runtime_concatstring")
             .and_then(|c| c.parse::<usize>().ok())
-            .filter(|c| (2..=4).contains(c))
+            .filter(|c| *c >= 2)
             .and_then(|c| go_strings(args.get(1..)?, c))
             .and_then(|s| {
                 s.into_iter()
@@ -3173,7 +3298,7 @@ mod tests {
             )
         );
 
-        // too few arguments, five operands (they spill to the stack): left alone
+        // too few arguments: left alone
         let short = call(
             "runtime_concatstring2",
             vec![var("buf"), var("p"), var("n")],
@@ -3185,6 +3310,20 @@ mod tests {
         let mut e = five.clone();
         rewrite_string_call(&mut e);
         assert_eq!(e, five);
+
+        // five operands: the last two strings come from the stack, but the call lists them all
+        let mut args = vec![var("buf")];
+        for i in 0..5 {
+            args.push(var(&format!("p{i}")));
+            args.push(var(&format!("n{i}")));
+        }
+        let mut e = call("runtime_concatstring5", args);
+        rewrite_string_call(&mut e);
+        let mut want = str_of("p0", "n0");
+        for i in 1..5 {
+            want = E::bin(BinOp::Add, want, str_of(&format!("p{i}"), &format!("n{i}")));
+        }
+        assert_eq!(e, want);
 
         let mut e = call(
             "runtime_memequal",

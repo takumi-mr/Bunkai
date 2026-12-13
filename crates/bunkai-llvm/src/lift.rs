@@ -385,6 +385,22 @@ impl Lifter<'_> {
         t
     }
 
+    /// The name that decides what a call to `a` clobbers: for the entry into the middle of
+    /// `runtime.duffzero` / `duffcopy` (Go jumps into the unrolled body), the function itself.
+    fn callee_name(&self, a: u64) -> String {
+        let name = self.name_of(a);
+        if self.abi.name == "go"
+            && name.starts_with("sub_")
+            && let Some(f) = self.prog.functions.values().find(|f| {
+                matches!(f.name.as_str(), "runtime.duffzero" | "runtime.duffcopy")
+                    && (f.addr..f.addr + f.size).contains(&a)
+            })
+        {
+            return f.name.clone();
+        }
+        name
+    }
+
     fn name_of(&self, a: u64) -> String {
         self.prog
             .labels
@@ -393,6 +409,20 @@ impl Lifter<'_> {
             .or_else(|| self.prog.functions.get(&a).map(|f| f.name.clone()))
             .unwrap_or_else(|| format!("sub_{a:x}"))
     }
+    /// `runtime.concatstringN` with five or more strings: the buffer and four strings fill the
+    /// nine argument registers, the other strings (two words each) are passed on the stack.
+    fn go_concat_stack_words(&self, a: u64) -> Option<usize> {
+        if self.abi.name != "go" {
+            return None;
+        }
+        let name = self.name_of(a);
+        let n: usize = crate::abi::strip_go_abi(&name)
+            .strip_prefix("runtime.concatstring")?
+            .parse()
+            .ok()?;
+        (n >= 5).then(|| 2 * (n - 4))
+    }
+
     /// Stack arguments of a function of the binary; `None` for imports and unknown targets.
     fn callee_stack_params(&mut self, a: u64) -> Option<usize> {
         let g = self.prog.functions.get(&a)?;
@@ -471,7 +501,11 @@ impl Lifter<'_> {
                 )
             } else {
                 let word = self.word();
-                let count = self.abi.args.len() + self.callee_stack_params(a).unwrap_or(0);
+                let count = self.abi.args.len()
+                    + self
+                        .go_concat_stack_words(a)
+                        .or_else(|| self.callee_stack_params(a))
+                        .unwrap_or(0);
                 let params = vec![word.as_str(); count].join(", ");
                 (word, params)
             };
@@ -1157,7 +1191,8 @@ impl Lifter<'_> {
     /// Values of the stack arguments of a call to `target` (`tail`: a `jmp`, so they sit where
     /// the return address of this function's own frame says, one slot higher on x86-64).
     fn stack_arguments(&mut self, target: Option<u64>, tail: bool) -> Vec<String> {
-        let Some(shadow) = self.abi.stack_args else {
+        let go_extra = target.and_then(|a| self.go_concat_stack_words(a));
+        let Some(shadow) = self.abi.stack_args.or(go_extra.map(|_| 0)) else {
             return vec![];
         };
         let word_bits = self.registers.map_or(64, |r| r.bits);
@@ -1169,7 +1204,7 @@ impl Lifter<'_> {
                 .rsp
                 .map(|r| r + shadow + if tail { step } else { 0 })
         };
-        let known = target.and_then(|a| self.callee_stack_params(a));
+        let known = go_extra.or_else(|| target.and_then(|a| self.callee_stack_params(a)));
         let n = known.unwrap_or_else(|| match first {
             Some(first) if !tail => (0..MAX_STACK_ARGS)
                 .map(|k| first + step * k)
@@ -1215,7 +1250,7 @@ impl Lifter<'_> {
             args.push(format!("{word} {v}"));
         }
         self.outgoing.clear();
-        let custom = target.and_then(|tg| (self.abi.custom_clobbers)(&self.name_of(tg)));
+        let custom = target.and_then(|tg| (self.abi.custom_clobbers)(&self.callee_name(tg)));
         let r = self.calc(format!("call {word} {callee}({})", args.join(", ")));
         if let Some(only) = custom {
             if let Some(&first) = only.first() {
