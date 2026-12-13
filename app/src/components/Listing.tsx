@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { displayComment } from "../insn";
 import { useEmu } from "../emu/store";
@@ -44,6 +44,21 @@ export function Listing() {
     return m;
   }, [vulns, t]);
   const toggleBreakpoint = useEmu(s => s.toggleBreakpoint);
+  const emuReady = useEmu(s => s.status === "ready");
+  const runTo = useEmu(s => s.runTo);
+  const setPc = useEmu(s => s.setPc);
+  // the right-click menu of an instruction while the emulator is open
+  const [menu, setMenu] = useState<{ x: number; y: number; addr: string } | null>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    window.addEventListener("click", close);
+    window.addEventListener("blur", close);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("blur", close);
+    };
+  }, [menu]);
 
   const rows = useMemo((): Row[] => {
     if (!func) return [];
@@ -154,6 +169,12 @@ export function Listing() {
               title={mark?.text}
               onClick={() => select(ins.a)}
               onDoubleClick={() => ins.t && go(ins.t)}
+              onContextMenu={e => {
+                if (!emuOpen) return;
+                e.preventDefault();
+                select(ins.a);
+                setMenu({ x: e.clientX, y: e.clientY, addr: ins.a });
+              }}
             >
               {emuOpen && (
                 <span
@@ -179,6 +200,17 @@ export function Listing() {
           );
         })}
       </div>
+      {menu && (
+        <div className="ctx" style={{ left: menu.x, top: menu.y }}>
+          <button disabled={!emuReady} onClick={() => runTo(menu.addr)}>
+            {t("emu.runToHere")}
+          </button>
+          <button disabled={!emuReady} onClick={() => setPc(menu.addr)}>
+            {t("emu.setPcHere")}
+          </button>
+          <button onClick={() => toggleBreakpoint(menu.addr)}>{t("emu.breakpointTitle")}</button>
+        </div>
+      )}
     </div>
   );
 }

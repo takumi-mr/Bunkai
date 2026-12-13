@@ -48,6 +48,12 @@ export function EmuPanel() {
         <button onClick={() => e.step()} disabled={!ready} title={t("emu.stepTitle")}>
           {t("emu.step")}
         </button>
+        <button onClick={() => e.stepOver()} disabled={!ready} title={t("emu.stepOverTitle")}>
+          {t("emu.stepOver")}
+        </button>
+        <button onClick={() => e.stepOut()} disabled={!ready} title={t("emu.stepOutTitle")}>
+          {t("emu.stepOut")}
+        </button>
         {running ? (
           <button onClick={() => e.pause()} title={t("emu.pauseTitle")}>
             {t("emu.pause")}

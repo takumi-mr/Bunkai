@@ -17,6 +17,7 @@ interface Exports {
   emu_write(h: number, addr: bigint, len: number): number;
   emu_read(h: number, addr: bigint, len: number): number;
   emu_run(h: number, max: number): number;
+  emu_goal(h: number, kind: number, addr: bigint): void;
   emu_info(h: number): bigint;
   emu_steps(h: number): bigint;
   emu_pc(h: number): bigint;
@@ -34,8 +35,21 @@ interface Exports {
 }
 
 /** Why a run returned: the order of `Stop` in the Rust crate. */
-export const STOPS = ["limit", "breakpoint", "watch", "exited", "fault", "illegal", "trap", "misaligned"] as const;
+export const STOPS = [
+  "limit",
+  "breakpoint",
+  "watch",
+  "exited",
+  "fault",
+  "illegal",
+  "trap",
+  "misaligned",
+  "reached",
+] as const;
 export type StopKind = (typeof STOPS)[number];
+
+/** where the next runs head for, besides breakpoints: see `Goal` in the Rust crate */
+export type Goal = "none" | "over" | "out" | { to: bigint };
 
 /** what a watchpoint reacts to */
 export const WATCH_READ = 1;
@@ -121,6 +135,11 @@ export class Emulator {
   /** execute up to `max` instructions; returns the index into `STOPS` */
   run(max: number): StopKind {
     return STOPS[this.x.emu_run(this.h, max)] ?? "fault";
+  }
+  /** make the next runs head for a goal; they end with the stop `reached` */
+  setGoal(goal: Goal) {
+    if (typeof goal === "object") this.x.emu_goal(this.h, 3, goal.to);
+    else this.x.emu_goal(this.h, goal === "over" ? 1 : goal === "out" ? 2 : 0, 0n);
   }
   /** the address, word or exit code that goes with the last stop */
   info(): bigint {

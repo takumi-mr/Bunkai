@@ -4,7 +4,7 @@
 //! Not emulated yet: CSRs, atomics, floating point (including the compressed loads and
 //! stores of floating-point registers). Such instructions stop the program as illegal.
 
-use crate::cpu::{Cpu, Trap};
+use crate::cpu::{Cpu, Flow, Trap};
 use crate::memory::{Fault, Memory};
 
 pub const NAMES: [&str; 32] = [
@@ -43,6 +43,26 @@ fn imm_j(raw: u32) -> u32 {
 }
 
 impl Rv32 {
+    /// The instruction at the pc as a 32-bit word (a compressed one is expanded) and its
+    /// length in bytes.
+    fn fetch(&self, mem: &Memory) -> Result<(u32, u32), Trap> {
+        if self.pc & 1 != 0 {
+            return Err(Trap::Misaligned(self.pc as u64));
+        }
+        let mut half = [0; 2];
+        mem.fetch(self.pc as u64, &mut half)?;
+        let low = u16::from_le_bytes(half);
+        if low & 3 == 3 {
+            // the second half is fetched on its own: the instruction may end a mapping
+            mem.fetch(self.pc as u64 + 2, &mut half)?;
+            Ok(((u16::from_le_bytes(half) as u32) << 16 | low as u32, 4))
+        } else {
+            // a compressed instruction is the same operation as a 32-bit one
+            let raw = expand(low).ok_or(Trap::Illegal(low as u32))?;
+            Ok((raw, 2))
+        }
+    }
+
     fn set(&mut self, rd: usize, v: u32) {
         if rd != 0 {
             self.x[rd] = v;
@@ -365,21 +385,28 @@ impl Cpu for Rv32 {
         self.pc = pc as u32;
     }
 
-    fn step(&mut self, mem: &mut Memory) -> Result<(), Trap> {
-        if self.pc & 1 != 0 {
-            return Err(Trap::Misaligned(self.pc as u64));
+    fn flow(&self, mem: &Memory) -> Flow {
+        match self.fetch(mem) {
+            // `jal` / `jalr` that link to ra (or the alternate link register t0)
+            Ok((raw, _))
+                if matches!(raw & 0x7f, 0x6f | 0x67) && matches!((raw >> 7) & 31, 1 | 5) =>
+            {
+                Flow::Call
+            }
+            // `jalr` that drops the link and jumps to ra (or t0): `ret`
+            Ok((raw, _))
+                if raw & 0x7f == 0x67
+                    && (raw >> 7) & 31 == 0
+                    && matches!((raw >> 15) & 31, 1 | 5) =>
+            {
+                Flow::Return
+            }
+            _ => Flow::Other,
         }
-        let mut half = [0; 2];
-        mem.fetch(self.pc as u64, &mut half)?;
-        let low = u16::from_le_bytes(half);
-        let (raw, len) = if low & 3 == 3 {
-            // the second half is fetched on its own: the instruction may end a mapping
-            mem.fetch(self.pc as u64 + 2, &mut half)?;
-            ((u16::from_le_bytes(half) as u32) << 16 | low as u32, 4)
-        } else {
-            // a compressed instruction is the same operation as a 32-bit one
-            (expand(low).ok_or(Trap::Illegal(low as u32))?, 2)
-        };
+    }
+
+    fn step(&mut self, mem: &mut Memory) -> Result<(), Trap> {
+        let (raw, len) = self.fetch(mem)?;
         let rd = (raw >> 7) as usize & 31;
         let next = self.pc.wrapping_add(len);
         match raw & 0x7f {
