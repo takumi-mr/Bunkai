@@ -32,6 +32,41 @@ m:
 }
 
 #[test]
+fn phi_copies_map_to_their_edge_or_inlined_value() {
+    let ir = r#"
+define i64 @choose(i1 %flag, i64 %x) {
+entry:
+  br i1 %flag, label %join, label %other, !dbg !1
+other:
+  %next = add i64 %x, 7, !dbg !2
+  br label %join, !dbg !3
+join:
+  %r = phi i64 [ %x, %entry ], [ %next, %other ], !dbg !4
+  ret i64 %r, !dbg !5
+}
+!1 = !DILocation(line: 10, scope: !0)
+!2 = !DILocation(line: 20, scope: !0)
+!3 = !DILocation(line: 30, scope: !0)
+!4 = !DILocation(line: 40, scope: !0)
+!5 = !DILocation(line: 50, scope: !0)
+"#;
+    for (input, copy_loc) in [(ir.to_owned(), 10), (ir.replace(", !dbg !1", ""), 40)] {
+        let functions = decompile(&input, &Options::default()).unwrap();
+        let (text, locations) = functions[0].to_c_mapped();
+        let loc = |needle: &str| {
+            text.lines()
+                .zip(&locations)
+                .find(|(line, _)| line.contains(needle))
+                .unwrap_or_else(|| panic!("missing `{needle}` in:\n{text}"))
+                .1
+        };
+        assert_eq!(*loc("= x;"), Some(copy_loc), "{text}");
+        assert_eq!(*loc("= x + 7;"), Some(20), "{text}");
+        assert_eq!(*loc("return"), Some(50), "{text}");
+    }
+}
+
+#[test]
 fn while_loop() {
     let out = c(r#"
 define i64 @len(i64 %arg_rdi) {
