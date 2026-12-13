@@ -233,6 +233,7 @@ fn split_one(g: &mut Func, label: &str, conditional: bool) -> bool {
         .collect();
     for (k, &p) in preds.iter().skip(1).enumerate() {
         let plabel = g.blocks[p].label.clone();
+        let edge_loc = g.blocks[p].term_loc;
         let mut n = k + 1;
         let (new_label, suffix) = loop {
             let suffix = format!("_d{n}");
@@ -262,6 +263,7 @@ fn split_one(g: &mut Func, label: &str, conditional: bool) -> bool {
             if let Op::Phi { incoming } = &i.op {
                 let from_p = incoming.iter().find(|(_, l)| *l == plabel);
                 i.op = Op::Copy(from_p.map_or(Value::Undef, |x| x.0.clone()));
+                i.loc = edge_loc.or(i.loc);
             }
             each_value(&mut i.op, &mut |v| rename(v));
             if let Some(d) = &mut i.dest {
@@ -294,9 +296,11 @@ fn split_one(g: &mut Func, label: &str, conditional: bool) -> bool {
         g.blocks.push(copy);
     }
     // the block itself is entered from one block now
+    let edge_loc = g.blocks[preds[0]].term_loc;
     for i in &mut g.blocks[ti].insts {
         if let Op::Phi { incoming } = &i.op {
             i.op = Op::Copy(incoming.first().map_or(Value::Undef, |x| x.0.clone()));
+            i.loc = edge_loc.or(i.loc);
         }
     }
     true
