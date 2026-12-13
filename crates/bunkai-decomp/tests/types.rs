@@ -61,6 +61,109 @@ define void @set(i64 %rdi, i64 %rsi) {
     assert!(out.contains("rdi->field_8 = 7;"), "{out}");
 }
 
+const LIBRARY_FIELDS: &str = r#"
+define void @fill(i64 %rdi, i64 %name, i64 %mode) {
+  %a = inttoptr i64 %rdi to ptr
+  %p = add i64 %rdi, 8
+  %b = inttoptr i64 %p to ptr
+  store i64 0, ptr %a
+  %label = call i64 @strdup(i64 %name)
+  store i64 %label, ptr %a
+  %file = call i64 @fopen(i64 %name, i64 %mode)
+  store i64 %file, ptr %b
+  call void @use_file(i64 %file)
+  %len = call i64 @read_label(i64 %rdi)
+  ret void
+}
+
+define i64 @read_label(i64 %rdi) {
+  %a = inttoptr i64 %rdi to ptr
+  %label = load i64, ptr %a
+  %p = add i64 %rdi, 8
+  %b = inttoptr i64 %p to ptr
+  %file = load i64, ptr %b
+  call void @use_file(i64 %file)
+  %len = call i64 @strlen(i64 %label)
+  ret i64 %len
+}
+"#;
+
+#[test]
+fn library_returns_type_shared_pointer_fields() {
+    let output = shared(LIBRARY_FIELDS, &[]);
+    for out in &output {
+        assert!(out.contains("char *field_0;"), "{out}");
+        assert!(out.contains("FILE *field_8;"), "{out}");
+    }
+
+    let edit = structs::Edit {
+        fields: [(
+            0,
+            structs::FieldEdit {
+                ty: Some("void *".into()),
+                ..Default::default()
+            },
+        )]
+        .into(),
+        sites: [(0, "rdi".into())].into(),
+        ..Default::default()
+    };
+    for out in shared(LIBRARY_FIELDS, &[edit]) {
+        assert!(out.contains("void *field_0;"), "{out}");
+    }
+}
+
+#[test]
+fn all_nonnull_writes_must_support_the_pointer_type() {
+    for (store, typed) in [
+        (
+            "%other = call i64 @getenv(i64 %name)\n  store i64 %other, ptr %a",
+            true,
+        ),
+        (
+            "%other = call i64 @fopen(i64 %name, i64 %mode)\n  store i64 %other, ptr %a",
+            false,
+        ),
+        ("store i64 %mode, ptr %a", false),
+        ("store i64 1, ptr %a", false),
+    ] {
+        let ir = LIBRARY_FIELDS.replace("store i64 0, ptr %a", store);
+        let output = shared(&ir, &[]);
+        for out in &output {
+            assert_eq!(out.contains("char *field_0;"), typed, "{out}");
+            assert!(out.contains("FILE *field_8;"), "{out}");
+        }
+    }
+}
+
+#[test]
+fn pointer_stores_use_the_target_width() {
+    let ir = r#"
+define void @fill(i32 %p, ptr %name) {
+  %a = inttoptr i32 %p to ptr
+  %label = call ptr @strdup(ptr %name)
+  store ptr %label, ptr %a
+  %b = add i32 %p, 4
+  %n = inttoptr i32 %b to ptr
+  store i32 7, ptr %n
+  ret void
+}
+"#;
+    let model = DataModel::ILP32;
+    let mut functions = decompile(
+        ir,
+        &Options {
+            model: Some(model),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    structs::recover(&mut functions[0], &model);
+    let out = functions[0].to_c();
+    assert!(out.contains("char *field_0;"), "{out}");
+    assert!(out.contains("field_4;"), "{out}");
+}
+
 #[test]
 fn arrays_and_contradictions_are_left_alone() {
     // a variable index

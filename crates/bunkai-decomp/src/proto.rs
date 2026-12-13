@@ -34,13 +34,8 @@ fn table() -> &'static HashMap<&'static str, &'static Decl> {
 /// A type written in C, as the table spells it.
 fn resolve(t: &str, m: &DataModel) -> Ty {
     let t = t.trim();
-    if t.ends_with('*') {
-        let norm = t.replace("* *", "**");
-        return if norm == "void *" || norm == "const void *" {
-            Ty::Ptr
-        } else {
-            Ty::Other(norm)
-        };
+    if let Some(ty) = pointer_type(t) {
+        return ty;
     }
     match t {
         "void" => Ty::Void,
@@ -57,16 +52,34 @@ fn resolve(t: &str, m: &DataModel) -> Ty {
     }
 }
 
+fn pointer_type(t: &str) -> Option<Ty> {
+    let spelling = t.ends_with('*').then(|| t.replace("* *", "**"))?;
+    Some(match spelling.as_str() {
+        "void *" | "const void *" => Ty::Ptr,
+        _ => Ty::Other(spelling),
+    })
+}
+
+fn declaration(name: &str) -> Option<&'static Decl> {
+    // The Universal CRT exports `free` to applications as `_o_free`.
+    table()
+        .get(name.strip_prefix("_o_").unwrap_or(name))
+        .copied()
+}
+
 /// The prototype of a library function, with integer types of the given data model.
 pub fn lookup(name: &str, m: &DataModel) -> Option<Proto> {
-    // the Universal CRT exports `free` to applications as `_o_free`
-    let name = name.strip_prefix("_o_").unwrap_or(name);
-    let d = table().get(name)?;
+    let d = declaration(name)?;
     Some(Proto {
         ret: resolve(d.ret, m),
         params: d.params.iter().map(|p| resolve(p, m)).collect(),
         variadic: d.variadic,
     })
+}
+
+/// A catalog result with a specific pointee type, independent of the data model.
+pub(crate) fn typed_pointer_result(name: &str) -> Option<Ty> {
+    pointer_type(declaration(name)?.ret.trim()).filter(|ty| *ty != Ty::Ptr)
 }
 
 /// Windows handles: pointers whose spelling does not say so.

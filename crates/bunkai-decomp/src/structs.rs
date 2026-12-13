@@ -25,6 +25,7 @@
 
 use crate::ast::{BinOp, Expr, Field, Function, Stmt, Struct, Ty};
 use crate::datamodel::DataModel;
+use crate::proto;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -78,6 +79,12 @@ enum Source {
     Field(usize, u64),
 }
 
+#[derive(Debug, Clone)]
+enum FieldWrite {
+    Call(String),
+    Other,
+}
+
 /// What one function does with its pointer-sized variables. Variables copied into
 /// each other form a group, and the rest speaks of groups.
 #[derive(Debug, Clone, Default)]
@@ -100,6 +107,8 @@ pub struct Facts {
     returned_calls: Vec<String>,
     /// (group, offset, group): the field holds a pointer of that group
     links: Vec<(usize, u64, usize)>,
+    /// (group, byte offset, origin) of each non-null, pointer-sized store.
+    writes: Vec<(usize, u64, FieldWrite)>,
 }
 
 /// Collects the accesses by variable, before the groups are known.
@@ -129,12 +138,14 @@ impl Uses {
         }
     }
 
-    fn expr(&mut self, e: &Expr) {
+    fn expr(&mut self, e: &Expr, pointer: u32) {
         let mut found = vec![];
         e.walk(&mut |x| found.push(x.clone()));
         for x in found {
             match &x {
-                Expr::Deref { ty, signed, ptr } => self.access(ptr, ty.bits(), Some(*signed)),
+                Expr::Deref { ty, signed, ptr } => {
+                    self.access(ptr, access_width(ty, pointer), Some(*signed))
+                }
                 Expr::Bin(op, a, b) => {
                     let constant_offset = matches!(op, BinOp::Add | BinOp::Sub)
                         && matches!((&**a, &**b), (Expr::Var(_), Expr::Int(_)));
@@ -175,6 +186,44 @@ fn candidate(t: &Ty, pointer: u32) -> bool {
     matches!(t, Ty::Ptr) || matches!(t, Ty::Int(b) | Ty::UInt(b) if *b == pointer)
 }
 
+fn access_width(ty: &Ty, pointer: u32) -> u32 {
+    if *ty == Ty::Ptr { pointer } else { ty.bits() }
+}
+
+/// Trace copies of a call result through locals with one definition. A null
+/// store leaves the field unconstrained. Any other store needs its own evidence.
+fn field_write<'a>(
+    mut value: &'a Expr,
+    definitions: &HashMap<&str, Option<&'a Expr>>,
+    pointer: u32,
+) -> Option<FieldWrite> {
+    for _ in 0..=definitions.len() {
+        while let Expr::Cast { ty, e, .. } = value {
+            if !proto::is_pointer(ty)
+                && !matches!(ty, Ty::Int(bits) | Ty::UInt(bits) if *bits == pointer)
+            {
+                return Some(FieldWrite::Other);
+            }
+            value = e;
+        }
+        match value {
+            Expr::Int(0) => return None,
+            Expr::Var(name) => match definitions.get(name.as_str()).copied().flatten() {
+                Some(e) => value = e,
+                None => break,
+            },
+            Expr::Call { callee, .. } => {
+                if let Expr::Global(name) = &**callee {
+                    return Some(FieldWrite::Call(name.clone()));
+                }
+                break;
+            }
+            _ => break,
+        }
+    }
+    Some(FieldWrite::Other)
+}
+
 /// What `f` does with its pointers. `pointer` is the width of an address in bits.
 pub fn facts(f: &Function, pointer: u32) -> Facts {
     let mut uses = Uses::default();
@@ -190,11 +239,28 @@ pub fn facts(f: &Function, pointer: u32) -> Facts {
     for s in &f.body {
         s.walk(&mut |x| statements.push(x.clone()));
     }
+    // Parameters have an incoming value in addition to any assignment in the body.
+    let mut definitions: HashMap<&str, Option<&Expr>> = f
+        .params
+        .iter()
+        .map(|(name, _)| (name.as_str(), None))
+        .collect();
     for s in &statements {
         if let Stmt::Store { ty, ptr, .. } = s {
-            uses.access(ptr, ty.bits(), None);
+            uses.access(ptr, access_width(ty, pointer), None);
         }
-        s.each_expr_shallow(&mut |e| uses.expr(e));
+        for name in s.defines() {
+            let value = match s {
+                Stmt::Assign(_, e) => Some(e),
+                Stmt::Results(names, e) if names.first() == Some(name) => Some(e),
+                _ => None,
+            };
+            definitions
+                .entry(name)
+                .and_modify(|known| *known = None)
+                .or_insert(value);
+        }
+        s.each_expr_shallow(&mut |e| uses.expr(e, pointer));
     }
     // A copy joins two variables only if one of them is dereferenced or meets a call:
     // a chain of plain copies (a merged result) often brings unrelated pointers together.
@@ -243,7 +309,7 @@ pub fn facts(f: &Function, pointer: u32) -> Facts {
     let of = |v: &str| var.get(v).map(|&x| group[x]);
     let source = |e: &Expr| match uncast(e) {
         Expr::Var(v) => of(v).map(Source::Group),
-        Expr::Deref { ty, ptr, .. } if ty.bits() == pointer => {
+        Expr::Deref { ty, ptr, .. } if access_width(ty, pointer) == pointer => {
             let (v, offset) = split(ptr)?;
             Some(Source::Field(of(v)?, u64::try_from(offset).ok()?))
         }
@@ -296,16 +362,21 @@ pub fn facts(f: &Function, pointer: u32) -> Facts {
                     }
                 }
             }
-            Stmt::Store {
-                ptr,
-                val: Expr::Var(v),
-                ..
-            } => {
+            Stmt::Store { ptr, val, ty } => {
                 if let Some((base, offset)) = split(ptr)
-                    && let (Some(owner), Some(g)) = (of(base), of(v))
+                    && let Some(owner) = of(base)
                     && let Ok(offset) = u64::try_from(offset)
                 {
-                    out.links.push((owner, offset, g));
+                    if let Expr::Var(v) = val
+                        && let Some(g) = of(v)
+                    {
+                        out.links.push((owner, offset, g));
+                    }
+                    if access_width(ty, pointer) == pointer
+                        && let Some(write) = field_write(val, &definitions, pointer)
+                    {
+                        out.writes.push((owner, offset, write));
+                    }
                 }
             }
             Stmt::Return(Some(e)) => match uncast(e) {
@@ -460,6 +531,7 @@ struct Class {
     layout: Layout,
     /// offset of a pointer field -> the structure it points to
     links: BTreeMap<u64, usize>,
+    pointer_fields: BTreeMap<u64, Ty>,
     /// the variables that point to it
     sites: Vec<Site>,
 }
@@ -481,6 +553,26 @@ pub fn solve(
     functions: &[(u64, Facts)],
     resolve: &dyn Fn(&str) -> Option<u64>,
     pointer: u32,
+) -> Table {
+    solve_inner(functions, resolve, pointer, true)
+}
+
+/// Recover one function's structures on their own. Use known call targets only
+/// to distinguish local functions from catalog functions.
+pub fn solve_one(
+    address: u64,
+    facts: Facts,
+    resolve: &dyn Fn(&str) -> Option<u64>,
+    pointer: u32,
+) -> Table {
+    solve_inner(&[(address, facts)], resolve, pointer, false)
+}
+
+fn solve_inner(
+    functions: &[(u64, Facts)],
+    resolve: &dyn Fn(&str) -> Option<u64>,
+    pointer: u32,
+    share_calls: bool,
 ) -> Table {
     let mut functions: Vec<&(u64, Facts)> = functions.iter().collect();
     functions.sort_by_key(|f| f.0);
@@ -511,6 +603,9 @@ pub fn solve(
 
     // callee side of a call: a parameter's group, or the return value
     let callee = |name: &str| {
+        if !share_calls {
+            return None;
+        }
         let (b, k) = *base.get(&resolve(name)?)?;
         Some((b, &functions[k].1))
     };
@@ -593,6 +688,7 @@ pub fn solve(
                 table.classes.push(Class {
                     layout,
                     links: BTreeMap::new(),
+                    pointer_fields: BTreeMap::new(),
                     sites: vec![],
                 });
                 table.classes.len() - 1
@@ -623,6 +719,40 @@ pub fn solve(
                 .is_some_and(|f| f.0 == pointer)
         {
             targets.entry((o, offset)).or_default().insert(v);
+        }
+    }
+    let mut pointer_fields: BTreeMap<(usize, u64), Option<Ty>> = BTreeMap::new();
+    for (addr, f) in &functions {
+        let b = base[addr].0;
+        for (owner, offset, write) in &f.writes {
+            let root = sets.find(b + owner);
+            let Some(&class) = class_of.get(&root) else {
+                continue;
+            };
+            let key = (class, *offset);
+            if targets.contains_key(&key)
+                || !table.classes[class]
+                    .layout
+                    .get(offset)
+                    .is_some_and(|f| f.0 == pointer)
+            {
+                continue;
+            }
+            let ty = match write {
+                FieldWrite::Call(name) if resolve(name).is_none() => {
+                    proto::typed_pointer_result(name)
+                }
+                _ => None,
+            };
+            let entry = pointer_fields.entry(key).or_insert_with(|| ty.clone());
+            if *entry != ty {
+                *entry = None;
+            }
+        }
+    }
+    for ((class, offset), ty) in pointer_fields {
+        if let Some(ty) = ty {
+            table.classes[class].pointer_fields.insert(offset, ty);
         }
     }
     for ((owner, offset), t) in targets {
@@ -863,6 +993,12 @@ impl Table {
                         .and_then(|s| field_type_of(s.ty.as_deref()?, model).ok())
                         .filter(|t| t.1 == bits)
                         .map(|(text, _, signed)| (Ty::Other(text), signed))
+                        .or_else(|| {
+                            class
+                                .pointer_fields
+                                .get(&offset)
+                                .map(|ty| (ty.clone(), None))
+                        })
                         .unwrap_or_else(|| match class.links.get(&offset) {
                             Some(&t) => (pointer_to(t), None),
                             None if signed => (Ty::Int(bits), Some(true)),
@@ -1000,6 +1136,11 @@ impl Table {
 
 /// Recover the structures of one function on its own.
 pub fn recover(f: &mut Function, model: &DataModel) {
-    let table = solve(&[(0, facts(f, model.pointer))], &|_| None, model.pointer);
+    let table = solve_one(
+        0,
+        facts(f, model.pointer),
+        &|name| (name == f.name).then_some(0),
+        model.pointer,
+    );
     table.apply(f, 0, &[], model);
 }
