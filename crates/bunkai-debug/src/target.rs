@@ -34,6 +34,53 @@ pub enum StopReason {
     Running,
 }
 
+/// What a watchpoint stops on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchKind {
+    Write,
+    Read,
+    /// reads and writes
+    Access,
+}
+
+impl WatchKind {
+    pub fn parse(s: &str) -> Option<WatchKind> {
+        match s {
+            "write" | "w" => Some(WatchKind::Write),
+            "read" | "r" => Some(WatchKind::Read),
+            "access" | "rw" | "a" => Some(WatchKind::Access),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            WatchKind::Write => "write",
+            WatchKind::Read => "read",
+            WatchKind::Access => "access",
+        }
+    }
+}
+
+/// A breakpoint or watchpoint the debugger inserted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Point {
+    Breakpoint { addr: u64, hardware: bool },
+    Watchpoint { addr: u64, len: u64, on: WatchKind },
+}
+
+/// A thread of the target (a process thread, or a core of a multi-core chip).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Thread {
+    /// the target's id, as the stub writes it (hex, `p<pid>.<tid>` with multiprocess)
+    pub id: String,
+    pub name: Option<String>,
+    /// the thread that register and memory accesses use
+    pub current: bool,
+}
+
 /// A halted-mode debugger connection.
 pub trait DebugTarget: Send {
     fn describe(&self) -> String;
@@ -46,6 +93,34 @@ pub trait DebugTarget: Send {
     fn write_memory(&mut self, addr: u64, data: &[u8]) -> Result<(), String>;
     fn set_breakpoint(&mut self, addr: u64) -> Result<(), String>;
     fn remove_breakpoint(&mut self, addr: u64) -> Result<(), String>;
+    /// A breakpoint in the debug unit of the processor: works on code in flash or ROM,
+    /// but the processor has only a few (often 2-8).
+    fn set_hw_breakpoint(&mut self, addr: u64) -> Result<(), String> {
+        let _ = addr;
+        Err("hardware breakpoints are not supported by this target".into())
+    }
+    /// Stop when the program accesses `len` bytes at `addr` (hardware, so few and with
+    /// alignment rules of the processor).
+    fn set_watchpoint(&mut self, addr: u64, len: u64, on: WatchKind) -> Result<(), String> {
+        let _ = (addr, len, on);
+        Err("watchpoints are not supported by this target".into())
+    }
+    fn remove_watchpoint(&mut self, addr: u64, len: u64, on: WatchKind) -> Result<(), String> {
+        let _ = (addr, len, on);
+        Err("watchpoints are not supported by this target".into())
+    }
+    /// Breakpoints and watchpoints inserted through this connection.
+    fn points(&self) -> Vec<Point> {
+        vec![]
+    }
+    fn threads(&mut self) -> Result<Vec<Thread>, String> {
+        Ok(vec![])
+    }
+    /// Make `id` the thread for registers, memory and stepping, until the target stops again.
+    fn select_thread(&mut self, id: &str) -> Result<(), String> {
+        let _ = id;
+        Err("this target has no threads to select".into())
+    }
     /// Resume; interrupt and return [`StopReason::Timeout`] if no stop within `timeout`.
     fn cont(&mut self, timeout: Duration) -> Result<StopReason, String>;
     fn step(&mut self) -> Result<StopReason, String>;
