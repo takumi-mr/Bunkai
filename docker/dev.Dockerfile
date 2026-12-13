@@ -4,6 +4,8 @@
 # other `docker:*` tasks run in it with the repository mounted at /work.
 FROM ubuntu:24.04
 
+# golang-go is for building Go programs to look at (the Go decompiler), not for tests.
+
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -12,6 +14,7 @@ RUN apt-get update \
         llvm-18 llvm-18-dev libpolly-18-dev libzstd-dev zlib1g-dev \
         gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
         gcc-riscv64-linux-gnu libc6-dev-riscv64-cross \
+        golang-go \
     && rm -rf /var/lib/apt/lists/*
 
 ENV RUSTUP_HOME=/usr/local/rustup \
