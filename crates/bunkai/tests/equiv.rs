@@ -167,6 +167,51 @@ const CASES: &[(&str, &str)] = &[
     ),
 ];
 
+/// Cases that every compiler and optimization level must lift and compare.
+/// Recompiled C takes the aggregate's integer register slots as separate words.
+/// Floating-point results go through memory to check fractions and signed zero.
+const REQUIRED_CASES: &[(&str, &str)] = &[
+    (
+        "float32_ops",
+        r#"float in[3] = { fp_input(it), fp_input(it + 1), fp_input(it + 2) };
+           float lhs = 0, rhs = 0;
+           if (in[2] == 0) in[2] = 1;
+           float32_ops(&lhs, &in[0], &in[1], &in[2]); D(float32_ops)(&rhs, &in[0], &in[1], &in[2]);
+           CHECK(name, memcmp(&lhs, &rhs, sizeof lhs), 0);"#,
+    ),
+    (
+        "float64_ops",
+        r#"double in[3] = { fp_input(it), fp_input(it + 1), fp_input(it + 2) };
+           double lhs = 0, rhs = 0;
+           if (in[2] == 0) in[2] = 1;
+           float64_ops(&lhs, &in[0], &in[1], &in[2]); D(float64_ops)(&rhs, &in[0], &in[1], &in[2]);
+           CHECK(name, memcmp(&lhs, &rhs, sizeof lhs), 0);"#,
+    ),
+    (
+        "wide_mul",
+        r#"uint64_t a = rnd(), b = rnd(), lhs[2] = {0}, rhs[2] = {0};
+           wide_mul(a, b, lhs); D(wide_mul)(a, b, rhs);
+           CHECK(name, lhs[0], rhs[0]); CHECK(name, lhs[1], rhs[1]);"#,
+    ),
+    (
+        "pair_score",
+        r#"struct value_pair value = { (uint64_t)rnd(), (uint64_t)rnd() }; uint64_t key = rnd();
+           CHECK(name, pair_score(value, key), D(pair_score)(value.first, value.second, key));"#,
+    ),
+];
+
+// AArch64 ADC is not lifted yet and one x86-64 lowering loses the carry.
+// The RISC-V case checks both halves of the input and output, including carries.
+const WIDE_ADD: (&str, &str) = (
+    "wide_add",
+    r#"uint64_t al = it & 1 ? UINT64_MAX : (uint64_t)rnd(), ah = rnd();
+       uint64_t bl = it & 1 ? ((uint64_t)rnd() | 1) : (uint64_t)rnd(), bh = rnd();
+       uint64_t lhs[2] = {0}, rhs[2] = {0};
+       wide_add(((unsigned __int128)ah << 64) | al, ((unsigned __int128)bh << 64) | bl, lhs);
+       D(wide_add)(al, ah, bl, bh, rhs);
+       CHECK(name, lhs[0], rhs[0]); CHECK(name, lhs[1], rhs[1]);"#,
+);
+
 /// gcc settings, and what plain `char` is for clang: the output must not depend on
 /// it. `-O2` turns on `-fipa-ra`, which keeps values in registers that a call may
 /// change by the calling convention.
@@ -184,7 +229,10 @@ const CROSS_SKIPPED: &[(&str, usize)] = &[("aarch64", 12), ("riscv64", 4)];
 const KNOWN: &[(&str, &str, &str)] = &[("aarch64", "-O2", "walk_twice")];
 
 fn available(tool: &str) -> bool {
-    Command::new(tool).arg("--version").output().is_ok()
+    Command::new(tool)
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| out.status.success())
 }
 
 fn run(command: &mut Command) -> String {
@@ -209,10 +257,16 @@ fn recompiled_functions_behave_like_the_originals() {
         assert!(cross.is_none(), "cannot test with {cc} here");
         return;
     }
-    let cpu = cc.split('-').next().unwrap_or(cc);
-    let may_skip = match &cross {
-        Some(_) => CROSS_SKIPPED.iter().find(|c| c.0 == cpu).map_or(0, |c| c.1),
-        None => 3,
+    let native = cc == "gcc";
+    let cpu = if native {
+        "x86_64"
+    } else {
+        cc.split('-').next().unwrap_or(cc)
+    };
+    let may_skip = if native {
+        3
+    } else {
+        CROSS_SKIPPED.iter().find(|c| c.0 == cpu).map_or(0, |c| c.1)
     };
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/equiv");
     for (k, (flags, char_flag)) in BUILDS.iter().enumerate() {
@@ -228,21 +282,28 @@ fn recompiled_functions_behave_like_the_originals() {
         .unwrap();
         run(Command::new(cc)
             .args(*flags)
-            .args(["-fno-inline", "-fno-pie", "-no-pie"])
+            .args(["-fno-inline", "-ffp-contract=off", "-fno-pie", "-no-pie"])
             // CET landing pads are x86 only
-            .args(cross.is_none().then_some("-fcf-protection=full"))
+            .args(native.then_some("-fcf-protection=full"))
             .args(["orig.c", "-o", "orig"])
             .current_dir(&dir));
 
         let mut tests = String::new();
         let mut objects = vec![];
         let mut skipped = vec![];
-        for (name, body) in CASES {
+        let required = REQUIRED_CASES
+            .iter()
+            .chain((cpu == "riscv64").then_some(&WIDE_ADD));
+        for (name, body) in CASES.iter().chain(required.clone()) {
             let c = run(Command::new(env!("CARGO_BIN_EXE_bunkai"))
                 .args(["decompile", "orig", name, "--standalone"])
                 .current_dir(&dir));
             // jump tables and some instructions are not lifted yet
             if c.contains("__bunkai_unlifted") || c.contains("__bunkai_indirect_jump") {
+                assert!(
+                    !required.clone().any(|(case, _)| case == name),
+                    "{cpu} {flags:?}: {name} must be fully lifted\n{c}"
+                );
                 skipped.push(*name);
                 continue;
             }
@@ -251,6 +312,7 @@ fn recompiled_functions_behave_like_the_originals() {
                 .args([
                     "-std=gnu11",
                     "-O1",
+                    "-ffp-contract=off",
                     "-w",
                     char_flag,
                     "-c",
@@ -269,11 +331,24 @@ fn recompiled_functions_behave_like_the_originals() {
         );
         std::fs::write(dir.join("tests.inc"), tests).unwrap();
         run(Command::new("clang")
-            .args(["-std=gnu11", "-O1", "-w", "-fno-pie", "-no-pie", "driver.c"])
+            .args([
+                "-std=gnu11",
+                "-O1",
+                "-ffp-contract=off",
+                "-w",
+                "-fno-pie",
+                "-no-pie",
+                "driver.c",
+            ])
             .args(&objects)
             .args(["-o", "driver"])
             .current_dir(&dir));
         let out = run(&mut Command::new(dir.join("driver")));
+        eprintln!(
+            "{cpu} {}: compared {} functions, skipped {skipped:?}",
+            flags[0],
+            objects.len()
+        );
         assert!(out.contains(" functions differ"), "{flags:?}:\n{out}");
         let unexpected: Vec<&str> = out
             .lines()
@@ -283,6 +358,6 @@ fn recompiled_functions_behave_like_the_originals() {
                 !KNOWN.contains(&(cpu, flags[0], name))
             })
             .collect();
-        assert!(unexpected.is_empty(), "{flags:?}:\n{out}");
+        assert!(unexpected.is_empty(), "{cpu} {flags:?}:\n{out}");
     }
 }

@@ -31,12 +31,20 @@ jobs:
       - name: System deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev gdbserver llvm-18-dev libpolly-18-dev
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev \
+            libayatana-appindicator3-dev libxdo-dev gdbserver llvm-18 llvm-18-dev libpolly-18-dev \
+            gcc clang gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
+            gcc-riscv64-linux-gnu libc6-dev-riscv64-cross
       - uses: Swatinem/rust-cache@v2
       - name: Lint and type check
         run: task lint
       - name: Tests
         run: task test
+      - name: Decompiler equivalence for AArch64
+        run: task test:equiv CC=aarch64-linux-gnu-gcc
+      - name: Decompiler equivalence for RISC-V
+        run: task test:equiv CC=riscv64-linux-gnu-gcc
       - name: Decompiler with in-process LLVM
         env:
           LLVM_SYS_181_PREFIX: /usr/lib/llvm-18

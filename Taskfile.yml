@@ -174,7 +174,7 @@ tasks:
     env:
       BUNKAI_EQUIV_CC: '{{.CC}}'
     cmds:
-      - cargo test -p bunkai --test equiv
+      - cargo test --locked -p bunkai --test equiv -- --nocapture
 
   adr-check:
     desc: "Check docs/adr: numbering, titles, the index, and that Accepted records are unchanged since BASE (default origin/main; ADR-0001)"
@@ -246,7 +246,7 @@ tasks:
     deps: [ui, "docker:image"]
     cmds:
       - for: ["", aarch64-linux-gnu-gcc, riscv64-linux-gnu-gcc]
-        cmd: '{{.DOCKER_RUN}} -e BUNKAI_EQUIV_CC={{.ITEM}} {{.IMAGE}} cargo test --locked -p bunkai --test equiv'
+        cmd: '{{.DOCKER_RUN}} -e BUNKAI_EQUIV_CC={{.ITEM}} {{.IMAGE}} cargo test --locked -p bunkai --test equiv -- --nocapture'
 
   docker:regress:
     desc: "Lift and decompile every function of the binaries in a folder: task docker:regress DIR=<folder>"

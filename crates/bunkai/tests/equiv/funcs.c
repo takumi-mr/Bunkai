@@ -5,6 +5,31 @@
 
 struct node { int id; unsigned flags; long weight; struct node *next; short small; unsigned char tag; };
 struct vec { long *data; int len; int cap; };
+struct value_pair { uint64_t first, second; };
+
+F void float32_ops(float *out, const float *a, const float *b, const float *divisor) {
+    *out = (*a + *b) * (*b / *divisor);
+}
+
+F void float64_ops(double *out, const double *a, const double *b, const double *divisor) {
+    *out = (*a - *b) * (*b / *divisor);
+}
+
+F void wide_add(unsigned __int128 a, unsigned __int128 b, uint64_t out[2]) {
+    unsigned __int128 sum = a + b;
+    out[0] = (uint64_t)sum;
+    out[1] = (uint64_t)(sum >> 64);
+}
+
+F void wide_mul(uint64_t a, uint64_t b, uint64_t out[2]) {
+    unsigned __int128 product = (unsigned __int128)a * b;
+    out[0] = (uint64_t)product;
+    out[1] = (uint64_t)(product >> 64);
+}
+
+F uint64_t pair_score(struct value_pair value, uint64_t key) {
+    return (value.first ^ key) + value.second;
+}
 
 F long arith(long a, long b) { return (a * 31 + (b >> 3)) ^ (a << 7) - b; }
 F int sdivrem(int a, int b) { return b ? a / (b | 1) + a % (b | 1) : -a; }
