@@ -40,3 +40,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0021](0021-format-the-frontend-with-oxfmt.md) | Format the frontend with oxfmt | Accepted |
 | [0022](0022-deny-unsafe-code-in-the-workspace.md) | Deny unsafe code in the workspace | Accepted |
 | [0023](0023-cache-project-analysis-snapshots.md) | Cache project analysis snapshots | Accepted |
+| [0024](0024-keep-user-declared-fields-in-structure-annotations.md) | Keep user-declared fields in structure annotations | Accepted |

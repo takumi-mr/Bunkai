@@ -213,7 +213,7 @@ function Line({ text, d, go, rename, editStruct }: LineProps) {
 
 export function DecompileView() {
   const { t } = useTranslation();
-  const { func, rev, cur, go, select, showToast, renameVar, editStruct } = useStore();
+  const { func, rev, cur, go, select, showToast, renameVar, editStruct, addStructField } = useStore();
   const [d, setD] = useState<Decompiled | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -248,7 +248,7 @@ export function DecompileView() {
       const open = /^struct (\w+) \{$/.exec(l);
       if (open) inside = d?.structs.find(s => s.name === open[1]);
       else if (l === "};") inside = undefined;
-      return open ? undefined : inside;
+      return inside;
     });
   }, [d, lines]);
 
@@ -354,7 +354,17 @@ export function DecompileView() {
               >
                 <span className="ln">{i + 1}</span>
                 <span className="la">{a ? a.replace(/^0x/, "") : ""}</span>
-                <span>{st ? <FieldLine st={st} {...line} /> : <Line {...line} />}</span>
+                <span>
+                  {st ? <FieldLine st={st} {...line} /> : <Line {...line} />}
+                  {st && l === `struct ${st.name} {` && (
+                    <>
+                      {" "}
+                      <button type="button" onClick={() => addStructField(st.name)}>
+                        {t("decompile.addField")}
+                      </button>
+                    </>
+                  )}
+                </span>
               </div>
             );
           })}

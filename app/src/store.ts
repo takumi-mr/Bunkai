@@ -71,6 +71,7 @@ interface State {
   renameVar(slot: string, current: string): Promise<void>;
   /** name a recovered structure of the current function, or one of its fields, or retype a field */
   editStruct(struct: string, what: "name" | "type", field?: FieldRef): Promise<void>;
+  addStructField(struct: string): Promise<void>;
   commentAt(): Promise<void>;
   gotoPrompt(): Promise<void>;
   setBusy(msg: string | null): void;
@@ -285,6 +286,33 @@ export const useStore = create<State>((set, get) => ({
       await api.editStruct(func.addr, { struct, offset: field?.offset, [what]: v });
     } catch (e) {
       get().showToast((e as Error).message);
+      return;
+    }
+    await get().refresh();
+  },
+  async addStructField(struct) {
+    const { func, ask, showToast } = get();
+    if (!func) return;
+    const input = await ask(i18n.t("prompt.fieldOffset", { name: struct }), "", i18n.t("prompt.fieldOffsetHint"));
+    if (input === null) return;
+    const text = input.trim();
+    const offset = Number(text);
+    if (!/^(?:0x[0-9a-f]+|[0-9]+)$/i.test(text) || !Number.isSafeInteger(offset)) {
+      showToast(i18n.t("prompt.invalidFieldOffset"));
+      return;
+    }
+    const name = await ask(i18n.t("prompt.newFieldName", { name: struct }), "");
+    if (name === null) return;
+    const type = await ask(
+      i18n.t("prompt.fieldType", { name: struct, field: name }),
+      "",
+      i18n.t("prompt.newFieldTypeHint"),
+    );
+    if (type === null || get().func?.addr !== func.addr) return;
+    try {
+      await api.editStruct(func.addr, { struct, offset, name, type, add: true });
+    } catch (e) {
+      showToast((e as Error).message);
       return;
     }
     await get().refresh();

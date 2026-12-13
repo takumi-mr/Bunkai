@@ -948,6 +948,8 @@ export interface components {
         };
         /** @description A change to a recovered structure. A value left out stays, an empty one is restored. */
         StructRequest: {
+            /** @description Add a field at an unused offset. Requires offset, name and type. */
+            add?: boolean;
             /** @description a function whose pseudo-C declares the structure */
             addr: string;
             name?: string | null;
@@ -958,7 +960,7 @@ export interface components {
             offset?: number | null;
             /** @description the structure's current name */
             struct: string;
-            /** @description field type: a C number type or a pointer, of the field's width */
+            /** @description field type: a C number type or a pointer. Editing preserves the field width. */
             type?: string | null;
         };
         /** @description A name proposed by a model or an agent; shown as provisional until accepted. */

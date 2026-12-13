@@ -155,9 +155,12 @@ struct StructRequest {
     offset: Option<u64>,
     #[serde(default)]
     name: Option<String>,
-    /// field type: a C number type or a pointer, of the field's width
+    /// field type: a C number type or a pointer. Editing preserves the field width.
     #[serde(default, rename = "type")]
     ty: Option<String>,
+    /// Add a field at an unused offset. Requires offset, name and type.
+    #[serde(default)]
+    add: bool,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -333,6 +336,19 @@ async fn rename_var(State(s): State<St>, Json(r): Json<RenameVarRequest>) -> Rep
     responses((status = 200, body = Ack), (status = "default", body = ErrorBody)))]
 async fn edit_struct(State(s): State<St>, Json(r): Json<StructRequest>) -> Reply<Ack> {
     blocking(move || {
+        if r.add {
+            let (Some(offset), Some(name), Some(ty)) =
+                (r.offset, r.name.as_deref(), r.ty.as_deref())
+            else {
+                return Err(Error {
+                    kind: ErrorKind::BadRequest,
+                    message: "adding a field requires an offset, name and type".into(),
+                });
+            };
+            return s
+                .svc
+                .add_struct_field(&r.addr, &r.structure, offset, name, ty);
+        }
         s.svc.edit_struct(
             &r.addr,
             &r.structure,

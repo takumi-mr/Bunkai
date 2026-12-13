@@ -217,6 +217,7 @@ fn edits_apply_wherever_the_structure_is() {
             structs::FieldEdit {
                 name: Some("name".into()),
                 ty: Some("char *".into()),
+                ..Default::default()
             },
         )]
         .into(),
@@ -231,6 +232,38 @@ fn edits_apply_wherever_the_structure_is() {
     }
     assert!(out[0].contains("->name = 2;"), "{}", out[0]);
     assert!(out[1].contains("sum(struct Node *rdi)"), "{}", out[1]);
+}
+
+#[test]
+fn recovered_layout_takes_precedence_over_saved_additions() {
+    let edit = structs::Edit {
+        fields: [
+            (4, "gap_value", "int", true),
+            (8, "observed", "long", true),
+            (12, "overlap", "int", true),
+            (32, "legacy", "int", false),
+        ]
+        .into_iter()
+        .map(|(offset, name, ty, added)| {
+            (
+                offset,
+                structs::FieldEdit {
+                    name: Some(name.into()),
+                    ty: Some(ty.into()),
+                    added,
+                },
+            )
+        })
+        .collect(),
+        sites: [(1, "rdi".to_string())].into(),
+        ..Default::default()
+    };
+    for f in &shared(PROGRAM, &[edit])[..2] {
+        assert!(f.contains("int gap_value;"), "{f}");
+        assert!(f.contains("long observed;"), "{f}");
+        assert!(!f.contains("overlap") && !f.contains("legacy"), "{f}");
+        assert!(!f.contains("#pragma pack"), "{f}");
+    }
 }
 
 #[test]
