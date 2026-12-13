@@ -55,6 +55,9 @@ export type StopKind = (typeof STOPS)[number];
 /** where the next runs head for, besides breakpoints: see `Goal` in the Rust crate */
 export type Goal = "none" | "over" | "out" | { to: bigint };
 
+/** bytes of the memory view: 16 per row */
+export const MEM_BYTES = 256;
+
 /** what a watchpoint reacts to */
 export const WATCH_READ = 1;
 export const WATCH_WRITE = 2;
