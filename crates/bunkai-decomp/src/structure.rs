@@ -124,6 +124,7 @@ pub fn arity_in(f: &ir::Func, env: &ArityEnv) -> usize {
 struct Phi {
     dest: String,
     inc: Vec<(Value, usize)>,
+    loc: Option<u32>,
 }
 
 struct S<'a> {
@@ -281,6 +282,7 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
                 ps.push(Phi {
                     dest: i.dest.clone().unwrap_or_default(),
                     inc,
+                    loc: i.loc,
                 });
             } else if !i.dest.as_ref().is_some_and(|d| folded.contains(d)) {
                 for v in i.op.values() {
@@ -896,6 +898,8 @@ fn drop_assigns(b: &mut Vec<Stmt>, read: &HashSet<String>, changed: &mut bool) {
                 // `switch`) is not worth a statement; a call is kept for what it does
                 if e.has_call() {
                     b.push(Stmt::Expr(e));
+                } else if matches!(b.last(), Some(Stmt::Loc(_))) {
+                    b.pop();
                 }
             }
             Stmt::Results(mut v, e) => {
@@ -1753,10 +1757,12 @@ impl<'a> S<'a> {
 
     /// Phi assignments for the edge `from -> to`, as a sequence that keeps parallel-copy meaning.
     fn edge(&mut self, from: usize, to: usize) -> Vec<Stmt> {
-        let mut copies: Vec<(String, Expr)> = vec![];
+        let mut copies = vec![];
+        let edge_loc = self.f.blocks[from].term_loc;
+        let saved_loc = self.min_loc.take();
         let n = self.phis[to].len();
         for k in 0..n {
-            let (dest, inc) = {
+            let (dest, inc, phi_loc) = {
                 let p = &self.phis[to][k];
                 (
                     p.dest.clone(),
@@ -1764,6 +1770,7 @@ impl<'a> S<'a> {
                         .iter()
                         .find(|(_, pred)| *pred == from)
                         .map(|x| x.0.clone()),
+                    p.loc,
                 )
             };
             let Some(v) = inc else { continue };
@@ -1771,30 +1778,36 @@ impl<'a> S<'a> {
                 continue;
             }
             let e = self.val(&v);
+            // An inlined RHS still represents its original instruction. A plain
+            // copy belongs to the edge, with the phi location as a fallback.
+            let loc = self.min_loc.take().or(edge_loc).or(phi_loc);
             let d = self.var(&dest);
             if e != Expr::Var(d.clone()) {
-                copies.push((d, e));
+                copies.push((d, e, loc));
             }
         }
+        self.min_loc = saved_loc;
         let mut out = vec![];
         while !copies.is_empty() {
             let ready = (0..copies.len()).find(|&i| {
                 !copies
                     .iter()
                     .enumerate()
-                    .any(|(j, (_, e))| j != i && e.reads(&copies[i].0))
+                    .any(|(j, (_, e, _))| j != i && e.reads(&copies[i].0))
             });
             match ready {
                 Some(i) => {
-                    let (d, e) = copies.remove(i);
+                    let (d, e, loc) = copies.remove(i);
+                    out.extend(loc.map(Stmt::Loc));
                     out.push(Stmt::Assign(d, e));
                 }
                 None => {
                     // a cycle (swap): save one destination first
                     let d = copies[0].0.clone();
                     let t = self.tmp(&d);
+                    out.extend(edge_loc.or(copies[0].2).map(Stmt::Loc));
                     out.push(Stmt::Assign(t.clone(), Expr::Var(d.clone())));
-                    for (_, e) in copies.iter_mut() {
+                    for (_, e, _) in copies.iter_mut() {
                         e.walk_mut(&mut |x| {
                             if matches!(x, Expr::Var(v) if *v == d) {
                                 *x = Expr::Var(t.clone());
