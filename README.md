@@ -251,6 +251,7 @@ crates/
   bunkai-emu/          サンドボックス内で 1 命令ずつ実行するエミュレータ（RV32IMC）。GUI へは WebAssembly で組み込む
   bunkai-vuln/         リフトした IR からの脆弱性解析（検出結果の型、SARIF 出力、危険な API・書式文字列の検出器）
   bunkai-decomp/       最適化後の IR から AST（構造化）と疑似 C を作る（LLVM にも解析エンジンにも依存しない）
+  bunkai-rewrite/      表示直前の AST を、命令アドレスとの対応を保ちながら読みやすくする
   bunkai/              CLI + ブラウザ版のサーバ。app/dist を埋め込む
 app/                   フロントエンド（bun + Vite + React + TypeScript + zustand）
   openapi.json         API の定義（`task api` で生成）

@@ -1,0 +1,11 @@
+[package]
+name = "bunkai-rewrite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bunkai-decomp = { version = "0.1.0", path = "../bunkai-decomp" } # x-release-please-version
