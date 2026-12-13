@@ -42,3 +42,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0023](0023-cache-project-analysis-snapshots.md) | Cache project analysis snapshots | Accepted |
 | [0024](0024-keep-user-declared-fields-in-structure-annotations.md) | Keep user-declared fields in structure annotations | Accepted |
 | [0025](0025-emulator-tools-for-agents-and-a-deny-policy.md) | Emulator tools for agents without --allow-hw, and a deny policy for operations | Accepted |
+| [0026](0026-run-cross-architecture-decompiler-equivalence-in-ci.md) | Run cross-architecture decompiler equivalence in CI | Accepted |
