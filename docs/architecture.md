@@ -98,6 +98,7 @@ AI の名前候補と実行中の対象へのデバッグ接続は、必要に�
 | [bunkai-llvm](../crates/bunkai-llvm/README.md) | ネイティブ命令のリフトと LLVM IR の最適化 |
 | [bunkai-decomp](../crates/bunkai-decomp/README.md) | CFG の構造化、AST、型復元、C 出力 |
 | [bunkai-rewrite](../crates/bunkai-rewrite/README.md) | AST を使った表示直前の書き換え |
+| [bunkai-flow](../crates/bunkai-flow/README.md) | 言語に依存しない解析 IR、CFG、データフロー（脆弱性解析の土台） |
 | [bunkai-lang](../crates/bunkai-lang/README.md) | ネイティブの言語検出、ABI、名前と AST の調整 |
 | [bunkai-java](../crates/bunkai-java/README.md) | JVM のスタック・例外の解析と Java 風の出力 |
 | [bunkai-vuln](../crates/bunkai-vuln/README.md) | リフトした IR からの脆弱性の検出（CWE・根拠・確信度）と SARIF 出力 |

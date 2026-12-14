@@ -1,6 +1,6 @@
 # ADR-0028: Analyze vulnerabilities on a shared analysis IR, with control flow, calls and scopes
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-14
 
 ## Context

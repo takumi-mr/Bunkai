@@ -216,9 +216,9 @@
 
 方針は [ADR-0028](docs/adr/0028-analyze-vulnerabilities-on-a-shared-analysis-ir.md)（解析 IR・CFG・コールグラフ・関数要約・汚染解析を `bunkai-flow` に置く）、[ADR-0029](docs/adr/0029-scan-script-sources-for-vulnerabilities.md)（Python のソースと依存のマニフェストを対象にする。インストール済みのライブラリのコードは解析せず、カタログの要約で表す）、[ADR-0030](docs/adr/0030-parse-script-sources-with-tree-sitter.md)（tree-sitter で構文解析する）を参照してください。ネイティブより先に Python で解析 IR の設計を固めます。
 
-- [ ] 🔴 ADR-0028〜0030 を Accepted にする：Proposed のまま `main` に入っている。それぞれを最初に実装する PR で Accepted にして、README と `crates/bunkai-vuln/README.md` も直す（[ADR-0031](docs/adr/0031-merge-proposed-adrs-and-accept-them-with-the-implementation.md)）
-- [ ] 🔴 `bunkai-flow`：解析 IR（関数・基本ブロック・three-address の文・スコープ付きのシンボル表）、CFG（支配木・後支配木・ループ）、ワークリストのデータフローの枠組み
+- [ ] 🔴 ADR-0029・0030 を Accepted にする：Proposed のまま `main` に入っている。それぞれを最初に実装する PR で Accepted にして、README と `crates/bunkai-vuln/README.md` も直す（[ADR-0031](docs/adr/0031-merge-proposed-adrs-and-accept-them-with-the-implementation.md)）
 - [ ] 🔴 Python のフロントエンド：tree-sitter で構文解析し、スコープ（LEGB、`global` / `nonlocal`、クロージャ、`import` の別名）を解決して、解析 IR に下ろす。構文エラーの部分は飛ばす
+  - 申し送り：`bunkai-flow` の IR は例外の辺を持たない。`try` / `except` は `Terminator::Switch` で近似するか、例外辺を足すかを、フロントエンドを書きながら決める。到達定義やコピー伝播などのデータフローは、汚染解析で必要になってから足す
 - [ ] 🔴 コールグラフと関数要約：ツリーの中の `import` とクラス階層で呼び出しを解決し、SCC を末端から順に要約を作る。解決できない呼び出し・`getattr`・`eval`・動的な `import` は確信度を下げる
 - [ ] 🔴 汚染解析と Python のカタログ（入力元・シンク・無害化・ライブラリ関数の要約をテキストで持つ）。最初のルール：コマンド注入（`os.system`、`subprocess` の `shell=True`、CWE-78）、`eval` / `exec`（94）、`pickle` / `yaml.load` などのデシリアライズ（502）、SQL の文字列組み立て（89）、パスの結合（22）、`verify=False`（295）。入力元は `input`、`sys.argv`、`os.environ`、`request.args` などの Web フレームワークの入力、ソケットの受信
 - [ ] 🔴 依存のマニフェストを読む：`requirements*.txt`、`pyproject.toml`、`Pipfile.lock`、`poetry.lock`、`Dockerfile` の `pip install` 行から、パッケージとバージョン（固定か範囲）を取り出す。パッケージから入力元を選ぶ（Flask・Django などの request）

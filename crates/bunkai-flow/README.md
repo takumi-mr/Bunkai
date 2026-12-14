@@ -1,0 +1,22 @@
+# bunkai-flow
+
+言語に依存しないプログラム解析の土台です（方式は [ADR-0028](../../docs/adr/0028-analyze-vulnerabilities-on-a-shared-analysis-ir.md)）。依存クレートはありません。フロントエンド（最初は Python）が解析 IR を作り、このクレートの CFG とデータフローで解析します。
+
+[全体の処理フロー](../../docs/architecture.md)
+
+## 実装をたどる
+
+1. [ir.rs](src/ir.rs) が解析 IR です。
+   - `Unit`：ファイル、スコープ、シンボル、関数をまとめたもの。`Unit::resolve` は Python の規則で名前を解決します（自分のスコープ、外側の関数、モジュールの順。クラスのスコープは中のメソッドからは見えない。`global` / `nonlocal` は宣言先へたどる）。
+   - `Function`：基本ブロックの並び（先頭がエントリ）。`Block` は `Stmt`（代入・呼び出し・コンテナへの書き込み。ソースの範囲 `Span` を持てる）と `Terminator`（`Goto` / `Branch` / `Switch` / `Return` / `Raise` / `Unreachable`）からなります。
+   - `Stmt::def` / `Stmt::uses` が、文の書き込む変数と読む変数を返します。
+2. [cfg.rs](src/cfg.rs) が制御フローグラフです。
+   - `Cfg`：前後の辺、エントリから届くブロック、逆後順（reverse post-order）、出口。
+   - `Dominators`：支配木と支配辺境（Cooper・Harvey・Kennedy の方式）。
+   - `PostDominators`：出口を 1 つにまとめた逆向きのグラフでの支配。出口に届かないブロック（無限ループ）は `None`。
+   - `Loops`：自然ループ（ヘッダ・ラッチ・本体・深さ・親）。ヘッダがラッチを支配しない（既約な）流れはループとして数えません。
+3. [dataflow.rs](src/dataflow.rs) が、ワークリストで解く単調なデータフローの枠組みです。`Analysis` トレイトで方向・初期値・合流・ブロックごとの変換を与えると、`solve` がブロックの前後の事実を返します。`Liveness`（生存変数）が使用例です。
+
+## これから
+
+コールグラフ、関数要約、汚染解析、Python のフロントエンドは [TODO.md](../../TODO.md) の「脆弱性解析」にあります。

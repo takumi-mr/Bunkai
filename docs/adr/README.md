@@ -47,7 +47,7 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0025](0025-emulator-tools-for-agents-and-a-deny-policy.md) | Emulator tools for agents without --allow-hw, and a deny policy for operations | Accepted |
 | [0026](0026-run-cross-architecture-decompiler-equivalence-in-ci.md) | Run cross-architecture decompiler equivalence in CI | Accepted |
 | [0027](0027-rewrite-decompiled-ast-for-display.md) | Rewrite the decompiled AST for display | Accepted |
-| [0028](0028-analyze-vulnerabilities-on-a-shared-analysis-ir.md) | Analyze vulnerabilities on a shared analysis IR, with control flow, calls and scopes | Proposed |
+| [0028](0028-analyze-vulnerabilities-on-a-shared-analysis-ir.md) | Analyze vulnerabilities on a shared analysis IR, with control flow, calls and scopes | Accepted |
 | [0029](0029-scan-script-sources-for-vulnerabilities.md) | Scan script sources and their dependency manifests for vulnerabilities, starting with Python | Proposed |
 | [0030](0030-parse-script-sources-with-tree-sitter.md) | Parse script sources with tree-sitter | Proposed |
 | [0031](0031-merge-proposed-adrs-and-accept-them-with-the-implementation.md) | Merge Proposed ADRs, and accept them in the PR that implements them | Accepted |
