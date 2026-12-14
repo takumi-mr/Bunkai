@@ -256,6 +256,39 @@ fn fold_constants(s: &mut Stmt) {
     });
 }
 
+/// `local.tee` writes a local and leaves the value on the stack, so the temporary is read again
+/// later. Until either is overwritten the local holds the same value: read that instead, which
+/// leaves the temporary with the one read that `inline` can fold.
+fn read_tee_locals(stmts: &mut [Stmt]) {
+    for i in 0..stmts.len() {
+        let Stmt::Assign(local, Expr::Var(temp)) = &stmts[i] else {
+            continue;
+        };
+        let (local, temp) = (local.clone(), temp.clone());
+        let Some(k) = slot(&temp) else {
+            continue;
+        };
+        if slot(&local).is_some() {
+            continue;
+        }
+        for s in &mut stmts[i + 1..] {
+            if !is_flat(s) {
+                break;
+            }
+            s.each_expr_mut(&mut |e| {
+                e.walk_mut(&mut |x| {
+                    if matches!(x, Expr::Var(v) if *v == temp) {
+                        *x = Expr::Var(local.clone());
+                    }
+                })
+            });
+            if defines_slot(s, k) || s.defines().any(|d| *d == local) {
+                break;
+            }
+        }
+    }
+}
+
 /// Fold the temporaries of one block. `tail` is what the block ends with (a branch condition,
 /// a switch value, a return, as a statement) and reads temporaries too. `live` is the stack height at the end:
 /// the slots below it carry values into the next block. `edge_reads` are the variables the
@@ -270,6 +303,7 @@ pub(crate) fn block(
     if let Some(t) = tail {
         stmts.push(t);
     }
+    read_tee_locals(stmts);
     let mut i = stmts.len() - usize::from(has_tail);
     while i > 0 {
         i -= 1;
