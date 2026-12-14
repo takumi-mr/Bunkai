@@ -737,6 +737,70 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_display_maps_a_backward_jump_condition_to_the_loop_footer() {
+        use ast::{Expr, Stmt};
+
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/hello_x64.elf");
+        let p = crate::analyze_file(file, &bunkai_core::LoadOptions::default()).unwrap();
+        let f = p.functions.values().find(|f| f.name == "fib").unwrap();
+        let base = f.blocks.iter().map(|b| b.start).min().unwrap();
+        let mut insns = f.insns();
+        let label = insns.next().unwrap().addr;
+        let work = insns.next().unwrap().addr;
+        let condition = insns.next().unwrap().addr;
+        let jump = insns.next().unwrap().addr;
+        let after = insns.next().unwrap().addr;
+        let loc = |addr| Stmt::Loc(u32::try_from(addr - base + 1).unwrap());
+        let functions = [ast::Function {
+            name: "fib".into(),
+            ret: ast::Ty::Void,
+            params: vec![],
+            locals: vec![],
+            slots: vec![],
+            body: vec![
+                loc(label),
+                Stmt::Label("head".into()),
+                loc(work),
+                Stmt::Assign("value".into(), Expr::Int(1)),
+                loc(condition),
+                Stmt::If {
+                    cond: Expr::Var("again".into()),
+                    then: vec![loc(jump), Stmt::Goto("head".into())],
+                    els: vec![],
+                },
+                Stmt::Comment("after loop".into()),
+                loc(after),
+                Stmt::Return(None),
+            ],
+            structs: vec![],
+        }];
+        let (original, original_addrs) = line_addrs(f, &functions, TypeStyle::Fixed);
+        let original_rows: Vec<_> = original
+            .lines()
+            .map(str::trim)
+            .zip(original_addrs)
+            .collect();
+        assert!(original_rows.contains(&("head:", Some(label))));
+        assert!(original_rows.contains(&("if (again) {", Some(condition))));
+        assert!(original_rows.contains(&("goto head;", Some(jump))));
+
+        let (text, addrs) = native_line_addrs(f, &functions, TypeStyle::Fixed);
+        assert_eq!(text.lines().count(), addrs.len());
+        assert_eq!(
+            text.lines().map(str::trim).zip(addrs).collect::<Vec<_>>(),
+            [
+                ("void fib(void) {", None),
+                ("do {", None),
+                ("value = 1;", Some(work)),
+                ("} while (again);", Some(condition)),
+                ("/* after loop */", None),
+                ("return;", Some(after)),
+                ("}", None),
+            ]
+        );
+    }
+
+    #[test]
     fn native_display_keeps_addresses_when_a_forward_jump_becomes_an_if() {
         use ast::{Expr, Stmt};
 
