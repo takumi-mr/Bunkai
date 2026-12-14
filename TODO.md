@@ -212,6 +212,31 @@
 
 方式は [ADR-0014](docs/adr/0014-detect-vulnerabilities-on-lifted-ir.md) を参照してください。検出器を変えたら、`task vuln:eval -- samples/vuln_eval` で、CWE ごとの検出率が下がらず、誤検出が増えていないことを確認します。
 
+### 共通の解析基盤と Python のソース
+
+方針は [ADR-0028](docs/adr/0028-analyze-vulnerabilities-on-a-shared-analysis-ir.md)（解析 IR・CFG・コールグラフ・関数要約・汚染解析を `bunkai-flow` に置く）、[ADR-0029](docs/adr/0029-scan-script-sources-for-vulnerabilities.md)（Python のソースと依存のマニフェストを対象にする。インストール済みのライブラリのコードは解析せず、カタログの要約で表す）、[ADR-0030](docs/adr/0030-parse-script-sources-with-tree-sitter.md)（tree-sitter で構文解析する）を参照してください。ネイティブより先に Python で解析 IR の設計を固めます。
+
+- [ ] 🔴 ADR-0028〜0030 を Accepted にする：Proposed のまま `main` に入っている。それぞれを最初に実装する PR で Accepted にして、README と `crates/bunkai-vuln/README.md` も直す（[ADR-0031](docs/adr/0031-merge-proposed-adrs-and-accept-them-with-the-implementation.md)）
+- [ ] 🔴 `bunkai-flow`：解析 IR（関数・基本ブロック・three-address の文・スコープ付きのシンボル表）、CFG（支配木・後支配木・ループ）、ワークリストのデータフローの枠組み
+- [ ] 🔴 Python のフロントエンド：tree-sitter で構文解析し、スコープ（LEGB、`global` / `nonlocal`、クロージャ、`import` の別名）を解決して、解析 IR に下ろす。構文エラーの部分は飛ばす
+- [ ] 🔴 コールグラフと関数要約：ツリーの中の `import` とクラス階層で呼び出しを解決し、SCC を末端から順に要約を作る。解決できない呼び出し・`getattr`・`eval`・動的な `import` は確信度を下げる
+- [ ] 🔴 汚染解析と Python のカタログ（入力元・シンク・無害化・ライブラリ関数の要約をテキストで持つ）。最初のルール：コマンド注入（`os.system`、`subprocess` の `shell=True`、CWE-78）、`eval` / `exec`（94）、`pickle` / `yaml.load` などのデシリアライズ（502）、SQL の文字列組み立て（89）、パスの結合（22）、`verify=False`（295）。入力元は `input`、`sys.argv`、`os.environ`、`request.args` などの Web フレームワークの入力、ソケットの受信
+- [ ] 🔴 依存のマニフェストを読む：`requirements*.txt`、`pyproject.toml`、`Pipfile.lock`、`poetry.lock`、`Dockerfile` の `pip install` 行から、パッケージとバージョン（固定か範囲）を取り出す。パッケージから入力元を選ぶ（Flask・Django などの request）
+- [ ] 🔴 カタログの項目にバージョンの条件を持たせ、危険なバージョンのときだけシンクにする（例：PyYAML 5.4 より前の Loader 指定なしの `yaml.load`、古い Jinja2 や Werkzeug）。バージョンが分からないときは確信度を下げて適用する
+- [ ] 🔴 構文木のパターンによる検出：埋め込まれた鍵やパスワード、`random` を秘密に使うもの、`assert` による検査など、値を追わなくても分かるもの
+- [ ] 🔴 結果の場所にソースの範囲（ファイル・行・列）を持たせ、アドレスを省略できるようにする。テキスト・JSON・SARIF（artifact の region）の出力。API の型とフロントエンドも同じ PR で合わせる（破壊的変更）
+- [ ] 🔴 CLI：`bunkai vuln <path>` で、`.py` ファイルかディレクトリならソースをスキャンする
+- [ ] 🟡 評価：ADR-0014 と同じレイアウト（`bad` / `good` の関数、ファイル名に CWE）の Python スイートを `samples/` に作り、`bunkai vuln-eval` で採点する（ビルドは要らない）。CTF の問題のような小さなサーバのコードも入れる
+- [ ] 🟡 MCP・API・GUI でソースを扱う。ソースのプロジェクトをワークスペース（[ADR-0010](docs/adr/0010-annotations-in-a-sidecar-file-and-projects-as-directories.md)）と GUI にどう載せるかは未定
+- [ ] 🟢 既知の脆弱性との照合（SCA）：マニフェストのパッケージとバージョンを、OSV などのデータベースと照らし合わせる。データを同梱するか、ネットワークで問い合わせるか（パッケージ名を外部に送る。オプトインにするか）を ADR で決める
+- [ ] 🟢 インストール済みの依存（`--with-deps <venv>` など）も解析する。要約をパッケージとバージョンごとにキャッシュする
+  - 申し送り：ADR-0029 では既定で解析しないと決めた（大きなフレームワークで遅くなり、精度も下がるため）。カタログの要約で足りない場面が出てから検討する
+- [ ] 🟢 ほかのスクリプト言語（JavaScript・シェル・PHP）のフロントエンド
+- [ ] 🟢 LLVM IR と Java のバイトコードを解析 IR に下ろし、汚染系のルールを共通にする。メモリ系の検出器（スタックフレームの配置を使うもの）は LLVM IR のまま残す
+  - 申し送り：解析 IR は Python だけで設計を確かめている。ネイティブを下ろすときに、足りない情報（ポインタの幅、メモリの読み書き、間接呼び出し）を見直す
+
+### ネイティブ（LLVM IR）
+
 - [ ] 🟢 脆弱性の GUI（`VulnPanel.tsx`）をブラウザで表示して確認する
   - 申し送り：型チェック・lint・ビルドと、`/api/vulns` の応答は確認した。画面のレイアウトと色はまだ見ていない
 - [ ] 🟢 脆弱性の GUI の拡充：デコンパイル表示の該当行の印、関数を対象にしたスキャン（`target`）、改名後の一覧の更新、SARIF の書き出し、結果の保存（`*.bunkai.json`）
@@ -221,11 +246,11 @@
 - [ ] 🟢 危険な API の検出：`strncpy` / `memcpy` の長さが定数でないもの、`strlcpy` や `strcpy_s` など別の名前の関数、`snprintf` の戻り値を長さに使う誤り、関数をまたぐ出どころ（汚染解析の要約と合わせる）
 - [ ] 🟡 CWE-121 の拡充：長さが定数でない書き込みと、添字（ループ）による書き込み（`reach.rs` の値の範囲の解析を IR 向けに使えるか検討する）、DWARF があるときの変数の大きさ、スロットに分かれている変数（フレームポインタなしのコードで、大きさを命令のアクセス幅から見積もる）
   - 申し送り：スイートの `strncpy_04` は、今の検出器では見つからない（既知の見逃し）
-- [ ] 🟡 汚染解析：入力元（`read` / `recv` / `argv` / `getenv`）から危険な操作まで値を追う。関数ごとの要約をコールグラフの末端から作る
+- [ ] 🟡 汚染解析：入力元（`read` / `recv` / `argv` / `getenv`）から危険な操作まで値を追う。`bunkai-flow` のコールグラフと関数要約（ADR-0028）を使う
 - [ ] 🟡 ライフタイムの検出の拡充：関数をまたぐ解放（引数を `free` する関数の要約）、構造体のフィールド経由の解放後の使用、`realloc` で移された後の使用
 - [ ] 🟡 プログラム自身の関数に解放済みのポインタを渡す場合（今は確信度 0.4）に、シグネチャの推定で引数の数を確かめて確信度を上げる
 - [ ] 🟡 確保の大きさが定数でないヒープへの書き込み（CWE-122）、加算などほかの整数オーバーフロー（CWE-190）
-- [ ] 🟢 Java / Android：SQL・コマンドの注入、安全でないデシリアライズ、埋め込まれた鍵、証明書検証の無効化、公開されたコンポーネント
+- [ ] 🟢 Java / Android（解析 IR に下ろしてから）：SQL・コマンドの注入、安全でないデシリアライズ、埋め込まれた鍵、証明書検証の無効化、公開されたコンポーネント
 - [ ] 🟢 防御機構の確認（NX、PIE、スタックカナリア、RELRO、CFG）と、GUI の結果一覧
 - [ ] 🟢 LLM による検出結果の絞り込み（根拠を渡して誤検出の候補を示す。検出結果は消さない）
 
