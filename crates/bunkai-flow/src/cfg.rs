@@ -1,12 +1,15 @@
 //! The control-flow graph of a function, with dominators, post-dominators and
 //! natural loops.
 
-use crate::ir::{BlockId, Function};
+use crate::ir::{BlockId, Function, Terminator};
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone)]
 pub struct Cfg {
+    /// Normal and exceptional successors together, without duplicates.
     succs: Vec<Vec<BlockId>>,
+    handlers: Vec<Option<BlockId>>,
+    exits: Vec<bool>,
     preds: Vec<Vec<BlockId>>,
     /// Blocks reachable from the entry, in reverse post-order.
     rpo: Vec<BlockId>,
@@ -19,6 +22,7 @@ impl Cfg {
         let mut succs: Vec<Vec<BlockId>> = Vec::with_capacity(n);
         for b in &f.blocks {
             let mut s = b.term.successors();
+            s.extend(b.handler);
             s.retain(|t| t.index() < n);
             let mut seen = BTreeSet::new();
             s.retain(|t| seen.insert(*t));
@@ -34,6 +38,22 @@ impl Cfg {
             .iter()
             .map(|v| v.iter().map(|b| b.index()).collect())
             .collect();
+        let handlers: Vec<Option<BlockId>> = f
+            .blocks
+            .iter()
+            .map(|b| b.handler.filter(|h| h.index() < n))
+            .collect();
+        // A block ends the function when control can leave it for good: a
+        // return, or a raise (or a dead end) that no handler catches.
+        let exits = f
+            .blocks
+            .iter()
+            .zip(&handlers)
+            .map(|(b, h)| match &b.term {
+                Terminator::Return(_) => true,
+                t => t.successors().iter().all(|s| s.index() >= n) && h.is_none(),
+            })
+            .collect();
         let post = postorder(n, 0, &raw);
         let mut reachable = vec![false; n];
         for &b in &post {
@@ -42,6 +62,8 @@ impl Cfg {
         let rpo = post.iter().rev().map(|&b| BlockId(b as u32)).collect();
         Cfg {
             succs,
+            handlers,
+            exits,
             preds,
             rpo,
             reachable,
@@ -56,8 +78,20 @@ impl Cfg {
         self.succs.is_empty()
     }
 
+    /// Every successor: the normal ones and the handler.
     pub fn succs(&self, b: BlockId) -> &[BlockId] {
         &self.succs[b.index()]
+    }
+
+    /// The handler an exception in `b` goes to.
+    pub fn handler(&self, b: BlockId) -> Option<BlockId> {
+        self.handlers[b.index()]
+    }
+
+    /// Whether `b` ends the function: it returns, or raises where no handler
+    /// catches the exception.
+    pub fn is_exit(&self, b: BlockId) -> bool {
+        self.exits[b.index()]
     }
 
     pub fn preds(&self, b: BlockId) -> &[BlockId] {
@@ -73,12 +107,12 @@ impl Cfg {
         &self.rpo
     }
 
-    /// Reachable blocks without successors: where the function ends.
+    /// Reachable blocks where the function ends (see [`Cfg::is_exit`]).
     pub fn exits(&self) -> Vec<BlockId> {
         self.rpo
             .iter()
             .copied()
-            .filter(|b| self.succs(*b).is_empty())
+            .filter(|b| self.is_exit(*b))
             .collect()
     }
 
@@ -120,7 +154,7 @@ impl Cfg {
                     pred[p.index()].push(b);
                 }
             }
-            if self.succs(id).is_empty() {
+            if self.is_exit(id) {
                 succ[n].push(b);
                 pred[b].push(n);
             }

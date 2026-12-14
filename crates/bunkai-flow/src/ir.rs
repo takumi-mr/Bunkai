@@ -238,7 +238,8 @@ pub enum Terminator {
         targets: Vec<BlockId>,
     },
     Return(Option<Operand>),
-    /// An exception leaving the function.
+    /// Raises an exception: control goes to the block's handler, or leaves
+    /// the function when the block has none.
     Raise(Option<Operand>),
     Unreachable,
 }
@@ -269,6 +270,11 @@ impl Terminator {
 pub struct Block {
     pub stmts: Vec<Stmt>,
     pub term: Terminator,
+    /// Where control goes when a statement of this block raises: the
+    /// `except` or `finally` block of the enclosing `try`. Any statement may
+    /// raise, so the edge can leave from any point of the block. The front
+    /// end splits blocks at the boundaries of `try` regions.
+    pub handler: Option<BlockId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -293,6 +299,7 @@ impl Function {
             blocks: vec![Block {
                 stmts: Vec::new(),
                 term: Terminator::Return(None),
+                handler: None,
             }],
             span: None,
         }
@@ -302,6 +309,7 @@ impl Function {
         self.blocks.push(Block {
             stmts: Vec::new(),
             term: Terminator::Unreachable,
+            handler: None,
         });
         BlockId(self.blocks.len() as u32 - 1)
     }
