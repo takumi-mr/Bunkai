@@ -1,0 +1,13 @@
+[package]
+name = "bunkai-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bunkai-flow = { version = "0.1.0", path = "../bunkai-flow" } # x-release-please-version
+tree-sitter = "0.27"
+tree-sitter-python = "0.25"

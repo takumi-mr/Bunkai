@@ -7,7 +7,7 @@
 ## 実装をたどる
 
 1. [ir.rs](src/ir.rs) が解析 IR です。
-   - `Unit`：ファイル、スコープ、シンボル、関数をまとめたもの。`Unit::declared` は、そのスコープで直接宣言された名前を返します。
+   - `Unit`：ファイル、スコープ、シンボル、関数をまとめたもの。`Unit::declared` は、そのスコープで直接宣言された名前を返します（名前の索引を持つので、シンボルが多くても速い。シンボルは `add_symbol` で足します）。シンボルの `origin` は、`import` した名前が指す完全修飾名です。
    - `Function`：基本ブロックの並び（先頭がエントリ）。`Block` は `Stmt`（代入・呼び出し・コンテナへの書き込み。ソースの範囲 `Span` を持てる）と `Terminator`（`Goto` / `Branch` / `Switch` / `Return` / `Raise` / `Unreachable`）と、例外の飛び先 `handler`（`try` の `except` / `finally` のブロック）からなります。ブロックのどの文も例外を投げうるので、例外の辺はブロックの途中のどこからでも出ます。フロントエンドは `try` の範囲の境でブロックを分けます。`Raise` は `handler` に飛び、無ければ関数を出ます。
    - `Stmt::def` / `Stmt::uses` が、文の書き込む変数と読む変数を返します。
 2. [scope.rs](src/scope.rs) が、名前の解決の規則です。言語ごとに違うので、`ScopeRules` トレイトで差し替えます。`Unit::resolve(&rules, scope, name)` が規則に従って名前を引きます。

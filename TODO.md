@@ -213,10 +213,9 @@
 
 方針は [ADR-0028](docs/adr/0028-analyze-vulnerabilities-on-a-shared-analysis-ir.md)（解析 IR・CFG・コールグラフ・関数要約・汚染解析を `bunkai-flow` に置く）、[ADR-0029](docs/adr/0029-scan-script-sources-for-vulnerabilities.md)（Python のソースと依存のマニフェストを対象にする。インストール済みのライブラリのコードは解析せず、カタログの要約で表す）、[ADR-0030](docs/adr/0030-parse-script-sources-with-tree-sitter.md)（tree-sitter で構文解析する）を参照してください。ネイティブより先に Python で解析 IR の設計を固めます。
 
-- [ ] 🔴 ADR-0029・0030 を Accepted にする：Proposed のまま `main` に入っている。それぞれを最初に実装する PR で Accepted にして、README と `crates/bunkai-vuln/README.md` も直す（[ADR-0031](docs/adr/0031-merge-proposed-adrs-and-accept-them-with-the-implementation.md)）
-- [ ] 🔴 Python のフロントエンド：tree-sitter で構文解析し、スコープ（LEGB、`global` / `nonlocal`、クロージャ、`import` の別名）を解決して、解析 IR に下ろす。構文エラーの部分は飛ばす
-  - 申し送り：`try` / `except` / `finally` は、ブロックの `handler`（例外の飛び先）で表す。`try` の範囲の境でブロックを分け、`finally` は正常系と例外系の両方から入る。`with` と `async` / `await`、ジェネレータの扱いは未定。到達定義やコピー伝播などのデータフローは、汚染解析で必要になってから足す
+- [ ] 🔴 ADR-0029 を Accepted にする：Proposed のまま `main` に入っている。最初に実装する PR（CLI の `bunkai vuln <path>`）で Accepted にして、README と `crates/bunkai-vuln/README.md` も直す（[ADR-0031](docs/adr/0031-merge-proposed-adrs-and-accept-them-with-the-implementation.md)）
 - [ ] 🔴 コールグラフと関数要約：ツリーの中の `import` とクラス階層で呼び出しを解決し、SCC を末端から順に要約を作る。解決できない呼び出し・`getattr`・`eval`・動的な `import` は確信度を下げる
+  - 申し送り：フロントエンド（`bunkai-py`）が出す IR には、まだクラスの継承（基底クラス）がない。足してから、メソッドの解決に使う。`import` は書いたとおりの名前（`Symbol::origin`。相対 import は `.mod.name`）で、ファイルとの対応づけは未着手。`with`（`__exit__` が例外を握りつぶす場合）、`finally` を通らない `return` / `break` / `continue`、`and` / `or` の短絡は近似している（`crates/bunkai-py/src/lower.rs` の先頭）。`async` / `await` とジェネレータは普通の呼び出し・式として扱う。標準ライブラリ全体（755 ファイル・12 MB）の変換は約 3 秒
 - [ ] 🔴 汚染解析と Python のカタログ（入力元・シンク・無害化・ライブラリ関数の要約をテキストで持つ）。最初のルール：コマンド注入（`os.system`、`subprocess` の `shell=True`、CWE-78）、`eval` / `exec`（94）、`pickle` / `yaml.load` などのデシリアライズ（502）、SQL の文字列組み立て（89）、パスの結合（22）、`verify=False`（295）。入力元は `input`、`sys.argv`、`os.environ`、`request.args` などの Web フレームワークの入力、ソケットの受信
 - [ ] 🔴 依存のマニフェストを読む：`requirements*.txt`、`pyproject.toml`、`Pipfile.lock`、`poetry.lock`、`Dockerfile` の `pip install` 行から、パッケージとバージョン（固定か範囲）を取り出す。パッケージから入力元を選ぶ（Flask・Django などの request）
 - [ ] 🔴 カタログの項目にバージョンの条件を持たせ、危険なバージョンのときだけシンクにする（例：PyYAML 5.4 より前の Loader 指定なしの `yaml.load`、古い Jinja2 や Werkzeug）。バージョンが分からないときは確信度を下げて適用する

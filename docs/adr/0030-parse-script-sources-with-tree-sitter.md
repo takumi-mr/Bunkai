@@ -1,6 +1,6 @@
 # ADR-0030: Parse script sources with tree-sitter
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-14
 
 ## Context

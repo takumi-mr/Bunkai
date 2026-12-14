@@ -253,6 +253,7 @@ crates/
   bunkai-decomp/       最適化後の IR から AST（構造化）と疑似 C を作る（LLVM にも解析エンジンにも依存しない）
   bunkai-rewrite/      表示直前の AST を、命令アドレスとの対応を保ちながら読みやすくする
   bunkai-flow/         言語に依存しない解析の土台：解析 IR、CFG（支配木・ループ）、データフローの枠組み
+  bunkai-py/           Python のソースを解析 IR に変換する（tree-sitter で構文解析）
   bunkai/              CLI + ブラウザ版のサーバ。app/dist を埋め込む
 app/                   フロントエンド（bun + Vite + React + TypeScript + zustand）
   openapi.json         API の定義（`task api` で生成）
