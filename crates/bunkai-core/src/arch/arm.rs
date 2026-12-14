@@ -23,12 +23,15 @@ impl Semantics for Arm {
     }
     fn is_jump(&self, m: &str, op: &str) -> bool {
         // writes to pc are branches
-        (m.starts_with("ldr") || m == "mov") && op.starts_with("pc")
+        matches!(m, "tbb" | "tbh") || (m.starts_with("ldr") || m == "mov") && op.starts_with("pc")
     }
     fn is_unconditional(&self, m: &str, op: &str) -> bool {
-        matches!(m, "b" | "b.w" | "bx")
-            || (m.starts_with("ldr") && op.starts_with("pc"))
+        matches!(m, "b" | "b.w" | "bx" | "tbb" | "tbh")
+            || (matches!(m, "ldr" | "ldr.w") && op.starts_with("pc"))
             || (m == "mov" && op.starts_with("pc"))
+    }
+    fn register_branch(&self, m: &str) -> bool {
+        matches!(m, "tbb" | "tbh") || m.starts_with("ldr")
     }
     fn is_halt(&self, m: &str) -> bool {
         matches!(m, "udf" | "bkpt")
@@ -37,6 +40,9 @@ impl Semantics for Arm {
         let op = i.op_str.as_str();
         // ldr rX, [pc, #imm]  => literal pool
         if i.mnemonic.starts_with("ldr") && op.contains("[pc") {
+            if op.contains("lsl") {
+                return None;
+            }
             let imm = op
                 .split('#')
                 .nth(1)
@@ -77,6 +83,14 @@ impl CodeDecoder for ArmDecoder {
     fn decode(&self, bin: &Binary, code: &[u8], addr: u64) -> Option<Insn> {
         self.at(bin, addr).decode(code, addr)
     }
+    fn jump_table(
+        &self,
+        bin: &Binary,
+        before: &std::collections::BTreeMap<u64, crate::Insn>,
+        jump: &crate::Insn,
+    ) -> Option<crate::JumpTable> {
+        super::arm_switch::resolve(bin, before, jump)
+    }
     fn align(&self, bin: &Binary, addr: u64) -> u64 {
         align_of(self.at(bin, addr).mode())
     }
@@ -113,7 +127,11 @@ impl ArchPlugin for ArmPlugin {
             let m = i.mnemonic.trim_end_matches(".w");
             if m.starts_with("ldr") && i.op_str.contains("[pc") && ops.len() >= 2 {
                 // literal pool load: remember the loaded constant
-                if let Some(lit) = i.mem_ref.and_then(|a| bin.read(a, 4)) {
+                if let Some(lit) = i
+                    .mem_ref
+                    .and_then(|a| bin.read(a, 4))
+                    .filter(|b| b.len() == 4)
+                {
                     let w = [lit[0], lit[1], lit[2], lit[3]];
                     let v = if bin.info.endian == Endian::Little {
                         u32::from_le_bytes(w)
@@ -166,4 +184,31 @@ impl ArchPlugin for ArmPlugin {
         }
         out
     }
+}
+
+/// Single-instruction decoding loses the condition of a Thumb return in an IT
+/// block. Only the final instruction of such a block can transfer control.
+pub(crate) fn conditional_return(
+    before: &std::collections::BTreeMap<u64, Insn>,
+    jump: &Insn,
+) -> bool {
+    if jump.mnemonic != "bx" || jump.op_str != "lr" {
+        return false;
+    }
+    let mut end = jump.addr;
+    for (k, (_, i)) in before.range(..end).rev().take(4).enumerate() {
+        if i.end() != end {
+            return false;
+        }
+        if let Some(mask) = i.mnemonic.strip_prefix("it") {
+            return mask.len() == k
+                && mask.bytes().all(|c| matches!(c, b't' | b'e'))
+                && i.op_str != "al";
+        }
+        if i.flow != crate::Flow::Seq {
+            return false;
+        }
+        end = i.addr;
+    }
+    false
 }

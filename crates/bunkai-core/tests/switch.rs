@@ -165,3 +165,294 @@ fn riscv_tables_are_resolved() {
     check_dispatch("switch_rv64_gcc.elf");
     check_dispatch("switch_rv64_clang.elf");
 }
+
+fn raw_switch(arch: Arch, big: bool, bytes: Vec<u8>) -> Program {
+    let opts = LoadOptions {
+        raw_arch: Some(arch),
+        raw_base: 0x1000,
+        raw_big_endian: big,
+    };
+    Program::analyze(Binary::load("switch.raw", bytes, &opts).unwrap()).unwrap()
+}
+
+#[test]
+fn thumb_table_branches_scale_offsets_and_preserve_duplicate_cases() {
+    for half in [false, true] {
+        // cmp r0,#2; bhi default; tbb/tbh [pc,r0]; table; bx lr x 3
+        let mut code = vec![
+            2,
+            0x28,
+            if half { 6 } else { 5 },
+            0xd8,
+            0xdf,
+            0xe8,
+            if half { 0x10 } else { 0 },
+            0xf0,
+        ];
+        if half {
+            code.extend([4, 0, 3, 0, 4, 0]);
+        } else {
+            code.extend([3, 2, 3, 0]);
+        }
+        code.extend([0x70, 0x47].repeat(3));
+        let p = raw_switch(Arch::Thumb, false, code);
+        let f = &p.functions[&0x1000];
+        let a = if half { 0x100e } else { 0x100c };
+        let b = dispatch(f);
+        assert_eq!(f.jump_tables[&0x1004].entries, [a + 2, a, a + 2]);
+        assert_eq!(b.succs, [a, a + 2]);
+        assert!(p.xrefs_to[&a].iter().any(|x| x.from == 0x1004));
+    }
+}
+
+#[test]
+fn arm_indexed_pc_load_keeps_the_default() {
+    for conditional in [false, true] {
+        // cmp r0,#1; [bhi default]; ldr[ls] pc,[pc,r0,lsl #2]; bx lr
+        let mut words = vec![0xe3500001u32];
+        if !conditional {
+            words.push(0x8a000000);
+        }
+        let jump = 0x1000 + 4 * words.len() as u64;
+        let a = jump + 16;
+        words.extend([
+            if conditional { 0x979ff100 } else { 0xe79ff100 },
+            0xe12fff1e,
+            a as u32,
+            a as u32 + 4,
+            0xe12fff1e,
+            0xe12fff1e,
+        ]);
+        let p = raw_switch(
+            Arch::Arm,
+            false,
+            words.into_iter().flat_map(u32::to_le_bytes).collect(),
+        );
+        let f = &p.functions[&0x1000];
+        assert_eq!(f.jump_tables[&jump].entries, [a, a + 4]);
+        let b = f
+            .blocks
+            .iter()
+            .find(|b| b.insns.last().unwrap().addr == jump)
+            .unwrap();
+        assert_eq!(b.succs.contains(&(jump + 4)), conditional);
+        assert!(b.succs.contains(&a) && b.succs.contains(&(a + 4)));
+    }
+}
+
+#[test]
+fn mips_switch_keeps_edges_on_the_block_with_the_delay_slot() {
+    for big in [false, true] {
+        let words = [
+            0x2c810002u32, // sltiu at,a0,2
+            0x10200006,    // beqz at,default
+            0x00044080,    // sll t0,a0,2
+            0x3c090000,    // lui t1,0
+            0x01094021,    // addu t0,t0,t1
+            0x8d081038,    // lw t0,0x1038(t0)
+            0x01000008,
+            0, // jr t0; nop
+            0x03e00008,
+            0,
+            0x03e00008,
+            0,
+            0x03e00008,
+            0,
+            0x1030,
+            0x1028,
+        ];
+        let bytes = words
+            .into_iter()
+            .flat_map(|w| {
+                if big {
+                    w.to_be_bytes()
+                } else {
+                    w.to_le_bytes()
+                }
+            })
+            .collect();
+        let p = raw_switch(Arch::Mips, big, bytes);
+        let f = &p.functions[&0x1000];
+        let t = &f.jump_tables[&0x1018];
+        assert_eq!(t.index_at, 0x1008);
+        assert_eq!(t.index_reg, Some((4, 32)));
+        assert_eq!(t.entries, [0x1030, 0x1028]);
+        let b = f.blocks.iter().find(|b| b.end == 0x1020).unwrap();
+        assert_eq!(b.succs, [0x1028, 0x1030]);
+        assert!(p.xrefs_to[&0x1030].iter().any(|x| x.from == 0x1018));
+    }
+}
+
+#[test]
+fn arm_clang_register_base_and_mismatched_guard() {
+    // cmp r0,#1; bhi default; add r2,pc,#0; ldr pc,[r2,r0,lsl #2]
+    let mut words = [
+        0xe3500001u32,
+        0x8a000004,
+        0xe28f2000,
+        0xe792f100,
+        0x1018,
+        0x101c,
+        0xe12fff1e,
+        0xe12fff1e,
+        0xe12fff1e,
+    ];
+    let analyze = |w: &[u32]| {
+        raw_switch(
+            Arch::Arm,
+            false,
+            w.iter().copied().flat_map(u32::to_le_bytes).collect(),
+        )
+    };
+    let p = analyze(&words);
+    assert_eq!(
+        p.functions[&0x1000].jump_tables[&0x100c].entries,
+        [0x1018, 0x101c]
+    );
+    words[0] = 0xe3510001; // compare r1 instead
+    assert!(analyze(&words).functions[&0x1000].jump_tables.is_empty());
+}
+
+#[test]
+fn thumb_rejects_missing_bounds_truncated_halfwords_and_invalid_targets() {
+    for bytes in [
+        vec![0xdf, 0xe8, 0, 0xf0, 1, 1, 0x70, 0x47],
+        vec![1, 0x28, 3, 0xd8, 0xdf, 0xe8, 0x10, 0xf0, 2, 0, 2],
+        vec![1, 0x28, 3, 0xd8, 0xdf, 0xe8, 0, 0xf0, 1, 255, 0x70, 0x47],
+    ] {
+        let p = raw_switch(Arch::Thumb, false, bytes);
+        assert!(p.functions[&0x1000].jump_tables.is_empty());
+    }
+}
+
+#[test]
+fn mips_clang_prologue_and_overwritten_index() {
+    let mut words = [
+        0x2c810002u32,
+        0x1020000b,
+        0, // sltiu, beqz, nop
+        0x27bdffe8,
+        0xafbf0014,
+        0xafbe0010,
+        0x03a0f025, // frame setup
+        0x00040880,
+        0x3c020000,
+        0x00220821,
+        0x8c21104c,
+        0x00200008,
+        0,
+        0x03e00008,
+        0,
+        0x03e00008,
+        0,
+        0x03e00008,
+        0,
+        0x103c,
+        0x1044,
+    ];
+    let analyze = |w: &[u32]| {
+        raw_switch(
+            Arch::Mips,
+            false,
+            w.iter().copied().flat_map(u32::to_le_bytes).collect(),
+        )
+    };
+    let p = analyze(&words);
+    assert_eq!(
+        p.functions[&0x1000].jump_tables[&0x102c].entries,
+        [0x103c, 0x1044]
+    );
+    words[2] = 0x3c040001; // lui a0,1 in the delay slot invalidates the guard
+    assert!(analyze(&words).functions[&0x1000].jump_tables.is_empty());
+}
+
+#[test]
+fn mips64_absolute_doubleword_table() {
+    let words = [
+        0x2c810002u32,
+        0x1020000a,
+        0, // sltiu, beqz, nop
+        0x7c81f803,
+        0x000108f8, // dext at,a0,0,32; dsll at,at,3
+        0x3c020000,
+        0x00021438,
+        0x00021438, // lui, dsll twice
+        0x0022082d,
+        0xdc211048,
+        0x00200008,
+        0, // daddu, ld, jr, nop
+        0x03e00008,
+        0,
+        0x03e00008,
+        0,
+        0x03e00008,
+        0,
+        0x1038,
+        0,
+        0x1040,
+        0,
+    ];
+    let p = raw_switch(
+        Arch::Mips64,
+        false,
+        words.into_iter().flat_map(u32::to_le_bytes).collect(),
+    );
+    assert_eq!(
+        p.functions[&0x1000].jump_tables[&0x1028].entries,
+        [0x1038, 0x1040]
+    );
+}
+
+#[test]
+fn thumb_indexed_word_load_clears_the_mode_bit() {
+    // cmp r0,#1; bhi default; adr r2,table; ldr.w pc,[r2,r0,lsl #2]
+    let bytes = vec![
+        1, 0x28, 9, 0xd8, 1, 0xa2, 0x52, 0xf8, 0x20, 0xf0, 0, 0xbf, 0x15, 0x10, 0, 0, 0x17, 0x10,
+        0, 0, 0x70, 0x47, 0x70, 0x47, 0x70, 0x47,
+    ];
+    let p = raw_switch(Arch::Thumb, false, bytes);
+    let f = &p.functions[&0x1000];
+    assert_eq!(
+        f.jump_tables.get(&0x1006).map(|t| t.entries.as_slice()),
+        Some([0x1014, 0x1016].as_slice()),
+        "{:?}",
+        f.blocks
+    );
+}
+
+#[test]
+fn conditional_default_returns_before_frame_setup() {
+    // Clang dispatch_at: subs; cmp; itt hi; mov.w; bx lr; push; mov; tbb
+    let bytes = vec![
+        0x14, 0x38, 1, 0x28, 0x84, 0xbf, 0x4f, 0xf0, 0xff, 0x30, 0x70, 0x47, 0x80, 0xb5, 0x6f,
+        0x46, 0xdf, 0xe8, 0, 0xf0, 1, 2, 0x80, 0xbd, 0x80, 0xbd,
+    ];
+    let p = raw_switch(Arch::Thumb, false, bytes);
+    let f = &p.functions[&0x1000];
+    assert_eq!(f.jump_tables[&0x1010].entries, [0x1016, 0x1018]);
+    assert_eq!(f.blocks[0].succs, [0x100c]);
+
+    // cmp; mvnhi; bxhi lr; push; mov; add; ldr pc
+    let words = [
+        0xe3500001u32,
+        0x83e00000,
+        0x812fff1e,
+        0xe92d4800,
+        0xe1a0b00d,
+        0xe28f2000,
+        0xe792f100,
+        0x1024,
+        0x1028,
+        0xe8bd8800,
+        0xe8bd8800,
+    ];
+    let p = raw_switch(
+        Arch::Arm,
+        false,
+        words.into_iter().flat_map(u32::to_le_bytes).collect(),
+    );
+    assert_eq!(
+        p.functions[&0x1000].jump_tables[&0x1018].entries,
+        [0x1024, 0x1028]
+    );
+}
