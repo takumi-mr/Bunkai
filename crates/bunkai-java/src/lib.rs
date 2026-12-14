@@ -32,6 +32,8 @@ pub struct Method {
     pub function: ast::Function,
     /// access modifiers, e.g. `public static`
     pub modifiers: String,
+    /// Exception types in declaration order.
+    pub exceptions: Vec<String>,
 }
 
 struct Blocks {
@@ -288,6 +290,7 @@ fn build(
             structs: vec![],
         },
         modifiers: sim.modifiers,
+        exceptions: sim.exceptions,
     }))
 }
 

@@ -3,7 +3,7 @@
 Ghidra / IDA のようなバイナリ解析プラットフォームです。Rust 製の解析エンジンに、React 製の GUI を組み合わせています。GUI は Tauri のデスクトップアプリとしても、ブラウザ版としても使えます。
 
 - **動作環境**: Windows / macOS / Linux（x86_64・ARM64）。ブラウザ以外の依存はありません。
-- **読み込める形式**: ELF、PE (EXE/DLL)、Mach-O（Fat/Universal を含む）、Java の class / JAR、Android の DEX / APK（逆アセンブルまで）、WebAssembly コアモジュール（.wasm）、ヘッダの無い Raw バイナリ（ファームウェア・シェルコード）
+- **読み込める形式**: ELF、PE (EXE/DLL)、Mach-O（Fat/Universal を含む）、Java の class / JAR / JMOD、Android の DEX / APK（逆アセンブルまで）、WebAssembly コアモジュール（.wasm）、ヘッダの無い Raw バイナリ（ファームウェア・シェルコード）
 - **対応アーキテクチャ**: x86, x86-64, ARM, Thumb（ARM/Thumb の混在に対応）, AArch64, MIPS32/64（遅延スロットに対応）, PowerPC 32/64, RISC-V 32/64（圧縮命令 C 拡張を含む）, JVM バイトコード、WebAssembly 32 ビット（SIMD を除く Core 2.0）
 
 ![listing](docs/screenshot-listing.png)
@@ -212,7 +212,9 @@ int64_t fib(int64_t rdi) {
 
 ### Java のデコンパイル
 
-class / JAR の `decompile` は、Java 風のコードを出力します（LLVM は不要です）。
+class / JAR / JMOD の `decompile` は、Java 風のコードを出力します（LLVM は不要です）。
+JMOD 1.0 の `classes/` と、fat JAR に含まれる最大 4 階層の JAR を読み込めます。展開量は内側の JAR を含めて合計 512 MiB までです。
+`javac -parameters` で保存した引数名はデバッグ情報がなくても復元し、宣言された例外は `throws` に表示します。
 
 APK は `bunkai apk <file>`（`--format json` も可）で、`classes*.dex`・`lib/<abi>/*.so` の一覧と、バイナリ XML の `AndroidManifest.xml` を復号した内容（パッケージ、SDK、権限、コンポーネントと公開状態、起点の Activity）を表示します。中の `.so` は `bunkai funcs app.apk!/lib/arm64-v8a/libx.so` のように `!/` でエントリを指定すると、他のコマンドでもそのまま解析できます（`bunkai apk app.apk --extract <entry> --out <file>` で取り出すこともできます）。
 

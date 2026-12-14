@@ -49,6 +49,7 @@ impl Block {
 pub(crate) struct Simulated {
     pub name: String,
     pub modifiers: String,
+    pub exceptions: Vec<String>,
     pub ret: String,
     /// name and descriptor
     pub params: Vec<(String, String)>,
@@ -1378,7 +1379,14 @@ pub(crate) fn run(
             .locals
             .iter()
             .find(|l| l.slot == slot && l.start == 0)
-            .map(|l| identifier(&l.name));
+            .map(|l| identifier(&l.name))
+            // MethodParameters uses argument positions, not JVM slots.
+            .or_else(|| {
+                if method.parameter_names.len() != param_types.len() {
+                    return None;
+                }
+                method.parameter_names[k].as_deref().map(identifier)
+            });
         let name = sim.vars.unique(&debug.unwrap_or_else(|| format!("arg{k}")));
         sim.params.insert(slot, (name.clone(), ty.clone()));
         sim.slots.insert(name.clone(), format!("local{slot}"));
@@ -1602,6 +1610,11 @@ pub(crate) fn run(
     Ok(Simulated {
         name,
         modifiers: modifiers(method.flags),
+        exceptions: method
+            .exceptions
+            .iter()
+            .map(|s| types::class_name(s))
+            .collect(),
         ret,
         locals: std::mem::take(&mut sim.vars.all),
         params,

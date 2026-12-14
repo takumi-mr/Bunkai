@@ -17,7 +17,8 @@
 
 ## 設計上の要点
 
-- **Java（class / JAR）**
+- **Java（class / JAR / JMOD）**
+  - JMOD 1.0 は `classes/` の中だけを読みます。JAR 内の `.jar` は最大 4 階層まで展開し、内側の JAR 自体と展開したクラスなどの合計を 512 MiB に制限します。同名のクラスは外側を優先し、兄弟の JAR は名前順に探索して先に見つけた定義を使います。起動クラスは外側のマニフェストから取得します（[ADR-0036](../../docs/adr/0036-preserve-java-method-declarations-across-archive-boundaries.md)）。
   - アドレス空間が無いので、`loaders/java.rs` がイメージを組み立てます：全メソッドのバイトコード（`.text`）、文字列定数（`.strings`）、参照されるフィールド（`.fields`）・クラス（`.classes`）・外部のメンバ（`.imports`）の 4 バイトのスロット。`Binary::data` はファイルそのものではなくこのイメージです（ローダが `data` を設定した場合、レジストリは上書きしません）。
   - 参照先はネイティブと同じくイメージ上のアドレスで表すので、xref・名前変更・GUI の移動はそのまま動きます。定数プールの解決とメソッドの範囲は `Binary::jvm`（`arch/jvm.rs` の `JvmImage`）がデコーダに渡します。デコンパイラが使う定数の中身、メソッドの型、`LocalVariableTable`、`BootstrapMethods` もここに持ちます。
   - メソッド名は `パッケージ.クラス.メソッド` で、オーバーロードがあるときだけ引数の型を付けます。

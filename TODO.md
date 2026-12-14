@@ -149,13 +149,12 @@
 - [ ] 🟢 `try` を復元できない形（大きい JAR で、例外ハンドラを持つメソッドの 0.1〜2.3%）への対応と、try-with-resources（今は `addSuppressed` を含む `catch (Throwable)`）
 - [ ] 🟢 `javac` が `finally` の複製の中の分岐先を書き換える形（Guava の `Monitor.enterWhen` など）。今は `catch (Throwable ..)` になり、通常の経路のコードが別に出る
 - [ ] 🟢 `catch` の変数と同じスロットを使う値を分ける（デバッグ情報がないと型が `Object` になる）
-- [ ] 🟢 `LineNumberTable`（元の行番号の表示）、`Signature`（ジェネリクスの型）、`MethodParameters`、チェック例外の `throws`
+- [ ] 🟢 `LineNumberTable`（元の行番号の表示）、`Signature`（ジェネリクスの型）
 - [ ] 🟢 クラス単位の一覧（継承、フィールド、メソッドのシグネチャ）と、GUI のクラスツリー。仮想呼び出しの実装候補の表示
 - [ ] 🟢 読みやすさ：`for` 文、拡張 `for`、文字列と enum の `switch`、`StringBuilder` の連結、`switch` 式
 - [ ] 🟢 クラス単位の出力（フィールド宣言、継承、全メソッド）と、`import` にする完全修飾名（今は単純名なので、同じ名前のクラスを区別できない）
 - [ ] 🟢 古いクラスファイルの `jsr` / `ret`（`gradle-api` で、29 万メソッド中 24 件がデコンパイルできない）
 - [ ] 🟢 AI の仮の名前（`naming_context`）に、Java のデコンパイル結果を渡す
-- [ ] 🟢 jmod、ネストした JAR（fat JAR）
 
 ## WebAssembly（Wasm バイトコード）
 

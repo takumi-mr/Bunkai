@@ -1,10 +1,12 @@
 # bunkai-java
 
-[bunkai-core](../bunkai-core/README.md) が読み込んだ class / JAR 内のメソッドから Java 風のコードを生成します。
+[bunkai-core](../bunkai-core/README.md) が読み込んだ class / JAR / JMOD 内のメソッドから Java 風のコードを生成します。
 JVM のオペランドスタック、型、例外を扱う独自の経路で、制御構造と AST は
 [bunkai-decomp](../bunkai-decomp/README.md) と共有します。
 
 [全体の処理フロー](../../docs/architecture.md)
+
+引数名はメソッド先頭の `LocalVariableTable`、`MethodParameters`、`arg0` などの自動名の順で選びます。`Exceptions` に記録された例外は、宣言順に `throws` に表示します。
 
 ## 実装をたどる
 

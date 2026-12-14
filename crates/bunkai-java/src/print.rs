@@ -311,6 +311,10 @@ pub fn print(m: &Method) -> (String, Vec<Option<u32>>) {
     if !initializer {
         word(&f.ret.c(true));
         word(&format!("{}({})", f.name, params.join(", ")));
+        if !m.exceptions.is_empty() {
+            word("throws");
+            word(&m.exceptions.join(", "));
+        }
     }
     let mut p = Printer::default();
     p.line(0, &format!("{header} {{"), None);
