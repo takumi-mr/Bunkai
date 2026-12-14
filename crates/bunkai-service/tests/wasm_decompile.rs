@@ -219,3 +219,28 @@ fn writes_conversions_and_comparisons_as_c() {
     assert!(text.contains("(uint64_t)(int32_t)local_0"), "{text}");
     assert!(!text.contains("__wasm_i32_lt_s"), "{text}");
 }
+
+#[test]
+fn reads_the_local_a_tee_wrote_instead_of_the_temporary() {
+    let result = decompile(
+        r#"
+        (module
+          (memory 1)
+          (func $test (param i32) (result i32) (local i32)
+            local.get 0 i32.load offset=4 local.tee 1
+            i32.load16_u offset=8
+            local.get 1 i32.add))
+    "#,
+        "test",
+    );
+    let text = &result.text;
+    assert!(
+        text.contains("local_1 = __wasm_i32_load(local_0, 4);"),
+        "{text}"
+    );
+    assert!(
+        text.contains("return __wasm_i32_load16_u(local_1, 8) + local_1;"),
+        "{text}"
+    );
+    assert!(!text.contains("s0_i32"), "{text}");
+}
