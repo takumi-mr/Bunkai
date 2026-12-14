@@ -59,6 +59,10 @@ pub trait CodeDecoder {
     /// Decode one instruction at `addr`, with control flow classified
     /// ([`crate::Flow`], direct target, single-instruction memory reference).
     fn decode(&self, bin: &Binary, code: &[u8], addr: u64) -> Option<Insn>;
+    /// Decode with an error channel for fallible plugin backends.
+    fn try_decode(&self, bin: &Binary, code: &[u8], addr: u64) -> Result<Option<Insn>, String> {
+        Ok(self.decode(bin, code, addr))
+    }
     /// Step used to skip bytes that cannot be decoded.
     fn align(&self, bin: &Binary, addr: u64) -> u64;
     /// Branches execute the following instruction before transferring control (MIPS).
@@ -121,13 +125,13 @@ pub fn decode_linear(
     code: &[u8],
     addr: u64,
     max: usize,
-) -> Vec<Insn> {
+) -> Result<Vec<Insn>, String> {
     use crate::disasm::Flow;
     let mut out = Vec::new();
     let mut off = 0usize;
     while off < code.len() && out.len() < max {
         let a = addr + off as u64;
-        match dec.decode(bin, &code[off..], a) {
+        match dec.try_decode(bin, &code[off..], a)? {
             Some(i) => {
                 off += i.size as usize;
                 out.push(i);
@@ -153,7 +157,7 @@ pub fn decode_linear(
             }
         }
     }
-    out
+    Ok(out)
 }
 
 // ------------------------------------------------------------------ analysis passes

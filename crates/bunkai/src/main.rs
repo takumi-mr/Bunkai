@@ -1,6 +1,7 @@
 mod server;
 
 mod batch;
+mod wasm_plugins;
 
 use anyhow::{Result, anyhow};
 use bunkai_core::{LoadOptions, Program};
@@ -14,7 +15,7 @@ use clap::{Parser, Subcommand};
 )]
 struct Cli {
     /// Load the file as raw code for this architecture
-    /// (x86, x86_64, arm, thumb, arm64, mips, mips64, ppc, ppc64, riscv32, riscv64)
+    /// (built-in architecture or a namespaced plugin ID such as acme:vm)
     #[arg(long, global = true)]
     raw: Option<String>,
     /// Base address for --raw (hex ok)
@@ -362,6 +363,16 @@ use bunkai_service::{RawOptions, parse_addr};
 use std::path::PathBuf;
 
 fn analyze_file(path: &str, opts: &LoadOptions) -> Result<Program> {
+    if matches!(opts.raw_arch, Some(bunkai_core::Arch::External(_))) {
+        let registry = wasm_plugins::registry()?;
+        let data = std::fs::read(path).map_err(|error| anyhow!("reading {path}: {error}"))?;
+        anyhow::ensure!(
+            opts.raw_base.checked_add(data.len() as u64).is_some(),
+            "raw image address overflow"
+        );
+        let bin = registry.load(path, data, opts)?;
+        return Program::analyze_with(bin, &registry).map_err(anyhow::Error::msg);
+    }
     bunkai_service::analyze_file(path, opts).map_err(|e| anyhow!(e))
 }
 
@@ -882,7 +893,7 @@ fn main() -> Result<()> {
             }
         }
         Cmd::Plugins => {
-            let reg = bunkai_core::PluginRegistry::global();
+            let reg = wasm_plugins::registry()?;
             println!("{:<8} {:<10} DESCRIPTION", "KIND", "NAME");
             for p in reg.plugins() {
                 let kind = format!("{:?}", p.kind).to_lowercase();

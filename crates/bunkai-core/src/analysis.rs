@@ -265,10 +265,8 @@ impl Program {
     }
 
     /// A fresh instruction decoder for this program's architecture.
-    pub fn decoder(&self) -> Box<dyn CodeDecoder> {
-        self.arch
-            .decoder(&self.bin)
-            .expect("decoder was validated in Program::new")
+    pub fn decoder(&self) -> Result<Box<dyn CodeDecoder>, String> {
+        self.arch.decoder(&self.bin)
     }
 
     /// Add (or replace) a function and index its instructions.

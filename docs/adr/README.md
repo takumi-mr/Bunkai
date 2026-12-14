@@ -54,3 +54,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0032](0032-use-binary-evidence-for-native-language-recovery.md) | Use binary evidence for native language recovery | Accepted |
 | [0033](0033-load-native-debug-companions.md) | Match native debug companions before binary analysis | Accepted |
 | [0034](0034-use-namespaced-identifiers-for-plugin-architectures.md) | Use namespaced identifiers for plugin architectures | Accepted |
+| [0035](0035-run-architecture-plugins-as-wasm-components.md) | Run architecture plugins as WebAssembly components | Accepted |

@@ -66,6 +66,18 @@ WebAssembly コアモジュールは `bunkai funcs module.wasm`、`bunkai disasm
 
 ロード・ストアの組み込み操作は、アドレス（ストアでは続けて値）、バイトオフセットの順で表示します。命令のアラインメント指定がアクセス幅と異なる場合は、最後にアラインメントもバイト単位で表示します。たとえば `__wasm_i32_load8_s(addr, 4)` はオフセット 4 の符号付き 8 ビット読み取りです。
 
+### 外部アーキテクチャプラグイン
+
+CLI の `bunkai plugins` と、名前空間付き ID を `--raw` に指定する解析コマンドは、`~/.bunkai/plugins/` の `.wasm` コンポーネントを読み込みます。`BUNKAI_PLUGIN_DIR` を設定すると読み込み先を切り替えられます。
+
+```sh
+bunkai plugins
+bunkai --raw example:vm disasm program.bin
+bunkai --raw example:vm export program.bin
+```
+
+プラグインは [WIT](wit/bunkai-plugin.wit) の `architecture-plugin` world を実装します。ビルドツールが WIT メタデータ付きのコア Wasm を生成する場合は、`wasm-tools component new decoder.core.wasm -o decoder.wasm` で配布用コンポーネントに変換できます。アーキテクチャ情報と、最大 1 KiB 分の連続した命令・分岐先を返すデコーダをエクスポートしてください。Wasmtime はホストインポートを与えずに実行し、メモリと実行量を制限します。ゲストの実行エラーや不正な応答は CLI の解析エラーとして表示します。
+
 ### プロジェクト（複数のファイルをまとめる）
 
 実行ファイルと、それが使うライブラリやデバッグファイルを 1 つのディレクトリにまとめます。
