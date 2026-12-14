@@ -321,6 +321,19 @@ pub struct Function {
     /// The symbol that names this function in the enclosing scope, if it has
     /// one (a `def` or a class, not module code).
     pub symbol: Option<VarId>,
+    /// For a class (a function with a class scope): its base classes.
+    pub bases: Vec<Base>,
+}
+
+/// A base class, as far as the front end could tell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Base {
+    /// A class named in scope: the symbol that names it.
+    Symbol(VarId),
+    /// A class of an imported or built-in name: its qualified name.
+    Qualified(String),
+    /// Anything else (a computed base).
+    Unknown,
 }
 
 impl Function {
@@ -339,6 +352,7 @@ impl Function {
             }],
             span: None,
             symbol: None,
+            bases: Vec::new(),
         }
     }
 
