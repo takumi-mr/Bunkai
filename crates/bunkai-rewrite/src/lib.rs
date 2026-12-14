@@ -2,7 +2,7 @@
 
 use bunkai_decomp::ast::{Function, Stmt};
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 /// Return a display version of the function, preserving the original AST.
 pub fn rewrite(function: &Function) -> Cow<'_, Function> {
@@ -16,6 +16,7 @@ pub fn rewrite(function: &Function) -> Cow<'_, Function> {
     }
     let mut display = function.clone();
     let mut orphaned = HashSet::new();
+    thread_gotos(&mut display.body, &mut orphaned);
     drop_fallthrough_gotos(&mut display.body, &mut orphaned);
     if orphaned.is_empty() {
         return Cow::Borrowed(function);
@@ -33,6 +34,77 @@ pub fn rewrite(function: &Function) -> Cow<'_, Function> {
         drop_orphaned_labels(&mut display.body, &orphaned);
     }
     Cow::Owned(display)
+}
+
+fn thread_gotos(body: &mut [Stmt], replaced: &mut HashSet<String>) {
+    let mut edges = HashMap::new();
+    collect_label_edges(body, &mut edges);
+    let destinations = resolve_label_edges(&edges);
+    retarget_gotos(body, &destinations, replaced);
+}
+
+/// An edge exists only when entering a label immediately executes an unconditional jump.
+fn collect_label_edges(body: &mut [Stmt], edges: &mut HashMap<String, Option<String>>) {
+    let mut next_jump: Option<&String> = None;
+    for stmt in body.iter_mut().rev() {
+        match stmt {
+            Stmt::Loc(_) => {}
+            Stmt::Label(label) => {
+                edges.insert(label.clone(), next_jump.cloned());
+            }
+            Stmt::Goto(target) => next_jump = Some(target),
+            _ => {
+                next_jump = None;
+                for nested in stmt.blocks_mut() {
+                    collect_label_edges(nested, edges);
+                }
+            }
+        }
+    }
+}
+
+fn resolve_label_edges(edges: &HashMap<String, Option<String>>) -> HashMap<&str, Option<&str>> {
+    let mut resolved = HashMap::new();
+    let mut path = Vec::new();
+    for start in edges.keys() {
+        let mut label = start.as_str();
+        let destination = loop {
+            match edges.get(label) {
+                Some(Some(next)) => match resolved.entry(label) {
+                    Entry::Occupied(entry) => break *entry.get(),
+                    Entry::Vacant(entry) => {
+                        // Revisiting a pending label means this path enters a cycle.
+                        entry.insert(None);
+                        path.push(label);
+                        label = next;
+                    }
+                },
+                Some(None) => break Some(label),
+                None => break None,
+            }
+        };
+        for label in path.drain(..) {
+            resolved.insert(label, destination);
+        }
+    }
+    resolved
+}
+
+fn retarget_gotos(
+    body: &mut [Stmt],
+    destinations: &HashMap<&str, Option<&str>>,
+    replaced: &mut HashSet<String>,
+) {
+    for stmt in body {
+        if let Stmt::Goto(target) = stmt
+            && let Some(Some(destination)) = destinations.get(target.as_str())
+        {
+            replaced.insert(std::mem::replace(target, (*destination).to_owned()));
+        }
+        for nested in stmt.blocks_mut() {
+            retarget_gotos(nested, destinations, replaced);
+        }
+    }
 }
 
 fn drop_fallthrough_gotos(body: &mut Vec<Stmt>, targets: &mut HashSet<String>) {
@@ -90,6 +162,55 @@ fn drop_orphaned_labels(body: &mut Vec<Stmt>, orphaned: &HashSet<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn threads_chains_across_statement_lists_without_crossing_work() {
+        let mut body = vec![
+            Stmt::Loop(vec![Stmt::Loc(1), Stmt::Goto("alias".into())]),
+            Stmt::Goto("work".into()),
+            Stmt::Label("alias".into()),
+            Stmt::Label("first".into()),
+            Stmt::Loc(2),
+            Stmt::Goto("second".into()),
+            Stmt::Label("second".into()),
+            Stmt::Goto("work".into()),
+            Stmt::Label("work".into()),
+            Stmt::Assign("value".into(), bunkai_decomp::ast::Expr::Var("arg".into())),
+            Stmt::Goto("end".into()),
+            Stmt::Label("end".into()),
+            Stmt::Return(None),
+        ];
+        let mut expected = body.clone();
+        expected[0] = Stmt::Loop(vec![Stmt::Loc(1), Stmt::Goto("work".into())]);
+        expected[5] = Stmt::Goto("work".into());
+        let mut replaced = HashSet::new();
+        thread_gotos(&mut body, &mut replaced);
+        assert_eq!(body, expected);
+        assert_eq!(replaced, HashSet::from(["alias".into(), "second".into()]));
+    }
+
+    #[test]
+    fn keeps_jumps_into_cycles_self_loops_and_missing_targets() {
+        let mut body = vec![
+            Stmt::Goto("entry".into()),
+            Stmt::Label("entry".into()),
+            Stmt::Goto("a".into()),
+            Stmt::Label("a".into()),
+            Stmt::Goto("b".into()),
+            Stmt::Label("b".into()),
+            Stmt::Goto("a".into()),
+            Stmt::Label("self_loop".into()),
+            Stmt::Goto("self_loop".into()),
+            Stmt::Goto("incomplete".into()),
+            Stmt::Label("incomplete".into()),
+            Stmt::Goto("missing".into()),
+        ];
+        let original = body.clone();
+        let mut replaced = HashSet::new();
+        thread_gotos(&mut body, &mut replaced);
+        assert_eq!(body, original);
+        assert!(replaced.is_empty());
+    }
 
     #[test]
     fn only_removes_jumps_to_the_next_label_in_the_same_block() {

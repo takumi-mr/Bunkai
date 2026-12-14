@@ -737,6 +737,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_display_keeps_the_original_address_of_a_retargeted_jump() {
+        use ast::Stmt;
+
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/hello_x64.elf");
+        let p = crate::analyze_file(file, &bunkai_core::LoadOptions::default()).unwrap();
+        let f = p.functions.values().find(|f| f.name == "fib").unwrap();
+        let base = f.blocks.iter().map(|b| b.start).min().unwrap();
+        let mut insns = f.insns();
+        let first_jump = insns.next().unwrap().addr;
+        let intermediate_label = insns.next().unwrap().addr;
+        let second_jump = insns.next().unwrap().addr;
+        let final_label = insns.next().unwrap().addr;
+        let loc = |addr| Stmt::Loc(u32::try_from(addr - base + 1).unwrap());
+        let functions = [ast::Function {
+            name: "fib".into(),
+            ret: ast::Ty::Void,
+            params: vec![],
+            locals: vec![],
+            slots: vec![],
+            body: vec![
+                loc(first_jump),
+                Stmt::Goto("intermediate".into()),
+                Stmt::Comment("gap".into()),
+                loc(intermediate_label),
+                Stmt::Label("intermediate".into()),
+                loc(second_jump),
+                Stmt::Goto("done".into()),
+                Stmt::Comment("gap".into()),
+                loc(final_label),
+                Stmt::Label("done".into()),
+                Stmt::Return(None),
+            ],
+            structs: vec![],
+        }];
+        let (original, original_addrs) = line_addrs(f, &functions, TypeStyle::Fixed);
+        let expected: Vec<_> = original
+            .lines()
+            .zip(original_addrs)
+            .filter_map(|(line, addr)| match line.trim() {
+                "intermediate:" => None,
+                "goto intermediate;" => Some(("    goto done;", addr)),
+                _ => Some((line, addr)),
+            })
+            .collect();
+        let (text, addrs) = native_line_addrs(f, &functions, TypeStyle::Fixed);
+        assert!(expected.contains(&("    goto done;", Some(first_jump))));
+        assert!(expected.contains(&("    goto done;", Some(second_jump))));
+        assert!(expected.contains(&("done:", Some(final_label))));
+        assert_eq!(text.lines().count(), addrs.len());
+        assert_eq!(text.lines().zip(addrs).collect::<Vec<_>>(), expected);
+        assert_eq!(line_addrs(f, &functions, TypeStyle::Fixed).0, original);
+    }
+
+    #[test]
     fn native_display_removes_jump_and_label_without_moving_instruction_addresses() {
         use ast::Stmt;
 
