@@ -80,6 +80,17 @@ impl CallGraph {
         self.edges.push(e);
     }
 
+    /// A graph with only the edges at or above `min` confidence. A call
+    /// matched by name alone says little, and a graph that includes it
+    /// joins functions that have nothing to do with each other.
+    pub fn with_min_confidence(&self, min: f32) -> CallGraph {
+        let mut g = CallGraph::new(self.functions);
+        for e in self.edges.iter().filter(|e| e.confidence >= min) {
+            g.add(e.clone());
+        }
+        g
+    }
+
     pub fn edges(&self) -> &[Edge] {
         &self.edges
     }
