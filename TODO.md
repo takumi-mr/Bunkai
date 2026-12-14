@@ -78,7 +78,7 @@
 
 ### リフト
 
-- [ ] 🟡 リフトできない命令を減らす：x87（`fld` / `fstp` / `fxch` / `fcomi` など。bash・ls・sort で残る未リフトの大半）、整数 SIMD（`punpckldq` / `pshufd` / `paddq` / `pcmpeqd` / `psrldq`）、`shufpd`、浮動小数点を丸めて整数にする `cvtss2si`、`rep cmps` / `rep scas`
+- [ ] 🟡 x87 の制御語（`fnstcw` / `fldcw`）と `fistp` に対応する。ls で使われる丸めモードの変更を整数変換に反映する。
 - [ ] 🟡 グローバル変数の型：今は `external global i8` へのポインタ。参照の幅からサイズと型を推測する
 - [ ] 🟡 MSVC の大きいフレーム：`__chkstk` の後の `sub rsp, rax` でスタックの高さが分からなくなる。`lea rbp, [rsp+N]` のフレームポインタもスロットにならない
 - [ ] 🟢 System V の 7 番目以降の引数（スタック渡し）、浮動小数点の引数（xmm レジスタ）

@@ -1200,3 +1200,91 @@ fn scalar_sse_arithmetic_conversions_and_comparisons_are_lifted() {
         bunkai_llvm::optimize(&l.ir).unwrap();
     }
 }
+
+#[test]
+fn lifts_x87_packed_rounding_and_string_comparisons() {
+    for (code, expected) in [
+        (
+            &[
+                0xdb, 0x2f, 0xd9, 0x06, 0xd9, 0xc9, 0xdb, 0xf1, 0xdf, 0xe9, 0xdb, 0x3f, 0xc3,
+            ][..],
+            "fcmp uno x86_fp80",
+        ),
+        (
+            &[
+                0xdb, 0x07, 0xd9, 0xe8, 0xd8, 0xc1, 0xdc, 0xc9, 0xde, 0xf1, 0xdd, 0x1f, 0xc3,
+            ],
+            "fdiv x86_fp80",
+        ),
+        (
+            &[
+                0x66, 0x0f, 0x62, 0xc1, 0x66, 0x0f, 0x70, 0xc1, 0x1b, 0x66, 0x0f, 0xd4, 0xc1, 0x66,
+                0x0f, 0x76, 0xc1, 0x66, 0x0f, 0x73, 0xd8, 16, 0x66, 0x0f, 0xc6, 0xc1, 1, 0xc3,
+            ],
+            "sext i1",
+        ),
+        (
+            &[0xf3, 0x0f, 0x2d, 0xc0, 0xc3],
+            "call float @llvm.roundeven.f32",
+        ),
+        (
+            &[
+                0xf3, 0xa6, 0xf2, 0xae, 0xf3, 0x48, 0xa7, 0xf2, 0x66, 0xaf, 0xc3,
+            ],
+            "rep_end_",
+        ),
+    ] {
+        let p = raw(code);
+        let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+        assert_eq!(
+            l.unlifted, 0,
+            "{:?} {:?}",
+            l.unlifted_mnemonics, p.functions[&0x1000].blocks[0].insns
+        );
+        assert!(l.ir.contains(expected), "{}", l.ir);
+        if llvm() {
+            bunkai_llvm::optimize(&l.ir).unwrap();
+        }
+    }
+}
+
+#[test]
+fn x86_constant_results_after_optimization() {
+    for (code, expected) in [
+        // Zero iterations preserve ZF from xor, even when the pointers are unknown.
+        (
+            &[0x31, 0xc0, 0x31, 0xc9, 0xf2, 0xae, 0x0f, 0x94, 0xc0, 0xc3][..],
+            1,
+        ),
+        // fldz, fld1, fxch, fcomip, setb: 0 < 1.
+        (
+            &[
+                0x31, 0xc0, 0xd9, 0xee, 0xd9, 0xe8, 0xd9, 0xc9, 0xdf, 0xf1, 0x0f, 0x92, 0xc0, 0xc3,
+            ],
+            1,
+        ),
+        // Round 3.5f to the nearest even integer.
+        (
+            &[
+                0xb8, 0, 0, 0x60, 0x40, 0x66, 0x0f, 0x6e, 0xc0, 0xf3, 0x0f, 0x2d, 0xc0, 0xc3,
+            ],
+            4,
+        ),
+        // Broadcast 7, double each qword and extract the top dword.
+        (
+            &[
+                0xb8, 7, 0, 0, 0, 0x66, 0x0f, 0x6e, 0xc0, 0x66, 0x0f, 0x70, 0xc0, 0, 0x66, 0x0f,
+                0xd4, 0xc0, 0x66, 0x0f, 0x73, 0xd8, 12, 0x66, 0x0f, 0x7e, 0xc0, 0xc3,
+            ],
+            14,
+        ),
+    ] {
+        let p = raw(code);
+        let lifted = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+        assert_eq!(lifted.unlifted, 0, "{:?}", lifted.unlifted_mnemonics);
+        if llvm() {
+            let ir = bunkai_llvm::optimize(&lifted.ir).unwrap();
+            assert!(ir.contains(&format!("ret i64 {expected}")), "{ir}");
+        }
+    }
+}

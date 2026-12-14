@@ -121,7 +121,7 @@ fn size_of(word: &str) -> Option<u32> {
         "dword" => 4,
         "qword" => 8,
         "xmmword" => 16,
-        "tbyte" => 10,
+        "tbyte" | "xword" => 10,
         "ymmword" => 32,
         _ => return None,
     })
