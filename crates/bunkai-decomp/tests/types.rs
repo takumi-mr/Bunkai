@@ -529,3 +529,59 @@ fn an_offset_the_layout_lacks_keeps_the_catalog_out() {
     let out = recovered(&ir, &model);
     assert!(!out.contains("st_size"), "{out}");
 }
+
+/// `probe` keeps a `struct stat` at frame + 24 and reads its mode and size.
+const FRAME_PROBE: &str = r#"
+define i64 @probe(i64 %rdi) {
+  %frame = alloca [256 x i8]
+  %f1 = ptrtoint ptr %frame to i64
+  %s = add i64 %f1, 24
+  %r = call i64 @stat(i64 %rdi, i64 %s)
+  %f2 = ptrtoint ptr %frame to i64
+  %m = add i64 %f2, 48
+  %mp = inttoptr i64 %m to ptr
+  %mode = load i32, ptr %mp
+  %f3 = ptrtoint ptr %frame to i64
+  %z = add i64 %f3, 72
+  %zp = inttoptr i64 %z to ptr
+  %size = load i64, ptr %zp
+  %wide = zext i32 %mode to i64
+  %t = add i64 %size, %wide
+  %u = add i64 %t, %r
+  ret i64 %u
+}
+"#;
+
+fn glibc() -> DataModel {
+    DataModel {
+        layouts: Some(("glibc", "x86_64")),
+        ..DataModel::LP64
+    }
+}
+
+#[test]
+fn a_stat_buffer_in_the_frame_becomes_a_local_structure() {
+    let out = recovered(FRAME_PROBE, &glibc());
+    assert!(out.contains("struct stat stat_buf;"), "{out}");
+    assert!(out.contains("stat(rdi, &stat_buf)"), "{out}");
+    assert!(out.contains("stat_buf.st_size"), "{out}");
+    assert!(out.contains("stat_buf.st_mode"), "{out}");
+    assert!(!out.contains("0x48"), "{out}");
+}
+
+#[test]
+fn a_frame_buffer_that_is_written_or_shared_stays_as_it_was() {
+    // a store into the buffer, and a field read at the wrong width
+    let stored = FRAME_PROBE.replace("  %wide = zext", "  store i32 1, ptr %mp\n  %wide = zext");
+    let narrow = FRAME_PROBE
+        .replace("load i64, ptr %zp", "load i32, ptr %zp")
+        .replace(
+            "%t = add i64 %size, %wide",
+            "%sz = zext i32 %size to i64\n  %t = add i64 %sz, %wide",
+        );
+    for ir in [stored, narrow] {
+        let out = recovered(&ir, &glibc());
+        assert!(!out.contains("stat_buf"), "{out}");
+    }
+    assert!(!recovered(FRAME_PROBE, &DataModel::LP64).contains("stat_buf"));
+}

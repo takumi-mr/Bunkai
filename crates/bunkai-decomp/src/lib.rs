@@ -34,7 +34,8 @@ pub fn decompile(ir_text: &str, opts: &Options) -> Result<Vec<ast::Function>, St
         .collect())
 }
 
-/// Variables a function reads but never defines (parameters, assignments, local arrays):
+/// Variables a function reads but never defines (parameters, assignments, local arrays
+/// and structures):
 /// a non-empty answer means the structuring lost a definition.
 pub fn undefined_vars(f: &ast::Function) -> Vec<String> {
     use ast::{Expr, Ty};
@@ -43,7 +44,11 @@ pub fn undefined_vars(f: &ast::Function) -> Vec<String> {
     defined.extend(
         f.locals
             .iter()
-            .filter(|l| matches!(&l.1, Ty::Other(t) if t.contains('[')))
+            .filter(|l| {
+                // arrays, and structures that a callee fills in (`struct stat stat_buf;`)
+                matches!(&l.1, Ty::Other(t) if t.contains('[')
+                    || (t.starts_with("struct ") && !t.ends_with('*')))
+            })
             .map(|l| l.0.clone()),
     );
     let mut read = BTreeSet::new();
