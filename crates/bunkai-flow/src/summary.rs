@@ -13,18 +13,20 @@
 
 use crate::callgraph::{CallGraph, CallSite, Edge, Target};
 use crate::cfg::Cfg;
-use crate::dataflow::{Analysis, Direction, solve};
+use crate::dataflow::{Analysis, Direction, Liveness, solve};
 use crate::ir::{
     BlockId, Callee, FuncId, Function, Operand, Place, Rvalue, StmtKind, Terminator, Unit, VarId,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Label {
     /// The value of the parameter with this index.
     Param(u32),
-    /// A value produced by an outside function or name.
-    Origin(String),
+    /// A value produced by an outside function or name. The name is shared,
+    /// because labels are copied constantly.
+    Origin(Arc<str>),
 }
 
 pub type Labels = BTreeSet<Label>;
@@ -82,6 +84,10 @@ struct Deps<'a> {
     fid: FuncId,
     graph: &'a CallGraph,
     sums: &'a [Summary],
+    /// Per block: the variables that may still be read after it. Others are
+    /// dropped at the end of the block, so that the facts stay small in a
+    /// large function.
+    keep: &'a [BTreeSet<VarId>],
 }
 
 fn labels_of(env: &Env, o: &Operand) -> Labels {
@@ -118,7 +124,7 @@ impl Deps<'_> {
                         l
                     }
                     Rvalue::Field { base, .. } | Rvalue::Index { base, .. } => labels_of(env, base),
-                    Rvalue::Global(name) => Labels::from([Label::Origin(name.clone())]),
+                    Rvalue::Global(name) => Labels::from([Label::Origin(name.as_str().into())]),
                 };
                 env.insert(*dst, l);
             }
@@ -214,7 +220,7 @@ impl Deps<'_> {
         for (_, l) in arg_labels {
             result.extend(l.iter().cloned());
         }
-        result.insert(Label::Origin(name.to_string()));
+        result.insert(Label::Origin(name.into()));
         flows.push(CallFlow {
             site,
             callee: name.to_string(),
@@ -320,6 +326,7 @@ impl Analysis for Deps<'_> {
         for i in 0..self.function().block(block).stmts.len() {
             self.step(&mut env, block, i, None);
         }
+        env.retain(|v, _| self.keep[block.index()].contains(v));
         env
     }
 }
@@ -332,11 +339,23 @@ fn analyze_function(
 ) -> FunctionFlows {
     let f = &unit.functions[fid.index()];
     let cfg = Cfg::new(f);
+    // what a handler reads counts as read after every block it guards
+    let live = solve(&Liveness, f, &cfg);
+    let keep: Vec<BTreeSet<VarId>> = (0..cfg.len())
+        .map(|b| {
+            let mut k = live.after[b].clone();
+            if let Some(h) = cfg.handler(BlockId(b as u32)) {
+                k.extend(live.before[h.index()].iter().copied());
+            }
+            k
+        })
+        .collect();
     let deps = Deps {
         unit,
         fid,
         graph,
         sums,
+        keep: &keep,
     };
     let sol = solve(&deps, f, &cfg);
     let mut out = FunctionFlows::default();
@@ -380,7 +399,11 @@ pub fn analyze(unit: &Unit, graph: &CallGraph) -> ProgramFlows {
     let mut sums = vec![Summary::default(); n];
     let mut flows = vec![FunctionFlows::default(); n];
     for scc in graph.sccs() {
-        for _ in 0..MAX_ROUNDS {
+        // a function that does not call itself, even indirectly, needs one
+        // round; a recursive group is repeated until it settles
+        let recursive = scc.len() > 1 || graph.callees(scc[0]).contains(&scc[0]);
+        let rounds = if recursive { MAX_ROUNDS } else { 1 };
+        for _ in 0..rounds {
             let mut changed = false;
             for &f in &scc {
                 let fl = analyze_function(unit, f, graph, &sums);

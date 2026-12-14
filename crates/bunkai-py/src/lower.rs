@@ -9,8 +9,8 @@
 
 use crate::{Lowered, Source, Unsupported};
 use bunkai_flow::{
-    BlockId, Callee, Const, Function, Operand, Place, PythonScopes, Rvalue, ScopeId, ScopeKind,
-    Span, Stmt, StmtKind, SymbolKind, Terminator, Unit, VarId,
+    Base, BlockId, Callee, Const, Function, Operand, Place, PythonScopes, Rvalue, ScopeId,
+    ScopeKind, Span, Stmt, StmtKind, SymbolKind, Terminator, Unit, VarId,
 };
 use std::collections::VecDeque;
 use tree_sitter::{Node, Parser};
@@ -568,6 +568,7 @@ impl<'u, 't> Lowerer<'u, 't> {
         let Some(body) = field(node, "body") else {
             return;
         };
+        let bases = self.bases(node, parent);
         self.lower_function(
             scope,
             name.into(),
@@ -576,6 +577,39 @@ impl<'u, 't> Lowerer<'u, 't> {
             Vec::new(),
             Body::Stmts(body),
         );
+        // the class is the function just added: nested definitions wait in
+        // the queue
+        if let Some(f) = self.unit.functions.last_mut() {
+            f.bases = bases;
+        }
+    }
+
+    /// The base classes of a class definition, named in the scope it is
+    /// defined in. Keyword arguments (`metaclass=`) are not bases.
+    fn bases(&mut self, node: Node<'t>, parent: ScopeId) -> Vec<Base> {
+        let Some(list) = field(node, "superclasses") else {
+            return Vec::new();
+        };
+        self.st.scope = parent;
+        let mut out = Vec::new();
+        for k in kids(list) {
+            match k.kind() {
+                "keyword_argument" => {}
+                "identifier" => {
+                    let v = self.lookup(self.text(k));
+                    out.push(match self.unit.symbol(v).origin.clone() {
+                        Some(q) => Base::Qualified(q),
+                        None => Base::Symbol(v),
+                    });
+                }
+                "attribute" => out.push(match self.dotted(k) {
+                    Some(q) => Base::Qualified(q),
+                    None => Base::Unknown,
+                }),
+                _ => out.push(Base::Unknown),
+            }
+        }
+        out
     }
 
     fn lower_lambda(&mut self, node: Node<'t>, parent: ScopeId, symbol: VarId) {
