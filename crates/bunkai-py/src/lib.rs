@@ -5,7 +5,8 @@
 mod lower;
 mod resolve;
 
-use bunkai_flow::{CallGraph, ProgramFlows, Span, Unit};
+use bunkai_flow::{CallGraph, Catalog, ProgramFlows, Span, TaintFinding, Unit};
+use std::sync::OnceLock;
 
 /// One Python source file.
 #[derive(Debug, Clone)]
@@ -64,4 +65,40 @@ pub fn analyze_with(lowered: &Lowered, min_confidence: f32) -> (CallGraph, Progr
     let graph = call_graph(lowered);
     let flows = bunkai_flow::analyze(&lowered.unit, &graph.with_min_confidence(min_confidence));
     (graph, flows)
+}
+
+/// The catalog of sources, sinks and sanitizers of Python (`catalog/python.txt`).
+pub fn python_catalog() -> &'static Catalog {
+    static CATALOG: OnceLock<Catalog> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        Catalog::parse(include_str!("../catalog/python.txt"))
+            .expect("the bundled Python catalog is well formed")
+    })
+}
+
+/// Scans a lowered unit: the data flow of every function with the catalog as
+/// its policy (so that sanitizers and argument conditions apply), then the
+/// calls where a source's value reaches a sink, and the calls the catalog
+/// flags by themselves. The most likely findings come first.
+pub fn scan(lowered: &Lowered) -> Vec<TaintFinding> {
+    scan_with(lowered, python_catalog(), MIN_CONFIDENCE)
+}
+
+/// Like [`scan`], with another catalog and the lowest confidence an edge of
+/// the call graph may have.
+pub fn scan_with(lowered: &Lowered, catalog: &Catalog, min_confidence: f32) -> Vec<TaintFinding> {
+    let graph = call_graph(lowered).with_min_confidence(min_confidence);
+    let flows = bunkai_flow::analyze_with_policy(&lowered.unit, &graph, catalog);
+    let mut found = bunkai_flow::scan(&lowered.unit, &flows, catalog);
+    found.sort_by(|a, b| {
+        b.confidence
+            .total_cmp(&a.confidence)
+            .then(b.severity.cmp(&a.severity))
+            .then(
+                a.span
+                    .map(|s| (s.file, s.line))
+                    .cmp(&b.span.map(|s| (s.file, s.line))),
+            )
+    });
+    found
 }

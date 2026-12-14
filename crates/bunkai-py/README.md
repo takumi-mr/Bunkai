@@ -40,6 +40,16 @@ Python のソースを、`bunkai-flow` の解析 IR に変換するフロント�
 
 近似は [resolve.rs](src/resolve.rs) の先頭に書いてあります（`@staticmethod` / `@classmethod` の扱い、C3 でない解決順、同じ末尾のモジュールは先のファイルを選ぶ、など）。
 
+## 脆弱性の検出
+
+`scan(&lowered)` が、データフロー（カタログを `Policy` にして実行）から検出結果（`bunkai_flow::TaintFinding`）を作り、確信度の高い順に返します。カタログは [catalog/python.txt](catalog/python.txt) です（`python_catalog()`）。
+
+- **入力元**：`input`、`sys.argv`、`os.environ`、`flask.request.*`、ソケットの `.recv`、`request` という名前の引数（Django などのビュー）など。
+- **無害化**：`int`、`shlex.quote`、`html.escape`、`os.path.basename`、`werkzeug.utils.secure_filename` など。結果にラベルが残りません。
+- **シンクの規則**：コマンド注入（78。`subprocess.*` は `shell=True` のとき）、コード注入（94）、テンプレート注入（1336）、安全でないデシリアライズ（502。`yaml.load` は Loader がないとき）、SQL 注入（89。クエリ文字列の引数だけ）、パスの結合（22）、SSRF（918）、オープンリダイレクト（601）、XSS（79）。
+- **それだけで問題になる呼び出し（`check`）**：`verify=False`（295）、`app.run(debug=True)`（489）、弱いハッシュと暗号（327）、`tempfile.mktemp`（377）、JWT の検証なし（347）など。
+- 実装は `bunkai-flow` にあります。ここにあるのは、Python の名前のカタログと、変換・呼び出しの解決につなぐ関数だけです。
+
 ## これから
 
 ソースとシンクのカタログを当てる汚染解析は [TODO.md](../../TODO.md) の「脆弱性解析」にあります。
