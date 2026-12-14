@@ -1,6 +1,7 @@
 //! Readability passes over the decompiled AST, before rendering source and its address map.
 
 use bunkai_decomp::ast::{Function, Stmt};
+use bunkai_decomp::structure::negate;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 
@@ -18,6 +19,7 @@ pub fn rewrite(function: &Function) -> Cow<'_, Function> {
     let mut orphaned = HashSet::new();
     thread_gotos(&mut display.body, &mut orphaned);
     drop_fallthrough_gotos(&mut display.body, &mut orphaned);
+    structure_forward_gotos(&mut display.body, &mut orphaned);
     if orphaned.is_empty() {
         return Cow::Borrowed(function);
     }
@@ -140,6 +142,66 @@ fn drop_fallthrough_gotos(body: &mut Vec<Stmt>, targets: &mut HashSet<String>) {
     body.reverse();
 }
 
+fn structure_forward_gotos(body: &mut Vec<Stmt>, removed_targets: &mut HashSet<String>) {
+    let mut out = Vec::with_capacity(body.len());
+    let mut destination: Option<(String, usize)> = None;
+    for mut stmt in std::mem::take(body).into_iter().rev() {
+        for nested in stmt.blocks_mut() {
+            structure_forward_gotos(nested, removed_targets);
+        }
+        let stmt = match stmt {
+            Stmt::Label(label) => {
+                destination = Some((label.clone(), out.len() + 1));
+                Stmt::Label(label)
+            }
+            Stmt::Loc(_) => {
+                // Adjacent markers belong to the label and must stay outside the new arm.
+                if let Some((_, start)) = &mut destination
+                    && *start == out.len()
+                {
+                    *start += 1;
+                }
+                stmt
+            }
+            Stmt::If { cond, then, els }
+                if els.is_empty()
+                    && destination.as_ref().is_some_and(|(label, start)| {
+                        *start < out.len() && is_jump_to(&then, label)
+                    }) =>
+            {
+                let (label, start) = destination.take().unwrap();
+                removed_targets.insert(label);
+                let mut then = out.split_off(start);
+                then.reverse();
+                Stmt::If {
+                    cond: negate(cond),
+                    then,
+                    els,
+                }
+            }
+            stmt => {
+                // Keep this pass to a single-entry region without any intervening goto.
+                if destination.is_some() {
+                    stmt.walk(&mut |s| {
+                        if matches!(s, Stmt::Label(_) | Stmt::Goto(_)) {
+                            destination = None;
+                        }
+                    });
+                }
+                stmt
+            }
+        };
+        out.push(stmt);
+    }
+    out.reverse();
+    *body = out;
+}
+
+fn is_jump_to(body: &[Stmt], label: &str) -> bool {
+    matches!(body.split_last(), Some((Stmt::Goto(target), markers))
+        if target == label && markers.iter().all(|stmt| matches!(stmt, Stmt::Loc(_))))
+}
+
 fn drop_orphaned_labels(body: &mut Vec<Stmt>, orphaned: &HashSet<String>) {
     let mut drop_location = false;
     body.reverse();
@@ -162,6 +224,68 @@ fn drop_orphaned_labels(body: &mut Vec<Stmt>, orphaned: &HashSet<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bunkai_decomp::ast::{Expr, UnOp};
+
+    fn guard(label: &str) -> Stmt {
+        Stmt::If {
+            cond: Expr::Var("skip".into()),
+            then: vec![Stmt::Loc(2), Stmt::Goto(label.into())],
+            els: vec![],
+        }
+    }
+
+    #[test]
+    fn structures_a_forward_guard_and_keeps_a_target_used_by_another_jump() {
+        let mut body = vec![
+            Stmt::Loc(1),
+            guard("done"),
+            Stmt::Loc(3),
+            Stmt::Assign("value".into(), Expr::Int(1)),
+            Stmt::Loc(4),
+            Stmt::Label("done".into()),
+            Stmt::Return(None),
+            Stmt::Goto("done".into()),
+        ];
+        let function = Function {
+            name: "test".into(),
+            ret: bunkai_decomp::ast::Ty::Void,
+            params: vec![],
+            locals: vec![],
+            slots: vec![],
+            body: body.clone(),
+            structs: vec![],
+        };
+        body[1] = Stmt::If {
+            cond: Expr::Un(UnOp::LNot, Box::new(Expr::Var("skip".into()))),
+            then: body.drain(2..4).collect(),
+            els: vec![],
+        };
+        assert_eq!(rewrite(&function).body, body);
+    }
+
+    #[test]
+    fn keeps_guards_with_backward_targets_other_entries_or_nonempty_else_arms() {
+        let mut with_else = guard("done");
+        if let Stmt::If { els, .. } = &mut with_else {
+            els.push(Stmt::Return(None));
+        }
+        let mut body = vec![
+            Stmt::Label("back".into()),
+            guard("back"),
+            guard("done"),
+            Stmt::Loop(vec![Stmt::Label("nested_entry".into()), Stmt::Break]),
+            guard("done"),
+            Stmt::Label("entry".into()),
+            with_else,
+            Stmt::Return(None),
+            Stmt::Label("done".into()),
+        ];
+        let original = body.clone();
+        let mut targets = HashSet::new();
+        structure_forward_gotos(&mut body, &mut targets);
+        assert_eq!(body, original);
+        assert!(targets.is_empty());
+    }
 
     #[test]
     fn threads_chains_across_statement_lists_without_crossing_work() {

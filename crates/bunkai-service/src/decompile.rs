@@ -737,6 +737,71 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_display_keeps_addresses_when_a_forward_jump_becomes_an_if() {
+        use ast::{Expr, Stmt};
+
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/hello_x64.elf");
+        let p = crate::analyze_file(file, &bunkai_core::LoadOptions::default()).unwrap();
+        let f = p.functions.values().find(|f| f.name == "fib").unwrap();
+        let base = f.blocks.iter().map(|b| b.start).min().unwrap();
+        let mut insns = f.insns();
+        let condition = insns.next().unwrap().addr;
+        let jump = insns.next().unwrap().addr;
+        let work = insns.next().unwrap().addr;
+        let label = insns.next().unwrap().addr;
+        let after = insns.next().unwrap().addr;
+        let loc = |addr| Stmt::Loc(u32::try_from(addr - base + 1).unwrap());
+        let functions = [ast::Function {
+            name: "fib".into(),
+            ret: ast::Ty::Void,
+            params: vec![],
+            locals: vec![],
+            slots: vec![],
+            body: vec![
+                loc(condition),
+                Stmt::If {
+                    cond: Expr::Var("skip".into()),
+                    then: vec![loc(jump), Stmt::Goto("done".into())],
+                    els: vec![],
+                },
+                Stmt::Comment("unmapped".into()),
+                loc(work),
+                Stmt::Assign("value".into(), Expr::Int(1)),
+                loc(label),
+                Stmt::Label("done".into()),
+                Stmt::Comment("after guard".into()),
+                loc(after),
+                Stmt::Return(None),
+            ],
+            structs: vec![],
+        }];
+        let (original, original_addrs) = line_addrs(f, &functions, TypeStyle::Fixed);
+        assert!(
+            original
+                .lines()
+                .map(str::trim)
+                .zip(original_addrs)
+                .any(|row| row == ("goto done;", Some(jump)))
+        );
+        let (text, addrs) = native_line_addrs(f, &functions, TypeStyle::Fixed);
+        assert_eq!(text.lines().count(), addrs.len());
+        let lines: Vec<_> = text.lines().map(str::trim).zip(addrs).collect();
+        assert_eq!(
+            lines,
+            [
+                ("void fib(void) {", None),
+                ("if (!skip) {", Some(condition)),
+                ("/* unmapped */", None),
+                ("value = 1;", Some(work)),
+                ("}", None),
+                ("/* after guard */", None),
+                ("return;", Some(after)),
+                ("}", None),
+            ]
+        );
+    }
+
+    #[test]
     fn native_display_keeps_the_original_address_of_a_retargeted_jump() {
         use ast::Stmt;
 
