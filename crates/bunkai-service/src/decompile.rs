@@ -587,7 +587,7 @@ pub fn model_for(p: &Program) -> DataModel {
     use bunkai_core::{Arch, Format};
     let i = &p.bin.info;
     let windows = i.format == Format::Pe;
-    let m = match (i.arch.bits(), windows) {
+    let m = match (i.arch.default_bits().unwrap_or(i.bits), windows) {
         (64, true) => DataModel::LLP64,
         (64, false) => DataModel::LP64,
         (_, true) => DataModel {

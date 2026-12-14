@@ -82,6 +82,10 @@ pub trait CodeDecoder {
 pub trait ArchPlugin: Send + Sync {
     fn info(&self) -> PluginInfo;
     fn supports(&self, arch: Arch) -> bool;
+    /// Address width for a plugin architecture when opening a headerless image.
+    fn raw_address_bits(&self, _arch: Arch) -> Option<u32> {
+        None
+    }
     fn decoder(&self, bin: &Binary) -> Result<Box<dyn CodeDecoder>, String>;
     /// Integer register layout and calling convention for the instruction semantics.
     fn lift_registers(&self, _arch: Arch) -> Option<crate::lift::Registers> {
@@ -326,7 +330,25 @@ impl PluginRegistry {
     /// when `opts.raw_arch` is set.
     pub fn load(&self, path: &str, data: Vec<u8>, opts: &LoadOptions) -> Result<Binary, LoadError> {
         let mut bin = if let Some(arch) = opts.raw_arch {
-            crate::loaders::raw::load_raw(path, &data, arch, opts.raw_base, opts.raw_big_endian)
+            let bits = if let Some(bits) = arch.default_bits() {
+                bits
+            } else {
+                let plugin = self
+                    .arch_plugin(arch)
+                    .ok_or_else(|| LoadError(format!("no architecture plugin for {arch}")))?;
+                plugin
+                    .raw_address_bits(arch)
+                    .filter(|bits| (1..=64).contains(bits))
+                    .ok_or_else(|| LoadError(format!("no valid raw address width for {arch}")))?
+            };
+            crate::loaders::raw::load_raw(
+                path,
+                &data,
+                arch,
+                bits,
+                opts.raw_base,
+                opts.raw_big_endian,
+            )
         } else {
             let loader = self
                 .loaders

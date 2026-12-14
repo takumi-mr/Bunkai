@@ -108,7 +108,7 @@ pub fn capstone_for(arch: Arch, endian: Endian) -> Result<Capstone, String> {
             .mode(riscv::ArchMode::RiscV64)
             .extra_mode([riscv::ArchExtraMode::RiscVC].into_iter())
             .build(),
-        Arch::Jvm | Arch::Dalvik | Arch::Wasm | Arch::Unknown => {
+        Arch::Jvm | Arch::Dalvik | Arch::Wasm | Arch::Unknown | Arch::External(_) => {
             return Err("unknown architecture".into());
         }
     };
