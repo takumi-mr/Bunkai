@@ -742,6 +742,7 @@ impl Service {
                     .map(|e| Export {
                         name: e.name.clone(),
                         addr: h(e.addr),
+                        forwarder: e.forwarder.clone(),
                     })
                     .collect(),
                 symbols: b
@@ -1334,7 +1335,8 @@ impl Service {
                     }
                 }
             }
-            // variables kept in stack slots: user names, then provisional ones
+            // User names take precedence over compiler names and suggestions.
+            let debug_names = bunkai_llvm::lift::debug_stack_names(&s.prog, f);
             let mut vars: BTreeMap<String, VarRef> = BTreeMap::new();
             for d in &fs {
                 for (v, slot) in &d.slots {
@@ -1348,6 +1350,9 @@ impl Service {
                     };
                     if let Some(n) = user {
                         o.name = Some(n.clone());
+                        o.prov = Some(false);
+                    } else if let Some(name) = debug_names.get(slot) {
+                        o.name = Some(name.clone());
                         o.prov = Some(false);
                     } else if let Some(g) = sug {
                         o.name = Some(g.name.clone());

@@ -134,6 +134,66 @@ fn slots(st: Stack, i: &Insn) -> impl Iterator<Item = (usize, i64, Mem)> {
         })
 }
 
+/// Match stable DWARF frame-relative locals to the AMD64 lifter's stack slots.
+pub fn debug_stack_names(prog: &Program, f: &Function) -> BTreeMap<String, String> {
+    use bunkai_core::debuginfo::DebugFrameBase;
+
+    let Some(debug) = prog.bin.debug.functions.get(&f.addr) else {
+        return BTreeMap::new();
+    };
+    if prog.bin.info.arch != bunkai_core::Arch::X86_64 || debug.locals.is_empty() {
+        return BTreeMap::new();
+    }
+    let heights = stack_heights(f);
+    let mut by_slot = BTreeMap::new();
+    for (state, insn) in with_stack(f, &heights) {
+        for (_, offset, mem) in slots(state, insn) {
+            let Some(base) = mem
+                .base
+                .filter(|_| mem.index.is_none() && mem.seg.is_none())
+            else {
+                continue;
+            };
+            let frame_offset = match (debug.frame_base, base.id) {
+                (Some(DebugFrameBase::Cfa), _) => offset.checked_sub(8),
+                (Some(DebugFrameBase::Register(register)), RBP) if register.0 == 6 => {
+                    Some(mem.disp)
+                }
+                (Some(DebugFrameBase::Register(register)), RSP) if register.0 == 7 => {
+                    Some(mem.disp)
+                }
+                _ => None,
+            };
+            let mut names = debug
+                .locals
+                .iter()
+                .filter(|local| Some(local.frame_offset) == frame_offset);
+            let name = names
+                .next()
+                .filter(|_| names.next().is_none())
+                .map(|local| local.name.as_str());
+            by_slot
+                .entry(stack_slot_key(base.id, mem.disp))
+                .and_modify(|previous| {
+                    if *previous != name {
+                        *previous = None;
+                    }
+                })
+                .or_insert(name);
+        }
+    }
+    by_slot
+        .into_iter()
+        .filter_map(|(slot, name)| Some((slot, name?.into())))
+        .collect()
+}
+
+fn stack_slot_key(reg: usize, displacement: i64) -> String {
+    let reg = GPRS[reg];
+    let sign = if displacement < 0 { '-' } else { '+' };
+    format!("{reg}{sign}0x{:x}", displacement.unsigned_abs())
+}
+
 /// How many arguments the function takes on the stack: up to the highest slot above the shadow
 /// space (and the return address) that it accesses.
 fn stack_params(f: &Function, heights: &HashMap<u64, Stack>, abi: &Abi) -> usize {
@@ -954,14 +1014,7 @@ impl Lifter<'_> {
             RBP => self.st.rbp.is_some(),
             _ => false,
         };
-        known.then(|| {
-            let r = GPRS[b.id];
-            if m.disp < 0 {
-                format!("{r}-0x{:x}", -m.disp)
-            } else {
-                format!("{r}+0x{:x}", m.disp)
-            }
-        })
+        known.then(|| stack_slot_key(b.id, m.disp))
     }
     /// Say that `v` is what the slot holds now: a debug value LLVM carries through mem2reg,
     /// which is how the decompiler learns which variable an SSA value is.

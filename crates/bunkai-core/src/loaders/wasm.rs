@@ -231,6 +231,7 @@ fn load(path: &str, data: &[u8]) -> wasmparser::Result<Binary> {
         binary.exports.push(Export {
             name: export.name.into(),
             addr,
+            forwarder: None,
         });
     }
     for reader in readers {

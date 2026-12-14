@@ -23,7 +23,7 @@ use std::path::Path;
 const MAGIC: &[u8; 8] = b"BKAISNAP";
 /// Bump whenever the layout or a serialized type (`Function`, `Insn`, `Xref`...) changes:
 /// unlike the analyzer version, it also protects development builds.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 const DIGEST_LEN: usize = 32;
 
 /// What a snapshot describes. It is used only when every field matches.
@@ -32,15 +32,17 @@ pub(super) struct Key {
     format: u32,
     analyzer: String,
     sha256: String,
+    debug_sha256: Vec<String>,
     raw: RawOptions,
 }
 
 impl Key {
-    pub(super) fn new(sha256: String, raw: &RawOptions) -> Key {
+    pub(super) fn new(sha256: String, debug_sha256: Vec<String>, raw: &RawOptions) -> Key {
         Key {
             format: FORMAT,
             analyzer: env!("CARGO_PKG_VERSION").into(),
             sha256,
+            debug_sha256,
             raw: raw.clone(),
         }
     }
@@ -50,6 +52,7 @@ impl Key {
         Cached {
             analyzer: self.analyzer.clone(),
             sha256: self.sha256.clone(),
+            debug_sha256: self.debug_sha256.clone(),
             raw: self.raw.clone(),
             format: format!("{:?}", info.format),
             arch: format!("{:?}", info.arch),

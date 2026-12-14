@@ -58,6 +58,29 @@ impl LoaderPlugin for MachOLoader {
 
 // ---------------------------------------------------------------- Mach-O
 
+pub(crate) fn dwarf(m: &mach::MachO, data: &[u8]) -> crate::debuginfo::DebugInfo {
+    let sections: Vec<_> = m
+        .segments
+        .iter()
+        .filter(|s| s.name().ok() == Some("__DWARF"))
+        .flat_map(|s| s.sections().unwrap_or_default())
+        .map(|(section, _)| section)
+        .collect();
+    crate::debuginfo::read_dwarf(
+        |name| {
+            let name = name.strip_prefix('.')?;
+            let s = sections.iter().find(|s| {
+                s.name().ok().and_then(|n| n.strip_prefix("__")) == Some(name)
+                    || (name == "debug_str_offsets" && s.name().ok() == Some("__debug_str_offs"))
+            })?;
+            let start = s.offset as usize;
+            let end = start.checked_add(usize::try_from(s.size).ok()?)?;
+            data.get(start..end).map(std::borrow::Cow::Borrowed)
+        },
+        m.little_endian,
+    )
+}
+
 fn load_macho(path: &str, m: &mach::MachO, data: &[u8]) -> Binary {
     use mach::constants::cputype::*;
     let arch = match m.header.cputype() {
@@ -141,6 +164,7 @@ fn load_macho(path: &str, m: &mach::MachO, data: &[u8]) -> Binary {
             b.exports.push(Export {
                 name: e.name.clone(),
                 addr: b.info.base + e.offset,
+                forwarder: None,
             });
         }
     }
@@ -153,5 +177,6 @@ fn load_macho(path: &str, m: &mach::MachO, data: &[u8]) -> Binary {
             kind: SymbolKind::Function,
         });
     }
+    b.apply_debug_info(dwarf(m, data));
     b
 }

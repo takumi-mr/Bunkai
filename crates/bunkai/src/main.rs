@@ -1073,7 +1073,11 @@ fn main() -> Result<()> {
             }
             println!("Exports:");
             for e in &p.bin.exports {
-                println!("  {:>#14x}  {}", e.addr, e.name);
+                if let Some(target) = &e.forwarder {
+                    println!("  {:>#14x}  {} -> {target}", e.addr, e.name);
+                } else {
+                    println!("  {:>#14x}  {}", e.addr, e.name);
+                }
             }
         }
         Cmd::Xrefs { file, target } => {

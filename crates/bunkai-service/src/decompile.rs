@@ -121,12 +121,14 @@ pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
         && let Some(addr) = analysis.by_name.get(&m.name)
     {
         o.max_params = analysis.caps.get(addr).copied();
-        // the registers of a Windows function mix the kinds of its parameters
-        if p.bin.info.format != bunkai_core::Format::Pe
-            && !(lang.id() == "zig" && p.bin.debug.zig_signatures.contains_key(addr))
+        if !(lang.id() == "zig" && p.bin.debug.zig_signatures.contains_key(addr))
             && let Some(f) = p.bin.debug.functions.get(addr)
         {
-            o.param_names = f.integer_names();
+            o.param_names = if lang.abi(p).name == "win64" {
+                f.win64_integer_names()
+            } else {
+                f.integer_names()
+            };
         }
     }
     for callee in module.iter().flat_map(|m| m.callees()) {

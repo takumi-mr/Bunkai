@@ -21,6 +21,9 @@ impl AnalysisPass for LabelsPass {
             p.labels.entry(s.addr).or_insert_with(|| s.name.clone());
         }
         for e in &p.bin.exports {
+            if e.forwarder.is_some() {
+                continue;
+            }
             p.labels.entry(e.addr).or_insert_with(|| e.name.clone());
         }
         for i in &p.bin.imports {

@@ -46,7 +46,7 @@ fn discover(p: &mut Program) {
         }
     }
     for e in &bin.exports {
-        if bin.is_exec(e.addr) {
+        if e.forwarder.is_none() && bin.is_exec(e.addr) {
             seeds.insert(e.addr);
         }
     }
