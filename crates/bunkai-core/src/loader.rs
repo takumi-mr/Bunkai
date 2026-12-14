@@ -42,6 +42,61 @@ pub enum Arch {
     Dalvik,
     Wasm,
     Unknown,
+    #[serde(untagged)]
+    External(ExternalArch),
+}
+
+/// A namespaced architecture identifier supplied by a plugin, such as `acme:vm8`.
+///
+/// The inline ASCII representation keeps `Arch` copyable without interning plugin names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(try_from = "String")]
+pub struct ExternalArch([u8; 32]);
+
+impl ExternalArch {
+    pub fn as_str(&self) -> &str {
+        let len = self.0.iter().position(|&b| b == 0).unwrap_or(self.0.len());
+        std::str::from_utf8(&self.0[..len]).expect("validated ASCII architecture identifier")
+    }
+}
+
+impl TryFrom<String> for ExternalArch {
+    type Error = &'static str;
+
+    fn try_from(id: String) -> Result<Self, Self::Error> {
+        Self::try_from(id.as_str())
+    }
+}
+
+impl TryFrom<&str> for ExternalArch {
+    type Error = &'static str;
+
+    fn try_from(id: &str) -> Result<Self, Self::Error> {
+        let valid_part = |part: &str| {
+            part.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                && part.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_')
+                })
+        };
+        let mut bytes = [0; 32];
+        if id.len() > bytes.len()
+            || !id
+                .split_once(':')
+                .is_some_and(|(namespace, name)| valid_part(namespace) && valid_part(name))
+        {
+            return Err(
+                "expected a lowercase namespace:name architecture identifier of at most 32 bytes",
+            );
+        }
+        bytes[..id.len()].copy_from_slice(id.as_bytes());
+        Ok(Self(bytes))
+    }
+}
+
+impl Serialize for ExternalArch {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
 }
 
 impl Arch {
@@ -58,20 +113,25 @@ impl Arch {
             "ppc64" | "powerpc64" => Arch::Ppc64,
             "riscv32" | "rv32" => Arch::RiscV32,
             "riscv64" | "rv64" => Arch::RiscV64,
-            _ => return None,
+            _ => Arch::External(ExternalArch::try_from(s).ok()?),
         })
     }
 
-    pub fn bits(self) -> u32 {
+    /// Built-in default address width. External architectures supply it through their plugin.
+    pub fn default_bits(self) -> Option<u32> {
         match self {
-            Arch::X86_64 | Arch::Arm64 | Arch::Mips64 | Arch::Ppc64 | Arch::RiscV64 => 64,
-            _ => 32,
+            Arch::X86_64 | Arch::Arm64 | Arch::Mips64 | Arch::Ppc64 | Arch::RiscV64 => Some(64),
+            Arch::External(_) => None,
+            _ => Some(32),
         }
     }
 }
 
 impl fmt::Display for Arch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Arch::External(id) = self {
+            return f.write_str(id.as_str());
+        }
         let s = serde_json::to_value(self).unwrap();
         write!(f, "{}", s.as_str().unwrap_or("?"))
     }

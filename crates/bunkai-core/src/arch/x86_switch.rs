@@ -93,7 +93,7 @@ pub fn jump_table(
     let (index_at, entries) = if target.contains('[') {
         // jmp [idx*8 + table]: the jump reads the index
         let (scale, table) = absolute_scaled(target)?;
-        let size = mode.bits() / 8;
+        let size = mode.default_bits()? / 8;
         if scale != size {
             return None;
         }

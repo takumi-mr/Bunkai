@@ -181,7 +181,7 @@ pub fn jump_table(
     // the index is `slli idx, x, 2`, or on RV64 a 32-bit index scaled in two steps:
     // `slli t, x, 32 ; srli idx, t, 30` (zero-extend and multiply by 4)
     let (at, source, bits, k_from) = match (sl.m.as_str(), shift) {
-        ("slli", Some(2)) => (sl.addr, &sl.ops[1], mode.bits(), k_sl + 1),
+        ("slli", Some(2)) => (sl.addr, &sl.ops[1], mode.default_bits()?, k_sl + 1),
         ("srli", Some(30)) if mode == Arch::RiscV64 => {
             let k_t = writer(&window, k_sl + 1, &sl.ops[1])?;
             let t = &window[k_t];

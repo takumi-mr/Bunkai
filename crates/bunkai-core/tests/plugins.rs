@@ -1,5 +1,6 @@
 use bunkai_core::{
-    AnalysisPass, Arch, Binary, LoadOptions, PluginInfo, PluginKind, PluginRegistry, Program,
+    AnalysisPass, Arch, ArchPlugin, Binary, CodeDecoder, Flow, Insn, LoadOptions, PluginInfo,
+    PluginKind, PluginRegistry, Program,
 };
 
 /// x86-64: call f; ret; f: ret
@@ -180,4 +181,106 @@ fn unsatisfied_requirement_is_an_error() {
 fn missing_arch_plugin_is_an_error() {
     let r = PluginRegistry::empty();
     assert!(Program::analyze_with(raw(), &r).is_err());
+}
+
+struct ToyArch(Arch);
+
+impl ArchPlugin for ToyArch {
+    fn info(&self) -> PluginInfo {
+        PluginInfo {
+            name: self.0.to_string(),
+            kind: PluginKind::Arch,
+            description: "Toy bytecode".into(),
+            builtin: false,
+        }
+    }
+
+    fn supports(&self, arch: Arch) -> bool {
+        arch == self.0
+    }
+
+    fn raw_address_bits(&self, _arch: Arch) -> Option<u32> {
+        Some(24)
+    }
+
+    fn decoder(&self, _bin: &Binary) -> Result<Box<dyn CodeDecoder>, String> {
+        Ok(Box::new(ToyDecoder))
+    }
+}
+
+struct ToyDecoder;
+
+impl CodeDecoder for ToyDecoder {
+    fn decode(&self, _bin: &Binary, code: &[u8], addr: u64) -> Option<Insn> {
+        let (mnemonic, flow, target) = match *code.first()? {
+            0 => ("ret", Flow::Ret, None),
+            1 => ("branch-if", Flow::CondJump, Some(addr + 2)),
+            _ => return None,
+        };
+        Some(Insn {
+            addr,
+            size: 1,
+            bytes: vec![code[0]],
+            mnemonic: mnemonic.into(),
+            op_str: String::new(),
+            flow,
+            target,
+            mem_ref: None,
+            targets: vec![],
+        })
+    }
+
+    fn align(&self, _bin: &Binary, _addr: u64) -> u64 {
+        1
+    }
+}
+
+#[test]
+fn registered_external_architecture_analyzes_raw_bytecode() {
+    let arch = Arch::parse("acme:toy24").unwrap();
+    let opts = LoadOptions {
+        raw_arch: Some(arch),
+        raw_base: 0x1000,
+        raw_big_endian: false,
+    };
+    let mut registry = PluginRegistry::builtin();
+    let bytes = vec![1, 0, 0];
+    let error = registry.load("toy", bytes.clone(), &opts).unwrap_err();
+    assert_eq!(error.to_string(), "no architecture plugin for acme:toy24");
+
+    registry.add_arch(ToyArch(arch));
+    let bin = registry.load("toy", bytes, &opts).unwrap();
+    assert_eq!(bin.info.arch, arch);
+    assert_eq!(bin.info.bits, 24);
+    let program = Program::analyze_with(bin, &registry).unwrap();
+    let entry = &program.functions[&0x1000].blocks[0];
+    assert_eq!(entry.insns[0].mnemonic, "branch-if");
+    assert_eq!(entry.succs.len(), 2);
+    assert!(entry.succs.contains(&0x1001));
+    assert!(entry.succs.contains(&0x1002));
+}
+
+#[test]
+fn architecture_ids_round_trip_as_strings() {
+    for (arch, id) in [
+        (Arch::X86_64, "x86_64"),
+        (Arch::Unknown, "unknown"),
+        (Arch::parse("acme:toy24").unwrap(), "acme:toy24"),
+    ] {
+        let json = format!("\"{id}\"");
+        assert_eq!(arch.to_string(), id);
+        assert_eq!(serde_json::to_string(&arch).unwrap(), json);
+        assert_eq!(serde_json::from_str::<Arch>(&json).unwrap(), arch);
+    }
+    assert_eq!(Arch::parse("AMD64"), Some(Arch::X86_64));
+    for invalid in [
+        "typo",
+        "Acme:toy24",
+        "acme:",
+        "acme:toy:24",
+        "acme:abcdefghijklmnopqrstuvwxyz12",
+    ] {
+        assert_eq!(Arch::parse(invalid), None);
+        assert!(serde_json::from_str::<Arch>(&format!("\"{invalid}\"")).is_err());
+    }
 }

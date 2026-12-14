@@ -36,6 +36,7 @@
   - `switch` の分岐先は `Insn::targets`、例外ハンドラは形式に依存しない `Binary::handlers` に持ちます。例外の辺は通常の後続（`BasicBlock::succs`）と分けて `BasicBlock::handlers` に入れます。
   - ネイティブのジャンプテーブルは、関数の探索中に `CodeDecoder::jump_table` が解きます。間接ジャンプを見つけた時点で、同じ関数のそれまでにデコードした命令（アドレス順）から、範囲を絞る `cmp` + 条件ジャンプと、テーブルの読み出しを探します。解けたテーブルは `Function::jump_tables`（インデックスの順の分岐先と、インデックスのレジスタを読む命令）に残し、デコンパイラが `switch` にします。表の各項目が実行可能なアドレスでなければ、何も返しません（誤った辺を作るより、未解決のままにします）。x86 / x86-64 は [x86_switch.rs](src/arch/x86_switch.rs) で、テーブルの項目が表からの相対値（gcc / clang の既定）のものと、アドレスそのもののものに対応します。AArch64 は [arm64_switch.rs](src/arch/arm64_switch.rs)（`adr` / `adrp` + `ldr{b,h,w}` + `add`（拡張・シフト付き）+ `br`、`cmp` + `b.hi` 等で範囲を絞る）、RISC-V は [riscv_switch.rs](src/arch/riscv_switch.rs)（`auipc` + `slli` + `add` + `lw` + `add` + `jr`、圧縮命令を含む、`bltu` / `sltiu` で範囲を絞る）です。これらは `JumpTable::index_reg` にインデックスのレジスタを持ち、`bunkai-llvm` の `integer.rs` がそれを読んで `switch` を出します。
 - **WASM プラグインを見据えた境界設計**
+  - 組み込みのアーキテクチャ名に加え、`acme:toy24` のような名前空間付きの識別子を扱えます。`ArchPlugin` を登録した `PluginRegistry` で Raw を読み込む場合、プラグインがアドレス幅を返します。現時点では Rust から登録でき、WASM コンポーネントの実行は TODO に残っています。[ADR-0034](../../docs/adr/0034-use-namespaced-identifiers-for-plugin-architectures.md)
   - 各プラグイン trait は将来 WIT に写して WASM コンポーネント化する前提です。参照や `Arc` ではなく、バイト列・命令配列・アドレスの組など単純なデータで受け渡しし、1 命令ごとではなくブロック単位などでまとめて呼び出します。
 - **宣言的パイプライン**
   - パスの実行順はハードコードせず、各パスが `requires()` / `provides()` で成果物名（組み込みは `labels` `functions` `cfg` `thunks` `xrefs`）を宣言し、`PluginRegistry::pipeline` がトポロジカルソートで決定します。

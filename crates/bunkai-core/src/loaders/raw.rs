@@ -3,7 +3,7 @@
 use crate::loader::*;
 
 /// Map `data` at `base` as one RWX section. `data` itself is attached by the registry.
-pub fn load_raw(path: &str, data: &[u8], arch: Arch, base: u64, big: bool) -> Binary {
+pub fn load_raw(path: &str, data: &[u8], arch: Arch, bits: u32, base: u64, big: bool) -> Binary {
     let len = data.len() as u64;
     Binary {
         info: BinaryInfo {
@@ -11,7 +11,7 @@ pub fn load_raw(path: &str, data: &[u8], arch: Arch, base: u64, big: bool) -> Bi
             format: Format::Raw,
             arch,
             endian: if big { Endian::Big } else { Endian::Little },
-            bits: arch.bits(),
+            bits,
             entry: base,
             base,
             file_size: len,
