@@ -176,3 +176,68 @@ fn a_lambda_is_a_reference_to_its_body() {
     assert!(main.calls.contains(&body.addr));
     assert!(p.callers_of(body.addr).contains(&main.addr));
 }
+
+fn archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write;
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for &(name, data) in entries {
+        z.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        z.write_all(data).unwrap();
+    }
+    z.finish().unwrap().into_inner()
+}
+
+#[test]
+fn jmod_loads_only_the_classes_section() {
+    let hello = std::fs::read(CLASS).unwrap();
+    let flow = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../samples/java/Flow.class"
+    ))
+    .unwrap();
+    let mut data = b"JM\x01\x00".to_vec();
+    data.extend(archive(&[
+        ("classes/Hello.class", &hello),
+        ("lib/Flow.class", &flow),
+    ]));
+    let bin = Binary::load("demo.jmod", data, &LoadOptions::default()).unwrap();
+    assert_eq!(bin.info.format, Format::Jar);
+    let p = Program::analyze(bin).unwrap();
+    assert!(p.functions.values().any(|f| f.name == "Hello.main"));
+    assert!(!p.functions.values().any(|f| f.name.starts_with("Flow.")));
+}
+
+#[test]
+fn bundled_jars_share_classes_and_limit_depth() {
+    let hello = std::fs::read(CLASS).unwrap();
+    let flow = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../samples/java/Flow.class"
+    ))
+    .unwrap();
+    let inner = archive(&[("Hello.class", &hello), ("Flow.class", &flow)]);
+    let app = archive(&[
+        ("BOOT-INF/classes/Hello.class", &hello),
+        ("BOOT-INF/lib/inner.jar", &inner),
+        ("bad.jar", b"PK\x03\x04"),
+    ]);
+    let p =
+        Program::analyze(Binary::load("app.jar", app, &LoadOptions::default()).unwrap()).unwrap();
+    assert_eq!(
+        p.functions
+            .values()
+            .filter(|f| f.name == "Hello.main")
+            .count(),
+        1
+    );
+    assert!(p.functions.values().any(|f| f.name == "Flow.sum"));
+
+    let mut nested = inner;
+    for _ in 0..4 {
+        nested = archive(&[("inner.jar", &nested)]);
+    }
+    assert!(Binary::load("4.jar", nested.clone(), &LoadOptions::default()).is_ok());
+    let deep = archive(&[("inner.jar", &nested)]);
+    assert!(Binary::load("5.jar", deep, &LoadOptions::default()).is_err());
+}

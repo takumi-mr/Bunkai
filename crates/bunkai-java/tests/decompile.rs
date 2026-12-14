@@ -253,3 +253,43 @@ fn damaged_files_do_not_panic() {
         }
     }
 }
+
+#[test]
+fn method_parameters_use_argument_positions_and_preserve_unnamed_entries() {
+    // A non-static method without a LocalVariableTable. The two wide arguments
+    // occupy slots 1..=4, so iload 5 must use the third parameter name.
+    let mut bytes = b"\xca\xfe\xba\xbe\0\0\0\x34\0\x10".to_vec();
+    for text in [
+        "Params",
+        "java/lang/Object",
+        "pick",
+        "(JDI)I",
+        "Code",
+        "MethodParameters",
+        "first",
+        "last",
+        "Exceptions",
+        "java/io/IOException",
+        "java/lang/ReflectiveOperationException",
+    ] {
+        bytes.push(1);
+        bytes.extend((text.len() as u16).to_be_bytes());
+        bytes.extend(text.as_bytes());
+    }
+    for name in [1, 2, 10, 11] {
+        bytes.extend([7, 0, name]);
+    }
+    bytes.extend([
+        0, 33, 0, 12, 0, 13, 0, 0, 0, 0, 0, 1, // class, no fields, one method
+        0, 1, 0, 3, 0, 4, 0, 3, // public pick, three attributes
+        0, 5, 0, 0, 0, 15, 0, 1, 0, 6, 0, 0, 0, 3, 0x15, 5, 0xac, 0, 0, 0, 0, // Code
+        0, 6, 0, 0, 0, 13, 3, 0, 7, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, // MethodParameters
+        0, 9, 0, 0, 0, 6, 0, 2, 0, 14, 0, 15, // Exceptions
+        0, 0, // class attributes
+    ]);
+    let p = load("Params.class", bytes).unwrap();
+    let text = java(&p, "Params.pick");
+    assert!(text.contains("int pick(long first, double arg1, int last) throws IOException, ReflectiveOperationException {"),"{text}");
+    assert!(text.contains("return last;"), "{text}");
+    assert!(java(&sample("Flow.class"), "Flow.lines").contains("throws IOException {"));
+}

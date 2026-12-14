@@ -17,6 +17,8 @@ const CLASS_MAGIC: [u8; 4] = [0xca, 0xfe, 0xba, 0xbe];
 /// The first major version; a Mach-O fat header has its (small) slice count there.
 const FIRST_VERSION: u32 = 45;
 const ZIP_MAGIC: [u8; 4] = *b"PK\x03\x04";
+const JMOD_MAGIC: [u8; 4] = *b"JM\x01\x00";
+const MAX_NESTING: usize = 4;
 /// Limit on the unpacked classes of an archive, against decompression bombs.
 const MAX_UNPACKED: u64 = 512 << 20;
 pub(super) const PAGE: u64 = 0x1000;
@@ -54,64 +56,95 @@ impl LoaderPlugin for JarLoader {
         PluginInfo::builtin(PluginKind::Loader, "jar", "JAR (zip) archives of classes")
     }
     fn probe(&self, data: &[u8]) -> bool {
-        data.starts_with(&ZIP_MAGIC)
+        data.strip_prefix(&JMOD_MAGIC)
+            .unwrap_or(data)
+            .starts_with(&ZIP_MAGIC)
     }
     fn load(&self, path: &str, data: &[u8]) -> Result<Binary, LoadError> {
+        let mut archive = Archive {
+            left: MAX_UNPACKED,
+            classes: vec![],
+            seen: HashSet::new(),
+            main: None,
+        };
+        let payload = data.strip_prefix(&JMOD_MAGIC);
+        archive.collect(payload.unwrap_or(data), 0, payload.is_some())?;
+        if archive.classes.is_empty() {
+            return Err(LoadError("the archive has no readable .class file".into()));
+        }
+        build(path, Format::Jar, archive.classes, archive.main)
+    }
+}
+
+struct Archive {
+    left: u64,
+    classes: Vec<Class>,
+    seen: HashSet<String>,
+    main: Option<String>,
+}
+
+impl Archive {
+    fn collect(&mut self, data: &[u8], depth: usize, jmod: bool) -> Result<(), LoadError> {
         let bad = |e: &dyn std::fmt::Display| LoadError(format!("bad archive: {e}"));
-        let mut zip = zip::ZipArchive::new(Cursor::new(data)).map_err(|e| bad(&e))?;
-        // entries whose names cannot be read are left out
+        let mut zip = match zip::ZipArchive::new(Cursor::new(data)) {
+            Ok(zip) => zip,
+            Err(_) if depth != 0 => return Ok(()),
+            Err(e) => return Err(bad(&e)),
+        };
         let mut names: Vec<String> = zip
             .file_names()
             .filter_map(Result::ok)
             .map(|n| n.into_owned())
             .collect();
         names.sort();
-        let mut left = MAX_UNPACKED;
-        let mut read = |name: &str| -> Result<Vec<u8>, LoadError> {
+        // Count inner archive bytes as well as extracted classes against one limit.
+        let mut read = |name: &str, left: &mut u64| -> Result<Vec<u8>, LoadError> {
             let mut out = vec![];
             let entry = zip.by_name(name).map_err(|e| bad(&e))?;
             entry
-                .take(left + 1)
+                .take(*left + 1)
                 .read_to_end(&mut out)
                 .map_err(|e| bad(&e))?;
-            left = left
+            *left = left
                 .checked_sub(out.len() as u64)
                 .ok_or_else(|| LoadError("archive unpacks to too much data".into()))?;
             Ok(out)
         };
-        let mut main = None;
-        if names.iter().any(|n| n == "META-INF/MANIFEST.MF") {
-            let manifest = read("META-INF/MANIFEST.MF")?;
-            main = String::from_utf8_lossy(&manifest)
+        if depth == 0 && !jmod && names.iter().any(|n| n == "META-INF/MANIFEST.MF") {
+            let manifest = read("META-INF/MANIFEST.MF", &mut self.left)?;
+            self.main = String::from_utf8_lossy(&manifest)
                 .lines()
                 .find_map(|l| l.strip_prefix("Main-Class:"))
                 .map(|c| c.trim().replace('.', "/"));
         }
-        let mut classes = vec![];
-        let mut seen = HashSet::new();
-        // META-INF holds the per-release copies of multi-release archives
-        for name in names
-            .iter()
-            .filter(|n| n.ends_with(".class") && !n.starts_with("META-INF/"))
-        {
-            // one broken entry should not hide the others
-            if let Ok(class) = Class::parse(&read(name)?)
-                && seen.insert(class.name().to_string())
+        // Application classes take precedence over bundled library copies.
+        for name in names.iter().filter(|n| {
+            n.ends_with(".class")
+                && !n.starts_with("META-INF/")
+                && (!jmod || n.starts_with("classes/"))
+        }) {
+            if let Ok(class) = Class::parse(&read(name, &mut self.left)?)
+                && self.seen.insert(class.name().to_string())
             {
-                classes.push(class);
+                self.classes.push(class);
             }
         }
-        if classes.is_empty() {
-            if names.iter().any(|n| n == "AndroidManifest.xml") {
-                return Err(LoadError(
-                    "this is an Android package (APK): DEX is not supported yet; \
-                     `bunkai apk` lists its contents and manifest"
-                        .into(),
-                ));
+        if !jmod && depth < MAX_NESTING {
+            for name in names
+                .iter()
+                .filter(|n| n.ends_with(".jar") && !n.starts_with("META-INF/versions/"))
+            {
+                let nested = read(name, &mut self.left)?;
+                if nested.starts_with(&ZIP_MAGIC) {
+                    self.collect(&nested, depth + 1, false)?;
+                }
             }
-            return Err(LoadError("the archive has no readable .class file".into()));
         }
-        build(path, Format::Jar, classes, main)
+        if depth == 0 && self.classes.is_empty() && names.iter().any(|n| n == "AndroidManifest.xml")
+        {
+            return Err(LoadError("this is an Android package (APK): DEX is not supported yet; bunkai apk lists its contents and manifest".into()));
+        }
+        Ok(())
     }
 }
 
@@ -189,6 +222,8 @@ struct Member {
     name: String,
     descriptor: String,
     code: Option<Code>,
+    parameters: Vec<u16>,
+    exceptions: Vec<u16>,
 }
 
 struct Code {
@@ -305,13 +340,28 @@ impl Class {
                 name: self.utf8(r.u16()?).to_string(),
                 descriptor: self.utf8(r.u16()?).to_string(),
                 code: None,
+                parameters: vec![],
+                exceptions: vec![],
             };
             for _ in 0..r.u16()? {
                 let name = r.u16()?;
                 let len = r.u32()?;
                 let body = r.bytes(len as usize)?;
-                if self.utf8(name) == "Code" {
-                    member.code = Some(self.code(body)?);
+                let mut attr = Reader { data: body };
+                match self.utf8(name) {
+                    "Code" => member.code = Some(self.code(body)?),
+                    "MethodParameters" => {
+                        for _ in 0..attr.u8()? {
+                            member.parameters.push(attr.u16()?);
+                            attr.u16()?; // access flags
+                        }
+                    }
+                    "Exceptions" => {
+                        for _ in 0..attr.u16()? {
+                            member.exceptions.push(attr.u16()?);
+                        }
+                    }
+                    _ => {}
                 }
             }
             out.push(member);
@@ -595,6 +645,19 @@ fn build(
                 name: m.name.clone(),
                 descriptor: m.descriptor.clone(),
                 flags: m.access,
+                parameter_names: m
+                    .parameters
+                    .iter()
+                    .map(|&i| match c.pool.get(usize::from(i)) {
+                        Some(Pool::Utf8(s)) if !s.is_empty() => Some(s.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+                exceptions: m
+                    .exceptions
+                    .iter()
+                    .filter_map(|&i| c.class_name(i).map(str::to_owned))
+                    .collect(),
                 locals: code
                     .locals
                     .iter()

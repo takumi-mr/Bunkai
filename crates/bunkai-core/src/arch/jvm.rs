@@ -89,6 +89,10 @@ pub struct Method {
     /// access flags
     pub flags: u16,
     pub locals: Vec<Local>,
+    /// MethodParameters in descriptor order, with unnamed entries preserved.
+    pub parameter_names: Vec<Option<String>>,
+    /// Declared exceptions in JVM internal name form.
+    pub exceptions: Vec<String>,
 }
 
 #[derive(Debug, Default)]
