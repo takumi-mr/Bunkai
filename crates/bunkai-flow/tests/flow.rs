@@ -185,14 +185,14 @@ fn names_resolve_with_python_scoping() {
     // `global g` and `nonlocal o` inside inner functions
     u.add_symbol(inner, "g", SymbolKind::Global);
     u.add_symbol(method, "o2", SymbolKind::Nonlocal);
-    assert_eq!(u.resolve(inner, "i"), Some(i));
-    assert_eq!(u.resolve(inner, "o"), Some(o));
-    assert_eq!(u.resolve(inner, "g"), Some(g));
+    assert_eq!(u.resolve(&PythonScopes, inner, "i"), Some(i));
+    assert_eq!(u.resolve(&PythonScopes, inner, "o"), Some(o));
+    assert_eq!(u.resolve(&PythonScopes, inner, "g"), Some(g));
     // class attributes are visible in the class body, not in its methods
-    assert_eq!(u.resolve(class, "attr"), Some(attr));
-    assert_eq!(u.resolve(method, "attr"), None);
-    assert_eq!(u.resolve(method, "g"), Some(g));
-    assert_eq!(u.resolve(module, "nope"), None);
+    assert_eq!(u.resolve(&PythonScopes, class, "attr"), Some(attr));
+    assert_eq!(u.resolve(&PythonScopes, method, "attr"), None);
+    assert_eq!(u.resolve(&PythonScopes, method, "g"), Some(g));
+    assert_eq!(u.resolve(&PythonScopes, module, "nope"), None);
 }
 
 fn with_handler(mut f: Function, block: u32, handler: u32) -> Function {
@@ -362,4 +362,27 @@ fn forward_facts_reach_the_handler_through_the_exception_edge() {
     assert!(!sol.before[2].contains(&y));
     // the merge sees both paths
     assert!(sol.before[3].contains(&x) && sol.before[3].contains(&y) && sol.before[3].contains(&z));
+}
+
+#[test]
+fn lexical_rules_differ_from_python_rules() {
+    let mut u = Unit::default();
+    let module = u.add_scope(ScopeKind::Module, None, "m");
+    let class = u.add_scope(ScopeKind::Class, Some(module), "C");
+    let method = u.add_scope(ScopeKind::Function, Some(class), "method");
+    let attr = u.add_symbol(class, "attr", SymbolKind::Local);
+    let g = u.add_symbol(module, "g", SymbolKind::Local);
+    // a class member is visible from a nested function in a lexical language
+    assert_eq!(u.resolve(&LexicalScopes, method, "attr"), Some(attr));
+    assert_eq!(u.resolve(&PythonScopes, method, "attr"), None);
+    assert_eq!(u.resolve(&LexicalScopes, method, "g"), Some(g));
+    assert_eq!(u.resolve(&LexicalScopes, method, "none"), None);
+    // a front end can also supply its own rules
+    struct Fixed(VarId);
+    impl ScopeRules for Fixed {
+        fn resolve(&self, _: &Unit, _: ScopeId, _: &str) -> Option<VarId> {
+            Some(self.0)
+        }
+    }
+    assert_eq!(u.resolve(&Fixed(attr), module, "anything"), Some(attr));
 }

@@ -1,6 +1,7 @@
 //! The analysis IR: functions of basic blocks holding three-address
 //! statements, plus a symbol table whose entries carry their scope.
 
+use crate::scope::ScopeRules;
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -375,53 +376,22 @@ impl Unit {
         &self.symbols[v.index()]
     }
 
-    /// Resolves a name read in `scope` with Python's rules: the scope itself,
-    /// then the enclosing function scopes (class scopes are skipped for
-    /// scopes nested in them), then the module. A symbol declared `global`
-    /// or `nonlocal` is followed to the scope it names.
-    pub fn resolve(&self, scope: ScopeId, name: &str) -> Option<VarId> {
-        let find = |s: ScopeId| {
-            self.symbols
-                .iter()
-                .position(|sym| sym.scope == s && sym.name == name)
-                .map(|i| VarId(i as u32))
-        };
-        let mut cur = Some(scope);
-        let mut first = true;
-        while let Some(s) = cur {
-            let sc = &self.scopes[s.index()];
-            if (first || sc.kind != ScopeKind::Class)
-                && let Some(v) = find(s)
-            {
-                match self.symbols[v.index()].kind {
-                    SymbolKind::Global => return self.resolve_in(ScopeKind::Module, s, name),
-                    SymbolKind::Nonlocal => return sc.parent.and_then(|p| self.resolve(p, name)),
-                    _ => return Some(v),
-                }
-            }
-            first = false;
-            cur = sc.parent;
-        }
-        None
-    }
-
-    fn resolve_in(&self, kind: ScopeKind, from: ScopeId, name: &str) -> Option<VarId> {
-        let mut cur = Some(from);
-        let mut module = None;
-        while let Some(s) = cur {
-            if self.scopes[s.index()].kind == kind {
-                module = Some(s);
-            }
-            cur = self.scopes[s.index()].parent;
-        }
-        let m = module?;
+    /// The symbol `name` declared directly in `scope`, without looking at
+    /// the enclosing scopes.
+    pub fn declared(&self, scope: ScopeId, name: &str) -> Option<VarId> {
         self.symbols
             .iter()
-            .position(|sym| {
-                sym.scope == m
-                    && sym.name == name
-                    && !matches!(sym.kind, SymbolKind::Global | SymbolKind::Nonlocal)
-            })
+            .position(|sym| sym.scope == scope && sym.name == name)
             .map(|i| VarId(i as u32))
+    }
+
+    pub fn scope(&self, s: ScopeId) -> &Scope {
+        &self.scopes[s.index()]
+    }
+
+    /// Resolves a name read in `scope` with the rules of a language (see
+    /// [`ScopeRules`]).
+    pub fn resolve(&self, rules: &dyn ScopeRules, scope: ScopeId, name: &str) -> Option<VarId> {
+        rules.resolve(self, scope, name)
     }
 }
