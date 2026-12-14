@@ -54,8 +54,11 @@ Bunkai は Rust 製の解析エンジンと React + TypeScript 製の GUI（Taur
     - Consequences：良い影響・悪い影響・残る課題
 - **タイミング**
   - ADR は、その決定を実装・反映する PR と同じ PR に含める。
-  - 決定だけを先に合意する場合は、`docs/` ブランチで Proposed として出す。
-  - ADR が設計書（README・`docs/`・各クレートの README）と食い違うときは、設計書も同じ PR で直す。
+  - 決定だけを先に合意する場合は、`docs/` ブランチで Proposed として出す（[ADR-0031](docs/adr/0031-merge-proposed-adrs-and-accept-them-with-the-implementation.md)）。
+    - 合意できたら、Proposed のまま `main` にマージしてよい。Proposed の間は本文を直してよい。
+    - 決定を最初にコードへ入れる PR で、Status を Accepted にする（一覧も直す）。実装が複数の PR にわたるときは、残りを TODO.md に書く。
+    - 実装しないことになった Proposed の ADR は、削除せず `Deprecated` にする。
+  - ADR が設計書（README・`docs/`・各クレートの README）と食い違うときは、設計書も同じ PR で直す。Proposed の ADR は、Accepted にする PR で直す。
 - **不変性**
   - Accepted の ADR は、編集・削除・リネームしない。
   - 決定を変えるときは新しい ADR を作り、古い ADR は Status 行だけを `Superseded by ADR-XXXX` か `Deprecated` にする。Status を変えたら、一覧の Status も同じ PR で直す。
