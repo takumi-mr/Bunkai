@@ -1,0 +1,198 @@
+use bunkai_flow::{Catalog, Severity, TaintFinding};
+use bunkai_py::{Source, lower, python_catalog, scan};
+
+fn run(list: &[(&str, &str)]) -> Vec<TaintFinding> {
+    let srcs: Vec<Source> = list
+        .iter()
+        .map(|(p, t)| Source {
+            path: (*p).into(),
+            text: (*t).into(),
+        })
+        .collect();
+    let l = lower(&srcs);
+    assert!(l.syntax_errors.is_empty(), "{:?}", l.syntax_errors);
+    scan(&l)
+}
+
+fn one(text: &str) -> Vec<TaintFinding> {
+    run(&[("app.py", text)])
+}
+
+fn rules(f: &[TaintFinding]) -> Vec<(&str, u32)> {
+    let mut v: Vec<_> = f.iter().map(|x| (x.rule.as_str(), x.cwe)).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+#[test]
+fn the_bundled_catalog_parses() {
+    let c = python_catalog();
+    assert!(*c != Catalog::default());
+}
+
+#[test]
+fn flask_command_injection() {
+    let f = one(
+        "from flask import Flask, request\nimport os\napp = Flask(__name__)\n\
+         @app.route('/ping')\ndef ping():\n    host = request.args.get('host')\n    os.system('ping -c1 ' + host)\n",
+    );
+    assert_eq!(rules(&f), vec![("command-injection", 78)]);
+    let x = &f[0];
+    assert_eq!(x.source.as_deref(), Some("flask.request.args.get"));
+    assert_eq!(x.sink, "os.system");
+    assert_eq!(x.severity, Severity::High);
+    assert_eq!(x.span.unwrap().line, 7);
+    assert!(x.via.is_none());
+}
+
+#[test]
+fn constants_and_clean_values_are_not_findings() {
+    let f = one("import os, shlex\nfrom flask import request\n\
+         def a():\n    os.system('ls -l')\n\
+         def b():\n    os.system('echo ' + shlex.quote(request.args['x']))\n\
+         def c():\n    n = int(request.args['n'])\n    os.system('sleep %d' % n)\n");
+    assert!(f.is_empty(), "{f:?}");
+}
+
+#[test]
+fn subprocess_needs_a_shell_to_be_injectable() {
+    let src = |call: &str| format!("import subprocess\ndef f():\n    c = input()\n    {call}\n");
+    assert!(one(&src("subprocess.run(['ls', c])")).is_empty());
+    assert!(one(&src("subprocess.run(c)")).is_empty());
+    let f = one(&src("subprocess.run(c, shell=True)"));
+    assert_eq!(rules(&f), vec![("command-injection", 78)]);
+    assert_eq!(f[0].source.as_deref(), Some("input"));
+    // a variable that is not a constant does not count as `shell=True`
+    assert!(one("import subprocess\ndef f(s):\n    subprocess.run(input(), shell=s)\n").is_empty());
+}
+
+#[test]
+fn code_injection_and_deserialization() {
+    let f = one("import pickle, yaml\nfrom flask import request\n\
+         def a():\n    return eval(input())\n\
+         def b():\n    return pickle.loads(request.data)\n\
+         def c():\n    return yaml.load(request.data)\n\
+         def d():\n    return yaml.load(request.data, Loader=yaml.SafeLoader)\n\
+         def e():\n    return yaml.safe_load(request.data)\n");
+    let by_fn = |name: &str| -> Vec<&TaintFinding> {
+        f.iter()
+            .filter(|x| {
+                x.span.map(|s| s.line)
+                    == Some(match name {
+                        "a" => 4,
+                        "b" => 6,
+                        "c" => 8,
+                        "d" => 10,
+                        _ => 12,
+                    })
+            })
+            .collect()
+    };
+    assert_eq!(by_fn("a")[0].cwe, 94);
+    assert_eq!(by_fn("b")[0].cwe, 502);
+    assert_eq!(by_fn("c")[0].cwe, 502);
+    assert!(by_fn("d").is_empty(), "an explicit safe Loader");
+    assert!(by_fn("e").is_empty());
+}
+
+#[test]
+fn sql_injection_only_through_the_query_text() {
+    let f = one("import sqlite3\nfrom flask import request\n\
+         def bad(cur):\n    cur.execute(\"SELECT * FROM t WHERE n = '%s'\" % request.args['n'])\n\
+         def bad2(cur):\n    q = f\"SELECT * FROM t WHERE n = '{request.form['n']}'\"\n    cur.execute(q)\n\
+         def good(cur):\n    cur.execute('SELECT * FROM t WHERE n = ?', (request.args['n'],))\n");
+    assert_eq!(f.len(), 2, "{f:?}");
+    assert!(f.iter().all(|x| x.cwe == 89 && x.sink == ".execute"));
+}
+
+#[test]
+fn path_traversal_through_a_join() {
+    let f = one("import os\nfrom flask import request\n\
+         def get():\n    p = os.path.join('/srv/files', request.args['f'])\n    return open(p).read()\n\
+         def safe():\n    n = os.path.basename(request.args['f'])\n    return open('/srv/' + n).read()\n");
+    assert_eq!(rules(&f), vec![("path-traversal", 22)]);
+    assert_eq!(f.len(), 1);
+}
+
+#[test]
+fn a_view_parameter_named_request_is_input() {
+    let f = one("import os\ndef view(request):\n    os.system(request.GET['cmd'])\n");
+    assert_eq!(rules(&f), vec![("command-injection", 78)]);
+    assert_eq!(f[0].source.as_deref(), Some("param:request"));
+}
+
+#[test]
+fn a_flow_through_functions_in_other_files_is_found() {
+    let f = run(&[
+        (
+            "svc/shell.py",
+            "import os\ndef execute(cmd):\n    os.system('sh -c ' + cmd)\n",
+        ),
+        (
+            "svc/main.py",
+            "from svc.shell import execute\nfrom flask import request\n\
+             def handler():\n    execute(request.args['c'])\n",
+        ),
+    ]);
+    // reported where the value enters, naming the function it passes through
+    assert_eq!(f.len(), 1, "{f:?}");
+    let x = &f[0];
+    assert_eq!(x.source.as_deref(), Some("flask.request.args"));
+    assert_eq!(x.sink, "os.system");
+    assert!(x.via.is_some());
+    assert_eq!(x.span.unwrap().file, 1);
+}
+
+#[test]
+fn calls_that_are_wrong_by_themselves_are_checks() {
+    let f = one(
+        "import requests, hashlib\nfrom flask import Flask\napp = Flask(__name__)\n\
+         def a(u):\n    return requests.get(u, verify=False)\n\
+         def b(u):\n    return requests.get(u, verify=True)\n\
+         def c(d):\n    return hashlib.md5(d)\n\
+         if __name__ == '__main__':\n    app.run(debug=True)\n",
+    );
+    let r = rules(&f);
+    assert!(r.contains(&("tls-verify-disabled", 295)), "{r:?}");
+    assert!(r.contains(&("weak-hash", 327)));
+    assert!(r.contains(&("debug-enabled", 489)));
+    assert_eq!(
+        f.iter().filter(|x| x.rule == "tls-verify-disabled").count(),
+        1,
+        "only the call with verify=False"
+    );
+    assert!(f.iter().all(|x| x.source.is_none()));
+}
+
+#[test]
+fn findings_come_most_likely_first() {
+    let f = one("import os, hashlib\ndef a(d):\n    hashlib.md5(d)\n    os.system(input())\n");
+    assert!(f.len() >= 2);
+    assert!(f.windows(2).all(|w| w[0].confidence >= w[1].confidence));
+    assert_eq!(f[0].rule, "command-injection");
+}
+
+#[test]
+fn a_ctf_style_server() {
+    // a small socket service: the line it reads reaches a shell, a query and eval
+    let f = one("import socket, subprocess, sqlite3\n\
+         def serve(conn):\n    data = conn.recv(1024).decode().strip()\n\
+         \x20   if data.startswith('ping '):\n        out = subprocess.check_output('ping -c1 ' + data[5:], shell=True)\n\
+         \x20       conn.send(out)\n\
+         \x20   elif data.startswith('calc '):\n        conn.send(str(eval(data[5:])).encode())\n");
+    let r = rules(&f);
+    assert!(r.contains(&("command-injection", 78)), "{r:?}");
+    assert!(r.contains(&("code-injection", 94)), "{r:?}");
+    assert!(f.iter().all(|x| x.source.as_deref() == Some(".recv")));
+}
+
+#[test]
+fn catalog_text_errors_name_the_line() {
+    let e = Catalog::parse("source a\nsink b arg=x\n").unwrap_err();
+    assert!(e.starts_with("line 2:"), "{e}");
+    assert!(Catalog::parse("bogus a\n").is_err());
+    assert!(Catalog::parse("sink a severity=huge\n").is_err());
+    assert!(Catalog::parse("sink a when=nonsense\n").is_err());
+    assert!(Catalog::parse("# only a comment\n\nsource x # note\n").is_ok());
+}

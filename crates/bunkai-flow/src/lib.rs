@@ -7,10 +7,15 @@ pub mod dataflow;
 pub mod ir;
 pub mod scope;
 pub mod summary;
+pub mod taint;
 
 pub use callgraph::{CallGraph, CallSite, Edge, Target};
 pub use cfg::{Cfg, Dominators, Loop, Loops, PostDom, PostDominators};
 pub use dataflow::{Analysis, Direction, Liveness, Solution, solve};
 pub use ir::*;
 pub use scope::{LexicalScopes, PythonScopes, ScopeRules};
-pub use summary::{ArgPos, CallFlow, FunctionFlows, Label, Labels, ProgramFlows, Summary, analyze};
+pub use summary::{
+    ArgPos, CallFlow, CallShape, FunctionFlows, Label, Labels, NoPolicy, Policy, ProgramFlows,
+    Summary, analyze, analyze_with_policy,
+};
+pub use taint::{Catalog, Severity, TaintFinding, scan};

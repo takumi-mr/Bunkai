@@ -77,6 +77,38 @@ pub struct ProgramFlows {
     pub flows: Vec<FunctionFlows>,
 }
 
+/// The arguments of a call, for a [`Policy`] to look at.
+pub struct CallShape<'a> {
+    pub args: &'a [Operand],
+    pub kwargs: &'a [(String, Operand)],
+}
+
+/// What the analysis cannot know by itself: facts about outside functions.
+pub trait Policy {
+    /// A call to this function returns a value that is safe whatever went
+    /// into it (`int`, `shlex.quote`): its result carries no labels.
+    fn is_sanitizer(&self, _callee: &str) -> bool {
+        false
+    }
+
+    /// Tags the name of a call with what the arguments say (`shell=True`).
+    /// The tagged name is what the labels and the flows carry from then on.
+    fn refine(&self, _callee: &str, _call: &CallShape) -> Option<String> {
+        None
+    }
+
+    /// A parameter of this name holds a value from outside, with this origin
+    /// (the `request` of a view function).
+    fn param_origin(&self, _param: &str) -> Option<String> {
+        None
+    }
+}
+
+/// The policy that knows nothing.
+pub struct NoPolicy;
+
+impl Policy for NoPolicy {}
+
 type Env = BTreeMap<VarId, Labels>;
 
 struct Deps<'a> {
@@ -88,6 +120,7 @@ struct Deps<'a> {
     /// dropped at the end of the block, so that the facts stay small in a
     /// large function.
     keep: &'a [BTreeSet<VarId>],
+    policy: &'a dyn Policy,
 }
 
 fn labels_of(env: &Env, o: &Operand) -> Labels {
@@ -151,6 +184,7 @@ impl Deps<'_> {
                 for (name, a) in kwargs {
                     arg_labels.push((ArgPos::Kw(name.clone()), labels_of(env, a)));
                 }
+                let shape = CallShape { args, kwargs };
                 let mut result = Labels::new();
                 let mut flows: Vec<CallFlow> = Vec::new();
                 let edges = self.graph.edges_at(self.fid, site);
@@ -163,6 +197,7 @@ impl Deps<'_> {
                     self.external(
                         &name,
                         callee,
+                        &shape,
                         &arg_labels,
                         site,
                         &mut result,
@@ -178,6 +213,7 @@ impl Deps<'_> {
                         Target::External(name) => self.external(
                             name,
                             callee,
+                            &shape,
                             &arg_labels,
                             site,
                             &mut result,
@@ -187,6 +223,7 @@ impl Deps<'_> {
                         Target::Unknown => self.external(
                             "<unknown>",
                             callee,
+                            &shape,
                             &arg_labels,
                             site,
                             &mut result,
@@ -211,16 +248,26 @@ impl Deps<'_> {
         &self,
         name: &str,
         callee: &Callee,
+        shape: &CallShape,
         arg_labels: &[(ArgPos, Labels)],
         site: CallSite,
         result: &mut Labels,
         flows: &mut Vec<CallFlow>,
         env: &mut Env,
     ) {
-        for (_, l) in arg_labels {
-            result.extend(l.iter().cloned());
+        // a sanitizer hands back a clean value; the call is still recorded
+        let clean = self.policy.is_sanitizer(name);
+        let name = self
+            .policy
+            .refine(name, shape)
+            .unwrap_or_else(|| name.to_string());
+        let name = name.as_str();
+        if !clean {
+            for (_, l) in arg_labels {
+                result.extend(l.iter().cloned());
+            }
+            result.insert(Label::Origin(name.into()));
         }
-        result.insert(Label::Origin(name.into()));
         flows.push(CallFlow {
             site,
             callee: name.to_string(),
@@ -311,7 +358,13 @@ impl Analysis for Deps<'_> {
             .params
             .iter()
             .enumerate()
-            .map(|(i, p)| (*p, Labels::from([Label::Param(i as u32)])))
+            .map(|(i, p)| {
+                let mut l = Labels::from([Label::Param(i as u32)]);
+                if let Some(o) = self.policy.param_origin(&self.unit.symbol(*p).name) {
+                    l.insert(Label::Origin(o.as_str().into()));
+                }
+                (*p, l)
+            })
             .collect()
     }
 
@@ -336,6 +389,7 @@ fn analyze_function(
     fid: FuncId,
     graph: &CallGraph,
     sums: &[Summary],
+    policy: &dyn Policy,
 ) -> FunctionFlows {
     let f = &unit.functions[fid.index()];
     let cfg = Cfg::new(f);
@@ -356,6 +410,7 @@ fn analyze_function(
         graph,
         sums,
         keep: &keep,
+        policy,
     };
     let sol = solve(&deps, f, &cfg);
     let mut out = FunctionFlows::default();
@@ -395,6 +450,11 @@ const MAX_ROUNDS: usize = 32;
 /// Summarizes every function, callees before callers, and returns the
 /// summaries with the flows into every call.
 pub fn analyze(unit: &Unit, graph: &CallGraph) -> ProgramFlows {
+    analyze_with_policy(unit, graph, &NoPolicy)
+}
+
+/// Like [`analyze`], with what the caller knows about outside functions.
+pub fn analyze_with_policy(unit: &Unit, graph: &CallGraph, policy: &dyn Policy) -> ProgramFlows {
     let n = unit.functions.len();
     let mut sums = vec![Summary::default(); n];
     let mut flows = vec![FunctionFlows::default(); n];
@@ -406,7 +466,7 @@ pub fn analyze(unit: &Unit, graph: &CallGraph) -> ProgramFlows {
         for _ in 0..rounds {
             let mut changed = false;
             for &f in &scc {
-                let fl = analyze_function(unit, f, graph, &sums);
+                let fl = analyze_function(unit, f, graph, &sums, policy);
                 let s = summary_of(&fl);
                 if s != sums[f.index()] {
                     sums[f.index()] = s;

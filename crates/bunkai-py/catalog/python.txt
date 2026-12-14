@@ -1,0 +1,156 @@
+# The catalog of Python: where untrusted values come from, what is dangerous
+# to hand them to, and what makes them safe. The format is described in
+# crates/bunkai-flow/src/taint.rs.
+
+# ---- sources ----------------------------------------------------------------
+source input
+source raw_input
+source sys.argv
+source sys.stdin*
+source os.environ*
+source os.getenv
+source fileinput.*
+# Flask, Bottle, Django, FastAPI and the like: the request object
+source flask.request.*
+source bottle.request.*
+source django.http.request.*
+source param:request
+source param:req
+# sockets and servers
+source .recv
+source .recvfrom
+source .recv_into
+source .recvmsg
+source .rfile.read*
+
+# ---- sanitizers: the result is safe whatever went in -------------------------
+sanitizer int
+sanitizer float
+sanitizer bool
+sanitizer len
+sanitizer ord
+sanitizer chr
+sanitizer shlex.quote
+sanitizer shlex.join
+sanitizer pipes.quote
+sanitizer html.escape
+sanitizer markupsafe.escape
+sanitizer flask.escape
+sanitizer django.utils.html.escape
+sanitizer werkzeug.utils.secure_filename
+sanitizer os.path.basename
+sanitizer urllib.parse.quote
+sanitizer urllib.parse.quote_plus
+sanitizer re.escape
+sanitizer secrets.compare_digest
+sanitizer hashlib.*
+sanitizer uuid.UUID
+sanitizer ipaddress.ip_address
+sanitizer ast.literal_eval
+
+# ---- sinks: a tainted argument is a finding -----------------------------------
+# command injection (CWE-78)
+sink os.system        arg=0 cwe=78 rule=command-injection severity=high confidence=0.9
+sink os.popen         arg=0 cwe=78 rule=command-injection severity=high confidence=0.9
+sink os.popen2        arg=0 cwe=78 rule=command-injection severity=high confidence=0.9
+sink os.spawnl*       arg=* cwe=78 rule=command-injection severity=high confidence=0.7
+sink os.spawnv*       arg=* cwe=78 rule=command-injection severity=high confidence=0.7
+sink os.exec*         arg=* cwe=78 rule=command-injection severity=high confidence=0.7
+sink commands.getoutput arg=0 cwe=78 rule=command-injection severity=high confidence=0.9
+sink commands.getstatusoutput arg=0 cwe=78 rule=command-injection severity=high confidence=0.9
+sink subprocess.getoutput arg=0 cwe=78 rule=command-injection severity=high confidence=0.9
+sink subprocess.getstatusoutput arg=0 cwe=78 rule=command-injection severity=high confidence=0.9
+sink subprocess.call      arg=0|kw:args cwe=78 rule=command-injection severity=high confidence=0.9 when=shell=true
+sink subprocess.run       arg=0|kw:args cwe=78 rule=command-injection severity=high confidence=0.9 when=shell=true
+sink subprocess.Popen     arg=0|kw:args cwe=78 rule=command-injection severity=high confidence=0.9 when=shell=true
+sink subprocess.check_call   arg=0|kw:args cwe=78 rule=command-injection severity=high confidence=0.9 when=shell=true
+sink subprocess.check_output arg=0|kw:args cwe=78 rule=command-injection severity=high confidence=0.9 when=shell=true
+sink asyncio.create_subprocess_shell arg=0 cwe=78 rule=command-injection severity=high confidence=0.9
+# code injection (CWE-94)
+sink eval             arg=0 cwe=94 rule=code-injection severity=critical confidence=0.9
+sink exec             arg=0 cwe=94 rule=code-injection severity=critical confidence=0.9
+sink compile          arg=0 cwe=94 rule=code-injection severity=high confidence=0.8
+sink execfile         arg=0 cwe=94 rule=code-injection severity=critical confidence=0.9
+sink __import__       arg=0 cwe=94 rule=code-injection severity=high confidence=0.7
+sink importlib.import_module arg=0 cwe=94 rule=code-injection severity=high confidence=0.7
+# template injection (CWE-1336)
+sink flask.render_template_string arg=0 cwe=1336 rule=template-injection severity=high confidence=0.9
+sink jinja2.Template  arg=0 cwe=1336 rule=template-injection severity=high confidence=0.9
+sink mako.template.Template arg=0 cwe=1336 rule=template-injection severity=high confidence=0.9
+sink django.template.Template arg=0 cwe=1336 rule=template-injection severity=high confidence=0.9
+# unsafe deserialization (CWE-502)
+sink pickle.loads     arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.95
+sink pickle.load      arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.9
+sink cPickle.loads    arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.95
+sink cPickle.load     arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.9
+sink _pickle.loads    arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.95
+sink dill.loads       arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.95
+sink marshal.loads    arg=0 cwe=502 rule=unsafe-deserialization severity=high confidence=0.9
+sink shelve.open      arg=0 cwe=502 rule=unsafe-deserialization severity=high confidence=0.7
+sink jsonpickle.decode arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.9
+sink yaml.unsafe_load arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.95
+sink yaml.load        arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.9 when=args<2,!Loader
+sink yaml.load        arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.9 when=Loader=none
+sink yaml.load_all    arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.9 when=args<2,!Loader
+# SQL injection (CWE-89). A parameterized query keeps the values in another argument.
+sink .execute         arg=0 cwe=89 rule=sql-injection severity=high confidence=0.7
+sink .executemany     arg=0 cwe=89 rule=sql-injection severity=high confidence=0.7
+sink .executescript   arg=0 cwe=89 rule=sql-injection severity=high confidence=0.7
+sink .raw             arg=0 cwe=89 rule=sql-injection severity=high confidence=0.5
+sink sqlalchemy.text  arg=0 cwe=89 rule=sql-injection severity=high confidence=0.7
+sink pandas.read_sql* arg=0 cwe=89 rule=sql-injection severity=high confidence=0.7
+# path traversal (CWE-22)
+sink open             arg=0 cwe=22 rule=path-traversal severity=high confidence=0.7
+sink io.open          arg=0 cwe=22 rule=path-traversal severity=high confidence=0.7
+sink os.open          arg=0 cwe=22 rule=path-traversal severity=high confidence=0.7
+sink os.remove        arg=0 cwe=22 rule=path-traversal severity=high confidence=0.7
+sink os.unlink        arg=0 cwe=22 rule=path-traversal severity=high confidence=0.7
+sink os.rename        arg=* cwe=22 rule=path-traversal severity=medium confidence=0.6
+sink os.listdir       arg=0 cwe=22 rule=path-traversal severity=medium confidence=0.6
+sink shutil.copy*     arg=* cwe=22 rule=path-traversal severity=medium confidence=0.6
+sink shutil.move      arg=* cwe=22 rule=path-traversal severity=medium confidence=0.6
+sink shutil.rmtree    arg=0 cwe=22 rule=path-traversal severity=high confidence=0.7
+sink flask.send_file  arg=0 cwe=22 rule=path-traversal severity=high confidence=0.8
+sink flask.send_from_directory arg=1 cwe=22 rule=path-traversal severity=high confidence=0.8
+# server-side request forgery (CWE-918)
+sink requests.get     arg=0|kw:url cwe=918 rule=ssrf severity=medium confidence=0.7
+sink requests.post    arg=0|kw:url cwe=918 rule=ssrf severity=medium confidence=0.7
+sink requests.put     arg=0|kw:url cwe=918 rule=ssrf severity=medium confidence=0.7
+sink requests.delete  arg=0|kw:url cwe=918 rule=ssrf severity=medium confidence=0.7
+sink requests.head    arg=0|kw:url cwe=918 rule=ssrf severity=medium confidence=0.7
+sink requests.request arg=1|kw:url cwe=918 rule=ssrf severity=medium confidence=0.7
+sink urllib.request.urlopen arg=0 cwe=918 rule=ssrf severity=medium confidence=0.7
+sink urllib.request.urlretrieve arg=0 cwe=918 rule=ssrf severity=medium confidence=0.7
+sink urllib2.urlopen  arg=0 cwe=918 rule=ssrf severity=medium confidence=0.7
+sink httpx.get        arg=0|kw:url cwe=918 rule=ssrf severity=medium confidence=0.7
+# open redirect (CWE-601), cross-site scripting (CWE-79)
+sink flask.redirect   arg=0 cwe=601 rule=open-redirect severity=medium confidence=0.7
+sink django.shortcuts.redirect arg=0 cwe=601 rule=open-redirect severity=medium confidence=0.7
+sink flask.Markup     arg=0 cwe=79 rule=xss severity=medium confidence=0.8
+sink markupsafe.Markup arg=0 cwe=79 rule=xss severity=medium confidence=0.8
+sink django.utils.safestring.mark_safe arg=0 cwe=79 rule=xss severity=medium confidence=0.8
+sink django.http.HttpResponse arg=0 cwe=79 rule=xss severity=medium confidence=0.4
+# XML external entities (CWE-611), LDAP injection (CWE-90), log forging is not covered
+sink lxml.etree.fromstring arg=0 cwe=611 rule=xxe severity=medium confidence=0.5
+sink xml.dom.minidom.parseString arg=0 cwe=611 rule=xxe severity=medium confidence=0.4
+sink .search_s        arg=0|1 cwe=90 rule=ldap-injection severity=medium confidence=0.6
+
+# ---- checks: wrong whatever the arguments hold ---------------------------------
+check requests.get     cwe=295 rule=tls-verify-disabled severity=medium confidence=0.9 when=verify=false
+check requests.post    cwe=295 rule=tls-verify-disabled severity=medium confidence=0.9 when=verify=false
+check requests.put     cwe=295 rule=tls-verify-disabled severity=medium confidence=0.9 when=verify=false
+check requests.delete  cwe=295 rule=tls-verify-disabled severity=medium confidence=0.9 when=verify=false
+check requests.request cwe=295 rule=tls-verify-disabled severity=medium confidence=0.9 when=verify=false
+check requests.Session.request cwe=295 rule=tls-verify-disabled severity=medium confidence=0.9 when=verify=false
+check httpx.get        cwe=295 rule=tls-verify-disabled severity=medium confidence=0.9 when=verify=false
+check ssl._create_unverified_context cwe=295 rule=tls-verify-disabled severity=medium confidence=0.9
+check .run             cwe=489 rule=debug-enabled severity=medium confidence=0.6 when=debug=true
+check hashlib.md5      cwe=327 rule=weak-hash severity=low confidence=0.6
+check hashlib.sha1     cwe=327 rule=weak-hash severity=low confidence=0.5
+check Crypto.Cipher.DES.new cwe=327 rule=weak-cipher severity=medium confidence=0.8
+check Crypto.Cipher.ARC4.new cwe=327 rule=weak-cipher severity=medium confidence=0.8
+check tempfile.mktemp  cwe=377 rule=insecure-temp-file severity=medium confidence=0.8
+check telnetlib.Telnet cwe=319 rule=cleartext-protocol severity=low confidence=0.6
+check ftplib.FTP       cwe=319 rule=cleartext-protocol severity=low confidence=0.6
+check jwt.decode       cwe=347 rule=jwt-no-verify severity=high confidence=0.9 when=verify=false
+check jwt.decode       cwe=347 rule=jwt-no-verify severity=high confidence=0.9 when=verify_signature=false

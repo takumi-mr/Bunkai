@@ -214,10 +214,16 @@
 方針は [ADR-0028](docs/adr/0028-analyze-vulnerabilities-on-a-shared-analysis-ir.md)（解析 IR・CFG・コールグラフ・関数要約・汚染解析を `bunkai-flow` に置く）、[ADR-0029](docs/adr/0029-scan-script-sources-for-vulnerabilities.md)（Python のソースと依存のマニフェストを対象にする。インストール済みのライブラリのコードは解析せず、カタログの要約で表す）、[ADR-0030](docs/adr/0030-parse-script-sources-with-tree-sitter.md)（tree-sitter で構文解析する）を参照してください。ネイティブより先に Python で解析 IR の設計を固めます。
 
 - [ ] 🔴 ADR-0029 を Accepted にする：Proposed のまま `main` に入っている。最初に実装する PR（CLI の `bunkai vuln <path>`）で Accepted にして、README と `crates/bunkai-vuln/README.md` も直す（[ADR-0031](docs/adr/0031-merge-proposed-adrs-and-accept-them-with-the-implementation.md)）
-- [ ] 🔴 汚染解析と Python のカタログ（入力元・シンク・無害化・ライブラリ関数の要約をテキストで持つ）。最初のルール：コマンド注入（`os.system`、`subprocess` の `shell=True`、CWE-78）、`eval` / `exec`（94）、`pickle` / `yaml.load` などのデシリアライズ（502）、SQL の文字列組み立て（89）、パスの結合（22）、`verify=False`（295）。入力元は `input`、`sys.argv`、`os.environ`、`request.args` などの Web フレームワークの入力、ソケットの受信
-  - 申し送り：データフローの土台は `bunkai-flow`（`analyze`。値に `Param(i)` / `Origin(名前)` のラベルを付けて追い、関数要約と、各呼び出しの引数に届くラベル `CallFlow` を返す）にある。カタログは、`Origin` の名前（`input`、`os.environ`、`flask.request.args.get`）と `CallFlow` の `callee` の名前に当てる。まだ足りないもの：Web フレームワークのルート（`@app.route` のハンドラの引数や `request` を入力元にする。デコレータは今は無視している）、無害化（sanitizer）でラベルを消す処理、`self.x = ...` のようなインスタンス属性を介した流れ（オブジェクトは入れた値をすべて抱え込む近似）、モジュール変数を介した流れ、`@staticmethod` / `@classmethod`、`eval` / `getattr` の確信度。標準ライブラリ全体（755 ファイル・12 MB・2 万関数）で、変換 3 秒、コールグラフ 0.2 秒、要約 1.5 秒
+- [ ] 🟡 Python の汚染解析の精度（`bunkai-py` / `bunkai-flow` の `taint.rs`）。カタログと解析は入っている（コマンド注入・コード注入・デシリアライズ・SQL・パス・SSRF など。標準ライブラリ全体でスキャン 2 秒、148 件）。残り：
+  - Web フレームワークのルートのハンドラ：`@app.route('/<name>')` の引数、FastAPI の引数を入力元にする（デコレータは今は無視している。`request` という名前の引数だけは入力元にしている）
+  - 無害化を CWE ごとに分ける（今は、どの無害化でもすべての注入のラベルが消える。`html.escape` を通した値を `os.system` に渡しても報告しない）
+  - 値の経路（どの文を通ったか）を結果に付ける（今は入力元・シンク・通った関数の最初の 1 つだけ）
+  - `self.x = ...` のようなインスタンス属性、モジュール変数を介した流れ（オブジェクトは入れた値をすべて抱え込む近似）
+  - `@staticmethod` / `@classmethod`、`getattr` / `eval` による呼び出しの確信度
+  - 誤検出の確認：`open` や `.execute` は受け手の型を見ていないので、確信度を 0.5〜0.7 にしている
 - [ ] 🔴 依存のマニフェストを読む：`requirements*.txt`、`pyproject.toml`、`Pipfile.lock`、`poetry.lock`、`Dockerfile` の `pip install` 行から、パッケージとバージョン（固定か範囲）を取り出す。パッケージから入力元を選ぶ（Flask・Django などの request）
 - [ ] 🔴 カタログの項目にバージョンの条件を持たせ、危険なバージョンのときだけシンクにする（例：PyYAML 5.4 より前の Loader 指定なしの `yaml.load`、古い Jinja2 や Werkzeug）。バージョンが分からないときは確信度を下げて適用する
+  - 申し送り：カタログの `when=` は、引数の条件（キーワード引数の定数、引数の数）だけを持つ（`taint.rs`）。バージョンの条件は `When` の条件の種類として足し、マニフェストから得たパッケージのバージョンを `Policy` に渡す
 - [ ] 🔴 構文木のパターンによる検出：埋め込まれた鍵やパスワード、`random` を秘密に使うもの、`assert` による検査など、値を追わなくても分かるもの
 - [ ] 🔴 結果の場所にソースの範囲（ファイル・行・列）を持たせ、アドレスを省略できるようにする。テキスト・JSON・SARIF（artifact の region）の出力。API の型とフロントエンドも同じ PR で合わせる（破壊的変更）
 - [ ] 🔴 CLI：`bunkai vuln <path>` で、`.py` ファイルかディレクトリならソースをスキャンする
