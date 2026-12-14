@@ -25,6 +25,13 @@ bunkai-lang = { version = "0.1.0", path = "../bunkai-lang" } # x-release-please-
 bunkai-llvm = { version = "0.1.0", path = "../bunkai-llvm" } # x-release-please-version
 bunkai-vuln = { version = "0.1.0", path = "../bunkai-vuln" } # x-release-please-version
 rayon = "1.12.0"
+wasmtime = { version = "51.0.1", default-features = false, features = ["component-model", "cranelift", "runtime", "std"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+wat = { version = "1.263.0", default-features = false }
+wit-component = "0.263.0"
+wit-parser = "0.263.0"
 
 [features]
 # run LLVM's optimizer in process (needs LLVM 18 development files)

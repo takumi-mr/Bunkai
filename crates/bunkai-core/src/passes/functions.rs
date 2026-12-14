@@ -28,16 +28,17 @@ impl AnalysisPass for FunctionsPass {
         &["functions", "cfg"]
     }
     fn run(&self, p: &mut Program) -> Result<(), String> {
-        discover(p);
-        Ok(())
+        discover(p)
     }
 }
 
-fn discover(p: &mut Program) {
-    let dec = p.decoder();
+fn discover(p: &mut Program) -> Result<(), String> {
+    let dec = p.decoder()?;
     let bin = &p.bin;
     let mut seeds: BTreeSet<u64> = BTreeSet::new();
-    if bin.info.entry != 0 && bin.is_exec(bin.info.entry) {
+    if (bin.info.entry != 0 || matches!(bin.info.arch, crate::Arch::External(_)))
+        && bin.is_exec(bin.info.entry)
+    {
         seeds.insert(bin.info.entry);
     }
     for s in &bin.symbols {
@@ -67,7 +68,7 @@ fn discover(p: &mut Program) {
         let code = &code[..(sec.size as usize).min(code.len())];
         let mut start = sec.addr;
         let mut first: Option<String> = None;
-        for i in decode_linear(&*dec, bin, code, sec.addr, 100_000) {
+        for i in decode_linear(&*dec, bin, code, sec.addr, 100_000)? {
             if first.is_none() && is_padding(&i) {
                 start = i.end();
                 continue;
@@ -110,7 +111,7 @@ fn discover(p: &mut Program) {
     prologue_scan(p, &mut seeds);
 
     let mut known: HashSet<u64> = seeds.iter().copied().collect();
-    descend(p, &mut known, seeds.into_iter().collect());
+    descend(p, &mut known, seeds.into_iter().collect())?;
 
     // Second phase: code nobody calls directly. Function pointers taken with
     // lea / immediates (main passed to __libc_start_main, callbacks) and
@@ -139,20 +140,27 @@ fn discover(p: &mut Program) {
     }
     landing_pads(p, &covered, &mut extra);
     extra.retain(|a| known.insert(*a));
-    descend(p, &mut known, extra.into_iter().collect());
+    descend(p, &mut known, extra.into_iter().collect())
 }
 
 /// Breadth-first rounds; each round explores its functions in parallel.
-fn descend(p: &mut Program, known: &mut HashSet<u64>, mut frontier: Vec<u64>) {
+fn descend(
+    p: &mut Program,
+    known: &mut HashSet<u64>,
+    mut frontier: Vec<u64>,
+) -> Result<(), String> {
     while !frontier.is_empty() {
         let this = &*p;
         let known_ref = &*known;
-        let results: Vec<Function> = frontier
+        let results: Result<Vec<Function>, String> = frontier
             .par_iter()
-            .map_init(|| this.decoder(), |d, &f| explore(this, &**d, f, known_ref))
+            .map_init(
+                || this.decoder(),
+                |d, &f| explore(this, d.as_deref().map_err(Clone::clone)?, f, known_ref),
+            )
             .collect();
         let mut next = Vec::new();
-        for func in results {
+        for func in results? {
             for &c in &func.calls {
                 if p.bin.is_exec(c) && known.insert(c) {
                     next.push(c);
@@ -162,6 +170,7 @@ fn descend(p: &mut Program, known: &mut HashSet<u64>, mut frontier: Vec<u64>) {
         }
         frontier = next;
     }
+    Ok(())
 }
 
 /// x86-64 `endbr64` at any offset outside discovered code.
@@ -216,7 +225,12 @@ fn prologue_scan(p: &Program, seeds: &mut BTreeSet<u64>) {
     }
 }
 
-fn explore(p: &Program, dec: &dyn CodeDecoder, start: u64, known: &HashSet<u64>) -> Function {
+fn explore(
+    p: &Program,
+    dec: &dyn CodeDecoder,
+    start: u64,
+    known: &HashSet<u64>,
+) -> Result<Function, String> {
     let bin = &p.bin;
     let mut insns: BTreeMap<u64, Insn> = BTreeMap::new();
     // effective control flow (handles MIPS delay slots: branch effect applies after the slot)
@@ -242,7 +256,7 @@ fn explore(p: &Program, dec: &dyn CodeDecoder, start: u64, known: &HashSet<u64>)
             if !bin.is_exec(a) {
                 break;
             }
-            let Some(mut i) = dec.decode(bin, code, a) else {
+            let Some(mut i) = dec.try_decode(bin, code, a)? else {
                 break;
             };
             if i.flow == Flow::IndirectJump
@@ -274,7 +288,11 @@ fn explore(p: &Program, dec: &dyn CodeDecoder, start: u64, known: &HashSet<u64>)
             let mut last_addr = i.addr;
             if dec.has_delay_slot() && flow != Flow::Seq && flow != Flow::Halt {
                 // include delay slot
-                let ds = bin.bytes_at(next).and_then(|c| dec.decode(bin, c, next));
+                let ds = bin
+                    .bytes_at(next)
+                    .map(|c| dec.try_decode(bin, c, next))
+                    .transpose()?
+                    .flatten();
                 insns.insert(i.addr, i);
                 if let Some(ds) = ds {
                     last_addr = ds.addr;
@@ -412,7 +430,7 @@ fn explore(p: &Program, dec: &dyn CodeDecoder, start: u64, known: &HashSet<u64>)
         .get(&start)
         .cloned()
         .unwrap_or_else(|| format!("sub_{start:x}"));
-    Function {
+    Ok(Function {
         addr: start,
         name,
         size,
@@ -420,7 +438,7 @@ fn explore(p: &Program, dec: &dyn CodeDecoder, start: u64, known: &HashSet<u64>)
         calls: calls.into_iter().collect(),
         thunk_of: None,
         jump_tables,
-    }
+    })
 }
 
 fn is_padding(i: &Insn) -> bool {

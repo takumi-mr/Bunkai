@@ -1,0 +1,62 @@
+package bunkai:plugin@0.1.0;
+
+interface decoder {
+    record architecture {
+        /// A lowercase namespace:name identifier of at most 32 ASCII bytes.
+        id: string,
+        /// Display text with no control characters, up to 256 UTF-8 bytes.
+        description: string,
+        /// A multiple of eight between 8 and 64.
+        address-bits: u8,
+        /// Nonzero power-of-two step for skipping undecodable bytes.
+        alignment: u8,
+    }
+
+    enum flow {
+        seq,
+        call,
+        indirect-call,
+        jump,
+        cond-jump,
+        indirect-jump,
+        ret,
+        halt,
+    }
+
+    /// A UTF-8 byte range in the batch's assembly string.
+    record text-range {
+        offset: u32,
+        size: u16,
+    }
+
+    record instruction {
+        /// The nonzero number of bytes consumed by this instruction.
+        size: u16,
+        /// A nonempty mnemonic of at most 64 UTF-8 bytes.
+        mnemonic: text-range,
+        /// Operand text of at most 512 UTF-8 bytes.
+        operands: text-range,
+        control-flow: flow,
+        /// Absolute destination of a direct branch or call.
+        target: option<u64>,
+        memory-reference: option<u64>,
+    }
+
+    record decoded-window {
+        assembly: string,
+        instructions: list<instruction>,
+    }
+
+    describe: func() -> architecture;
+
+    /// Decode consecutive whole instructions from address, stopping at the first
+    /// unsupported or incomplete instruction. An empty list means no instruction
+    /// starts here. Control flow does not change the order of the returned list.
+    /// The host may supply any instruction address and up to 1024 bytes.
+    /// Results must depend only on the input and the component version.
+    decode: func(address: u64, big-endian: bool, bytes: list<u8>) -> decoded-window;
+}
+
+world architecture-plugin {
+    export decoder;
+}
