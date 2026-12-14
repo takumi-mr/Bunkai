@@ -20,6 +20,7 @@ pub fn rewrite(function: &Function) -> Cow<'_, Function> {
     thread_gotos(&mut display.body, &mut orphaned);
     drop_fallthrough_gotos(&mut display.body, &mut orphaned);
     structure_forward_gotos(&mut display.body, &mut orphaned);
+    structure_backward_gotos(&mut display.body, &mut orphaned);
     if orphaned.is_empty() {
         return Cow::Borrowed(function);
     }
@@ -202,6 +203,53 @@ fn is_jump_to(body: &[Stmt], label: &str) -> bool {
         if target == label && markers.iter().all(|stmt| matches!(stmt, Stmt::Loc(_))))
 }
 
+fn structure_backward_gotos(body: &mut Vec<Stmt>, removed_targets: &mut HashSet<String>) {
+    let mut out = Vec::with_capacity(body.len());
+    let mut entry: Option<(String, usize)> = None;
+    for mut stmt in std::mem::take(body) {
+        for nested in stmt.blocks_mut() {
+            structure_backward_gotos(nested, removed_targets);
+        }
+        let stmt = match stmt {
+            Stmt::Label(label) => {
+                entry = Some((label.clone(), out.len() + 1));
+                Stmt::Label(label)
+            }
+            Stmt::If { cond, then, els }
+                if els.is_empty()
+                    && entry.as_ref().is_some_and(|(label, start)| {
+                        is_jump_to(&then, label)
+                            && out[*start..].iter().any(|s| !matches!(s, Stmt::Loc(_)))
+                    }) =>
+            {
+                let (label, start) = entry.take().unwrap();
+                removed_targets.insert(label);
+                // The original condition's markers now precede the printed loop footer.
+                Stmt::DoWhile {
+                    cond,
+                    body: out.split_off(start),
+                }
+            }
+            stmt => {
+                if entry.is_some() {
+                    stmt.walk(&mut |s| {
+                        // A new loop could capture a break or continue from the enclosing scope.
+                        if matches!(
+                            s,
+                            Stmt::Label(_) | Stmt::Goto(_) | Stmt::Break | Stmt::Continue
+                        ) {
+                            entry = None;
+                        }
+                    });
+                }
+                stmt
+            }
+        };
+        out.push(stmt);
+    }
+    *body = out;
+}
+
 fn drop_orphaned_labels(body: &mut Vec<Stmt>, orphaned: &HashSet<String>) {
     let mut drop_location = false;
     body.reverse();
@@ -231,6 +279,68 @@ mod tests {
             cond: Expr::Var("skip".into()),
             then: vec![Stmt::Loc(2), Stmt::Goto(label.into())],
             els: vec![],
+        }
+    }
+
+    #[test]
+    fn structures_a_backward_guard_and_keeps_a_target_used_by_another_jump() {
+        let work = Stmt::Assign("value".into(), Expr::Int(1));
+        let prefix = vec![
+            Stmt::Goto("head".into()),
+            Stmt::Comment("gap".into()),
+            Stmt::Loc(3),
+            Stmt::Label("head".into()),
+        ];
+        let mut body = prefix.clone();
+        body.extend([
+            Stmt::Loc(4),
+            work.clone(),
+            Stmt::Loc(5),
+            guard("head"),
+            Stmt::Return(None),
+        ]);
+        let function = Function {
+            name: "test".into(),
+            ret: bunkai_decomp::ast::Ty::Void,
+            params: vec![],
+            locals: vec![],
+            slots: vec![],
+            body,
+            structs: vec![],
+        };
+        let mut expected = prefix;
+        expected.extend([
+            Stmt::DoWhile {
+                cond: Expr::Var("skip".into()),
+                body: vec![Stmt::Loc(4), work, Stmt::Loc(5)],
+            },
+            Stmt::Return(None),
+        ]);
+        assert_eq!(rewrite(&function).body, expected);
+    }
+
+    #[test]
+    fn keeps_backward_gotos_when_a_new_loop_would_capture_existing_control_flow() {
+        for barrier in [
+            Stmt::Break,
+            Stmt::Continue,
+            Stmt::Goto("exit".into()),
+            Stmt::Label("other_entry".into()),
+        ] {
+            let mut body = vec![Stmt::Loop(vec![
+                Stmt::Label("head".into()),
+                Stmt::If {
+                    cond: Expr::Var("take_edge".into()),
+                    then: vec![barrier],
+                    els: vec![],
+                },
+                guard("head"),
+            ])];
+            let original = body.clone();
+            let mut targets = HashSet::new();
+            structure_backward_gotos(&mut body, &mut targets);
+            assert_eq!(body, original);
+            assert!(targets.is_empty());
         }
     }
 
