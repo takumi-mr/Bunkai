@@ -190,15 +190,17 @@ mod tests {
             size: 1,
             kind: SymbolKind::Function,
         });
-        let key = Key::new("00".into(), &RawOptions::default());
+        let key = Key::new("00".into(), Vec::new(), &RawOptions::default());
         write(&path, &key, &program).unwrap();
 
         let restored = read(&path, &key).unwrap().restore(load()).unwrap();
         assert!(restored.bin.symbols.iter().any(|s| s.name == "identified"));
         assert_eq!(restored.functions.len(), program.functions.len());
 
-        let other = Key::new("01".into(), &RawOptions::default());
+        let other = Key::new("01".into(), Vec::new(), &RawOptions::default());
         assert!(read(&path, &other).is_none());
+        let attached = Key::new("00".into(), vec!["debug".into()], &RawOptions::default());
+        assert!(read(&path, &attached).is_none());
         // a truncated file is rejected
         let data = std::fs::read(&path).unwrap();
         std::fs::write(&path, &data[..data.len() / 2]).unwrap();
