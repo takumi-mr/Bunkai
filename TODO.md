@@ -189,14 +189,11 @@
 
 いずれもネイティブコードなので、読み込み・逆アセンブル・デコンパイルは今の仕組みを使います。足りないのは言語ごとの復元で、言語プロファイル（[ADR-0008](docs/adr/0008-language-profiles.md)）として追加します。易しいものから、Zig → Objective-C → Swift の順に進めます。
 
-- [ ] 🟡 Mach-O の chained fixups：arm64e の認証付きポインタと 32 ビットのポインタ形式、圧縮シンボルプールを調べる
-- [ ] 🟢 Zig：スライス `(ptr, len)` とエラー共用体を復元する
-  - 申し送り：Zig 0.15.2 の `zig_sample.byteAt` ではスライスのポインタと長さが別のレジスタに入り、`zig_sample.digit` では呼び出し側が確保した領域にエラー値と成功時の値が書かれる。値の並びだけでは一般の引数や構造体と区別できないため、型の根拠が必要
-- [ ] 🟢 Objective-C：カテゴリに含まれるメソッド名を復元する
-- [ ] 🟡 Objective-C：`objc_msgSend` をデコンパイル表示で `[obj sel:arg]` に書き換え、ARC の `retain` / `release` を整理する
-  - 申し送り：通常の arm64 selector stub は `__objc_selrefs` から読み取ったセレクタ名を関数一覧と逆アセンブルで確認できる。表示の書き換えには、呼び出し引数とセレクタの対応づけも必要
-- [ ] 🟢 Swift：`retain` / `release` の整理
-- [ ] 🟢 Swift：呼び出し規約（`self` は x20 / r13、エラーは x21 / r12）のリフト、型のメタデータと witness table の解析
+- [ ] 🟡 Mach-O の chained fixups：圧縮シンボルプールの入力例を探す。Apple のヘッダには zlib 形式が定義されているが、dyld の `validLinkedit` は非圧縮形式のみ受理する
+- [ ] 🟢 Zig：DWARF の型と機械語の値を対応づけ、疑似コードでスライスとエラー共用体の生成・参照を復元する
+  - 申し送り：Zig 0.15.2 の x86-64 では、Debug の自前バックエンドは `byteAt` のスライスを rax・rdx に渡し、`digit` のエラー共用体を eax で返す。LLVM の ReleaseSafe では別のレジスタや呼び出し側の結果領域を使い、当該引数・戻り値の型も DWARF に残らなかった
+- [ ] 🟡 Objective-C：動的セレクタ、可変引数メッセージ、処理をまたぐ ARC 操作の対応づけ
+- [ ] 🟢 Swift：間接呼び出し・非同期処理の ABI、型のフィールド情報、実行時に組み立てる witness table の解析、処理をまたぐ ARC 操作の対応づけ
 
 ## Android（APK）
 

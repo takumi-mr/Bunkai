@@ -1,14 +1,97 @@
-//! LC_DYLD_CHAINED_FIXUPS for little-endian Mach-O with 64-bit generic pointers.
+//! LC_DYLD_CHAINED_FIXUPS for little-endian Mach-O user-space images.
 
 use crate::loader::{Binary, Import};
 use goblin::mach::{MachO, load_command::CommandVariant};
 use std::collections::HashSet;
 
-const PTR_64: u16 = 2;
-const PTR_64_OFFSET: u16 = 6;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PointerFormat {
+    Arm64e,
+    Generic64,
+    Generic32,
+    Generic64Offset,
+    Arm64eUserland,
+    Arm64eUserland24,
+}
+
+enum Fixup {
+    Bind(usize),
+    Rebase(u64),
+}
+
+impl PointerFormat {
+    fn parse(format: u16, is_64: bool) -> Option<Self> {
+        match (format, is_64) {
+            (1, true) => Some(Self::Arm64e),
+            (2, true) => Some(Self::Generic64),
+            (3, false) => Some(Self::Generic32),
+            (6, true) => Some(Self::Generic64Offset),
+            (9, true) => Some(Self::Arm64eUserland),
+            (12, true) => Some(Self::Arm64eUserland24),
+            _ => None,
+        }
+    }
+
+    fn next(self, word: u64) -> usize {
+        match self {
+            Self::Generic32 => ((word >> 26) & 0x1f) as usize * 4,
+            Self::Generic64 | Self::Generic64Offset => ((word >> 51) & 0xfff) as usize * 4,
+            _ => ((word >> 51) & 0x7ff) as usize * 8,
+        }
+    }
+
+    fn decode(self, word: u64, base: u64, max_valid_pointer: u32) -> Option<Fixup> {
+        let target = match self {
+            Self::Generic32 => {
+                if word >> 31 != 0 {
+                    return Some(Fixup::Bind((word & 0xf_ffff) as usize));
+                }
+                let target = word & 0x3ff_ffff;
+                // A chain can pass through encoded non-pointer data.
+                (max_valid_pointer == 0 || target <= u64::from(max_valid_pointer))
+                    .then_some(target)?
+            }
+            Self::Generic64 | Self::Generic64Offset => {
+                if word >> 63 != 0 {
+                    return Some(Fixup::Bind((word & 0xff_ffff) as usize));
+                }
+                let target = word & 0xf_ffff_ffff;
+                let high = ((word >> 36) & 0xff) << 56;
+                if self == Self::Generic64Offset {
+                    base.checked_add(target)? | high
+                } else {
+                    target | high
+                }
+            }
+            _ => {
+                if word & (1 << 62) != 0 {
+                    let mask = if self == Self::Arm64eUserland24 {
+                        0xff_ffff
+                    } else {
+                        0xffff
+                    };
+                    return Some(Fixup::Bind((word & mask) as usize));
+                }
+                if word >> 63 != 0 {
+                    // An authenticated rebase records a runtime offset and PAC metadata.
+                    base.checked_add(word & 0xffff_ffff)?
+                } else {
+                    let target = word & 0x7ff_ffff_ffff;
+                    let high = ((word >> 43) & 0xff) << 56;
+                    if self == Self::Arm64e {
+                        target | high
+                    } else {
+                        base.checked_add(target)? | high
+                    }
+                }
+            }
+        };
+        Some(Fixup::Rebase(target))
+    }
+}
 
 pub(super) fn apply(binary: &mut Binary, macho: &MachO, data: &[u8]) {
-    if !macho.is_64 || !macho.little_endian {
+    if !macho.little_endian {
         return;
     }
     let Some(payload) = macho.load_commands.iter().find_map(|command| {
@@ -45,7 +128,8 @@ pub(super) fn apply(binary: &mut Binary, macho: &MachO, data: &[u8]) {
         else {
             continue;
         };
-        let Some(format @ (PTR_64 | PTR_64_OFFSET)) = u16_at(info, 6) else {
+        let Some(format) = u16_at(info, 6).and_then(|f| PointerFormat::parse(f, macho.is_64))
+        else {
             continue;
         };
         if u64_at(info, 8) != segment.vmaddr.checked_sub(binary.info.base) {
@@ -60,66 +144,88 @@ pub(super) fn apply(binary: &mut Binary, macho: &MachO, data: &[u8]) {
         let Some(bytes) = region(data, file_offset, file_size) else {
             continue;
         };
-        for_each_fixup(info, bytes, |offset, word| {
+        let max_valid_pointer = u32_at(info, 16).unwrap_or_default();
+        for_each_fixup(info, bytes, format, |offset, word| {
             let Some(slot) = segment.vmaddr.checked_add(offset as u64) else {
                 return;
             };
-            if word >> 63 == 1 {
-                let ordinal = (word & 0xff_ffff) as usize;
-                if let Some((name, library)) = import.as_ref().and_then(|table| table.get(ordinal))
-                    && imported_slots.insert(slot)
-                {
-                    binary.imports.push(Import {
-                        name: name.to_owned(),
-                        library: library.to_owned(),
-                        slot,
-                        stub: None,
-                    });
+            match format.decode(word, binary.info.base, max_valid_pointer) {
+                Some(Fixup::Bind(ordinal)) => {
+                    if let Some((name, library)) =
+                        import.as_ref().and_then(|table| table.get(ordinal))
+                        && imported_slots.insert(slot)
+                    {
+                        binary.imports.push(Import {
+                            name: name.to_owned(),
+                            library: library.to_owned(),
+                            slot,
+                            stub: None,
+                        });
+                    }
                 }
-            } else {
-                let target = word & 0xf_ffff_ffff | ((word >> 36) & 0xff) << 56;
-                let target = if format == PTR_64_OFFSET {
-                    binary.info.base.checked_add(target)
-                } else {
-                    Some(target)
-                };
-                if let Some(target) = target {
+                Some(Fixup::Rebase(target)) => {
                     binary.rebases.insert(slot, target);
                 }
+                None => {}
             }
         });
     }
 }
 
-fn for_each_fixup(info: &[u8], bytes: &[u8], mut visit: impl FnMut(usize, u64)) {
+fn for_each_fixup(
+    info: &[u8],
+    bytes: &[u8],
+    format: PointerFormat,
+    mut visit: impl FnMut(usize, u64),
+) {
     let Some(page_size) = u16_at(info, 4).filter(|&size| size != 0).map(usize::from) else {
         return;
     };
     let Some(page_count) = u16_at(info, 20).map(usize::from) else {
         return;
     };
-    let Some(starts) = region(info, 22, page_count * 2) else {
+    let (starts, _) = info[22..].as_chunks::<2>();
+    if starts.len() < page_count {
         return;
-    };
-    let (starts, _) = starts.as_chunks::<2>();
-    for (index, (page, start)) in bytes
-        .chunks(page_size)
-        .zip(starts.iter().copied())
-        .enumerate()
-    {
-        let start = u16::from_le_bytes(start);
-        // Multi-start pages are used by formats with shorter chain distances.
-        if start & 0x8000 != 0 {
-            continue;
-        }
-        let mut offset = usize::from(start);
-        while let Some(word) = u64_at(page, offset) {
-            visit(index * page_size + offset, word);
-            let next = ((word >> 51) & 0xfff) as usize;
-            if next == 0 {
-                break;
+    }
+    for (index, page) in bytes.chunks(page_size).take(page_count).enumerate() {
+        let start = u16::from_le_bytes(starts[index]);
+        let mut walk = |offset: u16| {
+            let mut offset = usize::from(offset);
+            while let Some(word) = if format == PointerFormat::Generic32 {
+                u32_at(page, offset).map(u64::from)
+            } else {
+                u64_at(page, offset)
+            } {
+                visit(index * page_size + offset, word);
+                let next = format.next(word);
+                if next == 0 {
+                    break;
+                }
+                offset += next;
             }
-            offset += next * 4;
+        };
+        if start & 0x8000 == 0 {
+            walk(start);
+        } else if format == PointerFormat::Generic32 && start != 0xffff {
+            let overflow = usize::from(start & 0x7fff);
+            if let Some(extra) = starts.get(overflow..).filter(|_| overflow >= page_count) {
+                let mut previous = None;
+                for &start in extra {
+                    let start = u16::from_le_bytes(start);
+                    let offset = start & 0x7fff;
+                    if previous.is_some_and(|prior| prior >= offset)
+                        || usize::from(offset) >= page.len()
+                    {
+                        break;
+                    }
+                    walk(offset);
+                    previous = Some(offset);
+                    if start & 0x8000 != 0 {
+                        break;
+                    }
+                }
+            }
         }
     }
 }
@@ -199,4 +305,60 @@ fn u64_at(bytes: &[u8], offset: usize) -> Option<u64> {
     Some(u64::from_le_bytes(
         region(bytes, offset, 8)?.try_into().ok()?,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arm64e_distinguishes_authenticated_rebases_from_binds() {
+        let format = PointerFormat::Arm64eUserland24;
+        let base = 0x1_0000_0000;
+        let auth = 1 << 63;
+        let bind = 1 << 62;
+        let rebase = auth | (3 << 51) | (0xa5a5 << 32) | 0x1234;
+        assert!(matches!(
+            format.decode(rebase, base, 0),
+            Some(Fixup::Rebase(0x1_0000_1234))
+        ));
+        assert_eq!(format.next(rebase), 24);
+        assert!(matches!(
+            format.decode(auth | bind | 0x90_abcd, base, 0),
+            Some(Fixup::Bind(0x90_abcd))
+        ));
+        assert!(matches!(
+            PointerFormat::Arm64e.decode(0x1_0000_1234, base, 0),
+            Some(Fixup::Rebase(0x1_0000_1234))
+        ));
+        assert!(matches!(
+            format.decode((0xa5 << 43) | 0x1234, base, 0),
+            Some(Fixup::Rebase(0xa500_0001_0000_1234))
+        ));
+    }
+
+    #[test]
+    fn walks_32_bit_multi_start_pages_through_non_pointer_data() {
+        let mut info = [0; 28];
+        for (offset, value) in [(4, 32u16), (20, 1), (22, 0x8001), (24, 4), (26, 0x8010)] {
+            info[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        let mut page = [0; 32];
+        for (offset, value) in [(4, (1u32 << 26) | 0x3200), (8, 0x1234), (16, (1 << 31) | 5)] {
+            page[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let format = PointerFormat::Generic32;
+        let mut fixups = Vec::new();
+        for_each_fixup(&info, &page, format, |offset, word| {
+            fixups.push((offset, format.decode(word, 0, 0x3000)));
+        });
+        assert!(matches!(
+            fixups.as_slice(),
+            [
+                (4, None),
+                (8, Some(Fixup::Rebase(0x1234))),
+                (16, Some(Fixup::Bind(5)))
+            ]
+        ));
+    }
 }

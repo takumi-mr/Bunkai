@@ -123,6 +123,7 @@ pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
         o.max_params = analysis.caps.get(addr).copied();
         // the registers of a Windows function mix the kinds of its parameters
         if p.bin.info.format != bunkai_core::Format::Pe
+            && !(lang.id() == "zig" && p.bin.debug.zig_signatures.contains_key(addr))
             && let Some(f) = p.bin.debug.functions.get(addr)
         {
             o.param_names = f.integer_names();
@@ -574,15 +575,7 @@ pub fn display_ident(lang: &dyn Lang, name: &str) -> String {
 
 /// Identifier as the C output prints it.
 pub fn c_ident(name: &str) -> String {
-    name.chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect()
+    bunkai_decomp::structure::ast_name(name)
 }
 
 /// The C data model a binary was most likely compiled for, from its format and architecture.

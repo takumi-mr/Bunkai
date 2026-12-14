@@ -356,8 +356,43 @@ impl Lifter<'_> {
             return;
         }
         let word = self.word();
-        let v = self.calc(format!("load {word}, ptr %{}", self.return_reg()));
+        let mut v = self.calc(format!("load {word}, ptr %{}", self.return_reg()));
+        if self.swift_call(&self.f.name).throws {
+            let error = self.swift_error();
+            let error = self.calc(format!("load {word}, ptr %{error}"));
+            let marker = "__bunkai_swift_return";
+            self.decls.entry(marker.into()).or_insert_with(|| {
+                format!("declare {word} @{marker}({word}, {word}) memory(none) nounwind willreturn")
+            });
+            v = self.calc(format!("call {word} @{marker}({word} {v}, {word} {error})"));
+        }
         self.emit(format!("ret {word} {v}"));
+    }
+
+    fn swift_call(&self, name: &str) -> crate::abi::SwiftCall {
+        self.abi
+            .swift
+            .map_or_else(Default::default, |classify| classify(self.prog, name))
+    }
+
+    fn swift_context(&self) -> usize {
+        if self.registers.is_some() { 20 } else { 13 }
+    }
+
+    fn swift_error(&self) -> &'static str {
+        if self.registers.is_some() {
+            "x21"
+        } else {
+            "r12"
+        }
+    }
+
+    fn entry_args(&self) -> Vec<usize> {
+        let mut args = self.abi.args.clone();
+        if self.swift_call(&self.f.name).context {
+            args.insert(0, self.swift_context());
+        }
+        args
     }
 
     fn t(&mut self) -> String {
@@ -473,7 +508,8 @@ impl Lifter<'_> {
             ("void".to_owned(), "ptr".to_owned())
         } else {
             let word = self.word();
-            let params = vec![word.as_str(); self.abi.args.len()].join(", ");
+            let count = self.abi.args.len() + usize::from(self.swift_call(name).context);
+            let params = vec![word.as_str(); count].join(", ");
             (word, params)
         };
         self.decls
@@ -502,6 +538,7 @@ impl Lifter<'_> {
             } else {
                 let word = self.word();
                 let count = self.abi.args.len()
+                    + usize::from(self.swift_call(&n).context)
                     + self
                         .go_concat_stack_words(a)
                         .or_else(|| self.callee_stack_params(a))
@@ -1282,8 +1319,16 @@ impl Lifter<'_> {
             return;
         }
         let word = self.word();
+        let swift = callee
+            .strip_prefix("@\"")
+            .and_then(|name| name.strip_suffix('"'))
+            .map_or_else(crate::abi::SwiftCall::default, |name| self.swift_call(name));
         let mut args = vec![];
-        for r in self.abi.args.clone() {
+        let mut registers = self.abi.args.clone();
+        if swift.context {
+            registers.insert(0, self.swift_context());
+        }
+        for r in registers {
             let v = self.calc(format!("load {word}, ptr %{}", self.names()[r]));
             args.push(format!("{word} {v}"));
         }
@@ -1331,6 +1376,10 @@ impl Lifter<'_> {
         for (k, reg) in self.abi.results.clone().into_iter().enumerate() {
             let v = self.extra_result(k + 1, &r);
             self.emit(format!("store {word} {v}, ptr %{}", self.names()[reg]));
+        }
+        if swift.throws {
+            let error = self.extra_result(1, &r);
+            self.emit(format!("store {word} {error}, ptr %{}", self.swift_error()));
         }
         self.flags = None;
     }
@@ -2097,17 +2146,17 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         go_stack,
     };
     let fname = lf.func_ref(f.addr);
+    let entry_args = lf.entry_args();
     let mut head = String::new();
     // stack parameters are numbered on from the register ones: a5, a6, ...
     let stack_names: Vec<String> = (0..nstack)
-        .map(|k| format!("a{}", lf.abi.args.len() + k + 1))
+        .map(|k| format!("a{}", entry_args.len() + k + 1))
         .collect();
     let ret = lf.go_stack.as_ref().map_or("i64", |layout| layout.ret_ty());
     let _ = writeln!(
         head,
         "define {ret} {fname}({}){} {{",
-        lf.abi
-            .args
+        entry_args
             .iter()
             .map(|r| GPRS[*r])
             .chain(stack_names.iter().map(String::as_str))
@@ -2134,8 +2183,10 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         if r == "rsp" {
             continue;
         }
-        let init = if lf.abi.args.iter().any(|a| GPRS[*a] == r) {
+        let init = if entry_args.iter().any(|a| GPRS[*a] == r) {
             format!("%arg_{r}")
+        } else if r == lf.swift_error() && lf.swift_call(&f.name).throws {
+            "0".into()
         } else if lf.abi.live_in.iter().any(|a| GPRS[*a] == r) {
             lf.decls
                 .entry(format!("__bunkai_reg_{r}"))

@@ -7,15 +7,17 @@
 
 ## 実装をたどる
 
-- [lib.rs](src/lib.rs) の `recover_symbols` は Go と Objective-C のランタイムメタデータから関数名と開始アドレスを拾い、既存のシンボルを補います。[bunkai-service](../bunkai-service/README.md) が関数発見の前に呼びます。
+- [lib.rs](src/lib.rs) の `recover_symbols` は Go・Objective-C・Swift のランタイムメタデータから関数やデータの名前を復元し、既存のシンボルを補います。[bunkai-service](../bunkai-service/README.md) が関数発見の前に呼びます。
 - 同じファイルの `Lang` トレイトは、セクション名・シンボル・文字列による検出、ABI の指定、デマングル、AST の書き換えを定義します。CLI の `--lang` や GUI の設定で検出結果を上書きできます。
 - [c.rs](src/c.rs) は既定のプロファイルです。[rust.rs](src/rust.rs) と [v0.rs](src/v0.rs) は Rust のシンボル名やランタイム呼び出しを整えます。[go.rs](src/go.rs) は `.gopclntab`、Go の ABI、文字列や戻り値などを扱います。
 
 ## Zig・Objective-C・Swift
 
-- [Zig](src/zig.rs) は起動処理や標準ライブラリのシンボルで判定し、既知の panic 関数を呼び出した後の経路を LLVM IR で到達不能にします。Zig 0.15.2 の x86-64 ELF で確認しています。スライスとエラー共用体はポインタや整数として表示されます。
-- [Objective-C](src/objc.rs) は Mach-O のメタデータで判定します。64 ビットのクラスとメタクラスを読み、ローカルシンボルが除去されていても `-[BunkaiCounter add:]` や `+[BunkaiCounter counter]` を復元します。arm64 の selector stub は呼び出し先を `_objc_msgSend$setValue:` のように表示します。
-- [Swift](src/swift.rs) は Mach-O の Swift 5 メタデータ用セクションで判定します。Objective-C のクラス情報を含む Mach-O でも、Swift のセクションがあれば Swift を選びます。関数一覧や逆アセンブルでは `swift_arm64.BunkaiCounter.add(Swift.Int) -> Swift.Int` のような名前を表示します。疑似 C では同じ名前を識別子に整形します。解析を行う環境への Swift のインストールは不要です（[ADR-0020](../../docs/adr/0020-use-the-swift-backend-of-demangler.md)）。
+- [Zig](src/zig.rs) は起動処理や標準ライブラリのシンボルで判定し、既知の panic 呼び出し後を LLVM IR で到達不能にします。Zig が出力した DWARF にスライスやエラー共用体の型があれば、`fn byteAt(bytes: []const u8, offset: usize) u8` のように元のシグネチャを疑似コードのコメントに表示します。
+- [Objective-C](src/objc.rs) は 64 ビット Mach-O のクラス、メタクラス、カテゴリからメソッド名を復元します。arm64 の selector stub や参照先が確定した `objc_msgSend` は、対応する引数が揃えば `[obj setValue:value]` の形で表示します。
+- [Swift](src/swift.rs) は Mach-O の Swift 5 メタデータ用セクションで判定し、Swift のシンボルをデマングルします。型記述子、メタデータアクセサ、プロトコル適合記述子、witness table の静的なパターンからも名前を補います。呼び出し先の名前とローカルのクラス記述子から判別できる `self` と、名前から判別できる同期 `throws` のエラー値をリフトします。解析する環境への Swift のインストールは不要です（[ADR-0020](../../docs/adr/0020-use-the-swift-backend-of-demangler.md)、[ADR-0032](../../docs/adr/0032-use-binary-evidence-for-native-language-recovery.md)）。
+
+Objective-C と Swift では、同じローカル値に対する隣接した `retain` / `release` のうち、戻り値を使わない対を省略します。
 
 サンプルの再ビルドはリポジトリのルートで行います。Zig は 0.15.2 と GNU `objcopy`、Mach-O は Xcode の macOS SDK が必要です。Mach-O は Apple clang 17.0.0 と Apple Swift 6.1.2 でビルドしました。
 
@@ -23,6 +25,7 @@
 mkdir -p target
 zig build-exe samples/zig_sample.zig -target x86_64-linux-musl -O ReleaseSafe -femit-bin=target/zig_sample.elf
 objcopy --strip-debug target/zig_sample.elf samples/zig_sample.elf
+zig build-exe samples/zig_sample.zig -target x86_64-linux-musl -O Debug -femit-bin=target/zig_debug.elf
 
 xcrun clang -target arm64-apple-macos13.0 -O1 -fobjc-arc -framework Foundation \
   -Wl,-fixup_chains samples/objc_sample.m -o target/objc_arm64.macho

@@ -7,6 +7,7 @@
 //!
 //! `c` is the default profile and changes nothing.
 
+mod arc;
 mod c;
 mod catalog;
 mod go;
@@ -48,13 +49,14 @@ impl Evidence {
     }
 }
 
-/// Add function names retained in runtime metadata after stripping. Names already in the symbol
+/// Add names retained in runtime metadata after stripping. Names already in the symbol
 /// table win.
 pub fn recover_symbols(bin: &mut bunkai_core::Binary) -> usize {
     let found = go::pclntab_symbols(bin)
         .into_iter()
         .chain(objc::method_symbols(bin))
-        .chain(objc::selector_stubs(bin));
+        .chain(objc::selector_stubs(bin))
+        .chain(swift::metadata_symbols(bin));
     let known: std::collections::HashSet<u64> = bin.symbols.iter().map(|s| s.addr).collect();
     let before = bin.symbols.len();
     bin.symbols

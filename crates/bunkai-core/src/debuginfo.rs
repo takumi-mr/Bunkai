@@ -1,10 +1,12 @@
 //! Debug information: what a compiler recorded about the functions (DWARF).
 //!
-//! Only names for now: the functions that have one, and the names of their
-//! parameters, which the decompiler prints instead of `arg0`.
+//! Function and parameter names, and source signatures for Zig slices and error unions.
 
 use gimli::{AttributeValue, EndianSlice, RunTimeEndian};
 use std::collections::BTreeMap;
+
+mod zig;
+pub use zig::ZigSignature;
 
 /// How a parameter is passed: in an integer register, or otherwise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +52,7 @@ impl DebugFunction {
 #[derive(Debug, Clone, Default)]
 pub struct DebugInfo {
     pub functions: BTreeMap<u64, DebugFunction>,
+    pub zig_signatures: BTreeMap<u64, ZigSignature>,
 }
 
 type R<'a> = EndianSlice<'a, RunTimeEndian>;
@@ -80,7 +83,12 @@ pub fn read_dwarf<'a>(
         return info;
     };
     let mut units = dwarf.units();
+    let mut headers = Vec::new();
     while let Ok(Some(header)) = units.next() {
+        headers.push(header);
+    }
+    let zig_types = zig::Types::new(&dwarf, &headers);
+    for header in headers {
         let Ok(unit) = dwarf.unit(header) else {
             continue;
         };
@@ -88,7 +96,10 @@ pub fn read_dwarf<'a>(
             continue;
         };
         if let Ok(root) = tree.root() {
-            let _ = walk(&dwarf, &unit, root, &mut info);
+            let zig_types = zig_types
+                .as_ref()
+                .filter(|_| zig::produced_by_zig(&dwarf, &unit, root.entry()));
+            let _ = walk(&dwarf, &unit, root, &mut info, zig_types);
         }
     }
     info
@@ -99,6 +110,7 @@ fn walk<'a>(
     unit: &Unit<'a>,
     node: gimli::EntriesTreeNode<R<'a>>,
     info: &mut DebugInfo,
+    zig_types: Option<&zig::Types<'_, 'a>>,
 ) -> gimli::Result<()> {
     let entry = node.entry().clone();
     if entry.tag() == gimli::DW_TAG_subprogram {
@@ -107,15 +119,25 @@ fn walk<'a>(
             && let Some(name) = name_of(dwarf, unit, &entry, 0)?
         {
             let mut params = vec![];
+            let mut zig_params = vec![];
             let mut children = node.children();
             while let Some(child) = children.next()? {
                 let p = child.entry();
                 if p.tag() == gimli::DW_TAG_formal_parameter {
+                    let name = name_of(dwarf, unit, p, 0)?.unwrap_or_default();
+                    if let Some(types) = zig_types {
+                        zig_params.push((name.clone(), types.of(unit, p)));
+                    }
                     params.push(DebugParam {
-                        name: name_of(dwarf, unit, p, 0)?.unwrap_or_default(),
+                        name,
                         class: param_class(unit, p, 0)?,
                     });
                 }
+            }
+            if let Some(types) = zig_types
+                && let Some(signature) = zig::signature(&name, zig_params, types.of(unit, &entry))
+            {
+                info.zig_signatures.entry(addr).or_insert(signature);
             }
             info.functions
                 .entry(addr)
@@ -125,7 +147,7 @@ fn walk<'a>(
     }
     let mut children = node.children();
     while let Some(child) = children.next()? {
-        walk(dwarf, unit, child, info)?;
+        walk(dwarf, unit, child, info, zig_types)?;
     }
     Ok(())
 }

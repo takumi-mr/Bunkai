@@ -87,6 +87,7 @@ pub(crate) fn expr(e: &Expr, min: u8) -> String {
         // not produced for Java
         Expr::Deref { ptr, .. } | Expr::Field(ptr, _) => expr(ptr, 14),
         Expr::PtrAdd(a, b) => format!("{} + {}", expr(a, 12), expr(b, 13)),
+        Expr::ObjcMessage { .. } => bunkai_decomp::ast::expr(e, 0),
         Expr::Undef => "null".into(),
     };
     if precedence(e) < min {

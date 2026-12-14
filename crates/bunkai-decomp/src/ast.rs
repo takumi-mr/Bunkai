@@ -194,6 +194,12 @@ pub enum Expr {
         callee: Box<Expr>,
         args: Vec<Expr>,
     },
+    /// A message with a statically known Objective-C selector.
+    ObjcMessage {
+        receiver: Box<Expr>,
+        selector: String,
+        args: Vec<Expr>,
+    },
     Cond(Box<Expr>, Box<Expr>, Box<Expr>),
     /// a name printed as it is: a class, a static member, `this`
     Name(String),
@@ -225,6 +231,10 @@ impl Expr {
                 callee.walk(f);
                 args.iter().for_each(|a| a.walk(f));
             }
+            Expr::ObjcMessage { receiver, args, .. } => {
+                receiver.walk(f);
+                args.iter().for_each(|a| a.walk(f));
+            }
             Expr::Cond(a, b, c) => {
                 a.walk(f);
                 b.walk(f);
@@ -250,6 +260,10 @@ impl Expr {
                 callee.walk_mut(f);
                 args.iter_mut().for_each(|a| a.walk_mut(f));
             }
+            Expr::ObjcMessage { receiver, args, .. } => {
+                receiver.walk_mut(f);
+                args.iter_mut().for_each(|a| a.walk_mut(f));
+            }
             Expr::Cond(a, b, c) => {
                 a.walk_mut(f);
                 b.walk_mut(f);
@@ -267,14 +281,17 @@ impl Expr {
     pub fn has_effect(&self) -> bool {
         let mut r = false;
         self.walk(&mut |e| {
-            r |= matches!(e, Expr::Deref { .. })
+            r |= matches!(e, Expr::Deref { .. } | Expr::ObjcMessage { .. })
                 || (matches!(e, Expr::Call { .. }) && !e.is_result_of())
         });
         r
     }
     pub fn has_call(&self) -> bool {
         let mut r = false;
-        self.walk(&mut |e| r |= matches!(e, Expr::Call { .. }) && !e.is_result_of());
+        self.walk(&mut |e| {
+            r |= matches!(e, Expr::ObjcMessage { .. })
+                || matches!(e, Expr::Call { .. }) && !e.is_result_of()
+        });
         r
     }
     /// `__retN(v)`: a further return register of the call that made `v` (no effect of its own).
@@ -574,7 +591,7 @@ fn prec(e: &Expr) -> u8 {
                 20
             }
         }
-        Expr::Call { .. } | Expr::Index(..) | Expr::Member(..) => 16,
+        Expr::Call { .. } | Expr::ObjcMessage { .. } | Expr::Index(..) | Expr::Member(..) => 16,
         Expr::InstanceOf(..) => 10,
         Expr::Global(_)
         | Expr::Un(..)
@@ -736,6 +753,23 @@ pub fn expr(e: &Expr, min: u8) -> String {
         }
         Expr::Cond(c, a, b) => format!("{} ? {} : {}", expr(c, 4), expr(a, 4), expr(b, 3)),
         Expr::Name(n) => n.clone(),
+        Expr::ObjcMessage {
+            receiver,
+            selector,
+            args,
+        } => {
+            let mut message = format!("[{}", expr(receiver, 16));
+            if args.is_empty() {
+                message.push(' ');
+                message.push_str(selector);
+            } else {
+                for (part, arg) in selector.split_terminator(':').zip(args) {
+                    let _ = write!(message, " {part}:{}", expr(arg, 16));
+                }
+            }
+            message.push(']');
+            message
+        }
         Expr::Member(base, name) => format!("{}.{name}", expr(base, 16)),
         Expr::InstanceOf(e, ty) => format!("{} instanceof {ty}", expr(e, 11)),
     };
@@ -783,7 +817,7 @@ fn stmt(out: &mut String, s: &Stmt, ind: usize, last: bool) {
         Stmt::Break => line(out, "break;".into()),
         Stmt::Continue => line(out, "continue;".into()),
         Stmt::Return(None) => line(out, "return;".into()),
-        Stmt::Return(Some(Expr::Call { callee, args })) if matches!(&**callee, Expr::Global(name) if name.starts_with("__bunkai_go_return_")) =>
+        Stmt::Return(Some(Expr::Call { callee, args })) if matches!(&**callee, Expr::Global(name) if name.starts_with("__bunkai_go_return_") || name == "__bunkai_swift_return") =>
         {
             let values = args.iter().map(|value| expr(value, 0)).collect::<Vec<_>>();
             line(out, format!("return {};", values.join(", ")));
