@@ -112,6 +112,9 @@
 - [ ] 🟢 データモデルの判定材料を増やす（`.comment` のコンパイラ、PE のリンカ版、ELF の OS ABI。MinGW や Cygwin、`-mabi=ilp32` の x32 などの例外）
 - [ ] 🟢 カタログの拡充：プロトタイプ（`va_list` やワイド文字を取る `printf` 系、POSIX の残り、macOS / Darwin、Linux 固有、C++ 標準ライブラリ、Windows API の残り）、対象 OS による絞り込み、カタログ一覧の CLI / API / GUI 表示
 - [ ] 🟡 型ライブラリ：`struct stat` や `FILE`、Windows の構造体の定義（フィールドの名前・型・オフセット）をカタログに持ち、`p->field_8` を `st->st_size` のように表示する
+  - 申し送り：版ごとの管理は入った（`catalog/types/` に 1 ファイル 1 版、`catalog.rs` の `find_struct` が `library` / `arch` / `version` で選ぶ。版を指定しないと同じ arch で最新の版、指定した版がなければ別の版から推定しない）。入っているのは glibc 2.39 x86-64 の `struct stat` だけで、オフセットは `bits/struct_stat.h` から手で写したもの（バイナリとの照合は未確認）
+  - 残り：関数の引数の型（`int stat(const char *, struct stat *)` の `struct stat *`）から、解析した構造体に名前とフィールドを当てる。`structs.rs` の `solve` で、カタログの型を持つ変数を確定させる形になる。`FILE` は不透明な型として扱う
+  - 残り：版の選び方。バイナリから libc の版を決める材料（`.comment` や `GLIBC_` のシンボル版）を `find_struct` に渡す。musl と glibc の構造体の違い、aarch64 など他の arch の版も入れる
 
 ### 言語ごとの復元
 
