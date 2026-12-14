@@ -92,6 +92,10 @@ pub struct Symbol {
     pub name: String,
     pub scope: ScopeId,
     pub kind: SymbolKind,
+    /// For a name bound by an import, the qualified name of what it stands
+    /// for (`os.system` for `from os import system`). For a name the program
+    /// never binds but the language provides, the name itself.
+    pub origin: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -123,10 +127,26 @@ pub enum Callee {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Rvalue {
     Use(Operand),
-    Binary { op: String, a: Operand, b: Operand },
-    Unary { op: String, a: Operand },
-    Field { base: Operand, name: String },
-    Index { base: Operand, index: Operand },
+    /// A read of a qualified name that the unit does not define: an imported
+    /// or built-in entity such as `os.environ`.
+    Global(String),
+    Binary {
+        op: String,
+        a: Operand,
+        b: Operand,
+    },
+    Unary {
+        op: String,
+        a: Operand,
+    },
+    Field {
+        base: Operand,
+        name: String,
+    },
+    Index {
+        base: Operand,
+        index: Operand,
+    },
 }
 
 /// The target of a store through a container.
@@ -150,6 +170,9 @@ pub enum StmtKind {
         dst: Option<VarId>,
         callee: Callee,
         args: Vec<Operand>,
+        /// Arguments passed by name, in call order. A `**mapping` argument is
+        /// recorded under the name `**`.
+        kwargs: Vec<(String, Operand)>,
     },
     Nop,
 }
@@ -183,6 +206,7 @@ impl Stmt {
     pub fn uses(&self, out: &mut Vec<VarId>) {
         match &self.kind {
             StmtKind::Assign { value, .. } => match value {
+                Rvalue::Global(_) => {}
                 Rvalue::Use(a) | Rvalue::Unary { a, .. } => push_var(a, out),
                 Rvalue::Binary { a, b, .. } => {
                     push_var(a, out);
@@ -204,13 +228,21 @@ impl Stmt {
                 }
                 push_var(value, out);
             }
-            StmtKind::Call { callee, args, .. } => {
+            StmtKind::Call {
+                callee,
+                args,
+                kwargs,
+                ..
+            } => {
                 match callee {
                     Callee::Value(o) => push_var(o, out),
                     Callee::Method { recv, .. } => push_var(recv, out),
                     Callee::Named(_) => {}
                 }
                 for a in args {
+                    push_var(a, out);
+                }
+                for (_, a) in kwargs {
                     push_var(a, out);
                 }
             }
@@ -286,6 +318,9 @@ pub struct Function {
     pub params: Vec<VarId>,
     pub blocks: Vec<Block>,
     pub span: Option<Span>,
+    /// The symbol that names this function in the enclosing scope, if it has
+    /// one (a `def` or a class, not module code).
+    pub symbol: Option<VarId>,
 }
 
 impl Function {
@@ -303,6 +338,7 @@ impl Function {
                 handler: None,
             }],
             span: None,
+            symbol: None,
         }
     }
 
@@ -329,8 +365,12 @@ impl Function {
 pub struct Unit {
     pub files: Vec<String>,
     pub scopes: Vec<Scope>,
+    /// Add symbols with [`Unit::add_symbol`], which keeps the name index in
+    /// step.
     pub symbols: Vec<Symbol>,
     pub functions: Vec<Function>,
+    /// The first symbol of each name in each scope. Temporaries are left out.
+    index: std::collections::HashMap<(ScopeId, String), VarId>,
 }
 
 impl Unit {
@@ -359,12 +399,22 @@ impl Unit {
         name: impl Into<String>,
         kind: SymbolKind,
     ) -> VarId {
+        let name = name.into();
+        let id = VarId(self.symbols.len() as u32);
+        if kind != SymbolKind::Temp {
+            self.index.entry((scope, name.clone())).or_insert(id);
+        }
         self.symbols.push(Symbol {
-            name: name.into(),
+            name,
             scope,
             kind,
+            origin: None,
         });
-        VarId(self.symbols.len() as u32 - 1)
+        id
+    }
+
+    pub fn set_origin(&mut self, v: VarId, origin: impl Into<String>) {
+        self.symbols[v.index()].origin = Some(origin.into());
     }
 
     pub fn add_function(&mut self, f: Function) -> FuncId {
@@ -379,10 +429,7 @@ impl Unit {
     /// The symbol `name` declared directly in `scope`, without looking at
     /// the enclosing scopes.
     pub fn declared(&self, scope: ScopeId, name: &str) -> Option<VarId> {
-        self.symbols
-            .iter()
-            .position(|sym| sym.scope == scope && sym.name == name)
-            .map(|i| VarId(i as u32))
+        self.index.get(&(scope, name.to_string())).copied()
     }
 
     pub fn scope(&self, s: ScopeId) -> &Scope {

@@ -163,11 +163,12 @@ fn call_statements_define_and_use() {
             name: "read".into(),
         },
         args: vec![Operand::Const(Const::Int(1)), var(a)],
+        kwargs: vec![("n".into(), var(r))],
     });
     assert_eq!(s.def(), Some(r));
     let mut u = Vec::new();
     s.uses(&mut u);
-    assert_eq!(u, vec![a, a]);
+    assert_eq!(u, vec![a, a, r]);
 }
 
 #[test]
