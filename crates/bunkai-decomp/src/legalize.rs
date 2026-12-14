@@ -272,6 +272,13 @@ impl Pass<'_> {
                     None => Kind::Int(64),
                 }
             }
+            Expr::ObjcMessage { receiver, args, .. } => {
+                self.expr(receiver);
+                for arg in args {
+                    self.value(arg);
+                }
+                Kind::Int(pointer)
+            }
             Expr::Cond(c, a, b) => {
                 self.expr(c);
                 let (x, y) = (self.expr(a), self.expr(b));

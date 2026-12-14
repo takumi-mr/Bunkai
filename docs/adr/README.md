@@ -51,3 +51,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0029](0029-scan-script-sources-for-vulnerabilities.md) | Scan script sources and their dependency manifests for vulnerabilities, starting with Python | Proposed |
 | [0030](0030-parse-script-sources-with-tree-sitter.md) | Parse script sources with tree-sitter | Proposed |
 | [0031](0031-merge-proposed-adrs-and-accept-them-with-the-implementation.md) | Merge Proposed ADRs, and accept them in the PR that implements them | Accepted |
+| [0032](0032-use-binary-evidence-for-native-language-recovery.md) | Use binary evidence for native language recovery | Accepted |

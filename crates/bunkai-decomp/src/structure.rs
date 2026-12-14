@@ -695,7 +695,8 @@ fn type_hints(f: &ir::Func, c: &mut Classes, model: &DataModel) -> HashMap<Strin
         .collect()
 }
 
-fn ast_name(n: &str) -> String {
+/// The identifier used for a symbol in the decompiler AST.
+pub fn ast_name(n: &str) -> String {
     n.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '_' {

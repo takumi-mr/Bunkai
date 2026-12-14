@@ -1,6 +1,12 @@
 use crate::{Evidence, Lang};
 use bunkai_core::Program;
+use bunkai_core::debuginfo::ZigSignature;
+use bunkai_decomp::{
+    ast::{Function, Stmt},
+    structure::ast_name,
+};
 use bunkai_llvm::Abi;
+use std::collections::HashMap;
 
 pub struct Zig;
 
@@ -29,6 +35,49 @@ impl Lang for Zig {
             ..crate::default_abi(program)
         }
     }
+
+    fn rewrite(&self, p: &Program, f: &mut Function) {
+        if p.bin.debug.zig_signatures.is_empty() {
+            return;
+        }
+        let signatures = p.artifacts.get_or_init_shared("lang.zig.signatures", || {
+            let mut signatures = HashMap::new();
+            for (&addr, signature) in &p.bin.debug.zig_signatures {
+                if let Some(function) = p.functions.get(&addr) {
+                    signatures
+                        .entry(ast_name(&bunkai_llvm::ident(&function.name)))
+                        .and_modify(|prior| *prior = None)
+                        .or_insert_with(|| source_signature(signature));
+                }
+            }
+            signatures
+        });
+        if let Some(Some(signature)) = signatures.get(&f.name) {
+            f.body.insert(0, Stmt::Comment(signature.clone()));
+        }
+    }
+}
+
+fn source_signature(signature: &ZigSignature) -> Option<String> {
+    let valid = |name: &str| !name.contains("*/") && !name.chars().any(char::is_control);
+    let result = signature.result.as_deref().unwrap_or("_");
+    if !valid(&signature.name) || !valid(result) {
+        return None;
+    }
+    let mut params = Vec::new();
+    for (name, ty) in &signature.params {
+        let name = if name.is_empty() { "_" } else { name };
+        let ty = ty.as_deref().unwrap_or("_");
+        if !valid(name) || !valid(ty) {
+            return None;
+        }
+        params.push(format!("{name}: {ty}"));
+    }
+    Some(format!(
+        "Zig: fn {}({}) {result}",
+        signature.name,
+        params.join(", ")
+    ))
 }
 
 fn symbol_name(symbol: &str) -> &str {

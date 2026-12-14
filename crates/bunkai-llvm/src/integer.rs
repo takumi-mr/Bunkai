@@ -1739,11 +1739,11 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
     };
     lf.kept = clobber::kept(prog, f, &lf.abi, usize::from(regs.args[0]));
     let word = lf.word();
+    let entry_args = lf.entry_args();
     let stack_names: Vec<String> = (0..n_stack_params)
-        .map(|k| format!("a{}", eff_abi.args.len() + 1 + k))
+        .map(|k| format!("a{}", entry_args.len() + 1 + k))
         .collect();
-    let params = eff_abi
-        .args
+    let params = entry_args
         .iter()
         .map(|&r| regs.names[r])
         .chain(stack_names.iter().map(String::as_str))
@@ -1768,8 +1768,10 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
         let sb = slot_bits(id, regs);
         let st = ty(sb);
         let _ = writeln!(head, "  %{rname} = alloca {st}");
-        if eff_abi.args.contains(&r) {
+        if entry_args.contains(&r) {
             let _ = writeln!(head, "  store {st} %arg_{rname}, ptr %{rname}");
+        } else if *rname == lf.swift_error() && lf.swift_call(&f.name).throws {
+            let _ = writeln!(head, "  store {st} 0, ptr %{rname}");
         } else if eff_abi.live_in.contains(&r) {
             let rt = ty(regs.bits);
             lf.decls

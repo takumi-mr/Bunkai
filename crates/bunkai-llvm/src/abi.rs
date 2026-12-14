@@ -2,7 +2,7 @@
 //! The lifter models a function as `T f(T %arg_<reg>, ...)` over these registers.
 
 use crate::operand::GPRS;
-use bunkai_core::{Arch, Format};
+use bunkai_core::{Arch, Format, Program};
 
 #[derive(Debug, Clone)]
 pub struct Abi {
@@ -23,6 +23,14 @@ pub struct Abi {
     /// runtime helpers that preserve general registers except the returned slice (index 0 receives
     /// the call return value; any remaining indices receive `undef`)
     pub custom_clobbers: fn(&str) -> Option<&'static [usize]>,
+    /// Classify named calls that use Swift's dedicated context and error registers.
+    pub swift: Option<fn(&Program, &str) -> SwiftCall>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SwiftCall {
+    pub context: bool,
+    pub throws: bool,
 }
 
 fn none(_: &str) -> bool {
@@ -131,7 +139,7 @@ fn regs(names: &[&str]) -> Vec<usize> {
 impl Abi {
     /// The convention modelled by the lifter on this architecture.
     pub fn name_for_arch(&self, arch: Arch) -> Option<&'static str> {
-        if matches!(self.name, "go-arm64" | "go-riscv64") {
+        if matches!(self.name, "go-arm64" | "go-riscv64" | "swift-arm64") {
             return Some(self.name);
         }
         match arch {
@@ -162,6 +170,7 @@ impl Abi {
             stack_args: None,
             live_in: vec![],
             custom_clobbers: no_custom_clobbers,
+            swift: None,
         }
     }
 
@@ -177,6 +186,7 @@ impl Abi {
             stack_args: Some(0x20),
             live_in: vec![],
             custom_clobbers: no_custom_clobbers,
+            swift: None,
         }
     }
 
@@ -193,6 +203,7 @@ impl Abi {
             stack_args: None,
             live_in: regs(&["rdx", "r14"]),
             custom_clobbers: go_custom_clobbers,
+            swift: None,
         }
     }
 
@@ -209,6 +220,7 @@ impl Abi {
             stack_args: None,
             live_in: regs(&["rdx"]),
             custom_clobbers: no_custom_clobbers,
+            swift: None,
         }
     }
 
@@ -227,6 +239,7 @@ impl Abi {
             stack_args: Some(0),
             live_in: (33..=40).collect(),
             custom_clobbers: no_custom_clobbers,
+            swift: None,
         }
     }
 
@@ -248,6 +261,7 @@ impl Abi {
             stack_args: Some(0),
             live_in: (42..=49).collect(),
             custom_clobbers: no_custom_clobbers,
+            swift: None,
         }
     }
 
@@ -262,6 +276,7 @@ impl Abi {
             stack_args: Some(8),
             live_in: [26, 28].into_iter().chain(33..=48).collect(),
             custom_clobbers: go_arm64_custom_clobbers,
+            swift: None,
         }
     }
 
@@ -276,6 +291,7 @@ impl Abi {
             stack_args: Some(8),
             live_in: [26, 27].into_iter().chain(40..=49).chain(50..=55).collect(),
             custom_clobbers: go_riscv64_custom_clobbers,
+            swift: None,
         }
     }
 
