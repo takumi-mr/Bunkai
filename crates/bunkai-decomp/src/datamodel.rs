@@ -22,6 +22,10 @@ pub struct DataModel {
     pub pointer: u32,
     /// `wchar_t`
     pub wchar: u32,
+    /// The C library and the architecture of the target, when the catalog has the
+    /// structure layouts of that build (`("glibc", "x86_64")`). `None` names no
+    /// structure from the catalog.
+    pub layouts: Option<(&'static str, &'static str)>,
 }
 
 impl DataModel {
@@ -36,6 +40,7 @@ impl DataModel {
         long_long: 64,
         pointer: 32,
         wchar: 4,
+        layouts: None,
     };
     /// 64-bit Unix (Linux, macOS, BSD): `long` and pointers are 64 bits.
     pub const LP64: DataModel = DataModel {
@@ -48,6 +53,7 @@ impl DataModel {
         long_long: 64,
         pointer: 64,
         wchar: 4,
+        layouts: None,
     };
     /// 64-bit Windows: `long` stays 32 bits, only `long long` and pointers are 64.
     pub const LLP64: DataModel = DataModel {
@@ -60,6 +66,7 @@ impl DataModel {
         long_long: 64,
         pointer: 64,
         wchar: 2,
+        layouts: None,
     };
     /// 16-bit `int` with 32-bit `long` and pointers (AVR, MSP430 and similar).
     pub const IP16L32: DataModel = DataModel {
@@ -72,6 +79,7 @@ impl DataModel {
         long_long: 64,
         pointer: 16,
         wchar: 2,
+        layouts: None,
     };
 
     pub const ALL: [DataModel; 4] = [Self::LP64, Self::LLP64, Self::ILP32, Self::IP16L32];

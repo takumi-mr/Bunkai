@@ -112,9 +112,11 @@
 - [ ] 🟢 データモデルの判定材料を増やす（`.comment` のコンパイラ、PE のリンカ版、ELF の OS ABI。MinGW や Cygwin、`-mabi=ilp32` の x32 などの例外）
 - [ ] 🟢 カタログの拡充：プロトタイプ（`va_list` やワイド文字を取る `printf` 系、POSIX の残り、macOS / Darwin、Linux 固有、C++ 標準ライブラリ、Windows API の残り）、対象 OS による絞り込み、カタログ一覧の CLI / API / GUI 表示
 - [ ] 🟡 型ライブラリ：`struct stat` や `FILE`、Windows の構造体の定義（フィールドの名前・型・オフセット）をカタログに持ち、`p->field_8` を `st->st_size` のように表示する
-  - 申し送り：版ごとの管理は入った（`catalog/types/` に 1 ファイル 1 版、`catalog.rs` の `find_struct` が `library` / `arch` / `version` で選ぶ。版を指定しないと同じ arch で最新の版、指定した版がなければ別の版から推定しない）。入っているのは glibc 2.39 x86-64 の `struct stat` だけで、オフセットは `bits/struct_stat.h` から手で写したもの（バイナリとの照合は未確認）
-  - 残り：関数の引数の型（`int stat(const char *, struct stat *)` の `struct stat *`）から、解析した構造体に名前とフィールドを当てる。`structs.rs` の `solve` で、カタログの型を持つ変数を確定させる形になる。`FILE` は不透明な型として扱う
-  - 残り：版の選び方。バイナリから libc の版を決める材料（`.comment` や `GLIBC_` のシンボル版）を `find_struct` に渡す。musl と glibc の構造体の違い、aarch64 など他の arch の版も入れる
+  - 申し送り：版ごとの管理は入った（`catalog/types/` に 1 ファイル 1 版、`catalog.rs` の `find_struct` が `library` / `arch` / `version` で選ぶ。版を指定しないと同じ arch で最新の版、指定した版がなければ別の版から推定しない）。
+  - 申し送り：`stat` / `fstat` / `lstat` の引数（`struct stat *`）から構造体に名前を当てる。対象は `DataModel.layouts` が決まるバイナリだけ（ELF・x86-64・`libc.so.6` に動的リンク）。静的リンクのバイナリや他の arch では当てない。OS は見ていない（ELF の OS ABI を読んでいないので、FreeBSD の x86-64 でも当たりうる。オフセットの照合で、構造体にない位置の読み書きがあれば当てない）。
+  - 申し送り：LLVM 付きの回帰（`docker:regress`）は `stat` を呼ばないサンプル 4 個で、変更の前後で出力が同じ。`stat` を呼ぶ Linux のバイナリでは未確認
+  - 残り：版の選び方。`GLIBC_` のシンボル版などから libc の版を決めて `find_struct` に渡す（今は arch だけで最新の版）。musl・aarch64・macOS の版を入れる。
+  - 残り：`FILE` は不透明な型として扱う。構造体の名前は、同じ名前の変数が複数あるときは `stat_2` のように付く
 
 ### 言語ごとの復元
 

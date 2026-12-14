@@ -1138,7 +1138,7 @@ impl Service {
                 }
                 (None, _, Some(_), false) => Err(Error::bad("only fields have a type")),
                 (None, _, None, false) => {
-                    let names = r.structs.names(&others);
+                    let names = r.structs.names(&others, &model);
                     set_struct_name(&mut edit, name, &names, shown.id)
                 }
             };

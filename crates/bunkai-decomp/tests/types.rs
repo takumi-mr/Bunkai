@@ -465,3 +465,67 @@ define i64 @flags(i64 %rdi) {
     assert!(out.contains("int32_t field_0;"), "{out}");
     assert!(out.contains("(uint8_t)v1->field_0"), "{out}");
 }
+
+/// `probe` fills a `stat` buffer and reads two of its fields.
+const PROBE: &str = r#"
+define i64 @probe(i64 %rdi, i64 %rsi) {
+  %r = call i64 @stat(i64 %rdi, i64 %rsi)
+  %m = add i64 %rsi, 24
+  %mp = inttoptr i64 %m to ptr
+  %mode = load i32, ptr %mp
+  %b = add i64 %rsi, 48
+  %q = inttoptr i64 %b to ptr
+  %size = load i64, ptr %q
+  %wide = zext i32 %mode to i64
+  %t = add i64 %size, %wide
+  %u = add i64 %t, %r
+  ret i64 %u
+}
+"#;
+
+/// The first function of `ir`, with its structures recovered for `model`.
+fn recovered(ir: &str, model: &DataModel) -> String {
+    let mut fs = decompile(ir, &Options::default()).unwrap();
+    structs::recover(&mut fs[0], model);
+    fs[0].to_c()
+}
+
+#[test]
+fn a_library_buffer_takes_the_catalog_field_names() {
+    let model = DataModel {
+        layouts: Some(("glibc", "x86_64")),
+        ..DataModel::LP64
+    };
+    let out = recovered(PROBE, &model);
+    assert!(out.contains("->st_size"), "{out}");
+    assert!(out.contains("->st_mode"), "{out}");
+    assert!(!out.contains("field_30"), "{out}");
+}
+
+#[test]
+fn the_catalog_layout_is_used_only_for_its_target() {
+    // another architecture has other offsets; without a target nothing is known
+    for model in [
+        DataModel {
+            layouts: Some(("glibc", "aarch64")),
+            ..DataModel::LP64
+        },
+        DataModel::LP64,
+    ] {
+        let out = recovered(PROBE, &model);
+        assert!(!out.contains("st_size"), "{out}");
+        assert!(out.contains("field_30"), "{out}");
+    }
+}
+
+#[test]
+fn an_offset_the_layout_lacks_keeps_the_catalog_out() {
+    // offset 4 is not a field of `struct stat`, so the layout is not this one
+    let ir = PROBE.replace("add i64 %rsi, 24", "add i64 %rsi, 4");
+    let model = DataModel {
+        layouts: Some(("glibc", "x86_64")),
+        ..DataModel::LP64
+    };
+    let out = recovered(&ir, &model);
+    assert!(!out.contains("st_size"), "{out}");
+}

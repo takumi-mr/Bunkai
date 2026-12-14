@@ -228,13 +228,13 @@ fn signature(
         Some(proto::Proto {
             ret: w
                 .structs
-                .result_of(addr, ret, edits, model.pointer)
+                .result_of(addr, ret, edits, model)
                 .unwrap_or_else(|| ret.clone()),
             params: params
                 .iter()
                 .map(|(n, t)| {
                     w.structs
-                        .type_of(addr, n, edits)
+                        .type_of(addr, n, edits, model)
                         .unwrap_or_else(|| t.clone())
                 })
                 .collect(),
@@ -596,6 +596,13 @@ pub fn model_for(p: &Program) -> DataModel {
         },
         _ => DataModel::ILP32,
     };
+    // the catalog has the glibc x86-64 layouts; a dynamically linked ELF of that
+    // architecture that needs `libc.so.6` is taken to use them
+    let layouts = (i.format == Format::Elf
+        && i.arch == Arch::X86_64
+        && i.libraries.iter().any(|l| l == "libc.so.6"))
+    .then_some(("glibc", "x86_64"));
+    let m = DataModel { layouts, ..m };
     m.with_char_signed(match i.arch {
         Arch::Arm | Arch::Thumb | Arch::Arm64 => windows || i.format == Format::MachO,
         Arch::Ppc | Arch::Ppc64 | Arch::RiscV32 | Arch::RiscV64 => false,

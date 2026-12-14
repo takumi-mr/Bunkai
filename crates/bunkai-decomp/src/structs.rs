@@ -24,6 +24,7 @@
 //! It runs last, after the language idioms, which expect plain offsets.
 
 use crate::ast::{BinOp, Expr, Field, Function, Stmt, Struct, Ty};
+use crate::catalog::{self, StructDef};
 use crate::datamodel::DataModel;
 use crate::proto;
 use serde::{Deserialize, Serialize};
@@ -183,7 +184,9 @@ impl Uses {
 }
 
 fn candidate(t: &Ty, pointer: u32) -> bool {
-    matches!(t, Ty::Ptr) || matches!(t, Ty::Int(b) | Ty::UInt(b) if *b == pointer)
+    // a `struct stat *` from the catalog is a pointer to a structure, not an opaque one
+    let catalog_struct = matches!(t, Ty::Other(s) if s.starts_with("struct ") && s.ends_with('*'));
+    matches!(t, Ty::Ptr) || catalog_struct || matches!(t, Ty::Int(b) | Ty::UInt(b) if *b == pointer)
 }
 
 fn access_width(ty: &Ty, pointer: u32) -> u32 {
@@ -529,6 +532,8 @@ impl Sets {
 #[derive(Debug, Clone)]
 struct Class {
     layout: Layout,
+    /// the catalog structure that a library function takes a pointer to (`stat`)
+    hint: Option<&'static str>,
     /// offset of a pointer field -> the structure it points to
     links: BTreeMap<u64, usize>,
     pointer_fields: BTreeMap<u64, Ty>,
@@ -687,6 +692,7 @@ fn solve_inner(
             let k = *class_of.entry(root).or_insert_with(|| {
                 table.classes.push(Class {
                     layout,
+                    hint: None,
                     links: BTreeMap::new(),
                     pointer_fields: BTreeMap::new(),
                     sites: vec![],
@@ -701,6 +707,31 @@ fn solve_inner(
         let root = sets.find(base[addr].0 + f.groups);
         if let Some(&k) = class_of.get(&root) {
             table.returns.insert(*addr, k);
+        }
+    }
+
+    // a pointer that a library function takes as a structure of its own (`stat`'s buffer)
+    let mut hints: HashMap<usize, Option<&'static str>> = HashMap::new();
+    for (addr, f) in &functions {
+        let b = base[addr].0;
+        for (name, i, from) in &f.args {
+            let (Source::Group(g), None) = (from, resolve(name)) else {
+                continue;
+            };
+            let Some(tag) = proto::struct_param(name, *i) else {
+                continue;
+            };
+            let root = sets.find(b + g);
+            // two different structures for one pointer: neither is known
+            let hint = hints.entry(root).or_insert(Some(tag));
+            if *hint != Some(tag) {
+                *hint = None;
+            }
+        }
+    }
+    for (root, hint) in hints {
+        if let (Some(&k), Some(tag)) = (class_of.get(&root), hint) {
+            table.classes[k].hint = Some(tag);
         }
     }
 
@@ -874,6 +905,19 @@ fn default_field(offset: u64) -> String {
 }
 
 impl Table {
+    /// The catalog layout of a class's hinted structure, when the target's build is in
+    /// the catalog and the class reaches only offsets that the layout has.
+    fn known(&self, k: usize, model: &DataModel) -> Option<&'static StructDef> {
+        let class = &self.classes[k];
+        let (library, arch) = model.layouts?;
+        let known = catalog::find_struct(library, Some(arch), None, class.hint?)?;
+        class
+            .layout
+            .keys()
+            .all(|o| known.fields.iter().any(|f| f.offset == *o))
+            .then_some(known)
+    }
+
     /// The structure a variable of `function` points to.
     pub fn class_of(&self, function: u64, var: &str) -> Option<usize> {
         self.vars.get(&function)?.get(var).copied()
@@ -885,9 +929,18 @@ impl Table {
     }
 
     /// The pointer type of a variable of `function`, if it points to a structure.
-    pub fn type_of(&self, function: u64, var: &str, edits: &[Edit]) -> Option<Ty> {
+    pub fn type_of(
+        &self,
+        function: u64,
+        var: &str,
+        edits: &[Edit],
+        model: &DataModel,
+    ) -> Option<Ty> {
         let k = self.class_of(function, var)?;
-        Some(Ty::Other(format!("struct {} *", self.names(edits)[k])))
+        Some(Ty::Other(format!(
+            "struct {} *",
+            self.names(edits, model)[k]
+        )))
     }
 
     /// The type `function` returns, if that is a pointer to a structure.
@@ -896,13 +949,16 @@ impl Table {
         function: u64,
         declared: &Ty,
         edits: &[Edit],
-        pointer: u32,
+        model: &DataModel,
     ) -> Option<Ty> {
         let k = *self
             .returns
             .get(&function)
-            .filter(|_| candidate(declared, pointer))?;
-        Some(Ty::Other(format!("struct {} *", self.names(edits)[k])))
+            .filter(|_| candidate(declared, model.pointer))?;
+        Some(Ty::Other(format!(
+            "struct {} *",
+            self.names(edits, model)[k]
+        )))
     }
 
     /// The edit that speaks of each structure.
@@ -919,21 +975,28 @@ impl Table {
     }
 
     /// The name of every structure, the user's where there is one.
-    pub fn names(&self, edits: &[Edit]) -> Vec<String> {
+    pub fn names(&self, edits: &[Edit], model: &DataModel) -> Vec<String> {
         let edited = self.edited(edits);
-        let mut used: HashMap<&str, usize> = HashMap::new();
+        let mut used: HashMap<String, usize> = HashMap::new();
         (0..self.classes.len())
-            .map(|k| match edited.get(&k).and_then(|e| e.name.as_deref()) {
-                // two structures that took one edit apart keep different names
-                Some(n) => {
-                    let seen = used.entry(n).or_insert(0);
-                    *seen += 1;
-                    match *seen {
-                        1 => n.to_string(),
-                        i => format!("{n}_{i}"),
+            .map(|k| {
+                // the user's name, then the catalog's tag for a known layout
+                let named = edited
+                    .get(&k)
+                    .and_then(|e| e.name.clone())
+                    .or_else(|| self.known(k, model).map(|s| s.name.clone()));
+                match named {
+                    // two structures that took one name keep different names
+                    Some(n) => {
+                        let seen = used.entry(n.clone()).or_insert(0);
+                        *seen += 1;
+                        match *seen {
+                            1 => n,
+                            i => format!("{n}_{i}"),
+                        }
                     }
+                    None => format!("s{}", k + 1),
                 }
-                None => format!("s{}", k + 1),
             })
             .collect()
     }
@@ -963,7 +1026,7 @@ impl Table {
         if used.is_empty() {
             return;
         }
-        let names = self.names(edits);
+        let names = self.names(edits, model);
         let edited = self.edited(edits);
         let pointer_to = |k: usize| Ty::Other(format!("struct {} *", names[k]));
 
@@ -971,6 +1034,7 @@ impl Table {
         let describe = |k: usize| -> BTreeMap<u64, (Field, Option<bool>)> {
             let class = &self.classes[k];
             let user = edited.get(&k);
+            let known = self.known(k, model);
             let mut taken = HashSet::new();
             let mut fields: BTreeMap<_, _> = class
                 .layout
@@ -983,8 +1047,13 @@ impl Table {
                                 .and_then(|ty| field_type_of(ty, model).ok())
                                 .is_some_and(|(_, width, _)| width == bits)
                     });
+                    // the user's name, then the catalog's, then the offset
                     let mut name = said
                         .and_then(|s| s.name.clone())
+                        .or_else(|| {
+                            let known = known?.fields.iter().find(|f| f.offset == offset)?;
+                            Some(known.name.clone())
+                        })
                         .unwrap_or_else(|| default_field(offset));
                     if !taken.insert(name.clone()) {
                         name = default_field(offset);
