@@ -1,6 +1,6 @@
 # Architecture Decision Records（ADR）
 
-設計上の決定と、その理由・退けた案を記録します。運用のルールは [ADR-0001](0001-record-architecture-decisions.md) にあります。
+設計上の決定と、その理由・退けた案を記録します。運用のルールは [ADR-0001](0001-record-architecture-decisions.md) と [ADR-0031](0031-merge-proposed-adrs-and-accept-them-with-the-implementation.md) にあります。
 
 ## 書き方
 
@@ -8,6 +8,9 @@
 2. 英語で、Status / Context / Decision（退けた主な案とその理由を含む）/ Consequences を簡潔に書く。
 3. 下の一覧に行を追加する。Status は ADR の `- Status:` 行と同じにする。
 4. 決定を実装する PR に含める。決定だけを先に合意するときは、`docs/` ブランチで Proposed として出す。
+   - 合意できたら、Proposed のまま `main` にマージしてよい。Proposed の間は本文を直してよい。
+   - 決定を最初にコードへ入れる PR で、ADR と一覧の Status を Accepted にする。設計書（README・`docs/`・各クレートの README）もその PR で直す。実装が複数の PR にわたるときは、残りを TODO.md に書く。
+   - 実装しないことになった Proposed の ADR は、削除せず Deprecated にする。
 
 Accepted の ADR は編集・削除・リネームしない。決定を変えるときは新しい ADR を作り、古い ADR は Status 行だけを `Superseded by ADR-NNNN` か `Deprecated` にして、一覧の Status も同じ PR で直す。誤字・リンク切れの修正だけは、PR に `adr-amend` ラベルを付ければ本文を直せる（警告として記録される）。
 
@@ -44,3 +47,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0025](0025-emulator-tools-for-agents-and-a-deny-policy.md) | Emulator tools for agents without --allow-hw, and a deny policy for operations | Accepted |
 | [0026](0026-run-cross-architecture-decompiler-equivalence-in-ci.md) | Run cross-architecture decompiler equivalence in CI | Accepted |
 | [0027](0027-rewrite-decompiled-ast-for-display.md) | Rewrite the decompiled AST for display | Accepted |
+| [0031](0031-merge-proposed-adrs-and-accept-them-with-the-implementation.md) | Merge Proposed ADRs, and accept them in the PR that implements them | Accepted |
