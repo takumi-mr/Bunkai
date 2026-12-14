@@ -1,8 +1,12 @@
-//! Debug information: what a compiler recorded about the functions (DWARF).
-//!
-//! Function and parameter names, and source signatures for Zig slices and error unions.
+//! Compiler-recorded functions, parameters and source locations.
+
+mod companion;
+mod pdb_reader;
+
+pub(crate) use companion::read_companion;
 
 use gimli::{AttributeValue, EndianSlice, RunTimeEndian};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 mod zig;
@@ -23,15 +27,36 @@ pub enum ParamClass {
 pub struct DebugParam {
     pub name: String,
     pub class: ParamClass,
+    pub ty: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
 pub struct DebugFunction {
     pub name: String,
     pub params: Vec<DebugParam>,
+    pub return_type: Option<usize>,
+    pub locals: Vec<DebugLocal>,
+    pub frame_base: Option<DebugFrameBase>,
+    /// Index of the table holding this function's DWARF type references.
+    pub type_table: Option<usize>,
 }
 
 impl DebugFunction {
+    /// Win64 shares argument positions between integer and floating-point registers.
+    pub fn win64_integer_names(&self) -> Vec<String> {
+        self.params
+            .iter()
+            .take_while(|param| param.class != ParamClass::Other)
+            .map(|param| {
+                if param.class == ParamClass::Int {
+                    param.name.clone()
+                } else {
+                    String::new()
+                }
+            })
+            .collect()
+    }
+
     /// The names of the parameters passed in integer registers, in the order of the
     /// registers (`""` for one without a name). Ends at the first parameter whose
     /// registers are not known.
@@ -51,8 +76,47 @@ impl DebugFunction {
 /// What the debug sections say, by the address of the function.
 #[derive(Debug, Clone, Default)]
 pub struct DebugInfo {
+    pub type_tables: Vec<BTreeMap<usize, DebugType>>,
     pub functions: BTreeMap<u64, DebugFunction>,
     pub zig_signatures: BTreeMap<u64, ZigSignature>,
+    pub lines: Vec<SourceLine>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SourceLine {
+    pub start: u64,
+    pub end: u64,
+    pub file: std::sync::Arc<str>,
+    pub line: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DebugFrameBase {
+    Cfa,
+    Register(gimli::Register),
+}
+
+#[derive(Debug, Clone)]
+pub struct DebugLocal {
+    pub name: String,
+    pub ty: Option<usize>,
+    pub frame_offset: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct DebugType {
+    pub tag: gimli::DwTag,
+    pub name: Option<String>,
+    pub byte_size: Option<u64>,
+    pub target: Option<usize>,
+    pub fields: Vec<DebugField>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DebugField {
+    pub name: Option<String>,
+    pub ty: Option<usize>,
+    pub byte_offset: Option<u64>,
 }
 
 type R<'a> = EndianSlice<'a, RunTimeEndian>;
@@ -63,8 +127,8 @@ type Entry<'a> = gimli::DebuggingInformationEntry<R<'a>>;
 /// Read the DWARF of a file. `section` gives the bytes of a section by name
 /// (`.debug_info`); sections it does not have are empty. Damaged information
 /// gives what could be read up to the damage.
-pub fn read_dwarf<'a>(
-    section: impl Fn(&str) -> Option<&'a [u8]>,
+pub fn read_dwarf<'a, Bytes: Into<Cow<'a, [u8]>>>(
+    section: impl Fn(&str) -> Option<Bytes>,
     little_endian: bool,
 ) -> DebugInfo {
     let endian = if little_endian {
@@ -72,16 +136,13 @@ pub fn read_dwarf<'a>(
     } else {
         RunTimeEndian::Big
     };
-    let load = |id: gimli::SectionId| -> Result<R<'a>, gimli::Error> {
-        Ok(EndianSlice::new(section(id.name()).unwrap_or(&[]), endian))
-    };
+    let sections = gimli::DwarfSections::load(|id| {
+        Ok::<_, std::convert::Infallible>(section(id.name()).map(Into::into).unwrap_or_default())
+    })
+    .unwrap();
     let mut info = DebugInfo::default();
-    if section(".debug_info").is_none_or(<[u8]>::is_empty) {
-        return info;
-    }
-    let Ok(dwarf) = gimli::Dwarf::load(load) else {
-        return info;
-    };
+    let dwarf = sections.borrow(|bytes| EndianSlice::new(bytes, endian));
+    info.type_tables.push(BTreeMap::new());
     let mut units = dwarf.units();
     let mut headers = Vec::new();
     while let Ok(Some(header)) = units.next() {
@@ -92,6 +153,7 @@ pub fn read_dwarf<'a>(
         let Ok(unit) = dwarf.unit(header) else {
             continue;
         };
+        read_lines(&dwarf, &unit, &mut info.lines);
         let Ok(mut tree) = unit.entries_tree(None) else {
             continue;
         };
@@ -99,10 +161,60 @@ pub fn read_dwarf<'a>(
             let zig_types = zig_types
                 .as_ref()
                 .filter(|_| zig::produced_by_zig(&dwarf, &unit, root.entry()));
-            let _ = walk(&dwarf, &unit, root, &mut info, zig_types);
+            let _ = walk(&dwarf, &unit, root, &mut info, zig_types, 0);
         }
     }
     info
+}
+
+fn read_lines(dwarf: &Dwarf<'_>, unit: &Unit<'_>, lines: &mut Vec<SourceLine>) {
+    let Some(program) = unit.line_program.clone() else {
+        return;
+    };
+    let mut rows = program.rows();
+    let mut files = BTreeMap::<u64, std::sync::Arc<str>>::new();
+    let mut previous: Option<SourceLine> = None;
+    while let Ok(Some((header, row))) = rows.next_row() {
+        if let Some(mut line) = previous.take()
+            && line.start < row.address()
+        {
+            line.end = row.address();
+            lines.push(line);
+        }
+        if row.end_sequence() {
+            continue;
+        }
+        let (Some(line), Some(file)) = (row.line(), row.file(header)) else {
+            continue;
+        };
+        let path = if let Some(path) = files.get(&row.file_index()) {
+            path.clone()
+        } else {
+            let Ok(path) = dwarf.attr_string(unit, file.path_name()) else {
+                continue;
+            };
+            let path = std::path::PathBuf::from(path.to_string_lossy().as_ref());
+            let path = if path.is_absolute() {
+                path
+            } else if let Some(dir) = file
+                .directory(header)
+                .and_then(|attr| dwarf.attr_string(unit, attr).ok())
+            {
+                std::path::Path::new(dir.to_string_lossy().as_ref()).join(path)
+            } else {
+                path
+            };
+            let path: std::sync::Arc<str> = path.to_string_lossy().as_ref().into();
+            files.insert(row.file_index(), path.clone());
+            path
+        };
+        previous = Some(SourceLine {
+            start: row.address(),
+            end: 0,
+            file: path,
+            line: line.get(),
+        });
+    }
 }
 
 fn walk<'a>(
@@ -111,15 +223,76 @@ fn walk<'a>(
     node: gimli::EntriesTreeNode<R<'a>>,
     info: &mut DebugInfo,
     zig_types: Option<&zig::Types<'_, 'a>>,
+    depth: usize,
 ) -> gimli::Result<()> {
+    if depth > 128 {
+        return Ok(());
+    }
     let entry = node.entry().clone();
+    if let Some(id) = entry.offset().to_debug_info_offset(&unit.header)
+        && matches!(
+            entry.tag(),
+            gimli::DW_TAG_base_type
+                | gimli::DW_TAG_structure_type
+                | gimli::DW_TAG_class_type
+                | gimli::DW_TAG_union_type
+                | gimli::DW_TAG_pointer_type
+                | gimli::DW_TAG_array_type
+                | gimli::DW_TAG_reference_type
+                | gimli::DW_TAG_rvalue_reference_type
+                | gimli::DW_TAG_enumeration_type
+                | gimli::DW_TAG_typedef
+                | gimli::DW_TAG_const_type
+                | gimli::DW_TAG_volatile_type
+                | gimli::DW_TAG_restrict_type
+                | gimli::DW_TAG_atomic_type
+                | gimli::DW_TAG_subroutine_type
+        )
+    {
+        let mut fields = Vec::new();
+        let mut children = node.children();
+        while let Some(child) = children.next()? {
+            let member = child.entry();
+            if member.tag() == gimli::DW_TAG_member {
+                fields.push(DebugField {
+                    name: name_of(dwarf, unit, member, 0).unwrap_or_default(),
+                    ty: type_id(unit, member),
+                    byte_offset: member
+                        .attr_value(gimli::DW_AT_data_member_location)
+                        .and_then(|attr| attr.udata_value()),
+                });
+            }
+            walk(dwarf, unit, child, info, zig_types, depth + 1)?;
+        }
+        info.type_tables[0].insert(
+            id.0,
+            DebugType {
+                tag: entry.tag(),
+                name: name_of(dwarf, unit, &entry, 0).unwrap_or_default(),
+                byte_size: entry
+                    .attr_value(gimli::DW_AT_byte_size)
+                    .and_then(|attr| attr.udata_value()),
+                target: type_id(unit, &entry),
+                fields,
+            },
+        );
+        return Ok(());
+    }
     if entry.tag() == gimli::DW_TAG_subprogram {
         // functions nested in functions are not part of C, and not looked for
         if let Some(addr) = low_pc(dwarf, unit, &entry)?
             && let Some(name) = name_of(dwarf, unit, &entry, 0)?
         {
-            let mut params = vec![];
-            let mut zig_params = vec![];
+            let frame_base = match single_operation(unit, &entry, gimli::DW_AT_frame_base) {
+                Some(gimli::Operation::CallFrameCFA) => Some(DebugFrameBase::Cfa),
+                Some(gimli::Operation::Register { register }) => {
+                    Some(DebugFrameBase::Register(register))
+                }
+                _ => None,
+            };
+            let mut locals = Vec::new();
+            let mut params = Vec::new();
+            let mut zig_params = Vec::new();
             let mut children = node.children();
             while let Some(child) = children.next()? {
                 let p = child.entry();
@@ -131,7 +304,24 @@ fn walk<'a>(
                     params.push(DebugParam {
                         name,
                         class: param_class(unit, p, 0)?,
+                        ty: type_id(unit, p),
                     });
+                }
+                // Function-scope locals with a stable frame location. Lexical blocks
+                // can reuse a slot and need PC-sensitive names.
+                if p.tag() == gimli::DW_TAG_variable
+                    && let Some(gimli::Operation::FrameOffset { offset }) =
+                        single_operation(unit, p, gimli::DW_AT_location)
+                    && let Some(name) = name_of(dwarf, unit, p, 0).unwrap_or_default()
+                {
+                    locals.push(DebugLocal {
+                        name,
+                        ty: type_id(unit, p),
+                        frame_offset: offset,
+                    });
+                }
+                if p.tag() != gimli::DW_TAG_lexical_block {
+                    walk(dwarf, unit, child, info, zig_types, depth + 1)?;
                 }
             }
             if let Some(types) = zig_types
@@ -139,17 +329,43 @@ fn walk<'a>(
             {
                 info.zig_signatures.entry(addr).or_insert(signature);
             }
-            info.functions
-                .entry(addr)
-                .or_insert(DebugFunction { name, params });
+            info.functions.entry(addr).or_insert(DebugFunction {
+                name,
+                params,
+                return_type: type_id(unit, &entry),
+                locals,
+                frame_base,
+                type_table: Some(0),
+            });
         }
         return Ok(());
     }
     let mut children = node.children();
     while let Some(child) = children.next()? {
-        walk(dwarf, unit, child, info, zig_types)?;
+        walk(dwarf, unit, child, info, zig_types, depth + 1)?;
     }
     Ok(())
+}
+
+fn single_operation<'a>(
+    unit: &Unit<'a>,
+    entry: &Entry<'a>,
+    attr: gimli::DwAt,
+) -> Option<gimli::Operation<R<'a>>> {
+    let AttributeValue::Exprloc(loc) = entry.attr_value(attr)? else {
+        return None;
+    };
+    let mut ops = loc.operations(unit.encoding());
+    let op = ops.next().ok()??;
+    ops.next().ok()?.is_none().then_some(op)
+}
+
+fn type_id<'a>(unit: &Unit<'a>, entry: &Entry<'a>) -> Option<usize> {
+    match type_ref(unit, entry, 0).ok()?? {
+        AttributeValue::UnitRef(offset) => Some(offset.to_debug_info_offset(&unit.header)?.0),
+        AttributeValue::DebugInfoRef(offset) => Some(offset.0),
+        _ => None,
+    }
 }
 
 fn low_pc<'a>(dwarf: &Dwarf<'a>, unit: &Unit<'a>, entry: &Entry<'a>) -> gimli::Result<Option<u64>> {

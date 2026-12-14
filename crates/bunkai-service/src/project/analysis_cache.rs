@@ -23,7 +23,7 @@ use std::path::Path;
 const MAGIC: &[u8; 8] = b"BKAISNAP";
 /// Bump whenever the layout or a serialized type (`Function`, `Insn`, `Xref`...) changes:
 /// unlike the analyzer version, it also protects development builds.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 const DIGEST_LEN: usize = 32;
 
 /// What a snapshot describes. It is used only when every field matches.
@@ -32,15 +32,17 @@ pub(super) struct Key {
     format: u32,
     analyzer: String,
     sha256: String,
+    debug_sha256: Vec<String>,
     raw: RawOptions,
 }
 
 impl Key {
-    pub(super) fn new(sha256: String, raw: &RawOptions) -> Key {
+    pub(super) fn new(sha256: String, debug_sha256: Vec<String>, raw: &RawOptions) -> Key {
         Key {
             format: FORMAT,
             analyzer: env!("CARGO_PKG_VERSION").into(),
             sha256,
+            debug_sha256,
             raw: raw.clone(),
         }
     }
@@ -50,6 +52,7 @@ impl Key {
         Cached {
             analyzer: self.analyzer.clone(),
             sha256: self.sha256.clone(),
+            debug_sha256: self.debug_sha256.clone(),
             raw: self.raw.clone(),
             format: format!("{:?}", info.format),
             arch: format!("{:?}", info.arch),
@@ -187,15 +190,17 @@ mod tests {
             size: 1,
             kind: SymbolKind::Function,
         });
-        let key = Key::new("00".into(), &RawOptions::default());
+        let key = Key::new("00".into(), Vec::new(), &RawOptions::default());
         write(&path, &key, &program).unwrap();
 
         let restored = read(&path, &key).unwrap().restore(load()).unwrap();
         assert!(restored.bin.symbols.iter().any(|s| s.name == "identified"));
         assert_eq!(restored.functions.len(), program.functions.len());
 
-        let other = Key::new("01".into(), &RawOptions::default());
+        let other = Key::new("01".into(), Vec::new(), &RawOptions::default());
         assert!(read(&path, &other).is_none());
+        let attached = Key::new("00".into(), vec!["debug".into()], &RawOptions::default());
+        assert!(read(&path, &attached).is_none());
         // a truncated file is rejected
         let data = std::fs::read(&path).unwrap();
         std::fs::write(&path, &data[..data.len() / 2]).unwrap();

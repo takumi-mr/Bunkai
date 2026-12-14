@@ -87,8 +87,12 @@ export function SymbolPanel() {
             { label: t("symbols.address"), cls: "a" },
           ],
           rows: (syms?.exports ?? [])
-            .filter(e => m(e.name))
-            .map(e => ({ key: e.addr + e.name, go: e.addr, cells: [e.name, e.addr] })),
+            .filter(e => m(e.name, e.forwarder ?? ""))
+            .map(e => ({
+              key: e.addr + e.name,
+              go: e.addr,
+              cells: [e.forwarder ? `${e.name} → ${e.forwarder}` : e.name, e.addr],
+            })),
         };
       case "strings":
         return {

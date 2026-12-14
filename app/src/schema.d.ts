@@ -662,6 +662,7 @@ export interface components {
         };
         Export: {
             addr: string;
+            forwarder?: string | null;
             name: string;
         };
         FieldRef: {

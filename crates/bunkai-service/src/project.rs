@@ -54,9 +54,11 @@ struct Manifest {
 /// The small summary shown by `project info`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Cached {
-    /// the cache is stale when any of these three differ
+    /// The analyzer, input hashes and raw loading options determine cache validity.
     pub analyzer: String,
     pub sha256: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub debug_sha256: Vec<String>,
     #[serde(default)]
     pub raw: RawOptions,
     pub format: String,
@@ -246,6 +248,18 @@ impl Project {
         of: Option<&str>,
         raw: RawOptions,
     ) -> Result<&Entry> {
+        let dsym;
+        let file = if role == Role::Debug
+            && file.is_dir()
+            && file
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("dsym"))
+        {
+            dsym = dsym_file(file)?;
+            dsym.as_path()
+        } else {
+            file
+        };
         if !file.is_file() {
             return Err(Error::not_found(format!("no file at {}", file.display())));
         }
@@ -337,7 +351,14 @@ impl Project {
         let data = std::fs::read(self.file_path(e)).ok()?;
         (cached.analyzer == env!("CARGO_PKG_VERSION")
             && cached.raw == e.raw
-            && cached.sha256 == sha256(&data))
+            && cached.sha256 == sha256(&data)
+            && cached.debug_sha256
+                == self
+                    .debug_files(e)
+                    .ok()?
+                    .iter()
+                    .map(|bytes| sha256(bytes))
+                    .collect::<Vec<_>>())
         .then_some(cached)
     }
 
@@ -360,17 +381,37 @@ impl Project {
         Ok(program)
     }
 
+    fn debug_files(&self, e: &Entry) -> Result<Vec<Vec<u8>>> {
+        self.manifest
+            .files
+            .iter()
+            .filter(|entry| entry.role == Role::Debug && entry.of.as_deref() == Some(e.id.as_str()))
+            .map(|entry| {
+                let path = self.file_path(entry);
+                std::fs::read(&path).map_err(|err| io(&path, err))
+            })
+            .collect()
+    }
+
     fn load_analysis(&self, e: &Entry, require_cache: bool) -> Result<(Program, Cached)> {
         if !valid_id(&e.id) {
             return Err(Error::bad(format!("bad file id '{}'", e.id)));
         }
         if e.role == Role::Debug {
-            return Err(Error::bad("debug files are not analysed yet"));
+            return Err(Error::bad(
+                "debug files are analysed with their target binary",
+            ));
         }
         let path = self.file_path(e);
         let data = std::fs::read(&path).map_err(|err| io(&path, err))?;
-        let key = analysis_cache::Key::new(sha256(&data), &e.raw);
-        let bin = load_binary(&path.to_string_lossy(), data, &e.raw.to_load_options()?)?;
+        let debug_files = self.debug_files(e)?;
+        let debug_sha256 = debug_files.iter().map(|bytes| sha256(bytes)).collect();
+        let key = analysis_cache::Key::new(sha256(&data), debug_sha256, &e.raw);
+        let mut bin = load_binary(&path.to_string_lossy(), data, &e.raw.to_load_options()?)?;
+        for bytes in &debug_files {
+            bin.attach_debug_file(bytes)
+                .map_err(|err| Error::bad(err.to_string()))?;
+        }
         let cache_path = match self.cache_dir() {
             Ok(dir) => Some(dir.join(format!("{}.analysis.msgpack", e.id))),
             Err(error) if require_cache => return Err(error),
@@ -394,6 +435,22 @@ impl Project {
         let summary = key.summary(&program);
         Ok((program, summary))
     }
+}
+
+fn dsym_file(bundle: &Path) -> Result<PathBuf> {
+    let directory = bundle.join("Contents/Resources/DWARF");
+    let entries = std::fs::read_dir(&directory).map_err(|error| io(&directory, error))?;
+    let mut payload = None;
+    for entry in entries {
+        let entry = entry.map_err(|error| io(&directory, error))?;
+        let path = entry.path();
+        if path.is_file() && payload.replace(path).is_some() {
+            return Err(Error::bad(
+                "dSYM has multiple payloads; select a file inside Contents/Resources/DWARF",
+            ));
+        }
+    }
+    payload.ok_or_else(|| Error::bad("dSYM has no DWARF payload"))
 }
 
 /// Shared libraries are told apart by name; anything else is a binary.

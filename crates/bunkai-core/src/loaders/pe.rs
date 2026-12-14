@@ -90,15 +90,22 @@ fn load_pe(path: &str, p: &pe::PE, data: &[u8]) -> Binary {
             }
         }
     }
+    delay_imports(&mut b, p, data);
     for ex in &p.exports {
-        if ex.reexport.is_some() {
-            continue;
-        }
         let name = ex
             .name
             .map(|s| s.to_string())
             .unwrap_or_else(|| format!("export_{:x}", ex.rva));
         let addr = base + ex.rva as u64;
+        let forwarder = ex.reexport.as_ref().map(format_forwarder);
+        if forwarder.is_some() {
+            b.exports.push(Export {
+                name,
+                addr,
+                forwarder,
+            });
+            continue;
+        }
         let kind = if b.is_exec(addr) {
             SymbolKind::Function
         } else {
@@ -107,6 +114,7 @@ fn load_pe(path: &str, p: &pe::PE, data: &[u8]) -> Binary {
         b.exports.push(Export {
             name: name.clone(),
             addr,
+            forwarder: None,
         });
         b.symbols.push(Symbol {
             name,
@@ -114,6 +122,29 @@ fn load_pe(path: &str, p: &pe::PE, data: &[u8]) -> Binary {
             size: 0,
             kind,
         });
+    }
+    if let Some(exports) = &p.export_data {
+        use pe::export::{ExportAddressTableEntry::ForwarderRVA, Reexport};
+        let named: std::collections::HashSet<_> =
+            exports.export_ordinal_table.iter().copied().collect();
+        for (index, entry) in exports.export_address_table.iter().enumerate() {
+            let &ForwarderRVA(rva) = entry else { continue };
+            if let Ok(index) = u16::try_from(index)
+                && named.contains(&index)
+            {
+                continue;
+            }
+            if let Some(offset) = image_bytes(&b, data, base + u64::from(rva))
+                && let Ok(forwarder) = Reexport::parse(offset, 0)
+            {
+                let ordinal = u64::from(exports.export_directory_table.ordinal_base) + index as u64;
+                b.exports.push(Export {
+                    name: format!("#{ordinal}"),
+                    addr: base + u64::from(rva),
+                    forwarder: Some(format_forwarder(&forwarder)),
+                });
+            }
+        }
     }
     add_coff_symbols(&mut b, &p.header.coff_header, data);
     if p.entry != 0 {
@@ -124,7 +155,138 @@ fn load_pe(path: &str, p: &pe::PE, data: &[u8]) -> Binary {
             kind: SymbolKind::Function,
         });
     }
+    let debug = crate::debuginfo::read_dwarf(
+        |name| {
+            let s = p.sections.iter().find(|s| s.name().ok() == Some(name))?;
+            let start = s.pointer_to_raw_data as usize;
+            let size = if s.virtual_size == 0 {
+                s.size_of_raw_data
+            } else {
+                s.virtual_size.min(s.size_of_raw_data)
+            };
+            data.get(start..start.checked_add(size as usize)?)
+                .map(std::borrow::Cow::Borrowed)
+        },
+        true,
+    );
+    b.apply_debug_info(debug);
     b
+}
+
+fn format_forwarder(target: &pe::export::Reexport<'_>) -> String {
+    match target {
+        pe::export::Reexport::DLLName { export, lib } => format!("{lib}.{export}"),
+        pe::export::Reexport::DLLOrdinal { ordinal, lib } => format!("{lib}.#{ordinal}"),
+    }
+}
+
+fn image_bytes<'a>(b: &Binary, data: &'a [u8], addr: u64) -> Option<&'a [u8]> {
+    let section = b.section_at(addr)?;
+    let start = usize::try_from(section.file_offset).ok()?;
+    let end = start.checked_add(usize::try_from(section.file_size).ok()?)?;
+    let delta = usize::try_from(addr - section.addr).ok()?;
+    data.get(start..end)?.get(delta..)
+}
+
+fn delay_imports(b: &mut Binary, p: &pe::PE, data: &[u8]) {
+    let Some(dir) = p
+        .header
+        .optional_header
+        .as_ref()
+        .and_then(|header| header.data_directories.get_delay_import_descriptor())
+    else {
+        return;
+    };
+    let Some(table) = image_bytes(b, data, p.image_base + u64::from(dir.virtual_address)) else {
+        return;
+    };
+    let word = |bytes: &[u8]| u32::from_le_bytes(bytes.try_into().unwrap());
+    let string = |bytes: &[u8]| {
+        let end = bytes.iter().position(|&byte| byte == 0)?;
+        std::str::from_utf8(bytes.get(..end)?)
+            .ok()
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+    };
+    let width = if p.is_64 { 8 } else { 4 };
+    let ordinal_flag = 1 << (width * 8 - 1);
+    let (descriptors, _) = table[..table.len().min(dir.size as usize)].as_chunks::<32>();
+    for descriptor in descriptors {
+        let attrs = word(&descriptor[..4]);
+        let name = word(&descriptor[4..8]);
+        let iat = word(&descriptor[12..16]);
+        let lookup = word(&descriptor[16..20]);
+        if name == 0 && iat == 0 && lookup == 0 {
+            break;
+        }
+        if attrs > 1 || name == 0 || iat == 0 || lookup == 0 {
+            continue;
+        }
+        let address = |value: u64| {
+            if attrs == 1 {
+                p.image_base.checked_add(value)
+            } else {
+                Some(value)
+            }
+        };
+        let (Some(name), Some(iat), Some(lookup)) = (
+            address(name.into()),
+            address(iat.into()),
+            address(lookup.into()),
+        ) else {
+            continue;
+        };
+        let (Some(library), Some(slots), Some(thunks)) = (
+            image_bytes(b, data, name).and_then(string),
+            image_bytes(b, data, iat),
+            image_bytes(b, data, lookup),
+        ) else {
+            continue;
+        };
+        let mut imports = Vec::new();
+        for (index, thunk) in thunks
+            .chunks_exact(width)
+            .take(slots.len() / width)
+            .enumerate()
+        {
+            let value = if p.is_64 {
+                u64::from_le_bytes(thunk.try_into().unwrap())
+            } else {
+                u64::from(word(thunk))
+            };
+            if value == 0 {
+                break;
+            }
+            let name = if value & ordinal_flag != 0 {
+                let dll = library.trim_end_matches(".dll").trim_end_matches(".DLL");
+                format!("{dll}_ord{}", value & 0xffff)
+            } else {
+                let Some(name) = address(value)
+                    .and_then(|addr| image_bytes(b, data, addr))
+                    .and_then(|bytes| bytes.get(2..))
+                    .and_then(string)
+                else {
+                    continue;
+                };
+                name
+            };
+            imports.push(Import {
+                name,
+                library: library.clone(),
+                slot: iat + (index * width) as u64,
+                stub: None,
+            });
+        }
+        if !b
+            .info
+            .libraries
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(&library))
+        {
+            b.info.libraries.push(library);
+        }
+        b.imports.extend(imports);
+    }
 }
 
 fn is_ignored_coff_section(name: &str) -> bool {
@@ -298,6 +460,68 @@ mod tests {
 
     fn put_u32(buf: &mut [u8], off: usize, v: u32) {
         buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    #[test]
+    fn lists_delay_thunks_and_named_and_ordinal_forwarders() {
+        let mut image = include_bytes!("../../../../samples/hello.exe").to_vec();
+        let pe = u32::from_le_bytes(image[0x3c..0x40].try_into().unwrap()) as usize;
+        let optional = pe + 24;
+        let rdata_header = optional + 240 + 40;
+        let rdata = 0x600;
+        let rva = |offset| 0x2000 + offset as u32;
+        put_u32(&mut image, rdata_header + 8, 0x200);
+        let directories = optional + 112;
+        put_u32(&mut image, directories + 13 * 8, rva(0x100));
+        put_u32(&mut image, directories + 13 * 8 + 4, 64);
+        put_u32(&mut image, rdata + 0x100, 1);
+        put_u32(&mut image, rdata + 0x104, rva(0x170));
+        put_u32(&mut image, rdata + 0x10c, rva(0x140));
+        put_u32(&mut image, rdata + 0x110, rva(0x158));
+        put_u32(&mut image, rdata + 0x158, rva(0x17a));
+        image[rdata + 0x160..rdata + 0x168].copy_from_slice(&((1u64 << 63) | 7).to_le_bytes());
+        image[rdata + 0x170..rdata + 0x17a].copy_from_slice(b"delay.dll\0");
+        image[rdata + 0x17c..rdata + 0x180].copy_from_slice(b"run\0");
+
+        put_u32(&mut image, directories, rva(0x180));
+        put_u32(&mut image, directories + 4, 0x80);
+        put_u32(&mut image, rdata + 0x18c, rva(0x1c0));
+        put_u32(&mut image, rdata + 0x190, 10);
+        put_u32(&mut image, rdata + 0x194, 2);
+        put_u32(&mut image, rdata + 0x198, 1);
+        put_u32(&mut image, rdata + 0x19c, rva(0x1a8));
+        put_u32(&mut image, rdata + 0x1a0, rva(0x1b0));
+        put_u32(&mut image, rdata + 0x1a4, rva(0x1b4));
+        put_u32(&mut image, rdata + 0x1a8, rva(0x1d0));
+        put_u32(&mut image, rdata + 0x1ac, rva(0x1e0));
+        put_u32(&mut image, rdata + 0x1b0, rva(0x1c8));
+        image[rdata + 0x1c0..rdata + 0x1c8].copy_from_slice(b"own.dll\0");
+        image[rdata + 0x1c8..rdata + 0x1cc].copy_from_slice(b"old\0");
+        image[rdata + 0x1d0..rdata + 0x1db].copy_from_slice(b"other.name\0");
+        image[rdata + 0x1e0..rdata + 0x1e9].copy_from_slice(b"other.#8\0");
+
+        let binary = Binary::load("tables.exe", image, &LoadOptions::default()).unwrap();
+        let imports: Vec<_> = binary
+            .imports
+            .iter()
+            .filter(|import| import.library == "delay.dll")
+            .map(|import| (import.name.as_str(), import.slot - binary.info.base))
+            .collect();
+        assert_eq!(imports, [("run", 0x2140), ("delay_ord7", 0x2148)]);
+        let exports: Vec<_> = binary
+            .exports
+            .iter()
+            .map(|ex| (ex.name.as_str(), ex.forwarder.as_deref()))
+            .collect();
+        assert_eq!(
+            exports,
+            [("old", Some("other.name")), ("#11", Some("other.#8"))]
+        );
+        let program = Program::analyze(binary).unwrap();
+        assert!(program.bin.exports.iter().all(|ex| {
+            program.labels.get(&ex.addr) != Some(&ex.name)
+                && !program.functions.contains_key(&ex.addr)
+        }));
     }
 
     #[test]

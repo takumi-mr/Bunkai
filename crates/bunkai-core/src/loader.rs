@@ -133,6 +133,9 @@ pub struct Import {
 pub struct Export {
     pub name: String,
     pub addr: u64,
+    /// A PE forwarder string at `addr` naming the target in another DLL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forwarder: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -225,6 +228,37 @@ impl Binary {
     /// [`PluginRegistry::global`]: crate::plugin::PluginRegistry::global
     pub fn load(path: &str, data: Vec<u8>, opts: &LoadOptions) -> Result<Binary, LoadError> {
         crate::plugin::PluginRegistry::global().load(path, data, opts)
+    }
+
+    /// Attach compiler metadata from a companion file before running analysis.
+    pub fn attach_debug_file(&mut self, data: &[u8]) -> Result<(), LoadError> {
+        let debug = crate::debuginfo::read_companion(self, data)?;
+        self.apply_debug_info(debug);
+        Ok(())
+    }
+
+    pub(crate) fn apply_debug_info(&mut self, mut debug: crate::debuginfo::DebugInfo) {
+        let known: std::collections::HashSet<_> = self.symbols.iter().map(|s| s.addr).collect();
+        for (&addr, function) in &debug.functions {
+            if !known.contains(&addr) && self.is_exec(addr) {
+                self.symbols.push(Symbol {
+                    name: function.name.clone(),
+                    addr,
+                    size: 0,
+                    kind: SymbolKind::Function,
+                });
+            }
+        }
+        for function in debug.functions.values_mut() {
+            if let Some(table) = &mut function.type_table {
+                *table += self.debug.type_tables.len();
+            }
+        }
+        self.debug.type_tables.extend(debug.type_tables);
+        self.debug.functions.extend(debug.functions);
+        self.debug.zig_signatures.extend(debug.zig_signatures);
+        self.debug.lines.extend(debug.lines);
+        self.debug.lines.sort_by_key(|line| line.start);
     }
 
     pub fn section_at(&self, addr: u64) -> Option<&Section> {

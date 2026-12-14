@@ -52,3 +52,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0030](0030-parse-script-sources-with-tree-sitter.md) | Parse script sources with tree-sitter | Accepted |
 | [0031](0031-merge-proposed-adrs-and-accept-them-with-the-implementation.md) | Merge Proposed ADRs, and accept them in the PR that implements them | Accepted |
 | [0032](0032-use-binary-evidence-for-native-language-recovery.md) | Use binary evidence for native language recovery | Accepted |
+| [0033](0033-load-native-debug-companions.md) | Match native debug companions before binary analysis | Accepted |

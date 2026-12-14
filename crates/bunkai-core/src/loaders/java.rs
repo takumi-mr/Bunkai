@@ -618,7 +618,11 @@ fn build(
                 kind: SymbolKind::Function,
             });
             if c.access & ACC_PUBLIC != 0 && m.access & ACC_PUBLIC != 0 {
-                b.exports.push(Export { name, addr: start });
+                b.exports.push(Export {
+                    name,
+                    addr: start,
+                    forwarder: None,
+                });
             }
             let is_main = m.access & ACC_STATIC != 0
                 && m.name == "main"

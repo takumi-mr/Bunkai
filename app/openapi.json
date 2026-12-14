@@ -1581,6 +1581,12 @@
           "addr": {
             "type": "string"
           },
+          "forwarder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "name": {
             "type": "string"
           }

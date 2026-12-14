@@ -319,6 +319,8 @@ pub struct PackageComponent {
 pub struct Export {
     pub name: String,
     pub addr: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forwarder: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]

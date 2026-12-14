@@ -91,6 +91,7 @@ fn load_exports(libs: &Libraries, name: &str, own: &str) -> Option<Found> {
     let exports = bin
         .exports
         .iter()
+        .filter(|e| e.forwarder.is_none())
         .map(|e| (e.name.clone(), e.addr))
         .collect();
     Some(Found { file, exports })

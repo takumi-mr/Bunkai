@@ -26,37 +26,63 @@ impl LoaderPlugin for ElfLoader {
 
 // ---------------------------------------------------------------- ELF
 
-/// `SHF_COMPRESSED`: the section starts with a compression header
-const SHF_COMPRESSED: u64 = 0x800;
+pub(crate) fn dwarf(e: &elf::Elf, data: &[u8]) -> crate::debuginfo::DebugInfo {
+    use std::borrow::Cow;
+    use std::io::Read;
 
-/// DWARF of the file (compressed sections are not read yet). Functions that have
-/// no symbol take the name the debug information gives them.
-fn read_debug_info(b: &mut Binary, e: &elf::Elf, data: &[u8]) {
     let section = |name: &str| {
-        let sh = e
-            .section_headers
-            .iter()
-            .find(|sh| e.shdr_strtab.get_at(sh.sh_name) == Some(name))?;
-        if sh.sh_type == elf::section_header::SHT_NOBITS || sh.sh_flags & SHF_COMPRESSED != 0 {
+        let sh = e.section_headers.iter().find(|sh| {
+            sh.sh_type != elf::section_header::SHT_NOBITS
+                && e.shdr_strtab.get_at(sh.sh_name) == Some(name)
+        })?;
+        let start = usize::try_from(sh.sh_offset).ok()?;
+        let bytes = data.get(start..start.checked_add(usize::try_from(sh.sh_size).ok()?)?)?;
+        if sh.sh_flags & 0x800 == 0 {
+            return Some(Cow::Borrowed(bytes));
+        }
+        let u32_at = |offset| {
+            let word = bytes.get(offset..offset + 4)?.try_into().ok()?;
+            Some(if e.little_endian {
+                u32::from_le_bytes(word)
+            } else {
+                u32::from_be_bytes(word)
+            })
+        };
+        // ELF64 has four reserved bytes before its size.
+        let compression = u32_at(0)?;
+        let (header, size) = if e.is_64 {
+            let word = bytes.get(8..16)?.try_into().ok()?;
+            (
+                24,
+                if e.little_endian {
+                    u64::from_le_bytes(word)
+                } else {
+                    u64::from_be_bytes(word)
+                },
+            )
+        } else {
+            (12, u64::from(u32_at(4)?))
+        };
+        // Bound allocations driven by untrusted compression headers.
+        if size > 256 * 1024 * 1024 {
             return None;
         }
-        let start = usize::try_from(sh.sh_offset).ok()?;
-        data.get(start..start.checked_add(usize::try_from(sh.sh_size).ok()?)?)
-    };
-    let debug = crate::debuginfo::read_dwarf(section, e.little_endian);
-    let known: std::collections::HashSet<u64> = b.symbols.iter().map(|s| s.addr).collect();
-    for (&addr, f) in &debug.functions {
-        if !known.contains(&addr) && b.is_exec(addr) {
-            b.symbols.push(Symbol {
-                name: f.name.clone(),
-                addr,
-                size: 0,
-                kind: SymbolKind::Function,
-            });
+        let mut output = Vec::new();
+        let compressed = bytes.get(header..)?;
+        match compression {
+            1 => flate2::read::ZlibDecoder::new(compressed)
+                .take(size + 1)
+                .read_to_end(&mut output),
+            2 => ruzstd::decoding::StreamingDecoder::new(compressed)
+                .ok()?
+                .take(size + 1)
+                .read_to_end(&mut output),
+            _ => return None,
         }
-    }
-    b.symbols.sort_by_key(|s| s.addr);
-    b.debug = debug;
+        .ok()?;
+        (output.len() as u64 == size).then_some(Cow::Owned(output))
+    };
+    crate::debuginfo::read_dwarf(section, e.little_endian)
 }
 
 fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
@@ -225,19 +251,25 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
     let mut syms = Vec::new();
     push_syms(&e.syms, &e.strtab, &mut syms);
     push_syms(&e.dynsyms, &e.dynstrtab, &mut syms);
-    // exported = defined, non-local dynamic function symbols
+    // Defined dynamic functions and objects with public visibility.
     let mut seen = std::collections::HashSet::new();
     for d in e.dynsyms.iter() {
+        let function = matches!(d.st_type(), elf::sym::STT_FUNC | elf::sym::STT_GNU_IFUNC);
+        let object = d.st_type() == elf::sym::STT_OBJECT;
         if d.st_shndx == 0
             || d.st_bind() == elf::sym::STB_LOCAL
-            || !matches!(d.st_type(), elf::sym::STT_FUNC | elf::sym::STT_GNU_IFUNC)
+            || !matches!(
+                d.st_visibility(),
+                elf::sym::STV_DEFAULT | elf::sym::STV_PROTECTED
+            )
+            || !(function || object)
         {
             continue;
         }
         let Some(name) = e.dynstrtab.get_at(d.st_name).filter(|n| !n.is_empty()) else {
             continue;
         };
-        let addr = if matches!(arch, Arch::Arm | Arch::Thumb) {
+        let addr = if function && matches!(arch, Arch::Arm | Arch::Thumb) {
             d.st_value & !1
         } else {
             d.st_value
@@ -246,11 +278,13 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
             b.exports.push(Export {
                 name: name.to_string(),
                 addr,
+                forwarder: None,
             });
         }
     }
     b.symbols = syms;
-    read_debug_info(&mut b, e, data);
+    b.apply_debug_info(dwarf(e, data));
+    b.symbols.sort_by_key(|s| s.addr);
     let mut modes = modes.into_inner();
     if matches!(arch, Arch::Arm | Arch::Thumb) {
         // PLT stubs are always ARM code; the code after them returns to the default mode
