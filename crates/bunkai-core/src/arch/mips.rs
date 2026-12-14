@@ -26,6 +26,14 @@ impl CodeDecoder for MipsDecoder {
     fn decode(&self, bin: &Binary, code: &[u8], addr: u64) -> Option<crate::Insn> {
         self.0.decode(bin, code, addr)
     }
+    fn jump_table(
+        &self,
+        bin: &Binary,
+        before: &std::collections::BTreeMap<u64, crate::Insn>,
+        jump: &crate::Insn,
+    ) -> Option<crate::JumpTable> {
+        super::mips_switch::resolve(bin, before, jump)
+    }
     fn align(&self, bin: &Binary, addr: u64) -> u64 {
         self.0.align(bin, addr)
     }

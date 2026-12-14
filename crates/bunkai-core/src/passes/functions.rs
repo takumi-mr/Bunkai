@@ -259,7 +259,13 @@ fn explore(
             let Some(mut i) = dec.try_decode(bin, code, a)? else {
                 break;
             };
-            if i.flow == Flow::IndirectJump
+            if i.flow == Flow::Ret
+                && bin.is_thumb_at(a)
+                && crate::arch::arm::conditional_return(&insns, &i)
+            {
+                i.flow = Flow::CondJump;
+            }
+            if (i.flow == Flow::IndirectJump || (i.flow == Flow::CondJump && i.target.is_none()))
                 && i.targets.is_empty()
                 && let Some(t) = dec.jump_table(bin, &insns, &i)
             {
@@ -401,7 +407,18 @@ fn explore(
     for b in &mut blocks {
         let last = b.insns.last().unwrap();
         let (flow, target) = eff.get(&last.addr).copied().unwrap_or((Flow::Seq, None));
-        let mut succs = last.targets.clone();
+        // With a delay slot the jump owns the xrefs but the slot ends the block.
+        let mut succs = if dec.has_delay_slot() && flow == Flow::IndirectJump {
+            b.insns
+                .iter()
+                .rev()
+                .find(|i| i.flow == Flow::IndirectJump)
+                .unwrap_or(last)
+        } else {
+            last
+        }
+        .targets
+        .clone();
         match flow {
             Flow::Jump => succs.extend(target),
             Flow::CondJump => {
