@@ -1,11 +1,12 @@
 //! Recover Wasm operands directly into the shared pseudo-C AST.
 
+use crate::wasm_simplify;
 use bunkai_core::arch::wasm::WasmImage;
 use bunkai_core::{Flow, Function, Insn, Program};
 use bunkai_decomp::ast::{self, BinOp, Expr, Stmt, Ty};
 use bunkai_decomp::cfg::Cfg;
 use bunkai_decomp::structurize::{Exit, Source, Structurizer};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use wasmparser::{
     BinaryReader, FrameKind, FuncValidator, FunctionBody, ModuleArity, Operator, ValType,
     ValidatorResources,
@@ -91,6 +92,9 @@ pub(crate) fn decompile(p: &Program, f: &Function) -> Result<ast::Function, Stri
             .map_err(|e| format!("{} at 0x{addr:x}: {e}", insn.mnemonic))?;
     }
 
+    source.simplify();
+    let used = source.mentioned();
+    locals.retain(|name, _| !name.starts_with('s') || used.contains(name));
     let edges: Vec<_> = f
         .blocks
         .iter()
@@ -124,6 +128,8 @@ struct Blocks {
     addrs: Vec<u64>,
     body: Vec<Vec<Stmt>>,
     exits: Vec<(Option<u32>, Exit)>,
+    /// the operand stack height at the end of each block that carries values into the next
+    live: Vec<u32>,
     transfers: HashMap<(usize, usize), Vec<Stmt>>,
 }
 
@@ -134,6 +140,7 @@ impl Blocks {
             indices: addrs.iter().enumerate().map(|(i, &a)| (a, i)).collect(),
             body: vec![vec![]; addrs.len()],
             exits: vec![(None, Exit::Leave); addrs.len()],
+            live: vec![u32::MAX; addrs.len()],
             addrs,
             transfers: HashMap::new(),
         }
@@ -143,6 +150,88 @@ impl Blocks {
             .get(&addr)
             .copied()
             .ok_or_else(|| format!("missing basic block at 0x{addr:x}"))
+    }
+}
+
+impl Blocks {
+    /// Fold the stack temporaries into expressions, then drop the ones nothing uses.
+    fn simplify(&mut self) {
+        for b in 0..self.body.len() {
+            let mut edge_reads = HashSet::new();
+            for ((from, _), copies) in &self.transfers {
+                if *from == b {
+                    for s in copies {
+                        s.each_expr_shallow(&mut |e| {
+                            e.walk(&mut |x| {
+                                if let Expr::Var(v) = x {
+                                    edge_reads.insert(v.clone());
+                                }
+                            })
+                        });
+                    }
+                }
+            }
+            let (loc, exit) = std::mem::replace(&mut self.exits[b], (None, Exit::Leave));
+            let (tail, exit) = match exit {
+                Exit::Branch { cond, then, els } => (
+                    Some(Stmt::Expr(cond)),
+                    Exit::Branch {
+                        cond: Expr::Undef,
+                        then,
+                        els,
+                    },
+                ),
+                Exit::Switch { value, groups } => (
+                    Some(Stmt::Expr(value)),
+                    Exit::Switch {
+                        value: Expr::Undef,
+                        groups,
+                    },
+                ),
+                Exit::End(s) => (Some(s), Exit::Leave),
+                other => (None, other),
+            };
+            let had_tail = tail.is_some();
+            let tail = wasm_simplify::block(&mut self.body[b], tail, self.live[b], &edge_reads);
+            let exit = match (exit, tail) {
+                (Exit::Branch { then, els, .. }, Some(Stmt::Expr(cond))) => {
+                    Exit::Branch { cond, then, els }
+                }
+                (Exit::Switch { groups, .. }, Some(Stmt::Expr(value))) => {
+                    Exit::Switch { value, groups }
+                }
+                (Exit::Leave, Some(s)) if had_tail => Exit::End(s),
+                (other, _) => other,
+            };
+            self.exits[b] = (loc, exit);
+        }
+    }
+
+    /// Every variable the blocks and the edges between them mention.
+    fn mentioned(&self) -> HashSet<String> {
+        let mut names = HashSet::new();
+        let mut add = |s: &Stmt| {
+            s.each_expr_shallow(&mut |e| {
+                e.walk(&mut |x| {
+                    if let Expr::Var(v) = x {
+                        names.insert(v.clone());
+                    }
+                })
+            });
+            names.extend(s.defines().cloned());
+        };
+        self.body.iter().flatten().for_each(&mut add);
+        self.transfers.values().flatten().for_each(&mut add);
+        for (_, exit) in &self.exits {
+            match exit {
+                Exit::Branch { cond: e, .. } | Exit::Switch { value: e, .. } => {
+                    add(&Stmt::Expr(e.clone()))
+                }
+                Exit::End(s) => add(s),
+                _ => {}
+            }
+        }
+        names
     }
 }
 
@@ -245,6 +334,12 @@ impl Building<'_> {
             self.expression(op, height)?;
         }
         if block_end {
+            self.source.live[self.block] = match &exit {
+                Some(Exit::Branch { .. } | Exit::Switch { .. }) => height - 1,
+                Some(Exit::End(_)) => 0,
+                Some(_) => height,
+                None => self.validator.operand_stack_height(),
+            };
             let exit = match exit {
                 Some(exit) => exit,
                 None => Exit::Jump(self.source.index(self.insn.end())?),
@@ -410,6 +505,9 @@ fn operation(op: &Operator<'_>, insn: &Insn, mut args: Vec<Expr>) -> Expr {
         let right = args.pop().unwrap();
         return Expr::bin(op, args.pop().unwrap(), right);
     }
+    if let Some(e) = readable(&insn.mnemonic, &args) {
+        return e;
+    }
     // The intrinsic represents the Wasm operation and its exact semantics,
     // including traps, access widths, conversion rules and overflow checks.
     use Operator::*;
@@ -446,6 +544,85 @@ fn operation(op: &Operator<'_>, insn: &Insn, mut args: Vec<Expr>) -> Expr {
         _ => {}
     }
     intrinsic(&insn.mnemonic.replace('.', "_"), args)
+}
+
+/// The operations that C writes with an operator or a cast, with the same result and no trap:
+/// comparisons with zero and signed ones, shifts (the count is taken modulo the width),
+/// widening and narrowing, and the conversions between integers and floats.
+fn readable(mnemonic: &str, args: &[Expr]) -> Option<Expr> {
+    let (ty, op) = mnemonic.split_once('.')?;
+    let bits = match ty {
+        "i32" => 32,
+        "i64" => 64,
+        _ => 0,
+    };
+    let signed = |e: &Expr, bits: u32| Expr::Cast {
+        ty: Ty::Int(bits),
+        signed: true,
+        e: Box::new(e.clone()),
+    };
+    let unsigned = |e: Expr, bits: u32| Expr::Cast {
+        ty: Ty::UInt(bits),
+        signed: false,
+        e: Box::new(e),
+    };
+    let float = |e: Expr, name: &str| Expr::Cast {
+        ty: Ty::Other(name.into()),
+        signed: false,
+        e: Box::new(e),
+    };
+    let compare = |op| {
+        let [a, b] = args else { return None };
+        Some(Expr::bin(op, signed(a, bits), signed(b, bits)))
+    };
+    let shift = |op: BinOp, left: Expr| {
+        let [_, count] = args else { return None };
+        let count = match count {
+            Expr::Int(c) => Expr::Int(c & i128::from(bits - 1)),
+            c => Expr::bin(BinOp::And, c.clone(), Expr::Int(i128::from(bits - 1))),
+        };
+        Some(Expr::bin(op, left, count))
+    };
+    Some(match (ty, op, args) {
+        ("i32" | "i64", "eqz", [a]) => Expr::bin(BinOp::Eq, a.clone(), Expr::Int(0)),
+        ("i32" | "i64", "lt_s", _) => compare(BinOp::SLt)?,
+        ("i32" | "i64", "le_s", _) => compare(BinOp::SLe)?,
+        ("i32" | "i64", "gt_s", _) => compare(BinOp::SGt)?,
+        ("i32" | "i64", "ge_s", _) => compare(BinOp::SGe)?,
+        ("i32" | "i64", "shl", [a, _]) => shift(BinOp::Shl, a.clone())?,
+        ("i32" | "i64", "shr_u", [a, _]) => shift(BinOp::LShr, a.clone())?,
+        ("i32" | "i64", "shr_s", [a, _]) => unsigned(shift(BinOp::AShr, signed(a, bits))?, bits),
+        ("i64", "extend_i32_u", [a]) => unsigned(a.clone(), 64),
+        ("i64", "extend_i32_s", [a]) => unsigned(signed(a, 32), 64),
+        ("i32", "wrap_i64", [a]) => unsigned(a.clone(), 32),
+        ("i32" | "i64", "extend8_s", [a]) => unsigned(signed(&signed(a, 8), bits), bits),
+        ("i32" | "i64", "extend16_s", [a]) => unsigned(signed(&signed(a, 16), bits), bits),
+        ("i64", "extend32_s", [a]) => unsigned(signed(&signed(a, 32), 64), 64),
+        ("f32" | "f64", "neg", [a]) => Expr::Un(ast::UnOp::Neg, Box::new(a.clone())),
+        ("f32" | "f64", "div", [a, b]) => Expr::bin(BinOp::SDiv, a.clone(), b.clone()),
+        ("f32" | "f64", "add", [a, b]) => Expr::bin(BinOp::Add, a.clone(), b.clone()),
+        ("f32" | "f64", "sub", [a, b]) => Expr::bin(BinOp::Sub, a.clone(), b.clone()),
+        ("f32" | "f64", "mul", [a, b]) => Expr::bin(BinOp::Mul, a.clone(), b.clone()),
+        ("f32" | "f64", "eq", [a, b]) => Expr::bin(BinOp::Eq, a.clone(), b.clone()),
+        ("f32" | "f64", "ne", [a, b]) => Expr::bin(BinOp::Ne, a.clone(), b.clone()),
+        ("f32" | "f64", "lt", [a, b]) => Expr::bin(BinOp::FLt, a.clone(), b.clone()),
+        ("f32" | "f64", "le", [a, b]) => Expr::bin(BinOp::FLe, a.clone(), b.clone()),
+        ("f32" | "f64", "gt", [a, b]) => Expr::bin(BinOp::FGt, a.clone(), b.clone()),
+        ("f32" | "f64", "ge", [a, b]) => Expr::bin(BinOp::FGe, a.clone(), b.clone()),
+        ("f32", "demote_f64", [a]) => float(a.clone(), "float"),
+        ("f64", "promote_f32", [a]) => float(a.clone(), "double"),
+        ("f32" | "f64", op, [a]) if op.starts_with("convert_i") => {
+            let name = if ty == "f32" { "float" } else { "double" };
+            let from = if op.contains("i32") { 32 } else { 64 };
+            let value = if op.ends_with("_s") {
+                signed(a, from)
+            } else {
+                a.clone()
+            };
+            float(value, name)
+        }
+        _ => return None,
+    })
 }
 
 fn integer_operator(mnemonic: &str) -> Option<BinOp> {
