@@ -20,9 +20,29 @@ pub trait Analysis {
     fn boundary(&self) -> Self::Fact;
     /// Merges `other` into `into`.
     fn join(&self, into: &mut Self::Fact, other: &Self::Fact);
-    /// The effect of the whole block: from its start to its end (forward) or
+    /// The effect of the whole block, without its exception edge: from its start to its end (forward) or
     /// from its end to its start (backward).
     fn transfer(&self, f: &Function, block: BlockId, input: &Self::Fact) -> Self::Fact;
+
+    /// Forward analyses: the fact that flows along the exception edge of
+    /// `block`. A statement may raise at any point of the block, so this must
+    /// cover every point between `before` and `after`. The default joins the
+    /// two ends, which is exact only when no statement of the block undoes
+    /// the effect of an earlier one; override it when that matters.
+    ///
+    /// Backward analyses need no hook: the fact at the start of the handler
+    /// is joined into the start of the block, which covers every point.
+    fn raise_fact(
+        &self,
+        _f: &Function,
+        _block: BlockId,
+        before: &Self::Fact,
+        after: &Self::Fact,
+    ) -> Self::Fact {
+        let mut r = before.clone();
+        self.join(&mut r, after);
+        r
+    }
 }
 
 /// Facts in program order: `before[b]` holds at the start of block `b` and
@@ -37,6 +57,8 @@ pub fn solve<A: Analysis>(a: &A, f: &Function, cfg: &Cfg) -> Solution<A::Fact> {
     let n = cfg.len();
     let mut before = vec![a.bottom(); n];
     let mut after = vec![a.bottom(); n];
+    // Forward only: the fact an exception carries to the handler of a block.
+    let mut raised = vec![a.bottom(); n];
     let forward = A::DIRECTION == Direction::Forward;
     let order: Vec<BlockId> = if forward {
         cfg.rpo().to_vec()
@@ -51,38 +73,58 @@ pub fn solve<A: Analysis>(a: &A, f: &Function, cfg: &Cfg) -> Solution<A::Fact> {
     }
     while let Some(b) = work.pop_front() {
         queued[b.index()] = false;
-        let (input, flows_to) = if forward {
+        let mut changed = false;
+        if forward {
             let mut input = if b == Function::ENTRY {
                 a.boundary()
             } else {
                 a.bottom()
             };
             for &p in cfg.preds(b) {
-                if cfg.is_reachable(p) {
+                if !cfg.is_reachable(p) {
+                    continue;
+                }
+                if f.block(p).term.successors().contains(&b) {
                     a.join(&mut input, &after[p.index()]);
                 }
+                if cfg.handler(p) == Some(b) {
+                    a.join(&mut input, &raised[p.index()]);
+                }
             }
-            (input, cfg.succs(b))
+            let output = a.transfer(f, b, &input);
+            let r = a.raise_fact(f, b, &input, &output);
+            before[b.index()] = input;
+            if after[b.index()] != output {
+                after[b.index()] = output;
+                changed = true;
+            }
+            if raised[b.index()] != r {
+                raised[b.index()] = r;
+                changed = true;
+            }
         } else {
-            let mut input = if cfg.succs(b).is_empty() {
+            let mut input = if cfg.is_exit(b) {
                 a.boundary()
             } else {
                 a.bottom()
             };
-            for &s in cfg.succs(b) {
-                a.join(&mut input, &before[s.index()]);
+            for s in f.block(b).term.successors() {
+                if s.index() < n {
+                    a.join(&mut input, &before[s.index()]);
+                }
             }
-            (input, cfg.preds(b))
-        };
-        let output = a.transfer(f, b, &input);
-        let (in_slot, out_slot) = if forward {
-            (&mut before[b.index()], &mut after[b.index()])
-        } else {
-            (&mut after[b.index()], &mut before[b.index()])
-        };
-        *in_slot = input;
-        if *out_slot != output {
-            *out_slot = output;
+            let mut output = a.transfer(f, b, &input);
+            if let Some(h) = cfg.handler(b) {
+                a.join(&mut output, &before[h.index()]);
+            }
+            after[b.index()] = input;
+            if before[b.index()] != output {
+                before[b.index()] = output;
+                changed = true;
+            }
+        }
+        if changed {
+            let flows_to = if forward { cfg.succs(b) } else { cfg.preds(b) };
             for &t in flows_to {
                 if cfg.is_reachable(t) && !queued[t.index()] {
                     queued[t.index()] = true;
