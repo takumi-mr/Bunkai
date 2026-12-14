@@ -23,6 +23,7 @@ pub mod signatures;
 pub mod types;
 pub mod vuln_eval;
 mod wasm_decompile;
+mod wasm_simplify;
 pub use naming::Suggestion;
 
 // ------------------------------------------------------------------ errors
