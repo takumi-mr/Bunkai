@@ -650,6 +650,61 @@ pub struct VulnRule {
     pub description: String,
 }
 
+/// How much of a protection a file has.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProtectionStatus {
+    Enabled,
+    Partial,
+    Disabled,
+    NotApplicable,
+    Unknown,
+}
+
+/// One exploit mitigation (`nx`, `pie`, `relro`, `canary`, ...) and what the file says
+/// about it.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ProtectionCheck {
+    pub id: String,
+    pub name: String,
+    pub status: ProtectionStatus,
+    /// what the status was read from
+    pub detail: String,
+}
+
+/// The exploit mitigations of the opened executable (`checksec`).
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct Protections {
+    /// `elf`, `pe` or `macho`
+    pub format: String,
+    pub checks: Vec<ProtectionCheck>,
+}
+
+impl From<bunkai_core::protections::Report> for Protections {
+    fn from(r: bunkai_core::protections::Report) -> Self {
+        use bunkai_core::protections::Status;
+        Protections {
+            format: r.format,
+            checks: r
+                .checks
+                .into_iter()
+                .map(|c| ProtectionCheck {
+                    id: c.id,
+                    name: c.name,
+                    status: match c.status {
+                        Status::Enabled => ProtectionStatus::Enabled,
+                        Status::Partial => ProtectionStatus::Partial,
+                        Status::Disabled => ProtectionStatus::Disabled,
+                        Status::NotApplicable => ProtectionStatus::NotApplicable,
+                        Status::Unknown => ProtectionStatus::Unknown,
+                    },
+                    detail: c.detail,
+                })
+                .collect(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct VulnReport {
     pub findings: Vec<VulnFinding>,

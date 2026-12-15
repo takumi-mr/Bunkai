@@ -1,0 +1,157 @@
+//! The protections that the scanner reads from the sample binaries (checked against
+//! `readelf` and the PE header when the expectations were written).
+
+use bunkai_core::protections::{Report, Status, scan};
+
+fn report(name: &str) -> Report {
+    let path = format!("{}/../../samples/{name}", env!("CARGO_MANIFEST_DIR"));
+    scan(&std::fs::read(&path).unwrap()).unwrap()
+}
+
+fn status(r: &Report, id: &str) -> Status {
+    r.get(id)
+        .unwrap_or_else(|| panic!("no check `{id}` in {:?}", r.checks))
+        .status
+}
+
+#[test]
+fn a_hardened_x86_64_executable() {
+    let r = report("hello_x64.elf");
+    assert_eq!(r.format, "elf");
+    for id in ["nx", "pie", "relro", "cet", "rpath", "fortify"] {
+        assert_eq!(status(&r, id), Status::Enabled, "{id}");
+    }
+    // it has no stack canary
+    assert_eq!(status(&r, "canary"), Status::Disabled);
+    assert!(r.get("relro").unwrap().detail.contains("BIND_NOW"));
+}
+
+#[test]
+fn partial_relro_has_no_bind_now() {
+    let r = report("hello_arm64.elf");
+    assert_eq!(status(&r, "relro"), Status::Partial);
+    assert_eq!(status(&r, "pie"), Status::Enabled);
+    // an AArch64 file without the feature note
+    assert_eq!(status(&r, "bti"), Status::Disabled);
+    assert!(r.get("cet").is_none());
+}
+
+#[test]
+fn a_fixed_address_executable_without_relro() {
+    let r = report("emu_rv32.elf");
+    assert_eq!(status(&r, "pie"), Status::Disabled);
+    assert_eq!(status(&r, "relro"), Status::Disabled);
+    assert_eq!(status(&r, "nx"), Status::Enabled);
+    // no CET or BTI check for an architecture that has neither
+    assert!(r.get("cet").is_none() && r.get("bti").is_none());
+}
+
+#[test]
+fn pie_does_not_apply_to_a_shared_library() {
+    let r = report("libgreet.so");
+    assert_eq!(status(&r, "pie"), Status::NotApplicable);
+    assert_eq!(status(&r, "relro"), Status::Partial);
+}
+
+#[test]
+fn a_windows_executable_reads_the_dll_characteristics() {
+    let r = report("hello.exe");
+    assert_eq!(r.format, "pe");
+    assert_eq!(status(&r, "aslr"), Status::Enabled);
+    assert_eq!(status(&r, "dep"), Status::Enabled);
+    assert_eq!(status(&r, "cfg"), Status::Disabled);
+    // no load configuration, so no stack cookie
+    assert_eq!(status(&r, "gs"), Status::Disabled);
+    assert_eq!(status(&r, "seh"), Status::NotApplicable);
+}
+
+#[test]
+fn a_macho_executable() {
+    let r = report("hello_arm64.macho");
+    assert_eq!(r.format, "macho");
+    assert_eq!(status(&r, "pie"), Status::Enabled);
+    assert_eq!(status(&r, "nx"), Status::Enabled);
+    assert_eq!(status(&r, "codesign"), Status::Enabled);
+    assert_eq!(status(&r, "canary"), Status::Disabled);
+}
+
+#[test]
+fn files_that_are_not_executables_have_no_report() {
+    for name in ["hello.c", "build.sh"] {
+        let path = format!("{}/../../samples/{name}", env!("CARGO_MANIFEST_DIR"));
+        assert!(scan(&std::fs::read(path).unwrap()).is_err(), "{name}");
+    }
+}
+
+/// A 64-bit little-endian shared object that has one `PT_NOTE` with a
+/// `GNU_PROPERTY` of `kind` and `bits`.
+fn elf_with_property(machine: u16, kind: u32, bits: u32) -> Vec<u8> {
+    let mut b = vec![0x7f, b'E', b'L', b'F', 2, 1, 1];
+    b.resize(16, 0);
+    b.extend(3u16.to_le_bytes()); // ET_DYN
+    b.extend(machine.to_le_bytes());
+    b.extend(1u32.to_le_bytes());
+    b.extend(0u64.to_le_bytes()); // entry
+    b.extend(64u64.to_le_bytes()); // program headers
+    b.extend(0u64.to_le_bytes()); // section headers
+    b.extend(0u32.to_le_bytes()); // flags
+    b.extend(64u16.to_le_bytes());
+    b.extend(56u16.to_le_bytes());
+    b.extend(1u16.to_le_bytes());
+    b.extend([0u8; 6]); // no sections
+    assert_eq!(b.len(), 64);
+    // PT_NOTE
+    b.extend(4u32.to_le_bytes());
+    b.extend(4u32.to_le_bytes());
+    b.extend(120u64.to_le_bytes());
+    b.extend(0u64.to_le_bytes());
+    b.extend(0u64.to_le_bytes());
+    b.extend(32u64.to_le_bytes());
+    b.extend(32u64.to_le_bytes());
+    b.extend(8u64.to_le_bytes());
+    assert_eq!(b.len(), 120);
+    // the note: owner "GNU", type NT_GNU_PROPERTY_TYPE_0, one property of 4 bytes
+    b.extend(4u32.to_le_bytes());
+    b.extend(16u32.to_le_bytes());
+    b.extend(5u32.to_le_bytes());
+    b.extend(b"GNU\0");
+    b.extend(kind.to_le_bytes());
+    b.extend(4u32.to_le_bytes());
+    b.extend(bits.to_le_bytes());
+    b.extend(0u32.to_le_bytes());
+    b
+}
+
+#[test]
+fn the_feature_note_of_aarch64_gives_bti_and_pac() {
+    const AARCH64: u16 = 183;
+    const FEATURE: u32 = 0xc000_0000;
+    for (bits, status_, detail) in [
+        (3, Status::Enabled, "BTI and PAC"),
+        (1, Status::Partial, "BTI only"),
+        (2, Status::Partial, "PAC only"),
+        (0, Status::Disabled, "no AArch64 feature note"),
+    ] {
+        let r = scan(&elf_with_property(AARCH64, FEATURE, bits)).unwrap();
+        let c = r.get("bti").unwrap();
+        assert_eq!((c.status, c.detail.as_str()), (status_, detail), "{bits}");
+    }
+    // a property of another architecture does not count
+    let r = scan(&elf_with_property(AARCH64, 0xc000_0002, 3)).unwrap();
+    assert_eq!(status(&r, "bti"), Status::Disabled);
+}
+
+#[test]
+fn the_feature_note_of_x86_gives_cet() {
+    const X86_64: u16 = 62;
+    const FEATURE: u32 = 0xc000_0002;
+    for (bits, status_) in [
+        (3, Status::Enabled),
+        (1, Status::Partial),
+        (2, Status::Partial),
+        (0, Status::Disabled),
+    ] {
+        let r = scan(&elf_with_property(X86_64, FEATURE, bits)).unwrap();
+        assert_eq!(status(&r, "cet"), status_, "{bits}");
+    }
+}

@@ -564,6 +564,31 @@
         }
       }
     },
+    "/api/protections": {
+      "get": {
+        "operationId": "protections",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Protections"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/rename": {
       "post": {
         "operationId": "rename",
@@ -2471,6 +2496,62 @@
         "properties": {
           "path": {
             "type": "string"
+          }
+        }
+      },
+      "ProtectionCheck": {
+        "type": "object",
+        "description": "One exploit mitigation (`nx`, `pie`, `relro`, `canary`, ...) and what the file says\nabout it.",
+        "required": [
+          "id",
+          "name",
+          "status",
+          "detail"
+        ],
+        "properties": {
+          "detail": {
+            "type": "string",
+            "description": "what the status was read from"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ProtectionStatus"
+          }
+        }
+      },
+      "ProtectionStatus": {
+        "type": "string",
+        "description": "How much of a protection a file has.",
+        "enum": [
+          "enabled",
+          "partial",
+          "disabled",
+          "not_applicable",
+          "unknown"
+        ]
+      },
+      "Protections": {
+        "type": "object",
+        "description": "The exploit mitigations of the opened executable (`checksec`).",
+        "required": [
+          "format",
+          "checks"
+        ],
+        "properties": {
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProtectionCheck"
+            }
+          },
+          "format": {
+            "type": "string",
+            "description": "`elf`, `pe` or `macho`"
           }
         }
       },

@@ -14,6 +14,7 @@
 3. [functions.rs](src/passes/functions.rs) は入口・シンボル・スタブ・ポインタ表・プロローグなどを関数の開始候補にします。候補から分岐先をたどり、命令を基本ブロックにまとめて CFG を作ります。直接呼び出し先は次の関数候補に加えます。
 4. [thunks.rs](src/passes/thunks.rs) はインポートへ転送する短い関数を識別し、[xrefs.rs](src/passes/xrefs.rs) は呼び出し・分岐・データへの参照を索引化します。両者は関数発見の結果を使います。
 5. [plugin.rs](src/plugin.rs) はローダ・命令デコーダ・解析パスの境界を定義します。[strings.rs](src/strings.rs) は文字列を抽出します。
+6. [protections.rs](src/protections.rs) は `checksec` 相当の検出です。ファイルのバイト列だけから、ELF（`PT_GNU_STACK`・`ET_DYN`・`PT_GNU_RELRO` と `BIND_NOW`・`__stack_chk_fail` と `*_chk` のシンボル・`DT_RPATH` / `DT_RUNPATH`・`.note.gnu.property` の CET / BTI）、PE（`DllCharacteristics` と load configuration の SecurityCookie・SEHandlerTable）、Mach-O（`MH_PIE`・`MH_ALLOW_STACK_EXECUTION`・シンボル・`LC_CODE_SIGNATURE`）の防御機構を調べます。ローダを通さず、解析も要りません。結果は `Enabled` / `Partial` / `Disabled` / `NotApplicable` / `Unknown` の状態と、読み取った根拠の文字列です。
 
 ## 設計上の要点
 

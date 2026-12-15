@@ -268,6 +268,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/protections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["protections"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/rename": {
         parameters: {
             query?: never;
@@ -875,6 +891,28 @@ export interface components {
         };
         PathRequest: {
             path: string;
+        };
+        /**
+         * @description One exploit mitigation (`nx`, `pie`, `relro`, `canary`, ...) and what the file says
+         *     about it.
+         */
+        ProtectionCheck: {
+            /** @description what the status was read from */
+            detail: string;
+            id: string;
+            name: string;
+            status: components["schemas"]["ProtectionStatus"];
+        };
+        /**
+         * @description How much of a protection a file has.
+         * @enum {string}
+         */
+        ProtectionStatus: "enabled" | "partial" | "disabled" | "not_applicable" | "unknown";
+        /** @description The exploit mitigations of the opened executable (`checksec`). */
+        Protections: {
+            checks: components["schemas"]["ProtectionCheck"][];
+            /** @description `elf`, `pe` or `macho` */
+            format: string;
         };
         /** @description Options for files without a recognised header. */
         RawOptions: {
@@ -1579,6 +1617,33 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Ack"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    protections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Protections"];
                 };
             };
             default: {

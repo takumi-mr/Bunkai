@@ -19,7 +19,7 @@ Ghidra / IDA のようなバイナリ解析プラットフォームです。Rust
 | 文字列 | ASCII / UTF-16LE。参照元の命令に注釈を表示 |
 | GUI | シンボルツリー（関数・Imports・Exports・Strings・Sections・脆弱性）、リスティング、関数グラフ（CFG）、コールグラフ、Hex ビュー、インスペクタ（xref・呼び出し元/先） |
 | アノテーション | 名前の変更・コメント・構造体の定義。`<file>.bunkai.json` に自動保存し、エクスポート/インポートも可能 |
-| CLI | `info` `funcs` `disasm` `strings` `imports` `xrefs` `export` (JSON) `plugins` `mcp` `label` `lift` `vuln` `project` |
+| CLI | `info` `funcs` `disasm` `strings` `imports` `checksec` `xrefs` `export` (JSON) `plugins` `mcp` `label` `lift` `vuln` `project` |
 | AI による仮ラベル | `bunkai label` が、関数・変数・グローバルの名前を Claude に推測させ、確信度つきの仮の名前（`name?`）として付ける |
 | AI エージェント | `bunkai mcp` で MCP サーバとして動作。静的解析・リネーム/コメント・デバッガ・UART をツールとして提供し、すべての操作を記録 |
 | エミュレータ | プログラムをブラウザ / アプリの中のサンドボックス（WebAssembly）で 1 命令ずつ実行し、レジスタとメモリを見ながらデバッグする。ブレークポイント・ウォッチポイントに対応し、リスティングと連動する。今は RISC-V RV32IM と C 拡張（OS なしで始まるプログラム）だけ |
@@ -54,6 +54,7 @@ task build                                 # target/release/bunkai を作るだ�
 ./target/release/bunkai export  samples/hello.exe > analysis.json
 ./target/release/bunkai funcs firmware.bin --raw thumb --base 0x08000000
 ./target/release/bunkai plugins                        # 組み込みのローダ / アーキテクチャ / 解析パスの一覧
+./target/release/bunkai checksec samples/hello_x64.elf              # 防御機構（NX・PIE・RELRO・スタックカナリア・FORTIFY・CET / BTI。PE と Mach-O にも対応）
 ./target/release/bunkai vuln-eval samples/vuln_eval                  # 検出器の検出率・誤検出率（Juliet 形式のスイート。gcc が要る）
 ./target/release/bunkai vuln    samples/hello_x64.elf --format sarif   # 脆弱性の候補（gets / strcpy / sprintf / 書式文字列 / スタックのバッファ）
 ```
@@ -112,6 +113,7 @@ claude mcp add bunkai -- /path/to/bunkai mcp --allow-hw --deny debug_write_memor
 | ツール | 内容 |
 |---|---|
 | `open` `info` `functions` `disasm` `xrefs` `strings` `symbols` `callgraph` `hex` | 静的解析。名前でもアドレスでも指定できる |
+| `protections` | 防御機構（`checksec` 相当）。ELF は NX・PIE・RELRO・スタックカナリア・FORTIFY・RPATH・CET / BTI、PE は ASLR・DEP・CFG・/GS・SafeSEH、Mach-O は PIE・NX・カナリア・コード署名。`text` `json` で返す |
 | `vulns` | 脆弱性の候補（CWE・場所・根拠・確信度）。`text` `json` `sarif` で返す |
 | `rename` `comment` | 解析結果の記録（GUI と共有） |
 | `naming_queue` `naming_context` `suggest_name` `suggestions` | 仮の名前付け。名前のない関数を呼ばれる側から順に並べ、推測に使う材料を渡し、確信度つきの仮の名前として記録する |

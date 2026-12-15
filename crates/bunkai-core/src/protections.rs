@@ -1,0 +1,737 @@
+//! Exploit mitigations of an executable, as `checksec` reports them.
+//!
+//! The checks read the file's headers and symbol tables, not its code: whether the
+//! stack is executable, whether the image can be moved (ASLR / PIE), how the
+//! relocations are protected (RELRO), whether the compiler added stack canaries or
+//! fortified library calls, and the control-flow protections the file declares.
+//! Each [`Check`] has a [`Status`] that says how much of the protection is there, and
+//! a `detail` that says what the status was read from.
+//!
+//! [`scan`] works on the bytes of the file alone, so it applies to any executable that
+//! the loaders accept: ELF, PE and Mach-O. A format without such a notion (raw code,
+//! Java, DEX, WebAssembly) has no report.
+
+use goblin::{Object, elf, mach, pe};
+use serde::{Deserialize, Serialize};
+
+/// How much of a protection a file has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    /// all of it (`Full RELRO`, `PIE enabled`)
+    Enabled,
+    /// some of it (`Partial RELRO`, only one of `IBT` and `SHSTK`)
+    Partial,
+    /// none of it
+    Disabled,
+    /// the question does not arise (`PIE` of a shared library)
+    NotApplicable,
+    /// the file does not say (no symbols to look for a canary in)
+    Unknown,
+}
+
+/// One protection and what the file says about it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Check {
+    /// stable name for programs: `nx`, `pie`, `relro`, `canary`, `fortify`, `rpath`,
+    /// `cet`, `bti`, `aslr`, `dep`, `cfg`, `seh`, `gs`, `codesign`
+    pub id: String,
+    /// as a person reads it (`Stack canary`)
+    pub name: String,
+    pub status: Status,
+    /// what the status was read from (`PT_GNU_STACK flags rw-`)
+    pub detail: String,
+}
+
+/// The protections of one executable.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Report {
+    /// `elf`, `pe` or `macho`
+    pub format: String,
+    pub checks: Vec<Check>,
+}
+
+impl Report {
+    pub fn get(&self, id: &str) -> Option<&Check> {
+        self.checks.iter().find(|c| c.id == id)
+    }
+
+    /// One line per check: the name, the status and what it was read from.
+    pub fn to_text(&self) -> String {
+        let width = self.checks.iter().map(|c| c.name.len()).max().unwrap_or(0);
+        self.checks
+            .iter()
+            .map(|c| {
+                format!(
+                    "{:width$}  {:<8}  {}\n",
+                    c.name,
+                    c.status.label(),
+                    c.detail,
+                    width = width
+                )
+            })
+            .collect()
+    }
+}
+
+impl Status {
+    /// The word for a person (`n/a` for [`Status::NotApplicable`]).
+    pub fn label(self) -> &'static str {
+        match self {
+            Status::Enabled => "enabled",
+            Status::Partial => "partial",
+            Status::Disabled => "disabled",
+            Status::NotApplicable => "n/a",
+            Status::Unknown => "unknown",
+        }
+    }
+}
+
+fn check(id: &str, name: &str, status: Status, detail: impl Into<String>) -> Check {
+    Check {
+        id: id.into(),
+        name: name.into(),
+        status,
+        detail: detail.into(),
+    }
+}
+
+/// Why a file has no report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsupported(pub String);
+
+impl std::fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unsupported {}
+
+/// Read the protections of the executable in `data`.
+///
+/// A universal Mach-O file (several architectures in one) is read at its first slice.
+pub fn scan(data: &[u8]) -> Result<Report, Unsupported> {
+    let object = Object::parse(data).map_err(|e| Unsupported(format!("not an executable: {e}")))?;
+    match object {
+        Object::Elf(e) => Ok(Report {
+            format: "elf".into(),
+            checks: elf_checks(&e, data),
+        }),
+        Object::PE(p) => Ok(Report {
+            format: "pe".into(),
+            checks: pe_checks(&p, data),
+        }),
+        Object::Mach(mach::Mach::Binary(m)) => Ok(Report {
+            format: "macho".into(),
+            checks: macho_checks(&m),
+        }),
+        Object::Mach(mach::Mach::Fat(fat)) => match fat.get(0) {
+            Ok(mach::SingleArch::MachO(m)) => Ok(Report {
+                format: "macho".into(),
+                checks: macho_checks(&m),
+            }),
+            _ => Err(Unsupported("empty universal Mach-O file".into())),
+        },
+        _ => Err(Unsupported(
+            "protections are read from ELF, PE and Mach-O files".into(),
+        )),
+    }
+}
+
+/// Functions that glibc can replace with a bounds-checked `__*_chk` version.
+const FORTIFIABLE: [&str; 24] = [
+    "memcpy",
+    "memmove",
+    "memset",
+    "strcpy",
+    "strncpy",
+    "strcat",
+    "strncat",
+    "stpcpy",
+    "sprintf",
+    "snprintf",
+    "vsprintf",
+    "vsnprintf",
+    "printf",
+    "fprintf",
+    "vprintf",
+    "vfprintf",
+    "read",
+    "pread",
+    "recv",
+    "gets",
+    "fgets",
+    "realpath",
+    "getcwd",
+    "wcscpy",
+];
+
+/// What the symbol names say about stack canaries and fortified calls.
+fn name_checks<'a>(names: impl Iterator<Item = &'a str>, has_symbols: bool) -> [Check; 2] {
+    let (mut canary, mut fortified, mut plain) = (false, vec![], false);
+    for name in names {
+        // Mach-O prefixes C names with one more underscore
+        let name = name.trim_start_matches('_');
+        let name = name.split('@').next().unwrap_or(name);
+        match name {
+            "stack_chk_fail" | "stack_chk_guard" | "security_cookie" => canary = true,
+            n if n.ends_with("_chk") && !n.starts_with("stack") => fortified.push(n.to_string()),
+            n if FORTIFIABLE.contains(&n) => plain = true,
+            _ => {}
+        }
+    }
+    fortified.sort();
+    fortified.dedup();
+    let canary = if canary {
+        check(
+            "canary",
+            "Stack canary",
+            Status::Enabled,
+            "calls __stack_chk_fail",
+        )
+    } else if has_symbols {
+        check(
+            "canary",
+            "Stack canary",
+            Status::Disabled,
+            "no __stack_chk_fail",
+        )
+    } else {
+        check(
+            "canary",
+            "Stack canary",
+            Status::Unknown,
+            "no symbols to look in",
+        )
+    };
+    let fortify = if !fortified.is_empty() {
+        let shown: Vec<_> = fortified.iter().take(4).cloned().collect();
+        let more = fortified.len().saturating_sub(shown.len());
+        let mut detail = format!("{} fortified: {}", fortified.len(), shown.join(", "));
+        if more > 0 {
+            detail.push_str(&format!(", and {more} more"));
+        }
+        check("fortify", "FORTIFY_SOURCE", Status::Enabled, detail)
+    } else if plain {
+        check(
+            "fortify",
+            "FORTIFY_SOURCE",
+            Status::Disabled,
+            "calls fortifiable functions without a _chk version",
+        )
+    } else if has_symbols {
+        check(
+            "fortify",
+            "FORTIFY_SOURCE",
+            Status::NotApplicable,
+            "no fortifiable library calls",
+        )
+    } else {
+        check(
+            "fortify",
+            "FORTIFY_SOURCE",
+            Status::Unknown,
+            "no symbols to look in",
+        )
+    };
+    [canary, fortify]
+}
+
+// ---------------------------------------------------------------------- ELF
+
+const PT_NOTE: u32 = 4;
+const PT_GNU_STACK: u32 = 0x6474_e551;
+const PT_GNU_RELRO: u32 = 0x6474_e552;
+const PF_X: u32 = 1;
+const DT_BIND_NOW: u64 = 24;
+const DT_FLAGS: u64 = 30;
+const DT_FLAGS_1: u64 = 0x6fff_fffb;
+const DF_BIND_NOW: u64 = 0x8;
+const DF_1_NOW: u64 = 0x1;
+const DF_1_PIE: u64 = 0x0800_0000;
+const GNU_PROPERTY_AARCH64_FEATURE_1_AND: u32 = 0xc000_0000;
+const GNU_PROPERTY_X86_FEATURE_1_AND: u32 = 0xc000_0002;
+
+fn flags(f: u32) -> String {
+    format!(
+        "{}{}{}",
+        if f & 4 != 0 { 'r' } else { '-' },
+        if f & 2 != 0 { 'w' } else { '-' },
+        if f & 1 != 0 { 'x' } else { '-' }
+    )
+}
+
+fn elf_checks(e: &elf::Elf, data: &[u8]) -> Vec<Check> {
+    let mut out = vec![];
+    let dynamic = |tag: u64| {
+        e.dynamic
+            .as_ref()
+            .and_then(|d| d.dyns.iter().find(|x| x.d_tag == tag))
+            .map(|x| x.d_val)
+    };
+    let relocatable = e.header.e_type == elf::header::ET_REL;
+
+    // NX: the stack segment says whether the stack may run code
+    out.push(
+        match e.program_headers.iter().find(|p| p.p_type == PT_GNU_STACK) {
+            _ if relocatable => check(
+                "nx",
+                "NX (non-executable stack)",
+                Status::NotApplicable,
+                "object file",
+            ),
+            Some(p) if p.p_flags & PF_X == 0 => check(
+                "nx",
+                "NX (non-executable stack)",
+                Status::Enabled,
+                format!("PT_GNU_STACK flags {}", flags(p.p_flags)),
+            ),
+            Some(p) => check(
+                "nx",
+                "NX (non-executable stack)",
+                Status::Disabled,
+                format!("PT_GNU_STACK flags {}", flags(p.p_flags)),
+            ),
+            None => check(
+                "nx",
+                "NX (non-executable stack)",
+                Status::Disabled,
+                "no PT_GNU_STACK: the loader makes the stack executable",
+            ),
+        },
+    );
+
+    // PIE: an executable that can be loaded anywhere
+    let interp = e
+        .program_headers
+        .iter()
+        .any(|p| p.p_type == elf::program_header::PT_INTERP);
+    out.push(match e.header.e_type {
+        elf::header::ET_EXEC => check(
+            "pie",
+            "PIE",
+            Status::Disabled,
+            "ET_EXEC: fixed load address",
+        ),
+        elf::header::ET_DYN if interp || dynamic(DT_FLAGS_1).is_some_and(|v| v & DF_1_PIE != 0) => {
+            check("pie", "PIE", Status::Enabled, "ET_DYN executable")
+        }
+        elf::header::ET_DYN => check("pie", "PIE", Status::NotApplicable, "shared object"),
+        _ => check("pie", "PIE", Status::NotApplicable, "not an executable"),
+    });
+
+    // RELRO: the segment makes the relocated data read-only; BIND_NOW makes that cover the GOT
+    let relro = e.program_headers.iter().any(|p| p.p_type == PT_GNU_RELRO);
+    let now = dynamic(DT_BIND_NOW).is_some()
+        || dynamic(DT_FLAGS).is_some_and(|v| v & DF_BIND_NOW != 0)
+        || dynamic(DT_FLAGS_1).is_some_and(|v| v & DF_1_NOW != 0);
+    out.push(match (relro, now) {
+        _ if relocatable => check("relro", "RELRO", Status::NotApplicable, "object file"),
+        (true, true) => check(
+            "relro",
+            "RELRO",
+            Status::Enabled,
+            "PT_GNU_RELRO and BIND_NOW (full)",
+        ),
+        (true, false) => check(
+            "relro",
+            "RELRO",
+            Status::Partial,
+            "PT_GNU_RELRO without BIND_NOW: the GOT stays writable",
+        ),
+        (false, _) => check("relro", "RELRO", Status::Disabled, "no PT_GNU_RELRO"),
+    });
+
+    // canary and fortify, from the symbols (imports, and the symbol table of a static file)
+    let names: Vec<&str> = e
+        .dynsyms
+        .iter()
+        .filter_map(|s| e.dynstrtab.get_at(s.st_name))
+        .chain(e.syms.iter().filter_map(|s| e.strtab.get_at(s.st_name)))
+        .collect();
+    out.extend(name_checks(names.iter().copied(), !names.is_empty()));
+
+    // a library search path written into the file
+    out.push(if !e.rpaths.is_empty() {
+        check(
+            "rpath",
+            "RPATH / RUNPATH",
+            Status::Disabled,
+            format!("RPATH {}", e.rpaths.join(":")),
+        )
+    } else if !e.runpaths.is_empty() {
+        check(
+            "rpath",
+            "RPATH / RUNPATH",
+            Status::Partial,
+            format!("RUNPATH {}", e.runpaths.join(":")),
+        )
+    } else {
+        check("rpath", "RPATH / RUNPATH", Status::Enabled, "none")
+    });
+
+    // control-flow protections that the object declares in `.note.gnu.property`
+    let features = gnu_property_features(e, data);
+    use elf::header::{EM_386, EM_AARCH64, EM_X86_64};
+    match e.header.e_machine {
+        EM_X86_64 | EM_386 => {
+            let f = features.filter(|(m, _)| *m == GNU_PROPERTY_X86_FEATURE_1_AND);
+            out.push(match f.map(|(_, v)| v) {
+                Some(v) if v & 3 == 3 => check(
+                    "cet",
+                    "CET (IBT and shadow stack)",
+                    Status::Enabled,
+                    "IBT and SHSTK",
+                ),
+                Some(v) if v & 3 != 0 => check(
+                    "cet",
+                    "CET (IBT and shadow stack)",
+                    Status::Partial,
+                    if v & 1 != 0 { "IBT only" } else { "SHSTK only" },
+                ),
+                _ => check(
+                    "cet",
+                    "CET (IBT and shadow stack)",
+                    Status::Disabled,
+                    "no x86 feature note",
+                ),
+            });
+        }
+        EM_AARCH64 => {
+            let f = features.filter(|(m, _)| *m == GNU_PROPERTY_AARCH64_FEATURE_1_AND);
+            out.push(match f.map(|(_, v)| v) {
+                Some(v) if v & 3 == 3 => {
+                    check("bti", "BTI and PAC", Status::Enabled, "BTI and PAC")
+                }
+                Some(v) if v & 3 != 0 => check(
+                    "bti",
+                    "BTI and PAC",
+                    Status::Partial,
+                    if v & 1 != 0 { "BTI only" } else { "PAC only" },
+                ),
+                _ => check(
+                    "bti",
+                    "BTI and PAC",
+                    Status::Disabled,
+                    "no AArch64 feature note",
+                ),
+            });
+        }
+        _ => {}
+    }
+    out
+}
+
+/// The (property type, bits) of the `GNU_PROPERTY_*_FEATURE_1_AND` note, if there is one.
+fn gnu_property_features(e: &elf::Elf, data: &[u8]) -> Option<(u32, u32)> {
+    let word = |b: &[u8], at: usize| -> Option<u32> {
+        let s = b.get(at..at + 4)?;
+        let a = [s[0], s[1], s[2], s[3]];
+        Some(if e.little_endian {
+            u32::from_le_bytes(a)
+        } else {
+            u32::from_be_bytes(a)
+        })
+    };
+    let pad = |n: usize, to: usize| n.div_ceil(to) * to;
+    let align = if e.is_64 { 8 } else { 4 };
+    for ph in e.program_headers.iter().filter(|p| p.p_type == PT_NOTE) {
+        let seg = data.get(ph.p_offset as usize..(ph.p_offset + ph.p_filesz) as usize)?;
+        let mut at = 0;
+        while at + 12 <= seg.len() {
+            let (namesz, descsz, kind) = (
+                word(seg, at)? as usize,
+                word(seg, at + 4)? as usize,
+                word(seg, at + 8)?,
+            );
+            let desc = at + 12 + pad(namesz, 4);
+            let end = desc + pad(descsz, 4);
+            // NT_GNU_PROPERTY_TYPE_0 of owner "GNU"
+            if kind == 5 && seg.get(at + 12..at + 15) == Some(b"GNU") {
+                let props = seg.get(desc..desc + descsz)?;
+                let mut p = 0;
+                while p + 8 <= props.len() {
+                    let (ty, size) = (word(props, p)?, word(props, p + 4)? as usize);
+                    if matches!(
+                        ty,
+                        GNU_PROPERTY_X86_FEATURE_1_AND | GNU_PROPERTY_AARCH64_FEATURE_1_AND
+                    ) && size >= 4
+                    {
+                        return Some((ty, word(props, p + 8)?));
+                    }
+                    p += 8 + pad(size, align);
+                }
+            }
+            at = end;
+        }
+    }
+    None
+}
+
+// ----------------------------------------------------------------------- PE
+
+const IMAGE_FILE_RELOCS_STRIPPED: u16 = 0x0001;
+const HIGH_ENTROPY_VA: u16 = 0x0020;
+const DYNAMIC_BASE: u16 = 0x0040;
+const NX_COMPAT: u16 = 0x0100;
+const NO_SEH: u16 = 0x0400;
+const GUARD_CF: u16 = 0x4000;
+
+fn pe_checks(p: &pe::PE, data: &[u8]) -> Vec<Check> {
+    let Some(oh) = p.header.optional_header else {
+        return vec![];
+    };
+    let dll = oh.windows_fields.dll_characteristics;
+    let file = p.header.coff_header.characteristics;
+    let mut out = vec![];
+
+    out.push(if dll & DYNAMIC_BASE == 0 {
+        check(
+            "aslr",
+            "ASLR (dynamic base)",
+            Status::Disabled,
+            "no DYNAMIC_BASE",
+        )
+    } else if file & IMAGE_FILE_RELOCS_STRIPPED != 0 {
+        check(
+            "aslr",
+            "ASLR (dynamic base)",
+            Status::Partial,
+            "DYNAMIC_BASE, but the relocations are stripped: the image cannot move",
+        )
+    } else if p.is_64 && dll & HIGH_ENTROPY_VA == 0 {
+        check(
+            "aslr",
+            "ASLR (dynamic base)",
+            Status::Partial,
+            "DYNAMIC_BASE without HIGH_ENTROPY_VA",
+        )
+    } else {
+        check(
+            "aslr",
+            "ASLR (dynamic base)",
+            Status::Enabled,
+            if p.is_64 {
+                "DYNAMIC_BASE and HIGH_ENTROPY_VA"
+            } else {
+                "DYNAMIC_BASE"
+            },
+        )
+    });
+    out.push(if dll & NX_COMPAT != 0 {
+        check("dep", "DEP (NX compatible)", Status::Enabled, "NX_COMPAT")
+    } else {
+        check(
+            "dep",
+            "DEP (NX compatible)",
+            Status::Disabled,
+            "no NX_COMPAT",
+        )
+    });
+    out.push(if dll & GUARD_CF != 0 {
+        check("cfg", "Control Flow Guard", Status::Enabled, "GUARD_CF")
+    } else {
+        check("cfg", "Control Flow Guard", Status::Disabled, "no GUARD_CF")
+    });
+
+    let load_config = load_config(p, data);
+    let word = |at: usize| -> Option<u64> {
+        let b = load_config.as_ref()?;
+        if p.is_64 {
+            Some(u64::from_le_bytes(b.get(at..at + 8)?.try_into().ok()?))
+        } else {
+            Some(u64::from(u32::from_le_bytes(
+                b.get(at..at + 4)?.try_into().ok()?,
+            )))
+        }
+    };
+    // `/GS`: the load configuration names the cookie the checks compare with
+    let cookie = if p.is_64 { 0x58 } else { 0x3c };
+    out.push(match (&load_config, word(cookie)) {
+        (_, Some(v)) if v != 0 => check(
+            "gs",
+            "Stack cookie (/GS)",
+            Status::Enabled,
+            "SecurityCookie set",
+        ),
+        (Some(_), _) => check(
+            "gs",
+            "Stack cookie (/GS)",
+            Status::Disabled,
+            "no SecurityCookie",
+        ),
+        (None, _) => check(
+            "gs",
+            "Stack cookie (/GS)",
+            Status::Disabled,
+            "no load configuration",
+        ),
+    });
+    // exceptions: tables on x64, SafeSEH on x86
+    out.push(if dll & NO_SEH != 0 {
+        check(
+            "seh",
+            "SafeSEH",
+            Status::Enabled,
+            "NO_SEH: the image uses no handlers",
+        )
+    } else if p.is_64 {
+        check(
+            "seh",
+            "SafeSEH",
+            Status::NotApplicable,
+            "x64 handlers come from tables",
+        )
+    } else {
+        match word(0x40) {
+            Some(table) if table != 0 && word(0x44).is_some_and(|n| n != 0) => {
+                check("seh", "SafeSEH", Status::Enabled, "SEHandlerTable")
+            }
+            _ => check("seh", "SafeSEH", Status::Disabled, "no SEHandlerTable"),
+        }
+    });
+    out
+}
+
+/// The load configuration directory of the image, as bytes.
+fn load_config(p: &pe::PE, data: &[u8]) -> Option<Vec<u8>> {
+    let oh = p.header.optional_header?;
+    let dir = *oh.data_directories.get_load_config_table()?;
+    if dir.virtual_address == 0 || dir.size == 0 {
+        return None;
+    }
+    let offset = pe::utils::find_offset(
+        dir.virtual_address as usize,
+        &p.sections,
+        oh.windows_fields.file_alignment,
+        &pe::options::ParseOptions::default(),
+    )?;
+    data.get(offset..offset + dir.size as usize)
+        .map(<[u8]>::to_vec)
+}
+
+// ------------------------------------------------------------------- Mach-O
+
+const MH_EXECUTE: u32 = 2;
+const MH_PIE: u32 = 0x0020_0000;
+const MH_ALLOW_STACK_EXECUTION: u32 = 0x0002_0000;
+const MH_NO_HEAP_EXECUTION: u32 = 0x0100_0000;
+
+fn macho_checks(m: &mach::MachO) -> Vec<Check> {
+    let f = m.header.flags;
+    let exe = m.header.filetype == MH_EXECUTE;
+    let mut out = vec![];
+    out.push(if !exe {
+        check("pie", "PIE", Status::NotApplicable, "not an executable")
+    } else if f & MH_PIE != 0 {
+        check("pie", "PIE", Status::Enabled, "MH_PIE")
+    } else {
+        check("pie", "PIE", Status::Disabled, "no MH_PIE")
+    });
+    out.push(if f & MH_ALLOW_STACK_EXECUTION != 0 {
+        check(
+            "nx",
+            "NX (non-executable stack)",
+            Status::Disabled,
+            "MH_ALLOW_STACK_EXECUTION",
+        )
+    } else {
+        check(
+            "nx",
+            "NX (non-executable stack)",
+            Status::Enabled,
+            if f & MH_NO_HEAP_EXECUTION != 0 {
+                "stack not executable; MH_NO_HEAP_EXECUTION"
+            } else {
+                "stack not executable"
+            },
+        )
+    });
+    let names: Vec<String> = m
+        .symbols()
+        .filter_map(|s| s.ok())
+        .map(|(n, _)| n.to_string())
+        .collect();
+    out.extend(name_checks(
+        names.iter().map(String::as_str),
+        !names.is_empty(),
+    ));
+    let signed = m.load_commands.iter().any(|c| {
+        matches!(
+            c.command,
+            mach::load_command::CommandVariant::CodeSignature(_)
+        )
+    });
+    out.push(if signed {
+        check(
+            "codesign",
+            "Code signature",
+            Status::Enabled,
+            "LC_CODE_SIGNATURE",
+        )
+    } else {
+        check(
+            "codesign",
+            "Code signature",
+            Status::Disabled,
+            "no LC_CODE_SIGNATURE",
+        )
+    });
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_that_is_no_executable_has_no_report() {
+        assert!(scan(b"not a binary at all").is_err());
+        assert!(scan(&[]).is_err());
+    }
+
+    #[test]
+    fn flags_are_spelled_like_readelf() {
+        assert_eq!(flags(6), "rw-");
+        assert_eq!(flags(7), "rwx");
+    }
+
+    #[test]
+    fn names_tell_canaries_and_fortified_calls() {
+        let [canary, fortify] = name_checks(
+            [
+                "puts",
+                "__stack_chk_fail",
+                "__printf_chk",
+                "__memcpy_chk",
+                "memcpy@GLIBC_2.14",
+            ]
+            .into_iter(),
+            true,
+        );
+        assert_eq!(canary.status, Status::Enabled);
+        assert_eq!(fortify.status, Status::Enabled);
+        assert!(
+            fortify.detail.starts_with("2 fortified"),
+            "{}",
+            fortify.detail
+        );
+        // a canary alone is not a fortified call; plain `memcpy` without `_chk` is not either
+        let [canary, fortify] = name_checks(["__stack_chk_fail", "memcpy"].into_iter(), true);
+        assert_eq!(canary.status, Status::Enabled);
+        assert_eq!(fortify.status, Status::Disabled);
+        // Mach-O adds an underscore to C names
+        let [canary, _] = name_checks(["___stack_chk_fail"].into_iter(), true);
+        assert_eq!(canary.status, Status::Enabled);
+        // nothing fortifiable is imported; or there are no names at all
+        let [canary, fortify] = name_checks(["puts"].into_iter(), true);
+        assert_eq!(canary.status, Status::Disabled);
+        assert_eq!(fortify.status, Status::NotApplicable);
+        let [canary, fortify] = name_checks([].into_iter(), false);
+        assert_eq!(
+            (canary.status, fortify.status),
+            (Status::Unknown, Status::Unknown)
+        );
+    }
+}

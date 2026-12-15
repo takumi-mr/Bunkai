@@ -255,8 +255,13 @@
 - [ ] 🟡 プログラム自身の関数に解放済みのポインタを渡す場合（今は確信度 0.4）に、シグネチャの推定で引数の数を確かめて確信度を上げる
 - [ ] 🟡 確保の大きさが定数でないヒープへの書き込み（CWE-122）、加算などほかの整数オーバーフロー（CWE-190）
 - [ ] 🟢 Java / Android（解析 IR に下ろしてから）：SQL・コマンドの注入、安全でないデシリアライズ、埋め込まれた鍵、証明書検証の無効化、公開されたコンポーネント
-- [ ] 🟡 防御機構の確認（`checksec` 相当：NX、PIE、スタックカナリア、RELRO、FORTIFY、CFG など）と、CLI・API・GUI の結果一覧
-  - 申し送り：型ライブラリの版の判定（`Binary.symbol_versions`）とは別の作業として後回しにした。材料は、ELF が `PT_GNU_STACK`（NX）・`ET_DYN`（PIE）・`PT_GNU_RELRO` と `DT_BIND_NOW` / `DF_BIND_NOW`（RELRO の full / partial）・`__stack_chk_fail` のインポート（カナリア）・`*_chk` のインポート（FORTIFY）・`DT_RPATH` / `DT_RUNPATH`・`.note.gnu.property`（CET / BTI）。PE は `DllCharacteristics`（DEP・ASLR・CFG・SafeSEH・`/GS` のクッキー）。Mach-O は PIE フラグと `___stack_chk_fail`。結果は脆弱性の検出結果（`bunkai-vuln`）とは別の一覧にする
+- [ ] 🟡 防御機構の確認（`checksec`）の続き。`bunkai_core::protections::scan` と `bunkai checksec`・`GET /api/protections`・MCP の `protections` は入った。残り：
+  - [ ] GUI の結果一覧（`/api/protections` を表示する。脆弱性の検出結果とは別の一覧にする）
+  - [ ] PE：MSVC でビルドしたバイナリでの確認（サンプルは MinGW の `hello.exe` だけで、load configuration がない。`/GS` の SecurityCookie、SafeSEH の `SEHandlerTable`、CFG の `GuardFlags` は読む位置を仕様から決めただけで、実物では未確認）。署名（Authenticode）と `/guard:ehcont`・`/CETCOMPAT`（`IMAGE_DLLCHARACTERISTICS_EX`）も読んでいない
+  - [ ] Mach-O：サンプルは arm64 の 3 個だけ。ハードランタイム・ARC・`-fstack-protector` の判定（コード署名の blob を読む）、ユニバーサルバイナリの全スライス（今は最初の 1 個）
+  - [ ] ELF：静的リンクでシンボルを剥がしたバイナリのカナリア・FORTIFY は `Unknown`（命令を調べていない）。`-fstack-clash-protection`・`-ftrivial-auto-var-init`・Intel CET の `-z cet-report` は読んでいない。BTI / PAC は実物で確認できていない（この環境のクロスツールチェーンがノートを出力せず、手で組み立てた ELF のテストだけ）
+  - [ ] APK の `lib/` の各 `.so` を一度に調べる
+  - 申し送り：x86-64 の ELF は `readelf` の出力（`GNU_RELRO`・`BIND_NOW`・`FLAGS_1`・`x86 feature`）と全項目が一致し、`-fcf-protection` の 3 通り（none / branch / full）と `-z execstack`・`-no-pie`・`-z norelro` でも期待どおりだった。PE は `DllCharacteristics` を Python で直接読んだ値と一致
 - [ ] 🟢 LLM による検出結果の絞り込み（根拠を渡して誤検出の候補を示す。検出結果は消さない）
 
 ## アプリ / UI

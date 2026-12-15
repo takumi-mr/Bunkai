@@ -168,3 +168,28 @@ fn the_vulns_tool_reports_in_three_formats() {
     let (_, err) = call(&mut s, "vulns", json!({ "min_confidence": 3 }));
     assert!(err);
 }
+
+#[test]
+fn the_protections_tool_reports_what_checksec_does() {
+    let mut s = server(false);
+    let (text, err) = call(&mut s, "protections", json!({}));
+    assert!(!err, "{text}");
+    assert!(text.starts_with("elf\n"), "{text}");
+    assert!(text.contains("Stack canary: disabled"), "{text}");
+    assert!(text.contains("PIE: enabled"), "{text}");
+
+    let (json_text, err) = call(&mut s, "protections", json!({ "format": "json" }));
+    assert!(!err, "{json_text}");
+    let v: Value = serde_json::from_str(&json_text).unwrap();
+    let relro = v["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "relro")
+        .unwrap();
+    // hello_arm64.elf is linked without BIND_NOW
+    assert_eq!(relro["status"], "partial");
+
+    let (text, err) = call(&mut s, "protections", json!({ "format": "xml" }));
+    assert!(err && text.contains("unknown format"), "{text}");
+}

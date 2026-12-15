@@ -250,3 +250,53 @@ async fn vulnerability_scan_is_a_report_and_a_sarif_document() {
     let (status, _) = call(&router, Method::GET, "/api/vulns?cwe=abc", vec![]).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn protections_of_the_opened_executable() {
+    let router = bunkai_api::router(Arc::new(Service::new()), None);
+    let (status, body) = call(&router, Method::GET, "/api/protections", vec![]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"], "no file loaded");
+
+    let data = std::fs::read(SAMPLE).unwrap();
+    call(&router, Method::POST, "/api/upload?name=a.elf", data).await;
+    let (status, body) = call(&router, Method::GET, "/api/protections", vec![]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["format"], "elf");
+    let check = |id: &str| {
+        body["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == id)
+            .unwrap_or_else(|| panic!("no check {id}"))
+            .clone()
+    };
+    assert_eq!(check("relro")["status"], "enabled");
+    assert_eq!(check("canary")["status"], "disabled");
+    assert!(
+        check("nx")["detail"]
+            .as_str()
+            .unwrap()
+            .contains("PT_GNU_STACK")
+    );
+
+    // raw code has no such notion
+    let raw = vec![0x90u8; 16];
+    let (status, _) = call(
+        &router,
+        Method::POST,
+        "/api/upload?name=a.bin&arch=x86_64",
+        raw,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = call(&router, Method::GET, "/api/protections", vec![]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("ELF, PE and Mach-O")
+    );
+}
