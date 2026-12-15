@@ -38,6 +38,8 @@ interface State {
   hpos: number;
   toast: string | null;
   busy: string | null;
+  pipelineOpen: boolean;
+  setPipelineOpen: (open: boolean) => void;
   prompt: PromptState | null;
   openDialog: boolean;
   /** the directory that holds the analysed files (desktop) */
@@ -98,6 +100,7 @@ export const useStore = create<State>((set, get) => ({
   hpos: -1,
   toast: null,
   busy: null,
+  pipelineOpen: false,
   prompt: null,
   openDialog: false,
   workspace: null,
@@ -339,6 +342,9 @@ export const useStore = create<State>((set, get) => ({
     } catch (e) {
       get().showToast((e as Error).message);
     }
+  },
+  setPipelineOpen(pipelineOpen) {
+    set({ pipelineOpen });
   },
   setBusy(busy) {
     set({ busy });

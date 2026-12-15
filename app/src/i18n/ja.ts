@@ -117,6 +117,7 @@ export const ja: typeof en = {
     opened_one: "{{name}}: {{count}} 関数",
     opened_other: "{{name}}: {{count}} 関数",
     failed: "失敗しました: {{message}}",
+    cancelled: "{{name}}: 解析を中断しました",
   },
   package: {
     button: "パッケージ…",
@@ -228,6 +229,25 @@ export const ja: typeof en = {
     savedToDisk: "ディスクに保存",
     inMemory: "保存しない",
     libraries: "ライブラリ",
+  },
+  pipeline: {
+    title: "パイプライン",
+    openTitle: "解析の各ステップと所要時間を表示",
+    close: "閉じる",
+    cancel: "中断",
+    cancelling: "中断中…",
+    cancelTitle: "実行中のステップが終わった時点で解析を止める",
+    cancelHint: "実行中のステップが終わると解析を止めます。",
+    none: "まだ何も解析していません",
+    total: "合計 {{time}}",
+    status: {
+      pending: "待機",
+      running: "実行中",
+      done: "完了",
+      skipped: "再利用",
+      failed: "失敗",
+      cancelled: "中断",
+    },
   },
   listing: {
     callers: "呼び出し元:",

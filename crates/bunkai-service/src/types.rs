@@ -748,3 +748,65 @@ pub struct VulnReport {
     pub analyzed_functions: usize,
     pub optimized_ir: bool,
 }
+
+/// What kind of step a node of the pipeline is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PipelineKind {
+    /// reading and parsing the file
+    Load,
+    /// an analysis pass (or the matching of library code)
+    Pass,
+    /// the decompiler's work on the whole program
+    Decompile,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PipelineStatus {
+    Pending,
+    Running,
+    Done,
+    /// its results were there already
+    Skipped,
+    Failed,
+    Cancelled,
+}
+
+/// How far a step that has a known amount of work is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+pub struct PipelineProgress {
+    pub done: u64,
+    pub total: u64,
+}
+
+/// One step of the analysis.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct PipelineNode {
+    pub id: String,
+    pub label: String,
+    pub kind: PipelineKind,
+    pub status: PipelineStatus,
+    /// how long it took (for a step that runs: until now)
+    #[schema(required)]
+    pub elapsed_ms: Option<u64>,
+    /// a note on the step: the error of a step that failed
+    #[schema(required)]
+    pub detail: Option<String>,
+    #[schema(required)]
+    pub progress: Option<PipelineProgress>,
+    /// the ids of the steps whose results this one needs
+    pub requires: Vec<String>,
+}
+
+/// What the engine is doing, or did last.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct PipelineState {
+    /// a job runs
+    pub busy: bool,
+    /// the job was asked to stop and has not yet
+    pub cancelling: bool,
+    /// what the job is for: the file that is opened
+    pub label: String,
+    pub nodes: Vec<PipelineNode>,
+}

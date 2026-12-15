@@ -23,7 +23,8 @@ export function useOpener() {
       }
       await loadAll();
     } catch (e) {
-      showToast(i18n.t("open.failed", { message: (e as Error).message }), 5000);
+      const message = (e as Error).message;
+      showToast(i18n.t(message === "cancelled" ? "open.cancelled" : "open.failed", { message, name }), 5000);
     } finally {
       setBusy(null);
     }

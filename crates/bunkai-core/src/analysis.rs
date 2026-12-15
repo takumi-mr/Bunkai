@@ -80,7 +80,33 @@ pub struct Program {
     arch: Arc<dyn ArchPlugin>,
     /// Results of analysis passes, by artifact name.
     pub artifacts: Artifacts,
+    /// How long each pass of this program took, in the order they ran. A program that was
+    /// restored from a snapshot has none.
+    pub pass_times: Vec<(String, std::time::Duration)>,
 }
+
+/// Watches the passes of a run: which one starts, which one ends, and whether to stop.
+///
+/// The observer is called on the thread that runs the passes, between passes; a pass
+/// itself is not interrupted. A run that is stopped ends with [`CANCELLED`].
+pub trait PassObserver {
+    /// the pass is about to run
+    fn started(&self, _pass: &str) {}
+    /// the pass ran, and took this long
+    fn finished(&self, _pass: &str, _elapsed: std::time::Duration) {}
+    /// the pass did not run, as its results were there already
+    fn skipped(&self, _pass: &str) {}
+    /// should the run stop before the next pass?
+    fn cancelled(&self) -> bool {
+        false
+    }
+}
+
+/// The error of a run that an observer stopped.
+pub const CANCELLED: &str = "cancelled";
+
+struct NoObserver;
+impl PassObserver for NoObserver {}
 
 /// Built-in pass output. The loader image and on-demand artifacts are created on open.
 #[derive(Serialize, Deserialize)]
@@ -213,19 +239,49 @@ impl Program {
         registry: &PluginRegistry,
         goals: Option<&[&str]>,
     ) -> Result<(), String> {
+        self.run_passes_observed(registry, goals, &NoObserver)
+    }
+
+    /// [`Program::run_passes`], told of each pass and able to stop between them.
+    pub fn run_passes_observed(
+        &mut self,
+        registry: &PluginRegistry,
+        goals: Option<&[&str]>,
+        observer: &dyn PassObserver,
+    ) -> Result<(), String> {
         for pass in registry.pipeline(goals)? {
+            let name = pass.info().name;
             let provides = pass.provides();
             if !provides.is_empty() && provides.iter().all(|a| self.artifacts.has(a)) {
+                observer.skipped(&name);
                 continue;
             }
+            if observer.cancelled() {
+                return Err(CANCELLED.to_string());
+            }
+            observer.started(&name);
+            let start = std::time::Instant::now();
             self.artifacts.clear_shared();
-            pass.run(self)
-                .map_err(|e| format!("{}: {e}", pass.info().name))?;
+            pass.run(self).map_err(|e| format!("{name}: {e}"))?;
             for a in provides {
                 self.artifacts.mark(a);
             }
+            let elapsed = start.elapsed();
+            self.pass_times.push((name.clone(), elapsed));
+            observer.finished(&name, elapsed);
         }
         Ok(())
+    }
+
+    /// [`Program::analyze_with`], told of each pass and able to stop between them.
+    pub fn analyze_observed(
+        bin: Binary,
+        registry: &PluginRegistry,
+        observer: &dyn PassObserver,
+    ) -> Result<Program, String> {
+        let mut p = Program::new(bin, registry)?;
+        p.run_passes_observed(registry, None, observer)?;
+        Ok(p)
     }
 
     /// An unanalyzed program (strings extracted, nothing else).
@@ -257,6 +313,7 @@ impl Program {
             insn_owner: BTreeMap::new(),
             arch,
             artifacts: Artifacts::default(),
+            pass_times: vec![],
         })
     }
 

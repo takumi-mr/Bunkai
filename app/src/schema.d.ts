@@ -217,6 +217,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/pipeline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["pipeline"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/pipeline/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["cancelPipeline"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/project": {
         parameters: {
             query?: never;
@@ -893,6 +925,47 @@ export interface components {
             path: string;
         };
         /**
+         * @description What kind of step a node of the pipeline is.
+         * @enum {string}
+         */
+        PipelineKind: "load" | "pass" | "decompile";
+        /** @description One step of the analysis. */
+        PipelineNode: {
+            /** @description a note on the step: the error of a step that failed */
+            detail: string | null;
+            /**
+             * Format: int64
+             * @description how long it took (for a step that runs: until now)
+             */
+            elapsed_ms: number | null;
+            id: string;
+            kind: components["schemas"]["PipelineKind"];
+            label: string;
+            progress: components["schemas"]["PipelineProgress"] | null;
+            /** @description the ids of the steps whose results this one needs */
+            requires: string[];
+            status: components["schemas"]["PipelineStatus"];
+        };
+        /** @description How far a step that has a known amount of work is. */
+        PipelineProgress: {
+            /** Format: int64 */
+            done: number;
+            /** Format: int64 */
+            total: number;
+        };
+        /** @description What the engine is doing, or did last. */
+        PipelineState: {
+            /** @description a job runs */
+            busy: boolean;
+            /** @description the job was asked to stop and has not yet */
+            cancelling: boolean;
+            /** @description what the job is for: the file that is opened */
+            label: string;
+            nodes: components["schemas"]["PipelineNode"][];
+        };
+        /** @enum {string} */
+        PipelineStatus: "pending" | "running" | "done" | "skipped" | "failed" | "cancelled";
+        /**
          * @description One exploit mitigation (`nx`, `pie`, `relro`, `canary`, ...) and what the file says
          *     about it.
          */
@@ -1518,6 +1591,60 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Opened"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    pipeline: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelineState"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    cancelPipeline: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PipelineState"];
                 };
             };
             default: {

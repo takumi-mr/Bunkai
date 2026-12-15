@@ -116,6 +116,7 @@ export const en = {
     opened_one: "{{name}}: {{count}} function",
     opened_other: "{{name}}: {{count}} functions",
     failed: "failed: {{message}}",
+    cancelled: "{{name}}: analysis cancelled",
   },
   package: {
     button: "Package…",
@@ -220,6 +221,25 @@ export const en = {
     savedToDisk: "saved to disk",
     inMemory: "in memory",
     libraries: "Libraries",
+  },
+  pipeline: {
+    title: "Pipeline",
+    openTitle: "Show the steps of the analysis and the time each took",
+    close: "Close",
+    cancel: "Cancel",
+    cancelling: "Cancelling…",
+    cancelTitle: "Stop the analysis at the end of the step that is running",
+    cancelHint: "The analysis stops when the running step ends.",
+    none: "nothing has been analysed yet",
+    total: "total {{time}}",
+    status: {
+      pending: "waiting",
+      running: "running",
+      done: "done",
+      skipped: "reused",
+      failed: "failed",
+      cancelled: "cancelled",
+    },
   },
   listing: {
     callers: "callers:",

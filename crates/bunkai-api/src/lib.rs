@@ -240,6 +240,18 @@ async fn protections(State(s): State<St>) -> Reply<Protections> {
     reply(s.svc.protections())
 }
 
+#[utoipa::path(get, path = "/api/pipeline", operation_id = "pipeline",
+    responses((status = 200, body = PipelineState), (status = "default", body = ErrorBody)))]
+async fn pipeline(State(s): State<St>) -> Reply<PipelineState> {
+    Ok(Json(s.svc.pipeline()))
+}
+
+#[utoipa::path(post, path = "/api/pipeline/cancel", operation_id = "cancelPipeline",
+    responses((status = 200, body = PipelineState), (status = "default", body = ErrorBody)))]
+async fn cancel_pipeline(State(s): State<St>) -> Reply<PipelineState> {
+    Ok(Json(s.svc.cancel()))
+}
+
 #[utoipa::path(get, path = "/api/functions", operation_id = "functions",
     responses((status = 200, body = Vec<FuncSummary>), (status = "default", body = ErrorBody)))]
 async fn functions(State(s): State<St>) -> Reply<Vec<FuncSummary>> {
@@ -551,6 +563,8 @@ fn routes(desktop: bool) -> OpenApiRouter<St> {
         .routes(routes!(function))
         .routes(routes!(decompile))
         .routes(routes!(protections))
+        .routes(routes!(pipeline))
+        .routes(routes!(cancel_pipeline))
         .routes(routes!(vulns))
         .routes(routes!(vulns_sarif))
         .routes(routes!(symbols))

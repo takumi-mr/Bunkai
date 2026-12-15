@@ -284,3 +284,91 @@ fn architecture_ids_round_trip_as_strings() {
         assert!(serde_json::from_str::<Arch>(&format!("\"{invalid}\"")).is_err());
     }
 }
+
+mod observed {
+    use bunkai_core::{Binary, CANCELLED, LoadOptions, PassObserver, PluginRegistry, Program};
+    use std::cell::RefCell;
+    use std::time::Duration;
+
+    #[derive(Default)]
+    struct Log {
+        events: RefCell<Vec<String>>,
+        stop_after: Option<usize>,
+    }
+
+    impl PassObserver for Log {
+        fn started(&self, pass: &str) {
+            self.events.borrow_mut().push(format!("start {pass}"));
+        }
+        fn finished(&self, pass: &str, _: Duration) {
+            self.events.borrow_mut().push(format!("end {pass}"));
+        }
+        fn skipped(&self, pass: &str) {
+            self.events.borrow_mut().push(format!("skip {pass}"));
+        }
+        fn cancelled(&self) -> bool {
+            self.stop_after.is_some_and(|n| {
+                self.events
+                    .borrow()
+                    .iter()
+                    .filter(|e| e.starts_with("end"))
+                    .count()
+                    >= n
+            })
+        }
+    }
+
+    fn binary() -> Binary {
+        let path = format!("{}/../../samples/hello_x64.elf", env!("CARGO_MANIFEST_DIR"));
+        Binary::load(
+            &path,
+            std::fs::read(&path).unwrap(),
+            &LoadOptions::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn every_pass_is_announced_and_timed() {
+        let log = Log::default();
+        let p = Program::analyze_observed(binary(), PluginRegistry::global(), &log).unwrap();
+        let names: Vec<&str> = p.pass_times.iter().map(|(n, _)| n.as_str()).collect();
+        assert!(names.contains(&"functions"), "{names:?}");
+        let events = log.events.borrow();
+        assert_eq!(
+            events.iter().filter(|e| e.starts_with("start")).count(),
+            names.len()
+        );
+        // each pass starts before it ends
+        for n in &names {
+            let s = events
+                .iter()
+                .position(|e| *e == format!("start {n}"))
+                .unwrap();
+            let e = events
+                .iter()
+                .position(|e| *e == format!("end {n}"))
+                .unwrap();
+            assert!(s < e);
+        }
+    }
+
+    #[test]
+    fn a_run_that_is_stopped_ends_between_passes() {
+        let log = Log {
+            stop_after: Some(1),
+            ..Log::default()
+        };
+        let e = Program::analyze_observed(binary(), PluginRegistry::global(), &log)
+            .err()
+            .unwrap();
+        assert_eq!(e, CANCELLED);
+        let ends = log
+            .events
+            .borrow()
+            .iter()
+            .filter(|e| e.starts_with("end"))
+            .count();
+        assert_eq!(ends, 1, "{:?}", log.events.borrow());
+    }
+}

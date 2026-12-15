@@ -433,6 +433,56 @@
         }
       }
     },
+    "/api/pipeline": {
+      "get": {
+        "operationId": "pipeline",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineState"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pipeline/cancel": {
+      "post": {
+        "operationId": "cancelPipeline",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PipelineState"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/project": {
       "get": {
         "summary": "The annotations (names, comments) of the open file, as a download.",
@@ -2498,6 +2548,137 @@
             "type": "string"
           }
         }
+      },
+      "PipelineKind": {
+        "type": "string",
+        "description": "What kind of step a node of the pipeline is.",
+        "enum": [
+          "load",
+          "pass",
+          "decompile"
+        ]
+      },
+      "PipelineNode": {
+        "type": "object",
+        "description": "One step of the analysis.",
+        "required": [
+          "id",
+          "label",
+          "kind",
+          "status",
+          "elapsed_ms",
+          "detail",
+          "progress",
+          "requires"
+        ],
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "a note on the step: the error of a step that failed"
+          },
+          "elapsed_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "how long it took (for a step that runs: until now)",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PipelineKind"
+          },
+          "label": {
+            "type": "string"
+          },
+          "progress": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PipelineProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requires": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "the ids of the steps whose results this one needs"
+          },
+          "status": {
+            "$ref": "#/components/schemas/PipelineStatus"
+          }
+        }
+      },
+      "PipelineProgress": {
+        "type": "object",
+        "description": "How far a step that has a known amount of work is.",
+        "required": [
+          "done",
+          "total"
+        ],
+        "properties": {
+          "done": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "PipelineState": {
+        "type": "object",
+        "description": "What the engine is doing, or did last.",
+        "required": [
+          "busy",
+          "cancelling",
+          "label",
+          "nodes"
+        ],
+        "properties": {
+          "busy": {
+            "type": "boolean",
+            "description": "a job runs"
+          },
+          "cancelling": {
+            "type": "boolean",
+            "description": "the job was asked to stop and has not yet"
+          },
+          "label": {
+            "type": "string",
+            "description": "what the job is for: the file that is opened"
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PipelineNode"
+            }
+          }
+        }
+      },
+      "PipelineStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "running",
+          "done",
+          "skipped",
+          "failed",
+          "cancelled"
+        ]
       },
       "ProtectionCheck": {
         "type": "object",

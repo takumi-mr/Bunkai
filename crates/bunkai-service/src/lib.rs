@@ -18,6 +18,7 @@ pub mod link;
 pub mod naming;
 mod package;
 pub mod profile;
+pub mod progress;
 pub mod project;
 pub mod signatures;
 pub mod types;
@@ -118,14 +119,41 @@ impl RawOptions {
 }
 
 fn load_binary(name: &str, data: Vec<u8>, opts: &LoadOptions) -> Result<Binary> {
-    let mut bin = Binary::load(name, data, opts).map_err(|e| Error::bad(e.to_string()))?;
-    bunkai_lang::recover_symbols(&mut bin);
-    Ok(bin)
+    let load = || {
+        let mut bin = Binary::load(name, data, opts).map_err(|e| e.to_string())?;
+        bunkai_lang::recover_symbols(&mut bin);
+        Ok(bin)
+    };
+    match progress::current() {
+        Some(pr) => pr.step(progress::LOAD, load),
+        None => load(),
+    }
+    .map_err(Error::bad)
 }
 
 fn analyze_binary(bin: Binary) -> Result<Program> {
-    let mut p = Program::analyze(bin).map_err(Error::bad)?;
-    signatures::identify_builtin(&mut p);
+    let registry = bunkai_core::PluginRegistry::global();
+    let job = progress::current();
+    let analyzed = match &job {
+        Some(pr) => Program::analyze_observed(bin, registry, pr.as_ref()),
+        None => Program::analyze(bin),
+    };
+    let mut p = analyzed.map_err(|e| {
+        if let Some(pr) = &job {
+            pr.fail(&e);
+        }
+        Error::bad(e)
+    })?;
+    let identify = |p: &mut Program| signatures::identify_builtin(p);
+    if let Some(pr) = &job {
+        pr.step(progress::SIGNATURES, || {
+            identify(&mut p);
+            Ok(())
+        })
+        .map_err(Error::bad)?;
+    } else {
+        identify(&mut p);
+    }
     Ok(p)
 }
 
@@ -388,6 +416,8 @@ pub struct Service {
     current: RwLock<Option<String>>,
     /// the Android package that is open (see [`package`])
     package: RwLock<Option<package::Package>>,
+    /// what the engine is doing, which can be read while it works
+    progress: std::sync::Arc<progress::Progress>,
 }
 
 impl Service {
@@ -411,6 +441,25 @@ impl Service {
             .map_err(|_| Error::internal("lock poisoned"))?;
         f(g.as_mut()
             .ok_or_else(|| Error::not_found("no file loaded"))?)
+    }
+
+    /// Begin the job of opening `label`, on this thread (see [`progress`]).
+    pub(crate) fn open_job(&self, label: &str) -> progress::Job {
+        self.progress.begin(
+            label,
+            progress::opening_nodes(bunkai_core::PluginRegistry::global()),
+        )
+    }
+
+    /// What the engine is doing, or did last, with the time of each step.
+    pub fn pipeline(&self) -> types::PipelineState {
+        self.progress.snapshot()
+    }
+
+    /// Ask the job that runs to stop at its next step.
+    pub fn cancel(&self) -> types::PipelineState {
+        self.progress.request_cancel();
+        self.progress.snapshot()
     }
 
     pub fn set_program(&self, prog: Program, sidecar: Option<PathBuf>) -> Opened {
@@ -439,6 +488,7 @@ impl Service {
     /// Analyse a file on disk; annotations are persisted next to it.
     /// A project directory (or its manifest) opens the project's main binary.
     pub fn open_path(&self, path: &str, raw: &RawOptions) -> Result<Opened> {
+        let _job = self.open_job(path);
         if project::Project::find(std::path::Path::new(path)).is_some() {
             let p = project::Project::open(std::path::Path::new(path))?;
             let opened = self.open_entry(&p, p.main_entry()?)?;
@@ -547,6 +597,7 @@ impl Service {
 
     /// Analyse one file of a project; annotations are persisted in the project.
     pub fn open_entry(&self, p: &project::Project, e: &project::Entry) -> Result<Opened> {
+        let _job = self.open_job(&e.id);
         let prog = p.open_program(e)?;
         let opened = self.set_linked(prog, Some(p.annotations_path(e)), Some(&p.libraries()));
         *self.current.write().unwrap() = Some(e.id.clone());
@@ -555,6 +606,7 @@ impl Service {
 
     /// Analyse bytes (uploads); annotations live in memory.
     pub fn open_bytes(&self, name: &str, data: Vec<u8>, raw: &RawOptions) -> Result<Opened> {
+        let _job = self.open_job(name);
         let package = package::Package::detect(name, &data);
         let prog = analyze_bytes(name, data, &raw.to_load_options()?)?;
         let opened = self.set_program(prog, None);
