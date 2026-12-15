@@ -121,6 +121,7 @@ pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
     o.strings = Arc::clone(strings);
     o.string_addrs = Arc::clone(addrs);
     o.ignore_indirect_args = lang.ignore_indirect_args();
+    o.untyped_globals = !lang.typed_globals();
     let ar = Arities {
         p,
         lang,
@@ -663,6 +664,13 @@ pub fn finish(p: &Program, lang: &dyn Lang, mut fs: Vec<ast::Function>) -> Vec<a
                         {
                             *g = n.clone();
                         }
+                        // a global variable of known width (see `bunkai_decomp::ast::Expr::AddrOf`)
+                        if let ast::Expr::AddrOf(v) = x
+                            && let ast::Expr::Name(g) = &mut **v
+                            && let Some(n) = names.get(g)
+                        {
+                            *g = ast::global_name(n);
+                        }
                     })
                 });
             }
@@ -889,7 +897,9 @@ impl Arities<'_> {
             return bunkai_decomp::proto::lookup(name, &self.model).map(|p| p.params.len());
         };
         if depth == 0 {
-            return None;
+            // too deep to look at: what the binary says, if anything (an upper bound, better
+            // than nothing for a chain of wrappers that pass their arguments on unchanged)
+            return self.analysis.caps.get(&g.addr).copied();
         }
         let key = (name.to_string(), depth);
         if let Some(v) = self.analysis.arities.lock().unwrap().get(&key) {

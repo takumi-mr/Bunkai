@@ -175,6 +175,8 @@ impl Pass<'_> {
             Expr::Str(_) => Kind::Ptr(BYTES.into()),
             Expr::Global(g) if (self.env.is_function)(g) => Kind::Ptr("function".into()),
             Expr::Global(_) => Kind::Ptr(BYTES.into()),
+            // only read or written through, as the type it has
+            Expr::AddrOf(_) => Kind::Ptr(BYTES.into()),
             Expr::Undef | Expr::Raw(_) => Kind::Int(32),
             Expr::Un(op, a) => {
                 let k = self.value(a);

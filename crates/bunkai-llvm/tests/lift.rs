@@ -460,6 +460,128 @@ fn win64_guesses_the_stack_arguments_of_an_indirect_call() {
     );
 }
 
+/// `f(1, 2, 3, 4, 5, 6, 7, 8)` as gcc calls it on System V: the last two are pushed, and freed
+/// right after the call.
+fn sysv_eight_arguments(call: &[u8], rest: &[u8]) -> Program {
+    let mut code = vec![
+        0x6a, 8, // push 8
+        0x6a, 7, // push 7
+        0x41, 0xb9, 6, 0, 0, 0, // mov r9d, 6
+        0x41, 0xb8, 5, 0, 0, 0, // mov r8d, 5
+        0xb9, 4, 0, 0, 0, // mov ecx, 4
+        0xba, 3, 0, 0, 0, // mov edx, 3
+        0xbe, 2, 0, 0, 0, // mov esi, 2
+        0xbf, 1, 0, 0, 0, // mov edi, 1
+    ];
+    code.extend_from_slice(call);
+    code.extend_from_slice(rest);
+    raw(&code)
+}
+
+fn sysv_ir(p: &Program, addr: u64) -> String {
+    let abi = bunkai_llvm::Abi::sysv();
+    bunkai_llvm::lift_abi(p, &p.functions[&addr], false, &abi)
+        .unwrap()
+        .ir
+}
+
+#[test]
+fn sysv_passes_the_seventh_and_later_arguments_on_the_stack() {
+    let p = sysv_eight_arguments(
+        &[0xe8, 5, 0, 0, 0], // call 0x102e
+        &[
+            0x48, 0x83, 0xc4, 0x10, 0xc3, // add rsp, 0x10; ret
+            0x48, 0x8b, 0x44, 0x24, 0x08, // mov rax, [rsp+8]
+            0x48, 0x03, 0x44, 0x24, 0x10, // add rax, [rsp+0x10]
+            0xc3,
+        ],
+    );
+    let callee = sysv_ir(&p, 0x102e);
+    assert!(
+        callee.contains("i64 %arg_r9, i64 %arg_a7, i64 %arg_a8)"),
+        "{callee}"
+    );
+    let caller = sysv_ir(&p, 0x1000);
+    assert!(caller.contains("i64 %arg_r9) {"), "{caller}");
+    if llvm() {
+        assert_eq!(
+            call_args(&caller),
+            "(i64 1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 7, i64 8)"
+        );
+        let callee = bunkai_llvm::optimize(&callee).unwrap();
+        assert!(callee.contains("add i64 %arg_a7, %arg_a8"), "{callee}");
+    }
+}
+
+#[test]
+fn sysv_counts_only_the_pushes_a_call_frees_as_its_arguments() {
+    if !llvm() {
+        return;
+    }
+    // call qword ptr [rip+0x100], as an import is called
+    let call = [0xff, 0x15, 0, 1, 0, 0];
+    let p = sysv_eight_arguments(&call, &[0x48, 0x83, 0xc4, 0x10, 0xc3]);
+    assert_eq!(
+        call_args(&sysv_ir(&p, 0x1000)),
+        "(i64 1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 7, i64 8)"
+    );
+    // a register the prologue saves is not an argument:
+    // push rbx; mov edi, 1; call [rip+0x100]; pop rbx; ret
+    let p = raw(&[0x53, 0xbf, 1, 0, 0, 0, 0xff, 0x15, 0, 1, 0, 0, 0x5b, 0xc3]);
+    let args = call_args(&sysv_ir(&p, 0x1000));
+    assert_eq!(args.matches("i64").count(), 6, "{args}");
+}
+
+#[test]
+fn win64_follows_a_large_frame_probed_by_chkstk_and_freed_through_r11() {
+    let p = raw(&[
+        0x53, // push rbx
+        0xb8, 0x50, 0x10, 0, 0, // mov eax, 0x1050
+        0xe8, 0x20, 0, 0, 0, // call 0x102b (__chkstk)
+        0x48, 0x2b, 0xe0, // sub rsp, rax
+        0x48, 0x89, 0x8c, 0x24, 0, 0x10, 0, 0, // mov [rsp+0x1000], rcx
+        0x48, 0x8b, 0x84, 0x24, 0, 0x10, 0, 0, // mov rax, [rsp+0x1000]
+        0x4c, 0x8d, 0x9c, 0x24, 0x50, 0x10, 0, 0, // lea r11, [rsp+0x1050]
+        0x49, 0x8b, 0xe3, // mov rsp, r11
+        0x5b, // pop rbx
+        0xc3, // ret
+        0xc3, // 0x102b: ret
+    ]);
+    let l = bunkai_llvm::lift_abi(&p, &p.functions[&0x1000], false, &bunkai_llvm::Abi::win64())
+        .unwrap();
+    assert_eq!(l.unlifted, 0, "{:?}", l.unlifted_mnemonics);
+    assert!(l.frame_entry >= 0x1058, "{}", l.ir);
+    // the probe is no call
+    assert!(!l.ir.contains("sub_102b"), "{}", l.ir);
+    if llvm() {
+        let opt = bunkai_llvm::optimize(&l.ir).unwrap();
+        assert!(opt.contains("ret i64 %arg_rcx"), "{opt}");
+    }
+}
+
+#[test]
+fn win64_takes_a_frame_pointer_into_the_middle_of_the_frame() {
+    let p = raw(&[
+        0x55, // push rbp
+        0x48, 0x83, 0xec, 0x40, // sub rsp, 0x40
+        0x48, 0x8d, 0x6c, 0x24, 0x20, // lea rbp, [rsp+0x20]
+        0x48, 0x89, 0x4d, 0x10, // mov [rbp+0x10], rcx
+        0x48, 0x8b, 0x45, 0x10, // mov rax, [rbp+0x10]
+        0x48, 0x8d, 0x65, 0x20, // lea rsp, [rbp+0x20]
+        0x5d, // pop rbp
+        0xc3, // ret
+    ]);
+    let l = bunkai_llvm::lift_abi(&p, &p.functions[&0x1000], false, &bunkai_llvm::Abi::win64())
+        .unwrap();
+    assert_eq!(l.unlifted, 0, "{:?}", l.unlifted_mnemonics);
+    // the slot is in the frame, not at an address computed from rbp
+    assert!(!l.ir.contains("inttoptr"), "{}", l.ir);
+    if llvm() {
+        let opt = bunkai_llvm::optimize(&l.ir).unwrap();
+        assert!(opt.contains("ret i64 %arg_rcx"), "{opt}");
+    }
+}
+
 #[test]
 fn go_abi_handles_abi0_suffixes_live_in_context_and_write_barriers() {
     use bunkai_llvm::Abi;

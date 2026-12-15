@@ -46,6 +46,9 @@ pub struct Options {
     /// names of the parameters passed in integer registers, in the order of the registers
     /// (known from debug information; `""` for one that has no name)
     pub param_names: Vec<String>,
+    /// show reads and writes of a global as a cast pointer even when its width is known
+    /// (`*(int *)&g` rather than `g`; see `bunkai_lang::Lang::typed_globals`)
+    pub untyped_globals: bool,
 }
 
 /// What `arity_in` needs to know about the world around a function.
@@ -70,29 +73,36 @@ pub fn arity(f: &ir::Func) -> usize {
 /// does not take (it takes fewer, or is called indirectly and `ignore_indirect_args`) is no use.
 pub fn arity_in(f: &ir::Func, env: &ArityEnv) -> usize {
     let mut used: HashSet<&str> = HashSet::new();
+    // the arguments (numbered from 1, after the callee) that are a parameter handed on in its own
+    // register
+    let passed_on = |args: &[Value]| -> Vec<usize> {
+        args.iter()
+            .enumerate()
+            .filter(|(k, a)| matches!(a, Value::Local(n) if f.params.get(*k).is_some_and(|p| p.0 == *n)))
+            .map(|(k, _)| k + 1)
+            .collect()
+    };
     for b in &f.blocks {
         for i in &b.insts {
             // a recursive call handing its own parameter on in the same slot is no use of it
             let skip = match &i.op {
-                Op::Call { callee: Value::Global(g), args } if *g == f.name => args
-                    .iter()
-                    .enumerate()
-                    .filter(|(k, a)| matches!(a, Value::Local(n) if f.params.get(*k).is_some_and(|p| p.0 == *n)))
-                    .map(|(k, _)| k + 1)
-                    .collect::<Vec<_>>(),
-                Op::Call { callee: Value::Global(g), args } => match (env.known)(g) {
+                Op::Call {
+                    callee: Value::Global(g),
+                    args,
+                } if *g == f.name => passed_on(args),
+                Op::Call {
+                    callee: Value::Global(g),
+                    args,
+                } => match (env.known)(g) {
                     Some(n) => (n + 1..=args.len()).collect(),
                     // unknown callee: a parameter handed on in its own register is most
                     // likely just not touched (every Go function passes all nine along)
-                    None if env.ignore_indirect_args => args
-                        .iter()
-                        .enumerate()
-                        .filter(|(k, a)| matches!(a, Value::Local(n) if f.params.get(*k).is_some_and(|p| p.0 == *n)))
-                        .map(|(k, _)| k + 1)
-                        .collect(),
+                    None if env.ignore_indirect_args => passed_on(args),
                     None => vec![],
                 },
-                Op::Call { args, .. } if env.ignore_indirect_args => (1..=args.len()).collect(),
+                // the same for an indirect call; a parameter moved to another register on the
+                // way is used (a wrapper passing its arguments on to a closure)
+                Op::Call { args, .. } if env.ignore_indirect_args => passed_on(args),
                 _ => vec![],
             };
             for (k, v) in i.op.values().into_iter().enumerate() {
@@ -194,6 +204,54 @@ fn result_reads(f: &ir::Func) -> HashMap<String, Vec<(usize, String)>> {
 }
 
 pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
+    let mut func = structure_best(f, o);
+    if !o.untyped_globals {
+        typed_globals(&mut func, &f.globals);
+    }
+    func
+}
+
+/// Reads and writes of a global variable of known width as that width (and as the signedness its
+/// declaration has: signed, a byte unsigned) name the variable: `g`, not `*(int *)&g`.
+fn typed_globals(func: &mut Function, globals: &HashMap<String, u32>) {
+    if globals.is_empty() {
+        return;
+    }
+    let typed = |ty: &Ty, ptr: &mut Expr, signed: bool| {
+        if let Expr::Global(g) = ptr
+            && let Ty::Int(bits) = *ty
+            && globals.get(g.as_str()) == Some(&bits)
+            && signed == (bits > 8)
+        {
+            let name = crate::ast::global_name(g);
+            *ptr = Expr::AddrOf(Box::new(Expr::Name(name)));
+        }
+    };
+    fn stores(body: &mut [Stmt], typed: &dyn Fn(&Ty, &mut Expr, bool)) {
+        for s in body {
+            if let Stmt::Store { ty, ptr, .. } = s {
+                // a store writes as the declaration does (see `Stmt::Store` in `ast`)
+                typed(ty, ptr, ty.bits() > 8);
+            }
+            for b in s.blocks_mut() {
+                stores(b, typed);
+            }
+        }
+    }
+    stores(&mut func.body, &typed);
+    for s in &mut func.body {
+        s.each_expr_mut(&mut |e| {
+            e.walk_mut(&mut |e| {
+                if let Expr::Deref { ty, signed, ptr } = e {
+                    typed(ty, ptr, *signed);
+                }
+            })
+        });
+    }
+}
+
+/// The best structure [`structure_once`] finds, splitting shared blocks to need fewer `goto`s.
+fn structure_best(f: &ir::Func, o: &Options) -> Function {
     let (mut best, mut targets) = structure_once(f, o);
     let count = |func: &Function| {
         let mut n = 0;

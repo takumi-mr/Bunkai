@@ -3,6 +3,7 @@
 //! aggregates, no exceptions).
 
 use crate::ast::Ty;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -110,6 +111,8 @@ pub struct Func {
     pub ret: Ty,
     pub params: Vec<(String, Ty)>,
     pub blocks: Vec<Block>,
+    /// globals the module declares with a known integer width, in bits (see [`global_width`])
+    pub globals: HashMap<String, u32>,
 }
 
 impl Func {
@@ -447,6 +450,7 @@ fn parse_define(l: &str) -> Result<Func, String> {
         ret,
         params,
         blocks: vec![],
+        globals: HashMap::new(),
     })
 }
 
@@ -641,7 +645,26 @@ pub fn parse_module(src: &str) -> Result<Vec<Func>, String> {
         lower_overflow(f);
         lower_cmpxchg(f);
     }
+    let globals: HashMap<String, u32> = src.lines().filter_map(global_width).collect();
+    for f in &mut funcs {
+        f.globals.clone_from(&globals);
+    }
     Ok(funcs)
+}
+
+/// `@g = external global i32, align 4`: a global the lifter knows the width of (it says so with
+/// the alignment; one of unknown type is a plain `i8`).
+fn global_width(line: &str) -> Option<(String, u32)> {
+    let (name, rest) = line.strip_prefix('@')?.split_once(" = ")?;
+    let rest = rest.strip_prefix("external global i")?;
+    let (bits, align) = rest.split_once(", align ")?;
+    let bits: u32 = bits.parse().ok()?;
+    let align: u32 = align
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()?;
+    (matches!(bits, 8 | 16 | 32 | 64) && align * 8 == bits).then(|| (unquote(name), bits))
 }
 
 /// `{iN, i1} @llvm.{u,s}{add,sub,mul}.with.overflow.iN` and its `extractvalue`s: the value is the

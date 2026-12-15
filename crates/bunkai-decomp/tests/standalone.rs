@@ -69,3 +69,41 @@ define i64 @f(i64 %a, i64 %b) {
     assert!(out.contains("&completed_0"), "{out}");
     assert!(out.contains("int64_t f(int64_t, int64_t);"), "{out}");
 }
+
+#[test]
+fn globals_of_known_width_are_variables_of_that_type() {
+    let out = standalone(
+        r#"
+@count = external global i32, align 4
+@flag = external global i8, align 1
+@bytes = external global i8
+define void @tick() {
+  %c = load i32, ptr @count
+  %n = add i32 %c, 1
+  store i32 %n, ptr @count
+  store i8 1, ptr @flag
+  ret void
+}
+define i64 @widen() {
+  %c = load i32, ptr @count
+  %u = zext i32 %c to i64
+  ret i64 %u
+}
+define i64 @raw() {
+  %b = load i32, ptr @bytes
+  %w = sext i32 %b to i64
+  ret i64 %w
+}
+"#,
+    );
+    // read and written as its declaration says
+    assert!(out.contains("extern int32_t count;"), "{out}");
+    assert!(out.contains("count = count + 1;"), "{out}");
+    assert!(out.contains("extern uint8_t flag;"), "{out}");
+    assert!(out.contains("flag = 1;"), "{out}");
+    // read as unsigned where the declaration is signed: through a cast, as before
+    assert!(out.contains("*(uint32_t *)&count"), "{out}");
+    // a global of unknown type stays a byte read through a cast
+    assert!(out.contains("extern char bytes;"), "{out}");
+    assert!(out.contains("*(int32_t *)&bytes"), "{out}");
+}

@@ -207,6 +207,9 @@ pub enum Expr {
     Member(Box<Expr>, String),
     /// `value instanceof Type`
     InstanceOf(Box<Expr>, String),
+    /// `&x`: read or written through as the type `x` has, it prints as `x` (a global variable of
+    /// known width, `&g` for `*(int *)&g`)
+    AddrOf(Box<Expr>),
 }
 
 impl Expr {
@@ -222,6 +225,7 @@ impl Expr {
             | Expr::Deref { ptr: a, .. }
             | Expr::Member(a, _)
             | Expr::InstanceOf(a, _)
+            | Expr::AddrOf(a)
             | Expr::Field(a, _) => a.walk(f),
             Expr::Bin(_, a, b) | Expr::PtrAdd(a, b) | Expr::Index(a, b) => {
                 a.walk(f);
@@ -251,6 +255,7 @@ impl Expr {
             | Expr::Deref { ptr: a, .. }
             | Expr::Member(a, _)
             | Expr::InstanceOf(a, _)
+            | Expr::AddrOf(a)
             | Expr::Field(a, _) => a.walk_mut(f),
             Expr::Bin(_, a, b) | Expr::PtrAdd(a, b) | Expr::Index(a, b) => {
                 a.walk_mut(f);
@@ -597,6 +602,7 @@ fn prec(e: &Expr) -> u8 {
         | Expr::Un(..)
         | Expr::Cast { .. }
         | Expr::Deref { .. }
+        | Expr::AddrOf(_)
         | Expr::Field(..) => 14,
         Expr::Bin(op, ..) => op.prec(),
         Expr::PtrAdd(..) => 12,
@@ -737,6 +743,7 @@ pub fn expr(e: &Expr, min: u8) -> String {
         },
         Expr::Deref { ty, signed, ptr } => match &**ptr {
             Expr::Field(base, name) => format!("{}->{name}", expr(base, 16)),
+            Expr::AddrOf(x) => expr(x, 14),
             _ => format!("*({} *){}", ty.c(*signed), expr(ptr, 14)),
         },
         Expr::Field(base, name) => format!("&{}->{name}", expr(base, 16)),
@@ -772,6 +779,7 @@ pub fn expr(e: &Expr, min: u8) -> String {
         }
         Expr::Member(base, name) => format!("{}.{name}", expr(base, 16)),
         Expr::InstanceOf(e, ty) => format!("{} instanceof {ty}", expr(e, 11)),
+        Expr::AddrOf(x) => format!("&{}", expr(x, 14)),
     };
     if prec(e) < min { format!("({s})") } else { s }
 }

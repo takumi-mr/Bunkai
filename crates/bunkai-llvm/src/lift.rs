@@ -5,22 +5,29 @@
 //! SSA values. The stack is not a register: a static stack-height analysis
 //! gives every instruction its `rsp` (and frame-pointer `rbp`) offset from the
 //! entry `rsp`, and stack accesses become accesses to one `%frame` alloca, so
-//! spilled locals also turn into SSA values. Conditions are taken straight
+//! spilled locals also turn into SSA values. The analysis follows MSVC's large
+//! frames too: the size probed by `__chkstk` before `sub rsp, rax`, a frame
+//! pointer into the middle of the frame (`lea rbp, [rsp+0x20]`) and the frame
+//! freed through r11 (`lea r11, [rsp+N]; mov rsp, r11`). Conditions are taken straight
 //! from the last flag-setting instruction of the block when possible
 //! (`cmp a, b; jg` → `icmp sgt a, b`), with flag allocas as the fallback.
 //!
 //! Calls follow an [`Abi`] (System V, Microsoft x64 or Go): its argument registers
 //! in, rax out, its caller-saved registers clobbered.
 //!
-//! Where the ABI passes further arguments on the stack (Microsoft x64, above the
-//! shadow space), a function takes one more parameter per slot above its entry
-//! `rsp` that it accesses (`%arg_a5`, ...). A call to a function of the binary
-//! passes as many as that function takes. For imports and indirect calls the
-//! count is guessed at the call site: the contiguous outgoing slots stored in the
-//! block that the caller never reads back.
+//! Where the ABI passes further arguments on the stack (Microsoft x64 above the
+//! shadow space, System V right above the return address), a function takes one
+//! more parameter per slot above its entry `rsp` that it accesses (`%arg_a5`,
+//! `%arg_a7`, ...). A call to a function of the binary passes as many as that
+//! function takes. For imports and indirect calls the count is guessed at the
+//! call site: the contiguous outgoing slots stored in the block that the caller
+//! never reads back, and those it pushed and frees right after the call.
 
 use crate::clobber;
 use crate::operand::{GPRS, Mem, Operand, RBP, RIP, RSP, Reg, XMM, parse, split};
+
+/// r11, the register MSVC frees a large frame through (see [`Stack::r11`])
+const R11: usize = 11;
 use bunkai_core::lift::Registers;
 use bunkai_core::{Arch, Flow, Function, Insn, Program};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -49,11 +56,17 @@ pub fn ident(s: &str) -> String {
         .collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
 struct Stack {
     rsp: Option<i64>,
     /// rbp holds a stack address (frame pointer)
     rbp: Option<i64>,
+    /// the constant last moved into rax: the size MSVC's `__chkstk` probes before `sub rsp, rax`
+    /// (the probe returns with rax unchanged)
+    rax: Option<i64>,
+    /// r11 holds a stack address: MSVC frees a large frame with `lea r11, [rsp+N]`,
+    /// restores registers through `[r11+..]` and ends with `mov rsp, r11`
+    r11: Option<i64>,
 }
 
 /// Stack height at the start of every block.
@@ -77,7 +90,7 @@ fn stack_heights(f: &Function) -> HashMap<u64, Stack> {
         first.start,
         Stack {
             rsp: Some(0),
-            rbp: None,
+            ..Stack::default()
         },
     );
     let mut work = vec![first.start];
@@ -103,10 +116,7 @@ fn with_stack<'a>(
     heights: &'a HashMap<u64, Stack>,
 ) -> impl Iterator<Item = (Stack, &'a Insn)> {
     f.blocks.iter().flat_map(move |b| {
-        let st = heights.get(&b.start).copied().unwrap_or(Stack {
-            rsp: None,
-            rbp: None,
-        });
+        let st = heights.get(&b.start).copied().unwrap_or_default();
         b.insns.iter().scan(st, |st, i| {
             let before = *st;
             *st = step(before, i);
@@ -128,6 +138,7 @@ fn slots(st: Stack, i: &Insn) -> impl Iterator<Item = (usize, i64, Mem)> {
             let base = match m.base.map(|r| r.id) {
                 Some(RSP) => st.rsp,
                 Some(RBP) => st.rbp,
+                Some(R11) => st.r11,
                 _ => None,
             };
             Some((k, base? + m.disp, m))
@@ -224,6 +235,46 @@ fn read_slots(f: &Function, heights: &HashMap<u64, Stack>) -> BTreeSet<i64> {
         .collect()
 }
 
+/// Calls to MSVC's stack probe (`__chkstk`): the call right before `sub rsp, rax`. The probe
+/// touches the pages of the frame about to be allocated and changes no register, so it is left
+/// out of the IR.
+fn stack_probes(f: &Function) -> BTreeSet<u64> {
+    f.blocks
+        .iter()
+        .flat_map(|b| b.insns.windows(2))
+        .filter(|w| {
+            w[0].mnemonic == "call"
+                && w[1].mnemonic == "sub"
+                && w[1].op_str.replace(' ', "") == "rsp,rax"
+        })
+        .map(|w| w[0].addr)
+        .collect()
+}
+
+/// Bytes of stack a call's caller frees right after it (`call f; add rsp, 0x10`): the arguments
+/// it pushed for the call. A `push` before a call is otherwise just as likely a register saved
+/// by the prologue.
+fn call_cleanup(f: &Function) -> HashMap<u64, i64> {
+    f.blocks
+        .iter()
+        .flat_map(|b| b.insns.windows(2))
+        .filter(|w| w[0].mnemonic == "call")
+        .filter_map(|w| {
+            let ops: Vec<Option<Operand>> = split(&w[1].op_str).into_iter().map(parse).collect();
+            let n = match (w[1].mnemonic.as_str(), &ops[..]) {
+                ("add", [Some(Operand::Reg(r)), Some(Operand::Imm(n))]) if r.id == RSP => *n,
+                ("lea", [Some(Operand::Reg(r)), Some(Operand::Mem(m))])
+                    if r.id == RSP && m.base.is_some_and(|b| b.id == RSP) && m.index.is_none() =>
+                {
+                    m.disp
+                }
+                _ => return None,
+            };
+            (n > 0).then_some((w[0].addr, n))
+        })
+        .collect()
+}
+
 /// Effect of one instruction on the stack state.
 fn step(mut st: Stack, i: &Insn) -> Stack {
     let ops: Vec<Option<Operand>> = split(&i.op_str).into_iter().map(parse).collect();
@@ -233,6 +284,26 @@ fn step(mut st: Stack, i: &Insn) -> Stack {
         _ => None,
     };
     let add = |o: Option<i64>, d: i64| o.map(|x| x + d);
+    // r11 is a scratch register: a call or any write forgets it (`lea r11, ..` below sets it again)
+    if i.mnemonic == "call"
+        || matches!(ops.first(), Some(Some(Operand::Reg(r))) if r.id == R11)
+            && !matches!(i.mnemonic.as_str(), "cmp" | "test" | "push")
+    {
+        st.r11 = None;
+    }
+    // `mov eax, 0x1050; call __chkstk; sub rsp, rax`: the probe keeps rax, and so does a jump
+    // (only that sequence is followed: any other instruction naming rax, or one that may write it
+    // implicitly, forgets the constant)
+    let rax = match i.mnemonic.as_str() {
+        "mov" if is(0, 0, 64) || is(0, 0, 32) => imm(1),
+        "call" => st.rax,
+        "sub" if is(0, RSP, 64) => st.rax,
+        m if m.starts_with('j') => st.rax,
+        "push" | "lea" | "mov" if !matches!(ops.first(), Some(Some(Operand::Reg(r))) if r.id == 0) => {
+            st.rax
+        }
+        _ => None,
+    };
     match i.mnemonic.as_str() {
         "push" => st.rsp = add(st.rsp, -8),
         "pop" => {
@@ -241,23 +312,33 @@ fn step(mut st: Stack, i: &Insn) -> Stack {
             }
             st.rsp = add(st.rsp, 8);
         }
+        "sub" if is(0, RSP, 64) && is(1, 0, 64) => st.rsp = st.rax.and_then(|v| add(st.rsp, -v)),
         "sub" if is(0, RSP, 64) => st.rsp = imm(1).and_then(|v| add(st.rsp, -v)),
         "add" if is(0, RSP, 64) => st.rsp = imm(1).and_then(|v| add(st.rsp, v)),
         "and" if is(0, RSP, 64) => {} // realignment: keep the offset (approximation)
         "mov" if is(0, RBP, 64) && is(1, RSP, 64) => st.rbp = st.rsp,
         "mov" if is(0, RSP, 64) && is(1, RBP, 64) => st.rsp = st.rbp,
+        "mov" if is(0, RSP, 64) && is(1, R11, 64) => st.rsp = st.r11,
         "leave" => {
             st.rsp = add(st.rbp, 8);
             st.rbp = None;
         }
-        "lea" if is(0, RSP, 64) => {
-            st.rsp = match ops.get(1) {
+        "lea" if is(0, RSP, 64) || is(0, RBP, 64) || is(0, R11, 64) => {
+            let v = match ops.get(1) {
                 Some(Some(Operand::Mem(m))) if m.index.is_none() => match m.base {
                     Some(b) if b.id == RBP => add(st.rbp, m.disp),
                     Some(b) if b.id == RSP => add(st.rsp, m.disp),
                     _ => None,
                 },
                 _ => None,
+            };
+            // MSVC's frame pointer points into the frame: `lea rbp, [rsp+0x20]`
+            if is(0, RSP, 64) {
+                st.rsp = v;
+            } else if is(0, RBP, 64) {
+                st.rbp = v;
+            } else {
+                st.r11 = v;
             }
         }
         _ => {
@@ -275,6 +356,7 @@ fn step(mut st: Stack, i: &Insn) -> Stack {
             }
         }
     }
+    st.rax = rax;
     st
 }
 
@@ -334,6 +416,12 @@ struct Lifter<'a> {
     /// [`stack_params`] of the functions of the binary asked about so far
     stack_params: HashMap<u64, usize>,
     go_stack: Option<std::sync::Arc<go_stack::Layout>>,
+    /// see [`stack_probes`]
+    probes: BTreeSet<u64>,
+    /// slots `push`ed in the current block since the last call
+    pushed: BTreeSet<i64>,
+    /// see [`call_cleanup`]
+    cleanup: HashMap<u64, i64>,
 }
 
 /// Imports that never return. The analysis only sees this for direct calls.
@@ -645,9 +733,14 @@ impl Lifter<'_> {
             Some(l) => ident(l),
             None => format!("g_{a:x}"),
         };
+        // see [`crate::globals`]
+        let ty = match crate::globals::widths(self.prog).get(&a) {
+            Some(bits) => format!("i{bits}, align {}", bits / 8),
+            None => "i8".into(),
+        };
         self.decls
             .entry(format!("g:{n}"))
-            .or_insert_with(|| format!("@\"{n}\" = external global i8 ; 0x{a:x}"));
+            .or_insert_with(|| format!("@\"{n}\" = external global {ty} ; 0x{a:x}"));
         format!("@\"{n}\"")
     }
 
@@ -1312,6 +1405,7 @@ impl Lifter<'_> {
             let off = match base {
                 Some(RSP) => self.st.rsp,
                 Some(RBP) if self.st.rbp.is_some() => self.st.rbp,
+                Some(R11) if self.st.r11.is_some() => self.st.r11,
                 _ => None,
             };
             if let Some(o) = off {
@@ -1592,7 +1686,12 @@ impl Lifter<'_> {
         let n = known.unwrap_or_else(|| match first {
             Some(first) if !tail => (0..MAX_STACK_ARGS)
                 .map(|k| first + step * k)
-                .take_while(|o| self.outgoing.contains_key(o) && !self.read_slots.contains(o))
+                .take_while(|o| {
+                    let stored = self.outgoing.contains_key(o) && !self.read_slots.contains(o);
+                    // pushed for this call: freed again right after it
+                    let freed = self.cur.and_then(|a| self.cleanup.get(&a)).copied();
+                    stored || self.pushed.contains(o) && freed.is_some_and(|n| *o < first + n)
+                })
                 .count(),
             _ => 0,
         });
@@ -1642,6 +1741,7 @@ impl Lifter<'_> {
             args.push(format!("{word} {v}"));
         }
         self.outgoing.clear();
+        self.pushed.clear();
         let custom = target.and_then(|tg| (self.abi.custom_clobbers)(&self.callee_name(tg)));
         let r = self.calc(format!("call {word} {callee}({})", args.join(", ")));
         if let Some(only) = custom {
@@ -1705,9 +1805,9 @@ impl Lifter<'_> {
         let name = format!("tail_{tg:x}_{}", self.tmp);
         let (out, flags) = (std::mem::take(&mut self.out), self.flags.take());
         let c = self.func_ref(tg);
-        let outgoing = self.outgoing.clone();
+        let (outgoing, pushed) = (self.outgoing.clone(), self.pushed.clone());
         self.call(c, Some(tg), true);
-        self.outgoing = outgoing;
+        (self.outgoing, self.pushed) = (outgoing, pushed);
         self.finish_tail_call(tg);
         let body = std::mem::replace(&mut self.out, out);
         self.flags = flags;
@@ -1761,7 +1861,9 @@ impl Lifter<'_> {
                 v
             });
         }
-        let ok = if m.starts_with('f') {
+        let ok = if self.probes.contains(&i.addr) {
+            Some(false)
+        } else if m.starts_with('f') {
             self.x87(m, i).map(|_| false)
         } else {
             parsed.and_then(|ops| {
@@ -1968,6 +2070,7 @@ impl Lifter<'_> {
                 let off = self.st.rsp? - 8;
                 let p = self.stack_ptr(off);
                 self.emit(format!("store i64 {v}, ptr {p}"));
+                self.pushed.insert(off);
             }
             "pop" => {
                 let p = self.stack_ptr(self.st.rsp?);
@@ -2435,7 +2538,7 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         frame_low: low,
         st: Stack {
             rsp: Some(0),
-            rbp: None,
+            ..Stack::default()
         },
         flags: None,
         unlifted: 0,
@@ -2454,6 +2557,9 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         outgoing: BTreeMap::new(),
         stack_params: HashMap::from([(f.addr, nstack)]),
         go_stack,
+        probes: stack_probes(f),
+        pushed: BTreeSet::new(),
+        cleanup: call_cleanup(f),
     };
     let fname = lf.func_ref(f.addr);
     let entry_args = lf.entry_args();
@@ -2555,10 +2661,8 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         lf.cur = None;
         lf.table_index = None;
         lf.outgoing.clear();
-        lf.st = heights.get(&b.start).copied().unwrap_or(Stack {
-            rsp: None,
-            rbp: None,
-        });
+        lf.pushed.clear();
+        lf.st = heights.get(&b.start).copied().unwrap_or_default();
         let n = b.insns.len();
         // fallthrough: the block that starts where this one ends
         let fall = b

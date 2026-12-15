@@ -109,6 +109,11 @@ pub trait Lang: Sync {
     fn c_strings(&self) -> bool {
         true
     }
+    /// Whether a global variable of known width is shown as a variable (`g`) rather than as a
+    /// cast pointer (`*(int *)&g`). The language's own rewriting may look for the latter.
+    fn typed_globals(&self) -> bool {
+        true
+    }
 }
 
 /// The convention of the platform: Microsoft x64 on Windows, System V elsewhere.
