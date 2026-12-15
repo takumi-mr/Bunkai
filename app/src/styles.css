@@ -212,3 +212,4 @@ header button.on { border-color: var(--acc); color: var(--acc); }
 .pl-node.cancelled { border-color: var(--yellow); }
 .pl-node.pending { opacity: .6; }
 .spinner.small { width: 10px; height: 10px; border-width: 2px; flex: none; }
+.badge { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; color: var(--acc); }

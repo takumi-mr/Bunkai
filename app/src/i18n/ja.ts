@@ -238,6 +238,10 @@ export const ja: typeof en = {
     cancelling: "中断中…",
     cancelTitle: "実行中のステップが終わった時点で解析を止める",
     cancelHint: "実行中のステップが終わると解析を止めます。",
+    background: "デコンパイラを準備中 {{pct}}%",
+    backgroundTitle: "全関数で共有する情報を求めています。その間も関数は表示できます。",
+    stopBackground: "準備を止める",
+    stopBackgroundTitle: "準備を止めます。以後は関数を 1 つずつデコンパイルします",
     none: "まだ何も解析していません",
     total: "合計 {{time}}",
     status: {

@@ -13,7 +13,7 @@ import { Listing } from "./components/Listing";
 import { OpenDialog, useOpener } from "./components/OpenDialog";
 import { PackageDialog } from "./components/PackageDialog";
 import { WorkspaceDialog } from "./components/WorkspaceDialog";
-import { PipelineOverlay } from "./components/PipelineView";
+import { PipelineBadge, PipelineOverlay } from "./components/PipelineView";
 import { PromptModal } from "./components/PromptModal";
 import { SymbolPanel } from "./components/SymbolPanel";
 import { findInsn } from "./insn";
@@ -171,6 +171,7 @@ export default function App() {
         <span>{s.cur ?? "—"}</span>
         <span>{s.func ? t("footer.inFunction", { name: s.func.name ?? s.func.addr }) : ""}</span>
         <span>{s.busy}</span>
+        <PipelineBadge />
         <span className="sp" />
         <span>{t(isTauri ? "footer.desktop" : "footer.browser")}</span>
       </footer>

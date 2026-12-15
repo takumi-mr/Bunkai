@@ -22,7 +22,7 @@ GUI と MCP は `Service` のメソッドを使い、CLI の一部は同じク�
 
 ### 構造体の共有と編集
 
-- `Table` は `bunkai-service::decompile` が言語ごとに一度だけ作り、`Program.artifacts` に置きます。LLVM の最適化は並列、`facts` はアドレス順に逐次で行います（引数の数の推定が呼び出し順に依存するため、出力を毎回同じにする）。`SHARE_LIMIT` を超えるバイナリは関数ごとに解きます。
+- `Table` は `bunkai-service::decompile` が言語ごとに一度だけ作り、`Program.artifacts` に置きます。LLVM の最適化は並列、`facts` はアドレス順に逐次で行います（引数の数の推定が呼び出し順に依存するため、出力を毎回同じにする）。`SHARE_LIMIT` を超えるバイナリは、要求に応じた求め方では関数ごとに解きます。
 - ユーザーの編集（`structs::Edit`、`Annotations.structs`）は、`s1` のような番号ではなく「関数のアドレスと変数名」の組（`sites`）に紐付けます。解析が変わって番号がずれても、同じ構造体に適用されます。
 - デコンパイル表示の構造体宣言から、名前、型、バイトオフセットを指定してフィールドを追加できます。ほかのフィールドと重なる指定はエラーになります。追加したフィールドの型を空にして確定すると削除できます。
 
@@ -30,6 +30,11 @@ GUI と MCP は `Service` のメソッドを使い、CLI の一部は同じク�
 
 - [progress.rs](src/progress.rs) の `Progress` が、ファイルを開く間のノード（`load`、パスごと、`signatures`）の状態と所要時間を持ちます。`GET /api/pipeline` が読み、`POST /api/pipeline/cancel` が中断を求めます。どちらもセッションのロックを取らないので、開く処理の最中にも答えます。
 - 中断はパスの境目で効きます（`bunkai-core` の `PassObserver`）。中断された開く処理は `cancelled` のエラーで終わります（[ADR-0038](../../docs/adr/0038-show-the-analysis-as-a-pipeline-with-progress-and-cancel.md)）。
+
+### デコンパイラの準備
+
+- 全関数から求める共有の情報（構造体・戻り値の型）は、`with_background_decompile` で作った `Service`（サーバーとデスクトップアプリ）ではファイルを開いた後に裏のスレッドで 64 関数ずつ進めます。その間のデコンパイルは関数ごとの経路で答えるので、最初の関数を待たせません。終わると共有の情報を使います。
+- CLI とテストは従来どおり、最初の要求で最後まで求めます。`SHARE_LIMIT` を超えるバイナリは、裏の準備でだけ共有します（各関数の AST は保持しません）（[ADR-0039](../../docs/adr/0039-prepare-the-decompiler-in-the-background.md)）。
 
 ### プロジェクト
 
