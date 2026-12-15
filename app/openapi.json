@@ -815,6 +815,57 @@
         }
       }
     },
+    "/api/settings": {
+      "get": {
+        "summary": "Desktop only: the app's settings.",
+        "operationId": "settings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Settings"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Desktop only: replace the app's settings. The answer is what was kept.",
+        "operationId": "saveSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Settings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Settings"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/startup_file": {
       "get": {
         "summary": "Desktop only: the file given on the command line (`bunkai-app <file>`).",
@@ -1263,6 +1314,78 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/PathRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Workspace"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/remove": {
+      "post": {
+        "summary": "Desktop only: take a file out of the open workspace.",
+        "operationId": "removeFromWorkspace",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IdRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Workspace"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspace/replace": {
+      "post": {
+        "summary": "Desktop only: put a new version of a workspace file in its place.",
+        "operationId": "replaceInWorkspace",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceRequest"
               }
             }
           },
@@ -2909,6 +3032,22 @@
           }
         }
       },
+      "ReplaceRequest": {
+        "type": "object",
+        "required": [
+          "id",
+          "path"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "the file that takes its place"
+          }
+        }
+      },
       "Resolved": {
         "type": "object",
         "required": [
@@ -3000,6 +3139,25 @@
           },
           "write": {
             "type": "boolean"
+          }
+        }
+      },
+      "Settings": {
+        "type": "object",
+        "properties": {
+          "recent_limit": {
+            "type": "integer",
+            "description": "How many of them are kept.",
+            "default": 8,
+            "minimum": 0
+          },
+          "recent_workspaces": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Workspace directories, the one opened last first.",
+            "default": []
           }
         }
       },

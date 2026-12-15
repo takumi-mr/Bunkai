@@ -3,7 +3,7 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import createClient from "openapi-fetch";
 import type { paths } from "./schema";
-import type { CallGraph, RawOptions, StructChange } from "./types";
+import type { CallGraph, RawOptions, Settings, StructChange } from "./types";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -91,6 +91,13 @@ export const api = {
   addToWorkspace: (path: string, raw?: RawOptions) => body(client.POST("/api/workspace/add", { body: { path, raw } })),
   /** open another file of the open workspace */
   selectWorkspaceFile: (id: string) => body(client.POST("/api/workspace/select", { body: { id } })),
+  /** remove a file from the open workspace; the files that describe it go too */
+  removeFromWorkspace: (id: string) => body(client.POST("/api/workspace/remove", { body: { id } })),
+  /** put a new version of a workspace file in its place (the id and the annotations stay) */
+  replaceInWorkspace: (id: string, path: string) => body(client.POST("/api/workspace/replace", { body: { id, path } })),
+  /** the app's settings: the defaults outside the desktop app */
+  settings: async () => (isTauri ? await body(client.GET("/api/settings")) : null),
+  saveSettings: (settings: Settings) => body(client.PUT("/api/settings", { body: settings })),
   projectSave: (path: string) => body(client.POST("/api/project_save", { body: { path } })),
   projectLoad: (path: string) => body(client.POST("/api/project_load", { body: { path } })),
 };

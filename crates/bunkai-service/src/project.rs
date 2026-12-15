@@ -345,6 +345,79 @@ impl Project {
         self.add(&target, role, None, raw)
     }
 
+    /// Whether the project's own directory holds the file (a copy made by `import`),
+    /// as opposed to a file that is only referred to.
+    fn owns(&self, e: &Entry) -> bool {
+        let path = Path::new(&e.path);
+        path.is_relative()
+            && !path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+    }
+
+    /// Take a file out of the project, with the debug files that describe it, its
+    /// annotations and its cached results. The file itself is deleted only when the project
+    /// holds the copy; a file that is only referred to stays where it is.
+    /// Returns the ids that were removed.
+    pub fn remove(&mut self, id: &str) -> Result<Vec<String>> {
+        self.entry(id)?;
+        let gone: Vec<Entry> = self
+            .manifest
+            .files
+            .iter()
+            .filter(|e| e.id == id || e.of.as_deref() == Some(id))
+            .cloned()
+            .collect();
+        // the manifest goes first: a half-removed file is a stray file, not a broken project
+        self.manifest
+            .files
+            .retain(|e| !gone.iter().any(|g| g.id == e.id));
+        self.save()?;
+        for e in &gone {
+            if valid_id(&e.id) {
+                let _ = std::fs::remove_dir_all(self.dir.join("files").join(&e.id));
+                let _ = std::fs::remove_file(self.cache_path(e));
+                let _ = std::fs::remove_file(
+                    self.dir
+                        .join("cache")
+                        .join(format!("{}.analysis.msgpack", e.id)),
+                );
+            }
+            if self.owns(e) {
+                let _ = std::fs::remove_file(self.file_path(e));
+            }
+        }
+        Ok(gone.into_iter().map(|e| e.id).collect())
+    }
+
+    /// Put a new version of a file in place of the one the project holds. Its id,
+    /// role, annotations and load options stay; the cached results are rebuilt because the
+    /// file's hash changed. Only a copy the project holds can be replaced.
+    pub fn replace(&self, id: &str, file: &Path) -> Result<&Entry> {
+        let e = self.entry(id)?.clone();
+        if !self.owns(&e) {
+            return Err(Error::bad(format!(
+                "{} is outside the project: remove it and add the new file",
+                e.path
+            )));
+        }
+        if !file.is_file() {
+            return Err(Error::not_found(format!("no file at {}", file.display())));
+        }
+        let target = self.file_path(&e);
+        let same = matches!(
+            (std::fs::canonicalize(file), std::fs::canonicalize(&target)),
+            (Ok(a), Ok(b)) if a == b
+        );
+        if !same {
+            let dir = target.parent().unwrap_or(Path::new("."));
+            let tmp = tempfile::NamedTempFile::new_in(dir).map_err(|err| io(dir, err))?;
+            std::fs::copy(file, tmp.path()).map_err(|err| io(file, err))?;
+            tmp.persist(&target).map_err(|err| io(&target, err.error))?;
+        }
+        self.entry(id)
+    }
+
     /// The cached results of a file, if they still describe it.
     pub fn cached(&self, e: &Entry) -> Option<Cached> {
         let cached = self.read_summary(e)?;
