@@ -1921,6 +1921,40 @@ mod datamodel_tests {
     }
 
     #[test]
+    fn the_file_corrects_what_the_architecture_gets_wrong() {
+        let model = |s: &str, edit: &dyn Fn(&mut Program)| {
+            let mut p = program(s);
+            edit(&mut p);
+            decompile::model_for(&p)
+        };
+        // x32: x86-64 code in a 32-bit ELF class has 32-bit `long` and pointers
+        let x32 = model("hello_x64.elf", &|p| p.bin.info.bits = 32);
+        assert_eq!((x32.name, x32.pointer), ("ilp32", 32));
+        // Cygwin and MSYS2: a 64-bit PE with a POSIX layer is LP64 (wchar_t stays 16 bits)
+        let cyg = |dll: &'static str| {
+            model("hello.exe", &move |p| {
+                p.bin.info.libraries.push(dll.to_string())
+            })
+        };
+        for dll in ["cygwin1.dll", "MSYS-2.0.dll"] {
+            let m = cyg(dll);
+            assert_eq!((m.name, m.wchar), ("lp64", 2), "{dll}");
+        }
+        // MinGW-w64 keeps the Windows ABI, so GNU ld changes nothing
+        let mingw = model("hello.exe", &|p| p.bin.toolchain.linker = Some((2, 41)));
+        assert_eq!(mingw.name, "llp64");
+        // a file for another OS gets no names from the layouts of Linux libraries
+        let linux = |abi| {
+            model("hello_x64.elf", &move |p| {
+                p.bin.info.libraries = vec!["libc.so.6".into()];
+                p.bin.toolchain.os_abi = Some(abi);
+            })
+        };
+        assert!(linux(3).layouts.is_some());
+        assert!(linux(9).layouts.is_none());
+    }
+
+    #[test]
     fn language_is_detected_and_can_be_chosen() {
         let p = program("hello_x64.elf");
         // a plain C binary stays C; unknown names are refused; a choice wins over detection

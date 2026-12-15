@@ -633,20 +633,45 @@ pub fn layouts_for(
     }
 }
 
+/// The data model of a program, from what its file says.
+///
+/// The format and the architecture decide it ([ADR-0009]); the evidence below corrects
+/// the cases they get wrong:
+/// - an ELF file says its word size in its class, which the architecture does not: x32
+///   (`-mx32`, x86-64 code with 32-bit `long` and pointers), AArch64 ILP32 and MIPS n32
+///   are ILP32;
+/// - a 64-bit PE file that imports the POSIX layer of Cygwin or MSYS2 is LP64, not LLP64
+///   (`wchar_t` stays 16 bits). MinGW-w64 keeps the Windows ABI, so it is LLP64 as well.
+///
+/// [ADR-0009]: ../../../docs/adr/0009-decide-the-data-model-from-format-and-arch.md
 pub fn model_for(p: &Program) -> DataModel {
-    use bunkai_core::{Arch, Format};
+    use bunkai_core::{Arch, Format, PeEnvironment};
     let i = &p.bin.info;
     let windows = i.format == Format::Pe;
-    let m = match (i.arch.default_bits().unwrap_or(i.bits), windows) {
-        (64, true) => DataModel::LLP64,
-        (64, false) => DataModel::LP64,
-        (_, true) => DataModel {
+    let bits = if i.format == Format::Elf {
+        i.bits
+    } else {
+        i.arch.default_bits().unwrap_or(i.bits)
+    };
+    let cygwin = windows && p.bin.toolchain.pe_environment(&i.libraries) == PeEnvironment::Cygwin;
+    let m = match (bits, windows, cygwin) {
+        (64, true, false) => DataModel::LLP64,
+        (64, true, true) => DataModel {
+            wchar: 2,
+            ..DataModel::LP64
+        },
+        (64, false, _) => DataModel::LP64,
+        (_, true, _) => DataModel {
             wchar: 2,
             ..DataModel::ILP32
         },
         _ => DataModel::ILP32,
     };
-    let layouts = layouts_for(i.format, i.arch, &i.libraries, &p.bin.symbol_versions);
+    let layouts = if p.bin.toolchain.is_linux_elf() {
+        layouts_for(i.format, i.arch, &i.libraries, &p.bin.symbol_versions)
+    } else {
+        None
+    };
     let m = DataModel { layouts, ..m };
     m.with_char_signed(match i.arch {
         Arch::Arm | Arch::Thumb | Arch::Arm64 => windows || i.format == Format::MachO,

@@ -947,6 +947,19 @@ fn main() -> Result<()> {
             if !i.libraries.is_empty() {
                 println!("Libraries: {}", i.libraries.join(", "));
             }
+            let t = &p.bin.toolchain;
+            if let Some(abi) = t.os_abi {
+                println!("OS ABI:    {}", bunkai_core::os_abi_name(abi));
+            }
+            if !t.compilers.is_empty() {
+                println!("Compiler:  {}", t.compilers.join("; "));
+            }
+            if let Some((major, minor)) = t.linker {
+                println!(
+                    "Linker:    {major}.{minor} ({:?})",
+                    t.pe_environment(&i.libraries)
+                );
+            }
             println!(
                 "\n{:<28} {:>18} {:>10} {:>10}  perm",
                 "section", "address", "size", "offset"

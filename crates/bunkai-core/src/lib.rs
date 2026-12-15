@@ -20,7 +20,9 @@ pub mod strings;
 
 pub use analysis::{AnalysisSnapshot, Artifacts, BasicBlock, Function, Program, Xref, XrefKind};
 pub use disasm::{Flow, Insn, JumpTable};
-pub use loader::{Arch, Binary, Endian, ExternalArch, Format, LoadOptions};
+pub use loader::{
+    Arch, Binary, Endian, ExternalArch, Format, LoadOptions, PeEnvironment, Toolchain, os_abi_name,
+};
 pub use plugin::{
     AnalysisPass, ArchPlugin, CodeDecoder, LoaderPlugin, PluginInfo, PluginKind, PluginRegistry,
 };

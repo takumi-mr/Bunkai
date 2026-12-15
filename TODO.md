@@ -109,7 +109,7 @@
 - [ ] 🟢 構造体の編集を広げる：変数の型を別の構造体に付け替える、CLI の `decompile` と MCP からの利用
 - [ ] 🟢 既知の関数のポインタ戻り値以外を手がかりにしたフィールド型、構造体の配列、固定長配列の復元
 - [ ] 🟢 最初のデコンパイルを待たせない（今は全関数を解析してから表示する。ファイルを開いた時点で裏で進め、`SHARE_LIMIT` を超えるバイナリでも共有できるようにする）
-- [ ] 🟢 データモデルの判定材料を増やす（`.comment` のコンパイラ、PE のリンカ版、ELF の OS ABI。MinGW や Cygwin、`-mabi=ilp32` の x32 などの例外）
+- [ ] 🟢 データモデルの判定の残り：Cygwin / MSYS2 は `cygwin1.dll` / `msys-2.0.dll` の import で判定するが、実物の PE で確認していない（Cygwin 環境がない）。`.comment` のコンパイラは `bunkai info` に出すだけで、判定には使っていない（x32 以外の `-mabi` の例外は ELF クラスで足りる。他に使い道が見つかれば足す）
 - [ ] 🟢 カタログの拡充：プロトタイプ（`va_list` やワイド文字を取る `printf` 系、POSIX の残り、macOS / Darwin、Linux 固有、C++ 標準ライブラリ、Windows API の残り）、対象 OS による絞り込み、カタログ一覧の CLI / API / GUI 表示
 - [ ] 🟡 型ライブラリ：`struct stat` や `FILE`、Windows の構造体の定義（フィールドの名前・型・オフセット）をカタログに持ち、`p->field_8` を `st->st_size` のように表示する
   - 申し送り：版ごとの管理は入った（`catalog/types/` に 1 ファイル 1 版、`catalog.rs` の `find_struct` が `library` / `arch` / `version` で選ぶ。版を指定しないと同じ arch で最新の版、指定した版がなければ別の版から推定しない）。

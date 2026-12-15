@@ -85,6 +85,30 @@ pub(crate) fn dwarf(e: &elf::Elf, data: &[u8]) -> crate::debuginfo::DebugInfo {
     crate::debuginfo::read_dwarf(section, e.little_endian)
 }
 
+/// The strings of the `.comment` section: one for each compiler (and linker) that
+/// wrote into the file, without repeats.
+fn comment_compilers(e: &elf::Elf, data: &[u8]) -> Vec<String> {
+    let Some(section) = e
+        .section_headers
+        .iter()
+        .find(|s| e.shdr_strtab.get_at(s.sh_name) == Some(".comment"))
+    else {
+        return vec![];
+    };
+    let start = section.sh_offset as usize;
+    let Some(bytes) = data.get(start..start.saturating_add(section.sh_size as usize)) else {
+        return vec![];
+    };
+    let mut out: Vec<String> = vec![];
+    for s in bytes.split(|&b| b == 0) {
+        let s = String::from_utf8_lossy(s).trim().to_string();
+        if !s.is_empty() && !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
 fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
     use elf::header::*;
     use elf::section_header::*;
@@ -115,6 +139,8 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
     };
     let mut b = empty(path, Format::Elf, arch, endian, bits, entry);
     b.info.libraries = e.libraries.iter().map(|s| s.to_string()).collect();
+    b.toolchain.os_abi = Some(e.header.e_ident[EI_OSABI]);
+    b.toolchain.compilers = comment_compilers(e, data);
     if let Some(needs) = &e.verneed {
         let mut versions = vec![];
         for need in needs.iter() {

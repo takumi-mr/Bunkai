@@ -707,6 +707,7 @@ fn synthetic_go_elf(arch: Arch, code: Vec<u8>, syms: Vec<(u64, &str, u64)>) -> P
             libraries: vec![],
         },
         symbol_versions: vec![],
+        toolchain: Default::default(),
         arm_modes: vec![],
         handlers: vec![],
         jvm: None,
