@@ -1,4 +1,4 @@
-use bunkai_decomp::{DataModel, Options, decompile, structs};
+use bunkai_decomp::{DataModel, Layouts, Options, decompile, structs};
 
 /// The decompiled functions of an IR module, structures recovered.
 fn c(ir: &str) -> String {
@@ -493,7 +493,7 @@ fn recovered(ir: &str, model: &DataModel) -> String {
 #[test]
 fn a_library_buffer_takes_the_catalog_field_names() {
     let model = DataModel {
-        layouts: Some(("glibc", "x86_64")),
+        layouts: Some(Layouts::new("glibc", "x86_64")),
         ..DataModel::LP64
     };
     let out = recovered(PROBE, &model);
@@ -507,7 +507,7 @@ fn the_catalog_layout_is_used_only_for_its_target() {
     // another architecture has other offsets; without a target nothing is known
     for model in [
         DataModel {
-            layouts: Some(("glibc", "aarch64")),
+            layouts: Some(Layouts::new("glibc", "aarch64")),
             ..DataModel::LP64
         },
         DataModel::LP64,
@@ -523,7 +523,7 @@ fn an_offset_the_layout_lacks_keeps_the_catalog_out() {
     // offset 4 is not a field of `struct stat`, so the layout is not this one
     let ir = PROBE.replace("add i64 %rsi, 24", "add i64 %rsi, 4");
     let model = DataModel {
-        layouts: Some(("glibc", "x86_64")),
+        layouts: Some(Layouts::new("glibc", "x86_64")),
         ..DataModel::LP64
     };
     let out = recovered(&ir, &model);
@@ -554,7 +554,7 @@ define i64 @probe(i64 %rdi) {
 
 fn glibc() -> DataModel {
     DataModel {
-        layouts: Some(("glibc", "x86_64")),
+        layouts: Some(Layouts::new("glibc", "x86_64")),
         ..DataModel::LP64
     }
 }

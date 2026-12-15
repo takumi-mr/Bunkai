@@ -46,6 +46,9 @@
 //! 8 st_ino : ino_t
 //! ```
 //!
+//! `@since` (optional) is the first version of the library whose layouts the file
+//! describes; the file holds until the next one of the library takes over.
+//!
 //! A field line is `offset name : type`, and a structure runs until the next `struct`
 //! line. Offsets are written out instead of derived, because the layout depends on the
 //! build, not on the C rules alone.
@@ -75,6 +78,10 @@ pub struct TypeLibrary {
     pub name: String,
     /// the version as the file writes it (`2.39`); compared number by number
     pub version: String,
+    /// the first version whose layouts this build describes (`@since`); the build
+    /// holds until the next build of the library takes over. The version itself when
+    /// the file does not say.
+    pub since: String,
     pub description: String,
     /// operating systems whose binaries use it; `any` for all of them
     pub os: Vec<String>,
@@ -188,9 +195,12 @@ pub fn type_libraries() -> &'static [TypeLibrary] {
 
 /// The layout of structure `name` in library `library`.
 ///
-/// `arch` and `version` narrow the builds to consider; `None` takes any. An
-/// architecture of `any` matches every request. Without a version, the newest build
-/// that has the structure is taken. A layout is never guessed from another build.
+/// `arch` narrows the builds to those for that architecture (`any` matches every
+/// request); `None` takes any. `version` is the version of the library that the
+/// target uses: the build in effect for it is the one with the newest `@since` that is
+/// not newer than it. A version older than every build, or none for the structure,
+/// gives `None`; a layout is never guessed from a newer build. Without a version, the
+/// newest build that has the structure is taken.
 pub fn find_struct(
     library: &str,
     arch: Option<&str>,
@@ -207,13 +217,14 @@ fn select_struct<'a>(
     version: Option<&str>,
     name: &str,
 ) -> Option<&'a StructDef> {
+    let wanted = version.map(version_key);
     libs.iter()
         .filter(|l| l.name == library)
         .filter(|l| arch.is_none_or(|a| l.arch == a || l.arch == "any"))
-        .filter(|l| version.is_none_or(|v| l.version == v))
+        .filter(|l| wanted.as_ref().is_none_or(|w| version_key(&l.since) <= *w))
         .filter_map(|l| {
             let s = l.structs.iter().find(|s| s.name == name)?;
-            Some((version_key(&l.version), s))
+            Some((version_key(&l.since), s))
         })
         .max_by(|a, b| a.0.cmp(&b.0))
         .map(|(_, s)| s)
@@ -238,6 +249,7 @@ pub fn parse_types(text: &str) -> TypeLibrary {
             match key {
                 "name" => lib.name = value.to_string(),
                 "version" => lib.version = value.to_string(),
+                "since" => lib.since = value.to_string(),
                 "description" => lib.description = value.to_string(),
                 "os" => lib.os = value.split(',').map(|s| s.trim().to_string()).collect(),
                 "arch" => lib.arch = value.to_string(),
@@ -267,6 +279,9 @@ pub fn parse_types(text: &str) -> TypeLibrary {
         }
     }
     lib.structs.extend(current);
+    if lib.since.is_empty() {
+        lib.since = lib.version.clone();
+    }
     lib
 }
 
@@ -421,6 +436,29 @@ mod tests {
         // an architecture of `any` matches every request
         assert!(select_struct(&libs, "g", Some("riscv64"), None, "t").is_some());
         assert!(select_struct(&libs, "g", None, None, "missing").is_none());
+    }
+
+    #[test]
+    fn a_build_holds_from_its_since_until_the_next_one() {
+        let libs = [
+            parse_types("@name g\n@version 2.39\n@since 2.28\nstruct s 8\n0 old : int\n"),
+            parse_types("@name g\n@version 3.1\nstruct s 8\n0 new : int\n"),
+        ];
+        let at = |v: &str| {
+            select_struct(&libs, "g", None, Some(v), "s").map(|s| s.fields[0].name.as_str())
+        };
+        assert_eq!(libs[0].since, "2.28");
+        // the version itself is the default
+        assert_eq!(libs[1].since, "3.1");
+        assert_eq!(at("2.27.9"), None);
+        assert_eq!(at("2.28"), Some("old"));
+        // a patch release and an older number of components compare as numbers
+        assert_eq!(at("2.28.0"), Some("old"));
+        assert_eq!(at("2.2.5"), None);
+        assert_eq!(at("2.39.0"), Some("old"));
+        assert_eq!(at("3.0"), Some("old"));
+        assert_eq!(at("3.1"), Some("new"));
+        assert_eq!(at("10.0"), Some("new"));
     }
 
     #[test]

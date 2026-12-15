@@ -115,8 +115,10 @@
   - 申し送り：版ごとの管理は入った（`catalog/types/` に 1 ファイル 1 版、`catalog.rs` の `find_struct` が `library` / `arch` / `version` で選ぶ。版を指定しないと同じ arch で最新の版、指定した版がなければ別の版から推定しない）。
   - 申し送り：`stat` / `fstat` / `lstat` の引数（`struct stat *`）から構造体に名前を当てる。対象は `DataModel.layouts` が決まるバイナリだけ（ELF・x86-64・`libc.so.6` に動的リンク）。静的リンクのバイナリや他の arch では当てない。OS は見ていない（ELF の OS ABI を読んでいないので、FreeBSD の x86-64 でも当たりうる。オフセットの照合で、構造体にない位置の読み書きがあれば当てない）。
   - 申し送り：呼び出しに渡すバッファがスタックフレームのローカル変数（`struct stat st;`）のときは、`frame_structs`（`structs.rs`）が `struct stat stat_buf;` と `stat_buf.st_size` に書き換える。ポインタ変数（`v = frame` のように別名を作った形）に入れた場合は、これまでのポインタの経路になる。バッファへの書き込み・別の関数への受け渡し・フィールド全体でない読み出しがあれば書き換えない。
-  - 申し送り：オフセットは gcc（glibc 2.39 の Docker）の `offsetof` で全フィールドを照合した。`docker:regress` は `stat` を呼ぶ gcc 製の x86-64 ELF を含めて、失敗 0・未定義変数 0。そのバイナリは `samples/` に入れていない
-  - 残り：版の選び方。`GLIBC_` のシンボル版などから libc の版を決めて `find_struct` に渡す（今は arch だけで最新の版）。musl・aarch64・macOS の版を入れる。
+  - 申し送り：オフセットは gcc（glibc 2.39 と 2.28 の Docker）の `offsetof` で全フィールドを照合した。`docker:regress` は `stat` を呼ぶ gcc 製の x86-64 ELF を含めて、失敗 0・未定義変数 0。そのバイナリは `samples/` に入れていない
+  - 申し送り：版の判定が入った。ELF の `DT_VERNEED` から `Binary.symbol_versions`（`GLIBC_2.34` など）を読み、最も新しい `GLIBC_x.y` を `DataModel.layouts` の `version` にする（`decompile::glibc_version`）。カタログの各ファイルは `@since`（その版から有効。次のファイルが引き継ぐまで続く）を持ち、`find_struct` は版に対して有効なファイルを選ぶ。`@since` より古い版しか分からない場合は当てない
+  - 申し送り：シンボルの版は「その版以降でリンクした」という下限で、実際にリンクした版ではない。`GLIBC_2.2.5` だけを要求するバイナリ（古い版でビルドしたもの）は `@since 2.28` に届かず、名前が付かない。x86-64 の `struct stat` は 2.28 と 2.39 で同じだと実測したが、それより古い版は確認していない。静的リンクのバイナリは版を判定できない（`.rodata` の `glibc 2.xx` のような文字列は読んでいない）
+  - 残り：musl・aarch64・macOS の版を入れる。musl は `libc.so.6` を持たないので、判定の材料（`ld-musl-*.so.1` の `DT_NEEDED`）を足す
   - 残り：`FILE` は不透明な型として扱う。構造体の名前は、同じ名前の変数が複数あるときは `stat_2` のように付く
 
 ### 言語ごとの復元
@@ -252,7 +254,8 @@
 - [ ] 🟡 プログラム自身の関数に解放済みのポインタを渡す場合（今は確信度 0.4）に、シグネチャの推定で引数の数を確かめて確信度を上げる
 - [ ] 🟡 確保の大きさが定数でないヒープへの書き込み（CWE-122）、加算などほかの整数オーバーフロー（CWE-190）
 - [ ] 🟢 Java / Android（解析 IR に下ろしてから）：SQL・コマンドの注入、安全でないデシリアライズ、埋め込まれた鍵、証明書検証の無効化、公開されたコンポーネント
-- [ ] 🟢 防御機構の確認（NX、PIE、スタックカナリア、RELRO、CFG）と、GUI の結果一覧
+- [ ] 🟡 防御機構の確認（`checksec` 相当：NX、PIE、スタックカナリア、RELRO、FORTIFY、CFG など）と、CLI・API・GUI の結果一覧
+  - 申し送り：型ライブラリの版の判定（`Binary.symbol_versions`）とは別の作業として後回しにした。材料は、ELF が `PT_GNU_STACK`（NX）・`ET_DYN`（PIE）・`PT_GNU_RELRO` と `DT_BIND_NOW` / `DF_BIND_NOW`（RELRO の full / partial）・`__stack_chk_fail` のインポート（カナリア）・`*_chk` のインポート（FORTIFY）・`DT_RPATH` / `DT_RUNPATH`・`.note.gnu.property`（CET / BTI）。PE は `DllCharacteristics`（DEP・ASLR・CFG・SafeSEH・`/GS` のクッキー）。Mach-O は PIE フラグと `___stack_chk_fail`。結果は脆弱性の検出結果（`bunkai-vuln`）とは別の一覧にする
 - [ ] 🟢 LLM による検出結果の絞り込み（根拠を渡して誤検出の候補を示す。検出結果は消さない）
 
 ## アプリ / UI

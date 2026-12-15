@@ -115,6 +115,19 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
     };
     let mut b = empty(path, Format::Elf, arch, endian, bits, entry);
     b.info.libraries = e.libraries.iter().map(|s| s.to_string()).collect();
+    if let Some(needs) = &e.verneed {
+        let mut versions = vec![];
+        for need in needs.iter() {
+            for aux in (&need).into_iter() {
+                if let Some(name) = e.dynstrtab.get_at(aux.vna_name) {
+                    versions.push(name.to_string());
+                }
+            }
+        }
+        versions.sort();
+        versions.dedup();
+        b.symbol_versions = versions;
+    }
     // ET_REL objects have all sections at address 0; lay them out sequentially.
     let relocatable = e.header.e_type == ET_REL;
     let mut next_rel_addr: u64 = 0x10000;

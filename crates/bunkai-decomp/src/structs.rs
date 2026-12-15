@@ -909,8 +909,13 @@ impl Table {
     /// the catalog and the class reaches only offsets that the layout has.
     fn known(&self, k: usize, model: &DataModel) -> Option<&'static StructDef> {
         let class = &self.classes[k];
-        let (library, arch) = model.layouts?;
-        let known = catalog::find_struct(library, Some(arch), None, class.hint?)?;
+        let layouts = model.layouts?;
+        let known = catalog::find_struct(
+            layouts.library,
+            Some(layouts.arch),
+            layouts.version_text().as_deref(),
+            class.hint?,
+        )?;
         class
             .layout
             .keys()
@@ -1239,9 +1244,10 @@ impl Region {
 /// (`stat_buf.st_size`). A region stays as it is when anything else touches it: a
 /// store, an address handed elsewhere, a read that is not a whole field.
 pub fn frame_structs(f: &mut Function, model: &DataModel) {
-    let Some((library, arch)) = model.layouts else {
+    let Some(layouts) = model.layouts else {
         return;
     };
+    let version = layouts.version_text();
     let frames: HashSet<String> = f
         .locals
         .iter()
@@ -1276,7 +1282,12 @@ pub fn frame_structs(f: &mut Function, model: &DataModel) {
                     for (i, a) in args.iter().enumerate() {
                         if let Some((v, k)) = frame_address(a, &frames)
                             && let Some(tag) = proto::struct_param(name, i)
-                            && let Some(def) = catalog::find_struct(library, Some(arch), None, tag)
+                            && let Some(def) = catalog::find_struct(
+                                layouts.library,
+                                Some(layouts.arch),
+                                version.as_deref(),
+                                tag,
+                            )
                         {
                             regions.push((
                                 Region {
