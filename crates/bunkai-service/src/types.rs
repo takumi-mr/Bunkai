@@ -810,3 +810,13 @@ pub struct PipelineState {
     pub label: String,
     pub nodes: Vec<PipelineNode>,
 }
+
+/// What editing a function changed.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct FunctionEdited {
+    pub addr: String,
+    /// the functions of the program now
+    pub functions: usize,
+    /// the passes that ran again because of the edit; the others kept their results
+    pub reran: Vec<String>,
+}

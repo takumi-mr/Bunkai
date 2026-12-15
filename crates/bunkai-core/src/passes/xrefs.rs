@@ -17,6 +17,9 @@ impl AnalysisPass for XrefsPass {
         &["xrefs"]
     }
     fn run(&self, p: &mut Program) -> Result<(), String> {
+        // the table is made again from all functions, also when a function was edited
+        p.xrefs_to.clear();
+        p.xrefs_from.clear();
         let mut xs = Vec::new();
         for f in p.functions.values() {
             for i in f.insns() {

@@ -23,7 +23,7 @@ export const en = {
     importTitle: "Load annotations",
     export: "Export",
     exportTitle: "Save annotations",
-    help: "G: go to · N: rename · ; : comment · Space: listing/graph · Enter/dbl-click: follow · Esc: back · ↑↓: move",
+    help: "G: go to · N: rename · P: define function · U: undefine function · ; : comment · Space: listing/graph · Enter/dbl-click: follow · Esc: back · ↑↓: move",
     annotationFile: "Bunkai annotations",
     saved: "annotations saved",
     loaded: "annotations loaded",
@@ -270,6 +270,11 @@ export const en = {
     section: "section {{name}}  [{{start}} – {{end}})",
     prev: "◀ prev",
     next: "next ▶",
+  },
+  function: {
+    defining: "defining a function at {{addr}}…",
+    undefining: "removing the function at {{addr}}…",
+    edited: "done; ran again: {{passes}}",
   },
   prompt: {
     rename: "Rename {{target}}",

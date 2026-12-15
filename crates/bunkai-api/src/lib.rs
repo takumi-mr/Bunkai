@@ -128,6 +128,11 @@ struct UploadQuery {
 }
 
 #[derive(Deserialize, ToSchema)]
+struct FunctionRequest {
+    addr: String,
+}
+
+#[derive(Deserialize, ToSchema)]
 struct RenameRequest {
     addr: String,
     /// empty restores the default name
@@ -335,6 +340,26 @@ async fn image(State(s): State<St>) -> Reply<Image> {
     responses((status = 200, body = Resolved), (status = "default", body = ErrorBody)))]
 async fn resolve(State(s): State<St>, Query(q): Query<ResolveQuery>) -> Reply<Resolved> {
     reply(s.svc.resolve(&q.q))
+}
+
+#[utoipa::path(post, path = "/api/function/define", operation_id = "defineFunction",
+    request_body = FunctionRequest,
+    responses((status = 200, body = FunctionEdited), (status = "default", body = ErrorBody)))]
+async fn define_function(
+    State(s): State<St>,
+    Json(r): Json<FunctionRequest>,
+) -> Reply<FunctionEdited> {
+    blocking(move || s.svc.define_function(&r.addr)).await
+}
+
+#[utoipa::path(post, path = "/api/function/undefine", operation_id = "undefineFunction",
+    request_body = FunctionRequest,
+    responses((status = 200, body = FunctionEdited), (status = "default", body = ErrorBody)))]
+async fn undefine_function(
+    State(s): State<St>,
+    Json(r): Json<FunctionRequest>,
+) -> Reply<FunctionEdited> {
+    blocking(move || s.svc.undefine_function(&r.addr)).await
 }
 
 #[utoipa::path(post, path = "/api/rename", operation_id = "rename", request_body = RenameRequest,
@@ -565,6 +590,8 @@ fn routes(desktop: bool) -> OpenApiRouter<St> {
         .routes(routes!(protections))
         .routes(routes!(pipeline))
         .routes(routes!(cancel_pipeline))
+        .routes(routes!(define_function))
+        .routes(routes!(undefine_function))
         .routes(routes!(vulns))
         .routes(routes!(vulns_sarif))
         .routes(routes!(symbols))

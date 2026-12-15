@@ -69,6 +69,8 @@ interface State {
   showToast(msg: string, ms?: number): void;
   ask(title: string, value?: string, hint?: string): Promise<string | null>;
   renameAt(): Promise<void>;
+  /** say that a function starts at the current address (`true`), or that the current function is none */
+  editFunction(defined: boolean): Promise<void>;
   /** name the variable kept in a stack slot of the current function */
   renameVar(slot: string, current: string): Promise<void>;
   /** name a recovered structure of the current function, or one of its fields, or retype a field */
@@ -244,6 +246,21 @@ export const useStore = create<State>((set, get) => ({
     );
   },
 
+  async editFunction(defined) {
+    const { cur, func } = get();
+    const target = defined ? cur : func?.addr;
+    if (!target) return;
+    get().setBusy(i18n.t(defined ? "function.defining" : "function.undefining", { addr: target }));
+    try {
+      const r = defined ? await api.defineFunction(target) : await api.undefineFunction(target);
+      await get().loadAll();
+      get().showToast(i18n.t("function.edited", { passes: r.reran.join(", ") || "-" }), 3500);
+    } catch (e) {
+      get().showToast((e as Error).message, 5000);
+    } finally {
+      get().setBusy(null);
+    }
+  },
   async renameAt() {
     const { cur, func } = get();
     if (!cur) return;

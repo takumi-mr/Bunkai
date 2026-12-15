@@ -59,3 +59,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0037](0037-compose-analysis-as-typed-stages-chosen-by-language.md) | Compose analysis as typed stages, with the route chosen by the language | Accepted |
 | [0038](0038-show-the-analysis-as-a-pipeline-with-progress-and-cancel.md) | Show the analysis as a pipeline, with progress and cancel | Accepted |
 | [0039](0039-prepare-the-decompiler-in-the-background.md) | Prepare the decompiler for the whole program in the background | Accepted |
+| [0040](0040-edit-functions-and-run-only-the-passes-that-depend-on-them.md) | Edit functions, and run only the passes that depend on them | Accepted |

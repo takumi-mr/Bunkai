@@ -24,7 +24,7 @@ export const ja: typeof en = {
     importTitle: "アノテーションを読み込む",
     export: "書き出し",
     exportTitle: "アノテーションを保存する",
-    help: "G: 移動 · N: 名前の変更 · ; : コメント · Space: リスティング/グラフ · Enter/ダブルクリック: 参照先へ · Esc: 戻る · ↑↓: 行の移動",
+    help: "G: 移動 · N: 名前の変更 · P: 関数として定義 · U: 関数の定義を外す · ; : コメント · Space: リスティング/グラフ · Enter/ダブルクリック: 参照先へ · Esc: 戻る · ↑↓: 行の移動",
     annotationFile: "Bunkai アノテーション",
     saved: "アノテーションを保存しました",
     loaded: "アノテーションを読み込みました",
@@ -278,6 +278,11 @@ export const ja: typeof en = {
     section: "セクション {{name}}  [{{start}} – {{end}})",
     prev: "◀ 前へ",
     next: "次へ ▶",
+  },
+  function: {
+    defining: "{{addr}} に関数を定義中…",
+    undefining: "{{addr}} の関数の定義を外し中…",
+    edited: "完了。再実行したパス：{{passes}}",
   },
   prompt: {
     rename: "{{target}} の名前を変更",

@@ -36,6 +36,11 @@ GUI と MCP は `Service` のメソッドを使い、CLI の一部は同じク�
 - 全関数から求める共有の情報（構造体・戻り値の型）は、`with_background_decompile` で作った `Service`（サーバーとデスクトップアプリ）ではファイルを開いた後に裏のスレッドで 64 関数ずつ進めます。その間のデコンパイルは関数ごとの経路で答えるので、最初の関数を待たせません。終わると共有の情報を使います。
 - CLI とテストは従来どおり、最初の要求で最後まで求めます。`SHARE_LIMIT` を超えるバイナリは、裏の準備でだけ共有します（各関数の AST は保持しません）（[ADR-0039](../../docs/adr/0039-prepare-the-decompiler-in-the-background.md)）。
 
+### 関数の編集
+
+- `define_function` / `undefine_function`（`POST /api/function/define`・`undefine`）は、ユーザーが関数の始まりを直す操作です。`bunkai-core` が `requires` / `provides` から影響のあるパス（`xrefs`、`thunks`）だけを求めて実行し直し、`labels` などは再利用します。実行し直したパスは応答とパイプライン図に出ます。
+- 編集は `Annotations.function_edits` に保存し、ファイルを開き直すと一度にやり直します（[ADR-0040](../../docs/adr/0040-edit-functions-and-run-only-the-passes-that-depend-on-them.md)）。
+
 ### プロジェクト
 
 - プロジェクトはディレクトリで、`bunkai-project.json`（ファイル一覧と `version`）、`files/<id>/annotations.json`、解析の要約 `cache/<id>.json`、解析スナップショット `cache/<id>.analysis.msgpack` を持ちます。

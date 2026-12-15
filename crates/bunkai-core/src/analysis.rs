@@ -337,6 +337,110 @@ impl Program {
         self.functions.insert(func.addr, func);
     }
 
+    /// Remove the function that starts at `addr`, and what was indexed from its instructions.
+    pub fn remove_function(&mut self, addr: u64) -> Option<Function> {
+        self.artifacts.clear_shared();
+        let f = self.functions.remove(&addr)?;
+        for i in f.blocks.iter().flat_map(|b| &b.insns) {
+            if self.insn_owner.get(&i.addr) == Some(&addr) {
+                self.insn_owner.remove(&i.addr);
+            }
+        }
+        Some(f)
+    }
+
+    /// The user says a function starts at `addr` (or that the one there is another one): the
+    /// function is found again, and the passes that depend on the functions are made
+    /// again, and only those. Returns the names of the passes that ran.
+    pub fn define_function(
+        &mut self,
+        registry: &PluginRegistry,
+        addr: u64,
+        observer: &dyn PassObserver,
+    ) -> Result<Vec<String>, String> {
+        crate::passes::functions::define(self, addr)?;
+        self.rerun_dependents(registry, "functions", observer)
+    }
+
+    /// The user says no function starts at `addr`; see [`Program::define_function`].
+    pub fn undefine_function(
+        &mut self,
+        registry: &PluginRegistry,
+        addr: u64,
+        observer: &dyn PassObserver,
+    ) -> Result<Vec<String>, String> {
+        self.remove_function(addr)
+            .ok_or_else(|| format!("no function starts at 0x{addr:x}"))?;
+        self.rerun_dependents(registry, "functions", observer)
+    }
+
+    /// Make the edits of an earlier session again: `(address, defined)` in the order they
+    /// were made. One that cannot be made now (the file differs) is left out. The passes
+    /// that depend on the functions run once, at the end.
+    pub fn replay_function_edits(
+        &mut self,
+        registry: &PluginRegistry,
+        edits: &[(u64, bool)],
+        observer: &dyn PassObserver,
+    ) -> Result<Vec<String>, String> {
+        if edits.is_empty() {
+            return Ok(vec![]);
+        }
+        for &(addr, defined) in edits {
+            if defined {
+                let _ = crate::passes::functions::define(self, addr);
+            } else {
+                self.remove_function(addr);
+            }
+        }
+        self.rerun_dependents(registry, "functions", observer)
+    }
+
+    /// The names of the passes that depend on `artifact`, directly or not.
+    pub fn dependents(registry: &PluginRegistry, artifact: &str) -> Vec<String> {
+        let mut stale: std::collections::BTreeSet<String> = [artifact.to_string()].into();
+        let mut out: Vec<String> = vec![];
+        loop {
+            let mut grew = false;
+            for pass in registry.passes() {
+                let name = pass.info().name;
+                if out.contains(&name) || !pass.requires().iter().any(|r| stale.contains(*r)) {
+                    continue;
+                }
+                stale.extend(pass.provides().iter().map(|a| a.to_string()));
+                out.push(name);
+                grew = true;
+            }
+            if !grew {
+                return out;
+            }
+        }
+    }
+
+    /// Forget what the passes that depend on `artifact` made, and make it again.
+    fn rerun_dependents(
+        &mut self,
+        registry: &PluginRegistry,
+        artifact: &str,
+        observer: &dyn PassObserver,
+    ) -> Result<Vec<String>, String> {
+        let stale = Program::dependents(registry, artifact);
+        for pass in registry.passes() {
+            if stale.contains(&pass.info().name) {
+                for a in pass.provides() {
+                    self.artifacts.invalidate(a);
+                }
+            }
+        }
+        self.artifacts.clear_shared();
+        let before = self.pass_times.len();
+        self.run_passes_observed(registry, None, observer)?;
+        Ok(self.pass_times[before..]
+            .iter()
+            .map(|(n, _)| n.clone())
+            .collect())
+    }
+
     pub fn add_xref(&mut self, x: Xref) {
         self.xrefs_from.entry(x.from).or_default().push(x.clone());
         self.xrefs_to.entry(x.to).or_default().push(x);
