@@ -138,7 +138,9 @@ fn serial_monitor_over_pty() {
                 }
                 "D" => {
                     send(&mut device, "OK");
-                    return;
+                    // Keep the PTY master alive until join, after detach has
+                    // flushed the final ACK on the slave.
+                    return device;
                 }
                 _ => send(&mut device, ""),
             }
