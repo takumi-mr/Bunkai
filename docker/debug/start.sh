@@ -1,6 +1,9 @@
 #!/bin/sh
 set -eu
 case "$1" in
+  aarch64)
+    exec qemu-system-aarch64 -M virt -cpu cortex-a53 -nic none -kernel aarch64.elf -nographic -S -gdb tcp::3333
+    ;;
   arm)
     exec qemu-system-arm -M lm3s6965evb -kernel arm.elf -nographic -S -gdb tcp::3333
     ;;

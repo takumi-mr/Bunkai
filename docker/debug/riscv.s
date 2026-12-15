@@ -10,3 +10,5 @@ loop:
 .balign 4
 counter:
     .word 0
+.org 0x40
+.ascii "BunkaiDebug"

@@ -23,6 +23,10 @@ services:
     <<: *target
     command: ["rv32"]
     ports: ["127.0.0.1:3332:3333"]
+  aarch64:
+    <<: *target
+    command: ["aarch64"]
+    ports: ["127.0.0.1:3335:3333"]
   rv64:
     <<: *target
     command: ["rv64"]

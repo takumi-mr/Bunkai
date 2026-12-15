@@ -3,10 +3,10 @@
 
 use bunkai_debug::{DebugTarget, GdbRemote, Point, WatchKind};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
-fn read_packet(s: &mut TcpStream) -> Option<String> {
+fn read_packet(s: &mut (impl Read + Write)) -> Option<String> {
     let mut b = [0u8; 1];
     loop {
         s.read_exact(&mut b).ok()?;
@@ -28,7 +28,7 @@ fn read_packet(s: &mut TcpStream) -> Option<String> {
     Some(String::from_utf8_lossy(&body).into_owned())
 }
 
-fn send(s: &mut TcpStream, data: &str) {
+fn send(s: &mut (impl Read + Write), data: &str) {
     let sum = data.bytes().fold(0u8, |a, b| a.wrapping_add(b));
     s.write_all(format!("${data}#{sum:02x}").as_bytes())
         .unwrap();
@@ -115,4 +115,103 @@ fn threads_and_points_on_a_stub_without_vcont() {
         "{e}"
     );
     assert_eq!(g.points().len(), 1);
+}
+
+/// Exercise serial RSP and monitor output without assuming a particular probe firmware.
+#[cfg(target_os = "linux")]
+#[test]
+fn serial_monitor_over_pty() {
+    use serialport::{SerialPort, TTYPort};
+    let (mut device, slave) = TTYPort::pair().unwrap();
+    device
+        .set_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let path = slave.name().unwrap();
+    let server = std::thread::spawn(move || {
+        while let Some(packet) = read_packet(&mut device) {
+            match packet.as_str() {
+                p if p.starts_with("qSupported") => send(&mut device, "PacketSize=400"),
+                "?" => send(&mut device, "S05"),
+                "qRcmd,76657273696f6e" => {
+                    send(&mut device, "O70726f62650a");
+                    send(&mut device, "OK");
+                }
+                "D" => {
+                    send(&mut device, "OK");
+                    // Keep the PTY master alive until join, after detach has
+                    // flushed the final ACK on the slave.
+                    return device;
+                }
+                _ => send(&mut device, ""),
+            }
+        }
+        panic!("serial connection closed before detach");
+    });
+    let mut target = GdbRemote::connect(&format!("serial:{path}@115200")).unwrap();
+    assert_eq!(target.monitor("version").unwrap(), "probe\n");
+    target.detach().unwrap();
+    server.join().unwrap();
+}
+
+#[test]
+fn watchpoint_resume_respects_access_timing() {
+    for (arch, step_over) in [
+        ("aarch64", true),
+        ("riscv:rv64", true),
+        ("i386:x86-64", false),
+        ("arm", false),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = listener.local_addr().unwrap().to_string();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            s.set_nodelay(true).unwrap();
+            let mut first = true;
+            let mut events = vec![];
+            while let Some(p) = read_packet(&mut s) {
+                let reply = match p.as_str() {
+                    _ if p.starts_with("qSupported") => "qXfer:features:read+".to_string(),
+                    _ if p.starts_with("qXfer:features:read:") => {
+                        format!("l<target><architecture>{arch}</architecture></target>")
+                    }
+                    "?" => "S05".into(),
+                    "c" if first => {
+                        first = false;
+                        "T05watch:1002;".into()
+                    }
+                    "s" | "c" => {
+                        events.push(p);
+                        "S05".into()
+                    }
+                    _ if p.starts_with('Z') || p.starts_with('z') => {
+                        if !first {
+                            events.push(p);
+                        }
+                        "OK".into()
+                    }
+                    "D" => {
+                        send(&mut s, "OK");
+                        break;
+                    }
+                    _ => String::new(),
+                };
+                send(&mut s, &reply);
+            }
+            events
+        });
+        let mut target = GdbRemote::connect(&endpoint).unwrap();
+        for addr in [0x1000, 0x2000] {
+            target.set_watchpoint(addr, 4, WatchKind::Write).unwrap();
+        }
+        for _ in 0..2 {
+            target.cont(std::time::Duration::from_secs(3)).unwrap();
+        }
+        target.detach().unwrap();
+        let expected = if step_over {
+            vec!["z2,1000,4", "s", "Z2,1000,4", "c"]
+        } else {
+            vec!["c"]
+        };
+        assert_eq!(server.join().unwrap(), expected, "{arch}");
+    }
 }
