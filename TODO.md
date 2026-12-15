@@ -259,7 +259,7 @@
 - [ ] 🟢 Java / Android（解析 IR に下ろしてから）：SQL・コマンドの注入、安全でないデシリアライズ、埋め込まれた鍵、証明書検証の無効化、公開されたコンポーネント
 - [ ] 🟡 防御機構の確認（`checksec`）の続き。`bunkai_core::protections::scan` と `bunkai checksec`・`GET /api/protections`・MCP の `protections` は入った。残り：
   - [ ] PE：`/GS` は、クッキーを読んでフレームと混ぜるプロローグの数で判定している。静的にリンクした CRT の関数も数えるので、ユーザーのコードだけが `/GS` かどうかは分からない（`/GS-` でも CRT 分で「あり」になる）。シンボルや PDB を読めば分けられる。Authenticode は証明書テーブルの有無だけで、チェーンも改ざんも検証していない。MSVC 2019 と ARM64 のビルド、`/guard:xfg`・`/guard:cf` の抑制付きエクスポートは未確認（確認したのは VS 2022 の x64 / x86）
-  - [ ] Mach-O：サンプルは arm64 の 3 個だけ。ハードランタイム・ARC・`-fstack-protector` の判定（コード署名の blob を読む）、ユニバーサルバイナリの全スライス（今は最初の 1 個）
+  - [ ] Mach-O：確認したのは Intel Mac（macOS 15、Xcode の clang 17）で作った arm64 / arm64e / universal の ad hoc 署名のファイルだけ。開発者 ID の証明書で署名したファイル（CMS 署名の blob を持つもの）は手元に証明書がなく、実物で確認していない（blob が 8 バイトより長いかで判定している）。公証（notarization）、App Sandbox の entitlements、`__RESTRICT` セグメント、dylib の `LC_LOAD_DYLIB` の弱いリンクは読んでいない。arm64e の `Disabled` は、Apple 以外が arm64e を出せない現状では常に付くので、見せ方を考える
   - [ ] ELF：静的リンクでシンボルを剥がしたバイナリの FORTIFY は `Unknown`（`__*_chk` の名前が無く、呼び出し先を調べていない）。カナリアは機械語の `%fs:0x28` の読み出しで「あり」までは言えるが、静的な libc 自身のコードも数えるので、ユーザーコードのカナリアとは区別できない。`-ftrivial-auto-var-init` は機械語から確実に判別できる形がなく読んでいない。AArch64 のスタッククラッシュ保護は GCC が 64 KiB を超えるフレームでしかプローブを出さず、サンプルで確認できていない
   - 申し送り：x86-64 の ELF は `readelf` の出力（`GNU_RELRO`・`BIND_NOW`・`FLAGS_1`・`x86 feature`）と全項目が一致し、`-fcf-protection` の 3 通り（none / branch / full）と `-z execstack`・`-no-pie`・`-z norelro` でも期待どおりだった。PE は `DllCharacteristics` を Python で直接読んだ値と一致
 - [ ] 🟢 LLM による検出結果の絞り込み（根拠を渡して誤検出の候補を示す。検出結果は消さない）
