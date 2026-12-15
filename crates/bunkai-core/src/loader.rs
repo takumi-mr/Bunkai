@@ -211,9 +211,83 @@ pub struct BinaryInfo {
     pub libraries: Vec<String>,
 }
 
+/// What a file says about the system and the tools that made it. These are evidence
+/// for choices that the code alone does not settle: the C data model, the layouts of a
+/// system's structures.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Toolchain {
+    /// `e_ident[EI_OSABI]` of an ELF file (0 System V, 3 GNU/Linux, 9 FreeBSD, ...)
+    pub os_abi: Option<u8>,
+    /// the compilers that the `.comment` section of an ELF file names, one string each
+    /// (`GCC: (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0`)
+    pub compilers: Vec<String>,
+    /// the version of the linker that a PE file records: (major, minor)
+    pub linker: Option<(u8, u8)>,
+}
+
+/// The environment that a PE file was built for. It decides the C data model of a 64-bit
+/// file: Windows is LLP64, Cygwin is LP64.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeEnvironment {
+    /// the Windows ABI (MSVC, `lld-link`, and others)
+    Msvc,
+    /// GNU tools for Windows: the Windows ABI, linked by GNU ld
+    MinGw,
+    /// Cygwin or MSYS2: a POSIX layer (`cygwin1.dll`, `msys-2.0.dll`) with 64-bit `long`
+    Cygwin,
+}
+
+impl Toolchain {
+    /// Which environment a PE file with these imported libraries was built for. The
+    /// POSIX layer decides first; otherwise GNU ld (it writes its own release, `2.x`,
+    /// where MSVC's linker has 5 to 14) says MinGW.
+    pub fn pe_environment(&self, libraries: &[String]) -> PeEnvironment {
+        let posix = ["cygwin1.dll", "msys-2.0.dll"];
+        if libraries
+            .iter()
+            .any(|l| posix.iter().any(|p| l.eq_ignore_ascii_case(p)))
+        {
+            PeEnvironment::Cygwin
+        } else if self.linker.is_some_and(|(major, _)| major == 2) {
+            PeEnvironment::MinGw
+        } else {
+            PeEnvironment::Msvc
+        }
+    }
+
+    /// Is the ELF file for Linux? Its OS ABI is System V (what Linux binaries mostly
+    /// say) or GNU/Linux; a file that does not say is taken to be.
+    pub fn is_linux_elf(&self) -> bool {
+        matches!(self.os_abi, None | Some(0) | Some(3))
+    }
+}
+
+/// The name of an ELF OS ABI (`e_ident[EI_OSABI]`).
+pub fn os_abi_name(abi: u8) -> String {
+    match abi {
+        0 => "System V",
+        1 => "HP-UX",
+        2 => "NetBSD",
+        3 => "GNU/Linux",
+        6 => "Solaris",
+        7 => "AIX",
+        8 => "IRIX",
+        9 => "FreeBSD",
+        10 => "Tru64",
+        12 => "OpenBSD",
+        13 => "OpenVMS",
+        97 => "ARM",
+        255 => "standalone",
+        n => return format!("OS ABI {n}"),
+    }
+    .into()
+}
+
 #[derive(Debug, Clone)]
 pub struct Binary {
     pub info: BinaryInfo,
+    /// OS, compiler and linker, as far as the file says
+    pub toolchain: Toolchain,
     /// The symbol versions the binary needs from its libraries, sorted and without
     /// repeats (`GLIBC_2.33`, `GCC_3.0`). Empty for formats that have none.
     pub symbol_versions: Vec<String>,

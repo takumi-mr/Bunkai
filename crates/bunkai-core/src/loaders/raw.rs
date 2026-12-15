@@ -18,6 +18,7 @@ pub fn load_raw(path: &str, data: &[u8], arch: Arch, bits: u32, base: u64, big: 
             libraries: vec![],
         },
         symbol_versions: vec![],
+        toolchain: Default::default(),
         sections: vec![Section {
             name: "raw".into(),
             addr: base,

@@ -4,6 +4,8 @@
 set -e
 cd "$(dirname "$0")"
 gcc -O1 -o hello_x64.elf hello.c
+# x86-64 code in a 32-bit ELF class (x32: 32-bit long and pointers; needs gcc-multilib and a kernel with x32)
+gcc -O1 -mx32 -o hello_x32.elf hello_x32.c
 # a shared library and an app that imports from it (they are linked by the loader's directory lookup)
 gcc -O1 -shared -fPIC -Wl,-soname,libgreet.so -o libgreet.so libgreet.c
 gcc -O1 -o app_dyn.elf app_dyn.c -L. -lgreet

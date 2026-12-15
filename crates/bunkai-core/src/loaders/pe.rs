@@ -47,6 +47,10 @@ fn load_pe(path: &str, p: &pe::PE, data: &[u8]) -> Binary {
     );
     b.info.base = base;
     b.info.libraries = p.libraries.iter().map(|s| s.to_string()).collect();
+    if let Some(oh) = p.header.optional_header {
+        let f = oh.standard_fields;
+        b.toolchain.linker = Some((f.major_linker_version, f.minor_linker_version));
+    }
     for s in &p.sections {
         let name = s.name().unwrap_or("?").to_string();
         let vsize = if s.virtual_size == 0 {
