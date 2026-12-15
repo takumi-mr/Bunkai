@@ -12,5 +12,5 @@ workspace = true
 serde = { version = "1.0.230", features = ["derive"] }
 
 [dev-dependencies]
-bunkai-core = { version = "0.1.0", path = "../bunkai-core" } # x-release-please-version
-bunkai-llvm = { version = "0.1.0", path = "../bunkai-llvm" } # x-release-please-version
+bunkai-core = { version = "0.2.0", path = "../bunkai-core" } # x-release-please-version
+bunkai-llvm = { version = "0.2.0", path = "../bunkai-llvm" } # x-release-please-version
