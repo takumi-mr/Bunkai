@@ -57,3 +57,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0035](0035-run-architecture-plugins-as-wasm-components.md) | Run architecture plugins as WebAssembly components | Accepted |
 | [0036](0036-preserve-java-method-declarations-across-archive-boundaries.md) | Preserve Java method declarations across archive boundaries | Accepted |
 | [0037](0037-compose-analysis-as-typed-stages-chosen-by-language.md) | Compose analysis as typed stages, with the route chosen by the language | Accepted |
+| [0038](0038-show-the-analysis-as-a-pipeline-with-progress-and-cancel.md) | Show the analysis as a pipeline, with progress and cancel | Accepted |

@@ -72,6 +72,9 @@ export const api = {
   importAnnotations: (annotations: Record<string, never>) => body(client.POST("/api/project", { body: annotations })),
 
   // desktop only: these read and write files by path
+  pipeline: () => body(client.GET("/api/pipeline")),
+  cancelPipeline: () => body(client.POST("/api/pipeline/cancel")),
+
   openPath: (path: string, raw?: RawOptions) => body(client.POST("/api/open_path", { body: { path, raw } })),
   startupFile: async () => (isTauri ? ((await body(client.GET("/api/startup_file"))).path ?? null) : null),
   workspace: async () => (isTauri ? (await body(client.GET("/api/workspace"))).workspace : null),

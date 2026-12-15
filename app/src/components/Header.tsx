@@ -19,6 +19,7 @@ export function Header() {
     setWorkspace,
     loadAll,
     setBusy,
+    setPipelineOpen,
     workspace,
     refresh,
     pkg,
@@ -171,6 +172,9 @@ export function Header() {
           {t("header.workspace")}
         </button>
       )}
+      <button title={t("pipeline.openTitle")} onClick={() => setPipelineOpen(true)}>
+        {t("pipeline.title")}
+      </button>
       <button onClick={() => setOpenDialog(true)}>{t(workspace ? "header.add" : "header.open")}</button>
       <button onClick={importProject} title={t("header.importTitle")}>
         {t("header.import")}

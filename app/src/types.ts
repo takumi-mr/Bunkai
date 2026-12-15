@@ -6,6 +6,8 @@ type Schemas = components["schemas"];
 export type Hex = string; // addresses travel as "0x..." strings (64-bit safe)
 
 export type Section = Schemas["Section"];
+export type PipelineNode = Schemas["PipelineNode"];
+export type PipelineState = Schemas["PipelineState"];
 export type Info = Schemas["Info"];
 /** a provisional (AI-proposed) name */
 export type Suggestion = Schemas["Suggestion"];

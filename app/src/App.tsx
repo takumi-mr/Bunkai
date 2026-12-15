@@ -13,6 +13,7 @@ import { Listing } from "./components/Listing";
 import { OpenDialog, useOpener } from "./components/OpenDialog";
 import { PackageDialog } from "./components/PackageDialog";
 import { WorkspaceDialog } from "./components/WorkspaceDialog";
+import { PipelineOverlay } from "./components/PipelineView";
 import { PromptModal } from "./components/PromptModal";
 import { SymbolPanel } from "./components/SymbolPanel";
 import { findInsn } from "./insn";
@@ -181,11 +182,7 @@ export default function App() {
       {s.pkgDialog && s.pkg && <PackageDialog />}
       <PromptModal />
       {s.toast && <div className="toast">{s.toast}</div>}
-      {s.busy && (
-        <div className="busy">
-          <div className="spinner" /> {s.busy}
-        </div>
-      )}
+      <PipelineOverlay />
     </div>
   );
 }

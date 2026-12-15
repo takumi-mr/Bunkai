@@ -26,6 +26,11 @@ GUI と MCP は `Service` のメソッドを使い、CLI の一部は同じク�
 - ユーザーの編集（`structs::Edit`、`Annotations.structs`）は、`s1` のような番号ではなく「関数のアドレスと変数名」の組（`sites`）に紐付けます。解析が変わって番号がずれても、同じ構造体に適用されます。
 - デコンパイル表示の構造体宣言から、名前、型、バイトオフセットを指定してフィールドを追加できます。ほかのフィールドと重なる指定はエラーになります。追加したフィールドの型を空にして確定すると削除できます。
 
+### 解析の進み具合と中断
+
+- [progress.rs](src/progress.rs) の `Progress` が、ファイルを開く間のノード（`load`、パスごと、`signatures`）の状態と所要時間を持ちます。`GET /api/pipeline` が読み、`POST /api/pipeline/cancel` が中断を求めます。どちらもセッションのロックを取らないので、開く処理の最中にも答えます。
+- 中断はパスの境目で効きます（`bunkai-core` の `PassObserver`）。中断された開く処理は `cancelled` のエラーで終わります（[ADR-0038](../../docs/adr/0038-show-the-analysis-as-a-pipeline-with-progress-and-cancel.md)）。
+
 ### プロジェクト
 
 - プロジェクトはディレクトリで、`bunkai-project.json`（ファイル一覧と `version`）、`files/<id>/annotations.json`、解析の要約 `cache/<id>.json`、解析スナップショット `cache/<id>.analysis.msgpack` を持ちます。
