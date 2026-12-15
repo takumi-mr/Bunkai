@@ -23,7 +23,7 @@ pub async fn run(
     port: u16,
     open: bool,
 ) -> Result<()> {
-    let svc = Arc::new(Service::new());
+    let svc = Arc::new(Service::with_background_decompile());
     if let Some(f) = file {
         eprintln!("[*] analyzing {f} ...");
         let t = std::time::Instant::now();

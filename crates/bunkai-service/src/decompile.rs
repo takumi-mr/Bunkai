@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 mod route;
@@ -30,7 +30,10 @@ struct Analysis {
     /// see [`Arities`]
     arities: Mutex<HashMap<(String, u32), Option<usize>>>,
     /// what all functions say together (`None`: too large to look at as one)
-    whole: OnceLock<Option<Arc<Whole>>>,
+    whole: Mutex<Phase>,
+    /// the whole is made in the background: a request does not wait for it, and does
+    /// without it until it is ready
+    background: AtomicBool,
     /// see [`call_targets`]
     targets: OnceLock<HashMap<String, Option<u64>>>,
     /// string literals by global name and by address, see [`options`]
@@ -62,7 +65,8 @@ fn analysis(p: &Program, lang: &dyn Lang) -> Arc<Analysis> {
             caps: lang.max_params(p),
             modules: Mutex::default(),
             arities: Mutex::default(),
-            whole: OnceLock::new(),
+            whole: Mutex::new(Phase::Idle),
+            background: AtomicBool::new(false),
             targets: OnceLock::new(),
             strings: OnceLock::new(),
             names: OnceLock::new(),
@@ -339,47 +343,126 @@ fn decompile_module(
     })
 }
 
-/// Structures are shared between functions in programs of at most this many; beyond,
-/// each function has its own, since all of them have to be decompiled to share them.
+/// Structures are shared between functions in programs of at most this many when the
+/// work is done on request; beyond, each function has its own, since all of them have to
+/// be decompiled to share them. In the background there is no limit, but only programs of
+/// at most this many keep what was decompiled.
 const SHARE_LIMIT: usize = 4000;
 
 /// How many functions have their options decided before the next are decompiled
 /// together: enough work for all cores, and few enough options to hold at once.
 const CHUNK: usize = 64;
 
-/// What the whole program says, worked out once from all of its functions.
+/// How far the work of [`Whole`] is.
+enum Phase {
+    Idle,
+    Building(Box<Build>),
+    Done(Option<Arc<Whole>>),
+}
+
+/// What is gathered while the functions are decompiled, chunk after chunk.
+struct Build {
+    addrs: Vec<u64>,
+    next: usize,
+    /// keep each function as decompiled (the program is small enough)
+    keep: bool,
+    pointer: u32,
+    signatures: HashMap<u64, (ast::Ty, Vec<(String, ast::Ty)>)>,
+    facts: Vec<(u64, structs::Facts)>,
+    used: HashSet<String>,
+    plain: HashMap<u64, Vec<ast::Function>>,
+}
+
+/// How far [`advance`] got.
+pub enum Advance {
+    /// functions done of the total
+    More(usize, usize),
+    Done,
+}
+
+/// What the whole program says, worked out once from all of its functions. In the
+/// background mode this is what is ready, and nothing before.
 fn program(p: &Program, lang: &dyn Lang) -> Option<Arc<Whole>> {
     let analysis = analysis(p, lang);
-    let whole = analysis.whole.get_or_init(|| {
-        let functions: Vec<&Function> = p
-            .functions
-            .values()
-            .filter(|g| g.thunk_of.is_none())
-            .collect();
-        if functions.len() > SHARE_LIMIT {
-            return None;
+    if analysis.background.load(Ordering::SeqCst) {
+        return match &*analysis.whole.try_lock().ok()? {
+            Phase::Done(w) => w.clone(),
+            _ => None,
+        };
+    }
+    loop {
+        if let Advance::Done = analysis.advance(p, lang, false) {
+            return match &*analysis
+                .whole
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+            {
+                Phase::Done(w) => w.clone(),
+                _ => None,
+            };
         }
-        // LLVM takes most of the time and each function is independent: all cores
-        let next = AtomicUsize::new(0);
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-        std::thread::scope(|s| {
-            for _ in 0..threads.min(functions.len()) {
-                s.spawn(|| {
-                    while let Some(f) = functions.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        let _ = catch_unwind(AssertUnwindSafe(|| analysis.module(p, f, lang)));
-                    }
-                });
+    }
+}
+
+/// Make the whole program's work in the background from now on: requests do without it
+/// until [`advance`] has brought it to the end.
+pub fn begin_background(p: &Program, lang: &dyn Lang) {
+    analysis(p, lang).background.store(true, Ordering::SeqCst);
+}
+
+/// Do one chunk of the work that [`begin_background`] left to the caller.
+pub fn advance(p: &Program, lang: &dyn Lang) -> Advance {
+    analysis(p, lang).advance(p, lang, true)
+}
+
+impl Analysis {
+    /// One step of the work: the first sets it up, and each next decompiles a chunk of
+    /// functions on all cores.
+    fn advance(&self, p: &Program, lang: &dyn Lang, background: bool) -> Advance {
+        let mut phase = self.whole.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Phase::Idle = *phase {
+            let mut addrs: Vec<u64> = p
+                .functions
+                .values()
+                .filter(|g| g.thunk_of.is_none())
+                .map(|g| g.addr)
+                .collect();
+            if addrs.len() > SHARE_LIMIT && !background {
+                *phase = Phase::Done(None);
+                return Advance::Done;
             }
-        });
-        let pointer = model_for(p).pointer;
-        let mut signatures = HashMap::new();
-        let mut facts = vec![];
-        let mut used = HashSet::new();
-        let mut plain = HashMap::new();
-        // The options are decided one function after the other, as they depend on
-        // what was decided before; decompiling with them is independent, so a chunk
-        // of functions is decompiled at a time on all cores.
-        for chunk in functions.chunks(CHUNK) {
+            // the order of the functions decides what is decided first
+            addrs.sort_unstable();
+            let keep = addrs.len() <= SHARE_LIMIT;
+            *phase = Phase::Building(Box::new(Build {
+                addrs,
+                next: 0,
+                keep,
+                pointer: model_for(p).pointer,
+                signatures: HashMap::new(),
+                facts: vec![],
+                used: HashSet::new(),
+                plain: HashMap::new(),
+            }));
+        }
+        let b = match &mut *phase {
+            Phase::Building(b) => b,
+            _ => return Advance::Done,
+        };
+        let total = b.addrs.len();
+        if b.next < total {
+            let end = (b.next + CHUNK).min(total);
+            let chunk: Vec<&Function> = b.addrs[b.next..end]
+                .iter()
+                .filter_map(|a| p.functions.get(a))
+                .collect();
+            b.next = end;
+            // LLVM takes most of the time and each function is independent: all cores
+            chunk.par_iter().for_each(|f| {
+                let _ = catch_unwind(AssertUnwindSafe(|| self.module(p, f, lang)));
+            });
+            // The options are decided one function after the other, as they depend on
+            // what was decided before; decompiling with them is independent.
             let jobs: Vec<_> = chunk
                 .iter()
                 .map(|f| {
@@ -399,15 +482,36 @@ fn program(p: &Program, lang: &dyn Lang) -> Option<Arc<Whole>> {
                 let Some(d) = fs.as_ref().and_then(|fs| fs.first()) else {
                     continue;
                 };
-                signatures.insert(f.addr, (d.ret.clone(), d.params.clone()));
-                facts.push((f.addr, structs::facts(d, pointer)));
-                used_results(d, &mut used);
-                if let Some(fs) = fs {
-                    plain.insert(f.addr, fs);
+                b.signatures
+                    .insert(f.addr, (d.ret.clone(), d.params.clone()));
+                b.facts.push((f.addr, structs::facts(d, b.pointer)));
+                used_results(d, &mut b.used);
+                if b.keep
+                    && let Some(fs) = fs
+                {
+                    b.plain.insert(f.addr, fs);
                 }
             }
+            if !b.keep {
+                // the modules of a large program do not all fit in memory
+                self.modules.lock().unwrap().clear();
+            }
+            if b.next < total {
+                return Advance::More(b.next, total);
+            }
         }
-        let targets = analysis.targets.get_or_init(|| call_targets(p, lang));
+        let Phase::Building(b) = std::mem::replace(&mut *phase, Phase::Idle) else {
+            unreachable!()
+        };
+        let Build {
+            pointer,
+            mut signatures,
+            facts,
+            used,
+            plain,
+            ..
+        } = *b;
+        let targets = self.targets.get_or_init(|| call_targets(p, lang));
         let mut valued = HashSet::new();
         for addr in used
             .iter()
@@ -420,7 +524,7 @@ fn program(p: &Program, lang: &dyn Lang) -> Option<Arc<Whole>> {
                 valued.insert(addr);
             }
         }
-        Some(Arc::new(Whole {
+        *phase = Phase::Done(Some(Arc::new(Whole {
             structs: Arc::new(profile::time(Stage::Structs, || {
                 structs::solve(
                     &facts,
@@ -431,9 +535,9 @@ fn program(p: &Program, lang: &dyn Lang) -> Option<Arc<Whole>> {
             signatures,
             valued,
             plain,
-        }))
-    });
-    whole.clone()
+        })));
+        Advance::Done
+    }
 }
 
 /// The functions `d` calls for their result.

@@ -63,3 +63,66 @@ fn stopping_with_no_job_changes_nothing() {
     let s = svc.cancel();
     assert!(!s.busy && !s.cancelling);
 }
+
+fn wait_for(svc: &Service, id: &str, status: PipelineStatus) -> bool {
+    for _ in 0..600 {
+        if svc
+            .pipeline()
+            .nodes
+            .iter()
+            .any(|n| n.id == id && n.status == status)
+        {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    false
+}
+
+#[test]
+fn the_decompiler_is_prepared_after_the_file_is_open() {
+    let svc = Service::with_background_decompile();
+    svc.open_path(&sample("hello_x64.elf"), &RawOptions::default())
+        .unwrap();
+    // the node is there at once, and the open call did not wait for it
+    let node = svc
+        .pipeline()
+        .nodes
+        .into_iter()
+        .find(|n| n.id == "decompile");
+    assert!(node.is_some());
+    // a function can be shown while it is prepared, and after
+    let main = svc
+        .functions()
+        .unwrap()
+        .into_iter()
+        .find(|f| f.name.as_deref() == Some("main"))
+        .unwrap();
+    let before = svc.decompile(&main.addr).unwrap();
+    assert!(before.c.contains("main"));
+    assert!(wait_for(&svc, "decompile", PipelineStatus::Done));
+    let after = svc.decompile(&main.addr).unwrap();
+    assert!(after.c.contains("main"));
+}
+
+#[test]
+fn the_preparation_can_be_stopped() {
+    let svc = Service::with_background_decompile();
+    svc.open_path(&sample("hello_x64.elf"), &RawOptions::default())
+        .unwrap();
+    let s = svc.cancel();
+    // either it was stopped, or it had finished already
+    let node = s.nodes.iter().find(|n| n.id == "decompile").unwrap();
+    assert!(matches!(
+        node.status,
+        PipelineStatus::Cancelled | PipelineStatus::Done
+    ));
+    // the functions can still be decompiled one by one
+    let main = svc
+        .functions()
+        .unwrap()
+        .into_iter()
+        .find(|f| f.name.as_deref() == Some("main"))
+        .unwrap();
+    assert!(svc.decompile(&main.addr).is_ok());
+}

@@ -105,6 +105,38 @@ function Graph({ nodes }: { nodes: PipelineNode[] }) {
   );
 }
 
+/** the work that goes on after a file is open (the decompiler's preparation), in the footer */
+export function PipelineBadge() {
+  const { t } = useTranslation();
+  const { busy, setPipelineOpen } = useStore();
+  const [node, setNode] = useState<PipelineNode | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const tick = async () => {
+      try {
+        const s = await api.pipeline();
+        const n = s.nodes.find(x => x.kind === "decompile" && x.status === "running") ?? null;
+        if (alive) setNode(n);
+      } catch {
+        // no server yet; the next poll tries again
+      }
+    };
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, [busy]);
+  if (!node) return null;
+  const pct = node.progress?.total ? Math.floor((100 * node.progress.done) / node.progress.total) : null;
+  return (
+    <span className="badge" title={t("pipeline.backgroundTitle")} onClick={() => setPipelineOpen(true)}>
+      <span className="spinner small" /> {t("pipeline.background", { pct: pct ?? 0 })}
+    </span>
+  );
+}
+
 /** the pipeline of the open file: shown while something runs, or when asked for */
 export function PipelineOverlay() {
   const { t } = useTranslation();
@@ -139,7 +171,14 @@ export function PipelineOverlay() {
             {t(cancelling ? "pipeline.cancelling" : "pipeline.cancel")}
           </button>
         ) : (
-          <button onClick={() => setPipelineOpen(false)}>{t("pipeline.close")}</button>
+          <>
+            {state?.nodes.some(n => n.kind === "decompile" && n.status === "running") && (
+              <button title={t("pipeline.stopBackgroundTitle")} onClick={() => api.cancelPipeline().catch(() => {})}>
+                {t("pipeline.stopBackground")}
+              </button>
+            )}
+            <button onClick={() => setPipelineOpen(false)}>{t("pipeline.close")}</button>
+          </>
         )}
       </div>
       {state?.nodes.length ? <Graph nodes={state.nodes} /> : <div className="empty">{t("pipeline.none")}</div>}

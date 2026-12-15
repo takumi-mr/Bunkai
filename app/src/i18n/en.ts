@@ -230,6 +230,10 @@ export const en = {
     cancelling: "Cancelling…",
     cancelTitle: "Stop the analysis at the end of the step that is running",
     cancelHint: "The analysis stops when the running step ends.",
+    background: "preparing the decompiler {{pct}}%",
+    backgroundTitle: "The decompiler works out what all functions share. Functions can be shown meanwhile.",
+    stopBackground: "Stop preparing",
+    stopBackgroundTitle: "Stop the preparation; functions are then decompiled one by one",
     none: "nothing has been analysed yet",
     total: "total {{time}}",
     status: {

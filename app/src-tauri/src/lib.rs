@@ -10,7 +10,10 @@ pub fn run() {
     let desktop = Desktop {
         startup_file: std::env::args().skip(1).find(|a| !a.starts_with('-')),
     };
-    let router = bunkai_api::router(Arc::new(Service::new()), Some(desktop));
+    let router = bunkai_api::router(
+        Arc::new(Service::with_background_decompile()),
+        Some(desktop),
+    );
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .register_asynchronous_uri_scheme_protocol("bunkai", move |_, request, responder| {

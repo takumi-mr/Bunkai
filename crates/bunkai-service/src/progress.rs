@@ -9,7 +9,7 @@
 use crate::types::{PipelineKind, PipelineNode, PipelineProgress, PipelineState, PipelineStatus};
 use bunkai_core::{CANCELLED, PassObserver, PluginRegistry};
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -17,12 +17,16 @@ use std::time::{Duration, Instant};
 pub const LOAD: &str = "load";
 /// the step that matches the code of well-known library functions
 pub const SIGNATURES: &str = "signatures";
+/// the decompiler's work on the whole program, which goes on after the file is open
+pub const DECOMPILE: &str = "decompile";
 
 #[derive(Default)]
 struct Inner {
     busy: bool,
     label: String,
     nodes: Vec<Node>,
+    /// the work that goes on in the background after the job
+    background: Option<Node>,
 }
 
 struct Node {
@@ -35,6 +39,8 @@ struct Node {
 pub struct Progress {
     inner: Mutex<Inner>,
     cancel: AtomicBool,
+    /// counts the files and the runs of the background work; work of an older one stops
+    epoch: AtomicU64,
 }
 
 thread_local! {
@@ -95,10 +101,12 @@ impl Progress {
             };
         }
         self.cancel.store(false, Ordering::SeqCst);
+        self.epoch.fetch_add(1, Ordering::SeqCst);
         {
             let mut g = self.lock();
             g.busy = true;
             g.label = label.to_string();
+            g.background = None;
             g.nodes = nodes
                 .into_iter()
                 .map(|info| Node {
@@ -116,8 +124,72 @@ impl Progress {
 
     /// Ask the job to stop at the next step.
     pub fn request_cancel(&self) {
-        if self.lock().busy {
+        let mut g = self.lock();
+        if g.busy {
             self.cancel.store(true, Ordering::SeqCst);
+        } else if let Some(n) = g
+            .background
+            .as_mut()
+            .filter(|n| n.info.status == PipelineStatus::Running)
+        {
+            // the background work ends at its next step
+            self.epoch.fetch_add(1, Ordering::SeqCst);
+            n.info.status = PipelineStatus::Cancelled;
+            if let Some(t) = n.started.take() {
+                n.info.elapsed_ms = Some(t.elapsed().as_millis() as u64);
+            }
+        }
+    }
+
+    /// Begin the work that goes on in the background; the number tells it from later ones.
+    pub fn begin_background(&self, label: &str) -> u64 {
+        let epoch = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut g = self.lock();
+        let requires = vec![SIGNATURES.to_string()];
+        g.background = Some(Node {
+            info: PipelineNode {
+                id: DECOMPILE.to_string(),
+                label: label.to_string(),
+                kind: PipelineKind::Decompile,
+                status: PipelineStatus::Running,
+                elapsed_ms: None,
+                detail: None,
+                progress: None,
+                requires,
+            },
+            started: Some(Instant::now()),
+        });
+        epoch
+    }
+
+    /// Whether the background work of `epoch` goes on: no other file was opened and
+    /// nothing asked it to stop.
+    pub fn background_goes_on(&self, epoch: u64) -> bool {
+        self.epoch.load(Ordering::SeqCst) == epoch
+    }
+
+    /// How far the background work is; false when it should stop.
+    pub fn background_progress(&self, epoch: u64, done: u64, total: u64) -> bool {
+        if !self.background_goes_on(epoch) {
+            return false;
+        }
+        if let Some(n) = self.lock().background.as_mut() {
+            n.info.progress = Some(PipelineProgress { done, total });
+        }
+        true
+    }
+
+    /// The background work of `epoch` finished (a stop was already shown by the request).
+    pub fn end_background(&self, epoch: u64) {
+        let mut g = self.lock();
+        if self.background_goes_on(epoch)
+            && let Some(n) = g.background.as_mut()
+            && n.info.status == PipelineStatus::Running
+        {
+            n.info.status = PipelineStatus::Done;
+            if let Some(t) = n.started.take() {
+                n.info.elapsed_ms = Some(t.elapsed().as_millis() as u64);
+            }
         }
     }
 
@@ -135,6 +207,7 @@ impl Progress {
             nodes: g
                 .nodes
                 .iter()
+                .chain(g.background.iter())
                 .map(|n| {
                     let mut info = n.info.clone();
                     if info.status == PipelineStatus::Running
@@ -389,5 +462,44 @@ mod tests {
         p.request_cancel();
         let _job = p.begin("a.bin", nodes());
         assert!(!p.is_cancelled());
+    }
+}
+
+#[cfg(test)]
+mod background_tests {
+    use super::*;
+
+    #[test]
+    fn the_background_work_shows_as_a_node_and_ends_once() {
+        let p = Arc::new(Progress::default());
+        let epoch = p.begin_background("decompiler");
+        assert!(p.background_progress(epoch, 2, 10));
+        let n = p.snapshot().nodes.pop().unwrap();
+        assert_eq!(n.id, DECOMPILE);
+        assert_eq!(n.status, PipelineStatus::Running);
+        assert_eq!(n.progress.unwrap().done, 2);
+        p.end_background(epoch);
+        assert_eq!(p.snapshot().nodes[0].status, PipelineStatus::Done);
+    }
+
+    #[test]
+    fn a_stop_ends_the_background_work_at_its_next_step() {
+        let p = Arc::new(Progress::default());
+        let epoch = p.begin_background("decompiler");
+        p.request_cancel();
+        assert_eq!(p.snapshot().nodes[0].status, PipelineStatus::Cancelled);
+        assert!(!p.background_progress(epoch, 3, 10));
+        p.end_background(epoch);
+        assert_eq!(p.snapshot().nodes[0].status, PipelineStatus::Cancelled);
+    }
+
+    #[test]
+    fn a_new_file_ends_the_background_work_of_the_old_one() {
+        let p = Arc::new(Progress::default());
+        let old = p.begin_background("decompiler");
+        let job = p.begin("b", vec![]);
+        assert!(!p.background_goes_on(old));
+        drop(job);
+        assert!(p.snapshot().nodes.is_empty());
     }
 }

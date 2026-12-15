@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 use types::*;
 use utoipa::ToSchema;
 
@@ -409,7 +409,7 @@ impl Session {
 /// Thread-safe holder of the currently open program.
 #[derive(Default)]
 pub struct Service {
-    inner: RwLock<Option<Session>>,
+    inner: Arc<RwLock<Option<Session>>>,
     /// the directory of the open workspace (a project), if any
     workspace: RwLock<Option<PathBuf>>,
     /// the id of the workspace file that is open
@@ -418,11 +418,77 @@ pub struct Service {
     package: RwLock<Option<package::Package>>,
     /// what the engine is doing, which can be read while it works
     progress: std::sync::Arc<progress::Progress>,
+    /// prepare the decompiler for the whole program in the background after a file is open
+    background: bool,
 }
 
 impl Service {
     pub fn new() -> Service {
         Service::default()
+    }
+
+    /// A service that prepares the decompiler for the whole program in the background
+    /// once a file is open, so that the first function shown does not wait for all of them.
+    pub fn with_background_decompile() -> Service {
+        Service {
+            background: true,
+            ..Service::default()
+        }
+    }
+
+    /// Work the decompiler's whole-program analysis out, chunk after chunk, on a thread of
+    /// its own that holds the program only for one chunk at a time. Requests that come
+    /// before it is ready decompile the function alone.
+    fn start_background(&self) {
+        if !self.background {
+            return;
+        }
+        let inner = Arc::clone(&self.inner);
+        let progress = Arc::clone(&self.progress);
+        let (lang, epoch) = {
+            let g = inner
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(s) = g.as_ref() else { return };
+            if decompile::is_java(&s.prog) || s.prog.bin.wasm.is_some() {
+                return;
+            }
+            let Ok(lang) = bunkai_lang::select(&s.prog, s.ann.lang.as_deref()) else {
+                return;
+            };
+            decompile::begin_background(&s.prog, lang);
+            (lang, progress.begin_background("decompiler"))
+        };
+        std::thread::spawn(move || {
+            loop {
+                let step = {
+                    let g = inner
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let Some(s) = g.as_ref() else { return };
+                    if !progress.background_goes_on(epoch) {
+                        return;
+                    }
+                    // a panic in the decompiler must not take the service with it
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        decompile::advance(&s.prog, lang)
+                    }))
+                };
+                match step {
+                    Ok(decompile::Advance::More(done, total)) => {
+                        if !progress.background_progress(epoch, done as u64, total as u64) {
+                            return;
+                        }
+                        // let a request that waits for the program in
+                        std::thread::yield_now();
+                    }
+                    _ => {
+                        progress.end_background(epoch);
+                        return;
+                    }
+                }
+            }
+        });
     }
 
     fn read<T>(&self, f: impl FnOnce(&Session) -> Result<T>) -> Result<T> {
@@ -480,6 +546,7 @@ impl Service {
         }
         let v = s.summary();
         *self.inner.write().unwrap() = Some(s);
+        self.start_background();
         // the caller sets the package again when the file is one
         self.set_package(None);
         v
