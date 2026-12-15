@@ -46,6 +46,16 @@
 
 `opt` が `strcpy` を `memcpy` に、`printf("x\n")` を `puts` に書き換えて、探している呼び出しが消えないように、スキャンでは呼び出しに `nobuiltin` を付けてから最適化します。
 
+## 結果の出自
+
+`Finding::provenance`（`Provenance`）が、結果が何から作られたかを持ちます（[ADR-0037](../../docs/adr/0037-compose-analysis-as-typed-stages-chosen-by-language.md)）。
+
+- `binary`：バイナリの機械語（リフトした IR）。場所はアドレス。
+- `original`：渡されたソース。場所はファイルの範囲（`span`）。
+- `recovered`：デコンパイラが作ったソース（不完全）。場所は文のアドレスとデコンパイル結果の行。規則の確信度に 0.9 を掛ける（`Provenance::adjust`）。
+
+出自は、API の応答（`provenance`）、SARIF の `properties.provenance`、GUI の詳細（機械語以外のとき）に出ます。ソースのステージ（`vuln_route.rs`）は、`source-files` の成果物が持つ出自を結果に付けます。
+
 ## ソースファイル
 
 [source.rs](src/source.rs) が、Python のソースを調べる規則を持ちます（[ADR-0029](../../docs/adr/0029-scan-script-sources-for-vulnerabilities.md)）。結果の場所は、アドレスではなくソースの範囲（`Location::span`：ファイル・行・列）です。SARIF では artifact の `region` になります。

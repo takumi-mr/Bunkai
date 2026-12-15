@@ -161,6 +161,12 @@ export const en = {
     confidence: "confidence",
     rule: "Rule",
     where: "Where",
+    provenance: {
+      label: "Made from",
+      binary: "Machine code",
+      original: "Source",
+      recovered: "Decompiled code (incomplete)",
+    },
     instruction: "Instruction",
     ir: "IR",
     note: "Why",

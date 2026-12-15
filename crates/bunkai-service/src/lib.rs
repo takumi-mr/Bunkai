@@ -1656,6 +1656,7 @@ pub fn vuln_report(report: bunkai_vuln::Report) -> VulnReport {
             .into_iter()
             .map(|f| {
                 let cwe_tag = f.cwe_tag();
+                let provenance = f.provenance;
                 VulnFinding {
                     rule: f.rule,
                     cwe: cwe_tag,
@@ -1692,6 +1693,7 @@ pub fn vuln_report(report: bunkai_vuln::Report) -> VulnReport {
                             })
                             .collect(),
                     },
+                    provenance: provenance.into(),
                 }
             })
             .collect(),

@@ -7,7 +7,7 @@
 //!
 //! [ADR-0037]: ../../../docs/adr/0037-compose-analysis-as-typed-stages-chosen-by-language.md
 
-use crate::{Evidence, Finding, Location, RuleMeta, Severity};
+use crate::{Evidence, Finding, Location, Provenance, RuleMeta, Severity};
 use bunkai_decomp::ast::{Expr, Function, Stmt};
 
 /// The rules of this module, as a report lists them.
@@ -127,7 +127,7 @@ fn finding(
         rule: rule.into(),
         cwe,
         severity,
-        confidence,
+        confidence: Provenance::Recovered.adjust(confidence),
         message: message.clone(),
         location: Location {
             addr: Some(at),
@@ -139,6 +139,7 @@ fn finding(
             note: format!("{message} (in the decompiled code)"),
             ..Evidence::default()
         },
+        provenance: Provenance::Recovered,
     }
 }
 
@@ -301,6 +302,16 @@ mod tests {
         let seed = call("srand", vec![call("time", vec![Expr::Int(0)])]);
         let r = rules_of(vec![Stmt::Expr(seed)]);
         assert_eq!(r, [("predictable-seed".to_string(), 0x1000)]);
+        let f = &check(
+            &func(vec![Stmt::Expr(call(
+                "srand",
+                vec![call("time", vec![Expr::Int(0)])],
+            ))]),
+            0x1000,
+            0x1000,
+        )[0];
+        assert_eq!(f.provenance, Provenance::Recovered);
+        assert!((f.confidence - 0.675).abs() < 1e-6);
         let fixed = call("srand", vec![Expr::Int(42)]);
         assert!(rules_of(vec![Stmt::Expr(fixed)]).is_empty());
     }

@@ -108,6 +108,41 @@ pub struct Evidence {
     pub path: Vec<TraceStep>,
 }
 
+/// What a finding was made from ([ADR-0037]): how far it can be trusted, and what its
+/// location means.
+///
+/// [ADR-0037]: ../../../docs/adr/0037-compose-analysis-as-typed-stages-chosen-by-language.md
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Provenance {
+    /// the machine code or bytecode of a binary, through its lifted IR: the location is an address
+    #[default]
+    Binary,
+    /// source that someone gave: the location is a range of the file
+    Original,
+    /// source that a decompiler made, which is incomplete: the location is the address of the
+    /// statement and its line in the decompiled text
+    Recovered,
+}
+
+impl Provenance {
+    /// The confidence of a finding of this provenance, from the confidence of its rule:
+    /// decompiled code has lost names and types, and sometimes whole statements.
+    pub fn adjust(self, confidence: f32) -> f32 {
+        match self {
+            Provenance::Recovered => confidence * 0.9,
+            Provenance::Binary | Provenance::Original => confidence,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Provenance::Binary => "binary",
+            Provenance::Original => "original",
+            Provenance::Recovered => "recovered",
+        }
+    }
+}
+
 /// The start of the `file` of a [`SourceSpan`] in the text of decompiled code (`decompiled:<function>`).
 pub const DECOMPILED: &str = "decompiled:";
 
@@ -149,6 +184,9 @@ pub struct Finding {
     pub message: String,
     pub location: Location,
     pub evidence: Evidence,
+    /// what the finding was made from
+    #[serde(default)]
+    pub provenance: Provenance,
 }
 
 impl Finding {
@@ -783,6 +821,7 @@ mod tests {
                             note: format!("LLVM IR call invokes `{name}`"),
                             path,
                         },
+                        provenance: Provenance::Binary,
                     });
                 }
             }

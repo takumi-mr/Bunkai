@@ -1065,6 +1065,11 @@ export interface components {
             evidence: components["schemas"]["VulnEvidence"];
             location: components["schemas"]["VulnLocation"];
             message: string;
+            /**
+             * @description what the finding was made from: the machine code of a binary, a source that was given,
+             *     or source that a decompiler made (which is incomplete)
+             */
+            provenance: components["schemas"]["VulnProvenance"];
             rule: string;
             severity: components["schemas"]["VulnSeverity"];
         };
@@ -1075,6 +1080,8 @@ export interface components {
             func_name: string | null;
             span: components["schemas"]["VulnSpan"] | null;
         };
+        /** @enum {string} */
+        VulnProvenance: "binary" | "original" | "recovered";
         VulnReport: {
             analyzed_functions: number;
             findings: components["schemas"]["VulnFinding"][];

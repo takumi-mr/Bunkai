@@ -118,6 +118,12 @@ export function VulnPanel() {
                     {where(sel)}
                   </span>
                 </dd>
+                {sel.provenance !== "binary" && (
+                  <>
+                    <dt>{t("vulns.provenance.label")}</dt>
+                    <dd>{t(`vulns.provenance.${sel.provenance}`)}</dd>
+                  </>
+                )}
                 {sel.evidence.insn && (
                   <>
                     <dt>{t("vulns.instruction")}</dt>

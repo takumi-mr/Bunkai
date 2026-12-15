@@ -3057,7 +3057,8 @@
           "confidence",
           "message",
           "location",
-          "evidence"
+          "evidence",
+          "provenance"
         ],
         "properties": {
           "confidence": {
@@ -3076,6 +3077,10 @@
           },
           "message": {
             "type": "string"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/VulnProvenance",
+            "description": "what the finding was made from: the machine code of a binary, a source that was given,\nor source that a decompiler made (which is incomplete)"
           },
           "rule": {
             "type": "string"
@@ -3125,6 +3130,14 @@
             ]
           }
         }
+      },
+      "VulnProvenance": {
+        "type": "string",
+        "enum": [
+          "binary",
+          "original",
+          "recovered"
+        ]
       },
       "VulnReport": {
         "type": "object",

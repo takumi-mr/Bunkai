@@ -653,6 +653,27 @@ pub struct VulnFinding {
     pub message: String,
     pub location: VulnLocation,
     pub evidence: VulnEvidence,
+    /// what the finding was made from: the machine code of a binary, a source that was given,
+    /// or source that a decompiler made (which is incomplete)
+    pub provenance: VulnProvenance,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VulnProvenance {
+    Binary,
+    Original,
+    Recovered,
+}
+
+impl From<bunkai_vuln::Provenance> for VulnProvenance {
+    fn from(p: bunkai_vuln::Provenance) -> Self {
+        match p {
+            bunkai_vuln::Provenance::Binary => VulnProvenance::Binary,
+            bunkai_vuln::Provenance::Original => VulnProvenance::Original,
+            bunkai_vuln::Provenance::Recovered => VulnProvenance::Recovered,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]

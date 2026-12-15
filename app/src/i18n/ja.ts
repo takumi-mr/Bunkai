@@ -162,6 +162,12 @@ export const ja: typeof en = {
     confidence: "確信度",
     rule: "ルール",
     where: "場所",
+    provenance: {
+      label: "対象",
+      binary: "機械語",
+      original: "ソース",
+      recovered: "デコンパイル結果（不完全）",
+    },
     instruction: "命令",
     ir: "IR",
     note: "理由",

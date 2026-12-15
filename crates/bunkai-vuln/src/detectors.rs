@@ -6,7 +6,8 @@
 //! value came from, and the way it went is the evidence of the finding.
 
 use crate::{
-    Detector, Evidence, Finding, IrContext, Location, RuleMeta, Severity, StepKind, TraceStep,
+    Detector, Evidence, Finding, IrContext, Location, Provenance, RuleMeta, Severity, StepKind,
+    TraceStep,
 };
 use bunkai_decomp::ast::Ty;
 use bunkai_decomp::ir::{Inst, Op, Value};
@@ -287,6 +288,7 @@ pub(crate) fn finding(ctx: &IrContext<'_>, rule: &RuleMeta, inst: &Inst, hit: Hi
             note: hit.note,
             path,
         },
+        provenance: Provenance::Binary,
     }
 }
 

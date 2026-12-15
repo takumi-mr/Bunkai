@@ -206,6 +206,7 @@ fn result_entry(f: &Finding, rule_index: Option<usize>, uri: &str) -> Value {
     props.insert("cwe".into(), Value::String(cwe_id(f.cwe)));
     props.insert("severity".into(), Value::String(f.severity.as_str().into()));
     props.insert("confidence".into(), json!(f.confidence));
+    props.insert("provenance".into(), json!(f.provenance.as_str()));
     if let Some(ir) = &f.evidence.ir {
         props.insert("ir".into(), Value::String(ir.clone()));
     }
