@@ -71,7 +71,8 @@ fn a_macho_executable() {
     assert_eq!(r.format, "macho");
     assert_eq!(status(&r, "pie"), Status::Enabled);
     assert_eq!(status(&r, "nx"), Status::Enabled);
-    assert_eq!(status(&r, "codesign"), Status::Enabled);
+    // linked by lld, which signs ad hoc
+    assert_eq!(status(&r, "codesign"), Status::Partial);
     assert_eq!(status(&r, "canary"), Status::Disabled);
 }
 
@@ -235,4 +236,73 @@ fn bti_and_pac_are_read_from_a_real_aarch64_file() {
     assert_eq!(status(&r, "bti"), Status::Enabled);
     // no probes: GCC probes on AArch64 only above 64 KiB
     assert_eq!(status(&r, "clash"), Status::Unknown);
+}
+
+// The `macho_*` files were built on a Mac with Xcode's clang (`samples/build_macho.sh`); the
+// expectations were checked against `codesign -dvv`, `nm -u` and `otool -h`.
+
+#[test]
+fn a_hardened_runtime_with_risky_entitlements() {
+    let r = report("macho_hardened.macho");
+    assert_eq!(status(&r, "runtime"), Status::Enabled);
+    assert_eq!(status(&r, "canary"), Status::Enabled);
+    // signed by `codesign -s -`: no one is named
+    assert_eq!(status(&r, "codesign"), Status::Partial);
+    assert_eq!(status(&r, "entitlements"), Status::Disabled);
+    let detail = &r.get("entitlements").unwrap().detail;
+    assert!(detail.contains("get-task-allow") && detail.contains("disable-library-validation"));
+}
+
+#[test]
+fn a_file_the_linker_signed_has_no_hardened_runtime() {
+    let r = report("macho_plain.macho");
+    assert_eq!(status(&r, "runtime"), Status::Disabled);
+    assert!(r.get("codesign").unwrap().detail.contains("linker"));
+    assert_eq!(status(&r, "canary"), Status::Disabled);
+    // no entitlements, so nothing to say about them
+    assert!(r.get("entitlements").is_none());
+}
+
+#[test]
+fn an_unsigned_mach_o_file() {
+    let r = report("macho_unsigned.macho");
+    assert_eq!(status(&r, "codesign"), Status::Disabled);
+    assert_eq!(status(&r, "runtime"), Status::Disabled);
+}
+
+#[test]
+fn arc_is_told_by_the_retain_and_release_calls() {
+    assert_eq!(status(&report("macho_arc.macho"), "arc"), Status::Enabled);
+    assert_eq!(
+        status(&report("macho_noarc.macho"), "arc"),
+        Status::Disabled
+    );
+    assert_eq!(
+        status(&report("macho_plain.macho"), "arc"),
+        Status::NotApplicable
+    );
+}
+
+#[test]
+fn arm64e_signs_pointers() {
+    assert_eq!(
+        status(&report("macho_arm64e.macho"), "pac"),
+        Status::Enabled
+    );
+    assert_eq!(
+        status(&report("macho_plain.macho"), "pac"),
+        Status::Disabled
+    );
+}
+
+#[test]
+fn every_slice_of_a_universal_file_is_read() {
+    // the x86-64 slice is unsigned, the arm64 one is signed by the linker
+    let r = report("macho_universal.macho");
+    assert_eq!(status(&r, "codesign"), Status::Disabled);
+    let detail = &r.get("codesign").unwrap().detail;
+    assert!(detail.contains("x86_64: no LC_CODE_SIGNATURE"), "{detail}");
+    assert!(detail.contains("arm64: ad hoc"), "{detail}");
+    // both slices have the guard
+    assert_eq!(status(&r, "canary"), Status::Enabled);
 }

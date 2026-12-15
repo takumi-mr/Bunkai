@@ -152,7 +152,8 @@ pub fn scan_apk(data: &[u8]) -> Result<Vec<LibraryReport>, Unsupported> {
 
 /// Read the protections of the executable in `data`.
 ///
-/// A universal Mach-O file (several architectures in one) is read at its first slice.
+/// A universal Mach-O file (several architectures in one) is read in every slice; a check
+/// has the weakest status of its slices, and says which slice differs.
 pub fn scan(data: &[u8]) -> Result<Report, Unsupported> {
     let object = Object::parse(data).map_err(|e| Unsupported(format!("not an executable: {e}")))?;
     match object {
@@ -166,15 +167,33 @@ pub fn scan(data: &[u8]) -> Result<Report, Unsupported> {
         }),
         Object::Mach(mach::Mach::Binary(m)) => Ok(Report {
             format: "macho".into(),
-            checks: macho_checks(&m),
+            checks: macho_checks(&m, data),
         }),
-        Object::Mach(mach::Mach::Fat(fat)) => match fat.get(0) {
-            Ok(mach::SingleArch::MachO(m)) => Ok(Report {
+        Object::Mach(mach::Mach::Fat(fat)) => {
+            let arches = fat
+                .arches()
+                .map_err(|e| Unsupported(format!("universal Mach-O: {e}")))?;
+            let mut slices = vec![];
+            for (i, a) in arches.iter().enumerate() {
+                // a slice that is not a Mach-O file (an archive) has nothing to read
+                if let Ok(mach::SingleArch::MachO(m)) = fat.get(i) {
+                    let bytes = data
+                        .get(a.offset as usize..a.offset as usize + a.size as usize)
+                        .unwrap_or(&[]);
+                    let name =
+                        mach::constants::cputype::get_arch_name_from_types(a.cputype, a.cpusubtype)
+                            .unwrap_or("unknown");
+                    slices.push((name.to_string(), macho_checks(&m, bytes)));
+                }
+            }
+            if slices.is_empty() {
+                return Err(Unsupported("empty universal Mach-O file".into()));
+            }
+            Ok(Report {
                 format: "macho".into(),
-                checks: macho_checks(&m),
-            }),
-            _ => Err(Unsupported("empty universal Mach-O file".into())),
-        },
+                checks: merge_slices(slices),
+            })
+        }
         _ => Err(Unsupported(
             "protections are read from ELF, PE and Mach-O files".into(),
         )),
@@ -961,7 +980,114 @@ const MH_PIE: u32 = 0x0020_0000;
 const MH_ALLOW_STACK_EXECUTION: u32 = 0x0002_0000;
 const MH_NO_HEAP_EXECUTION: u32 = 0x0100_0000;
 
-fn macho_checks(m: &mach::MachO) -> Vec<Check> {
+/// The checks of a universal file: one per id, as weak as its weakest slice.
+fn merge_slices(slices: Vec<(String, Vec<Check>)>) -> Vec<Check> {
+    // how much a status promises, so that the weakest one wins
+    let rank = |s: Status| match s {
+        Status::Disabled => 0,
+        Status::Unknown => 1,
+        Status::Partial => 2,
+        Status::Enabled => 3,
+        Status::NotApplicable => 4,
+    };
+    let mut ids: Vec<String> = vec![];
+    for (_, checks) in &slices {
+        for c in checks {
+            if !ids.contains(&c.id) {
+                ids.push(c.id.clone());
+            }
+        }
+    }
+    ids.into_iter()
+        .map(|id| {
+            let found: Vec<(&str, &Check)> = slices
+                .iter()
+                .filter_map(|(arch, cs)| cs.iter().find(|c| c.id == id).map(|c| (arch.as_str(), c)))
+                .collect();
+            let weakest = found.iter().map(|(_, c)| c).min_by_key(|c| rank(c.status));
+            let weakest = weakest.expect("an id comes from a slice");
+            let same = found.iter().all(|(_, c)| c.status == weakest.status);
+            let detail = if same && found.len() == slices.len() {
+                weakest.detail.clone()
+            } else {
+                found
+                    .iter()
+                    .map(|(arch, c)| format!("{arch}: {}", c.detail))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            };
+            Check {
+                id,
+                name: weakest.name.clone(),
+                status: weakest.status,
+                detail,
+            }
+        })
+        .collect()
+}
+
+// code signature blobs (all big-endian)
+const CS_SUPERBLOB: u32 = 0xfade_0cc0;
+const CS_CODEDIRECTORY: u32 = 0xfade_0c02;
+const CS_ENTITLEMENTS: u32 = 0xfade_7171;
+const CS_DER_ENTITLEMENTS: u32 = 0xfade_7172;
+const CS_CMS_SIGNATURE: u32 = 0xfade_0b01;
+const CS_ADHOC: u32 = 0x2;
+const CS_RUNTIME: u32 = 0x1_0000;
+const CS_LINKER_SIGNED: u32 = 0x2_0000;
+const CS_REQUIRE_LV: u32 = 0x2000;
+
+/// What the embedded signature of a slice says.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Signature {
+    /// flags of the code directory
+    flags: u32,
+    /// a signature by a certificate, not an empty wrapper (ad hoc signatures have one)
+    cms: bool,
+    /// the entitlements, as the text the blob holds
+    entitlements: Option<String>,
+}
+
+fn signature(blob: &[u8]) -> Option<Signature> {
+    let word = |at: usize| Some(u32::from_be_bytes(blob.get(at..at + 4)?.try_into().ok()?));
+    if word(0)? != CS_SUPERBLOB {
+        return None;
+    }
+    let mut sig = Signature::default();
+    let mut found = false;
+    for i in 0..word(8)? as usize {
+        let at = word(16 + i * 8)? as usize;
+        let len = word(at + 4)? as usize;
+        match word(at)? {
+            CS_CODEDIRECTORY if !found => {
+                sig.flags = word(at + 12)?;
+                found = true;
+            }
+            // an ad hoc signature carries an empty CMS wrapper of 8 bytes
+            CS_CMS_SIGNATURE => sig.cms = len > 8,
+            CS_ENTITLEMENTS | CS_DER_ENTITLEMENTS if sig.entitlements.is_none() => {
+                let body = blob.get(at + 8..at + len)?;
+                sig.entitlements = Some(String::from_utf8_lossy(body).into_owned());
+            }
+            _ => {}
+        }
+    }
+    found.then_some(sig)
+}
+
+/// Entitlements that take protections away from a hardened process.
+const RISKY_ENTITLEMENTS: [&str; 6] = [
+    "com.apple.security.get-task-allow",
+    "com.apple.security.cs.disable-library-validation",
+    "com.apple.security.cs.allow-unsigned-executable-memory",
+    "com.apple.security.cs.allow-jit",
+    "com.apple.security.cs.disable-executable-page-protection",
+    "com.apple.security.cs.allow-dyld-environment-variables",
+];
+
+/// `slice` is the bytes of this Mach-O file (a slice of a universal file); the offsets of
+/// the signature are relative to it.
+fn macho_checks(m: &mach::MachO, slice: &[u8]) -> Vec<Check> {
     let f = m.header.flags;
     let exe = m.header.filetype == MH_EXECUTE;
     let mut out = vec![];
@@ -1000,27 +1126,150 @@ fn macho_checks(m: &mach::MachO) -> Vec<Check> {
         names.iter().map(String::as_str),
         !names.is_empty(),
     ));
-    let signed = m.load_commands.iter().any(|c| {
+    let blob = m.load_commands.iter().find_map(|c| match c.command {
+        mach::load_command::CommandVariant::CodeSignature(l) => {
+            slice.get(l.dataoff as usize..(l.dataoff as usize).checked_add(l.datasize as usize)?)
+        }
+        _ => None,
+    });
+    let has_command = m.load_commands.iter().any(|c| {
         matches!(
             c.command,
             mach::load_command::CommandVariant::CodeSignature(_)
         )
     });
-    out.push(if signed {
-        check(
+    let sig = blob.and_then(signature);
+    out.push(match (&sig, has_command) {
+        (Some(s), _) if s.cms => check(
             "codesign",
             "Code signature",
             Status::Enabled,
-            "LC_CODE_SIGNATURE",
-        )
-    } else {
-        check(
+            "signed with a certificate (not verified)",
+        ),
+        (Some(s), _) if s.flags & CS_LINKER_SIGNED != 0 => check(
+            "codesign",
+            "Code signature",
+            Status::Partial,
+            "ad hoc, signed by the linker: it names no one",
+        ),
+        (Some(s), _) if s.flags & CS_ADHOC != 0 => check(
+            "codesign",
+            "Code signature",
+            Status::Partial,
+            "ad hoc: it names no one",
+        ),
+        (Some(_), _) => check(
+            "codesign",
+            "Code signature",
+            Status::Enabled,
+            "code directory without an ad hoc flag",
+        ),
+        (None, true) => check(
+            "codesign",
+            "Code signature",
+            Status::Unknown,
+            "LC_CODE_SIGNATURE that could not be read",
+        ),
+        (None, false) => check(
             "codesign",
             "Code signature",
             Status::Disabled,
             "no LC_CODE_SIGNATURE",
+        ),
+    });
+    if exe {
+        out.push(match &sig {
+            Some(s) if s.flags & CS_RUNTIME != 0 => check(
+                "runtime",
+                "Hardened Runtime",
+                Status::Enabled,
+                if s.flags & CS_REQUIRE_LV != 0 {
+                    "runtime flag, library validation required"
+                } else {
+                    "runtime flag"
+                },
+            ),
+            Some(_) => check(
+                "runtime",
+                "Hardened Runtime",
+                Status::Disabled,
+                "no runtime flag in the code directory",
+            ),
+            None => check(
+                "runtime",
+                "Hardened Runtime",
+                Status::Disabled,
+                "not signed",
+            ),
+        });
+        if let Some(text) = sig.as_ref().and_then(|s| s.entitlements.as_deref()) {
+            let risky: Vec<&str> = RISKY_ENTITLEMENTS
+                .iter()
+                .filter(|k| text.contains(**k))
+                .map(|k| k.trim_start_matches("com.apple.security."))
+                .collect();
+            out.push(if risky.is_empty() {
+                check(
+                    "entitlements",
+                    "Risky entitlements",
+                    Status::Enabled,
+                    "none of the ones that weaken the runtime",
+                )
+            } else {
+                check(
+                    "entitlements",
+                    "Risky entitlements",
+                    Status::Disabled,
+                    risky.join(", "),
+                )
+            });
+        }
+    }
+
+    // Objective-C: with ARC the compiler calls the retain / release functions itself
+    let objc = names
+        .iter()
+        .any(|n| n.starts_with("_objc_") || n.starts_with("_OBJC_CLASS_"));
+    let arc = names.iter().any(|n| {
+        matches!(
+            n.as_str(),
+            "_objc_release"
+                | "_objc_retain"
+                | "_objc_storeStrong"
+                | "_objc_autoreleaseReturnValue"
+                | "_objc_retainAutoreleasedReturnValue"
         )
     });
+    out.push(match (objc, arc) {
+        (_, true) => check(
+            "arc",
+            "ARC",
+            Status::Enabled,
+            "calls objc_retain / objc_release",
+        ),
+        (true, false) => check(
+            "arc",
+            "ARC",
+            Status::Disabled,
+            "Objective-C without calls to objc_retain / objc_release",
+        ),
+        (false, false) => check("arc", "ARC", Status::NotApplicable, "no Objective-C"),
+    });
+
+    // arm64e: pointers are signed (pointer authentication)
+    const CPU_TYPE_ARM64: u32 = 0x0100_000c;
+    if m.header.cputype == CPU_TYPE_ARM64 {
+        out.push(if m.header.cpusubtype & 0xff == 2 {
+            check("pac", "Pointer authentication", Status::Enabled, "arm64e")
+        } else {
+            check(
+                "pac",
+                "Pointer authentication",
+                Status::Disabled,
+                "not arm64e",
+            )
+        });
+    }
     out
 }
 
@@ -1062,6 +1311,62 @@ mod tests {
         assert_eq!((f.pac_signs, f.clash_probes), (1, 1));
         // big-endian code is not decoded
         assert_eq!(code_facts_of(EM_AARCH64, false, &arm), CodeFacts::default());
+    }
+
+    #[test]
+    fn a_signature_blob_gives_its_flags_and_entitlements() {
+        // a super blob with a code directory (flags 0x10002) and an entitlements blob
+        let ent = b"<key>com.apple.security.get-task-allow</key>";
+        let mut blob = vec![];
+        let be = |v: u32| v.to_be_bytes();
+        let cd_at = 12 + 16;
+        let ent_at = cd_at + 20;
+        blob.extend(be(CS_SUPERBLOB));
+        blob.extend(be(0));
+        blob.extend(be(2));
+        blob.extend(be(0));
+        blob.extend(be(cd_at as u32));
+        blob.extend(be(5));
+        blob.extend(be(ent_at as u32));
+        blob.extend(be(CS_CODEDIRECTORY));
+        blob.extend(be(20));
+        blob.extend(be(0x20400));
+        blob.extend(be(0x1_0002));
+        blob.extend(be(0));
+        blob.extend(be(CS_ENTITLEMENTS));
+        blob.extend(be(8 + ent.len() as u32));
+        blob.extend(ent);
+        let s = signature(&blob).unwrap();
+        assert_eq!(s.flags, 0x1_0002);
+        assert!(!s.cms);
+        assert!(s.entitlements.unwrap().contains("get-task-allow"));
+        // not a signature, and a cut one
+        assert!(signature(b"nothing").is_none());
+        assert!(signature(&blob[..14]).is_none());
+    }
+
+    #[test]
+    fn the_weakest_slice_decides() {
+        let c = |status| {
+            vec![Check {
+                id: "x".into(),
+                name: "X".into(),
+                status,
+                detail: "d".into(),
+            }]
+        };
+        let m = merge_slices(vec![
+            ("arm64".into(), c(Status::Enabled)),
+            ("x86_64".into(), c(Status::Disabled)),
+        ]);
+        assert_eq!(m[0].status, Status::Disabled);
+        assert_eq!(m[0].detail, "arm64: d; x86_64: d");
+        // the same everywhere: the detail is not repeated
+        let m = merge_slices(vec![
+            ("a".into(), c(Status::Enabled)),
+            ("b".into(), c(Status::Enabled)),
+        ]);
+        assert_eq!(m[0].detail, "d");
     }
 
     #[test]
