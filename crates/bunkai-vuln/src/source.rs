@@ -4,7 +4,7 @@
 //! of the files, or their lowered analysis IR. [`select`] keeps the rules that fit the
 //! language and the options, so the stages that only the rejected rules need never run.
 
-use crate::{Evidence, Finding, Location, RuleMeta, Severity, SourceSpan};
+use crate::{Evidence, Finding, Location, Provenance, RuleMeta, Severity, SourceSpan};
 use bunkai_flow::Span;
 pub use bunkai_py::Lowered;
 
@@ -144,6 +144,7 @@ pub fn run_syntax(files: &[SourceFile], rules: &[SourceRule]) -> Vec<Finding> {
                 note: f.message,
                 ..Evidence::default()
             },
+            provenance: Provenance::Original,
         })
         .collect()
 }
@@ -183,6 +184,7 @@ pub fn run_taint(files: &[SourceFile], lowered: &Lowered, rules: &[SourceRule]) 
                     note,
                     ..Evidence::default()
                 },
+                provenance: Provenance::Original,
             }
         })
         .collect()

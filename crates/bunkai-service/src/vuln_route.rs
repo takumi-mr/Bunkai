@@ -9,10 +9,10 @@
 
 use bunkai_core::stage::{Kind, Need, Route, Stage, Store};
 use bunkai_vuln::source::{self, Needs, SourceFile, SourceRule};
-use bunkai_vuln::{Finding, Report};
+use bunkai_vuln::{Finding, Provenance, Report};
 use std::path::Path;
 
-/// the files of one language
+/// the files of one language, as someone gave them ([`bunkai_vuln::Provenance::Original`])
 pub const FILES: Kind = Kind("source-files");
 /// the files lowered to the analysis IR ([`source::Lowered`])
 pub const ANALYSIS_IR: Kind = Kind("analysis-ir");
@@ -58,7 +58,10 @@ impl Stage<Request> for Syntax {
         &[SYNTAX_FINDINGS]
     }
     fn run(&self, cx: &Request, store: &mut Store) -> Result<(), String> {
-        store.put(SYNTAX_FINDINGS, source::run_syntax(&cx.files, &cx.rules));
+        let provenance = *store.need::<Provenance>(FILES)?;
+        let mut found = source::run_syntax(&cx.files, &cx.rules);
+        found.iter_mut().for_each(|f| f.provenance = provenance);
+        store.put(SYNTAX_FINDINGS, found);
         Ok(())
     }
 }
@@ -69,17 +72,17 @@ impl Stage<Request> for Taint {
         "taint"
     }
     fn needs(&self) -> &[Need] {
-        &[Need::One(ANALYSIS_IR)]
+        &[Need::One(ANALYSIS_IR), Need::One(FILES)]
     }
     fn gives(&self) -> &[Kind] {
         &[TAINT_FINDINGS]
     }
     fn run(&self, cx: &Request, store: &mut Store) -> Result<(), String> {
         let lowered = store.need::<source::Lowered>(ANALYSIS_IR)?;
-        store.put(
-            TAINT_FINDINGS,
-            source::run_taint(&cx.files, &lowered, &cx.rules),
-        );
+        let provenance = *store.need::<Provenance>(FILES)?;
+        let mut found = source::run_taint(&cx.files, &lowered, &cx.rules);
+        found.iter_mut().for_each(|f| f.provenance = provenance);
+        store.put(TAINT_FINDINGS, found);
         Ok(())
     }
 }
@@ -164,7 +167,7 @@ pub fn scan_files(files: Vec<SourceFile>, opts: &SourceScan) -> Result<Report, S
             min_confidence: opts.min_confidence.clamp(0.0, 1.0),
         };
         let mut store = Store::new();
-        store.put(FILES, ());
+        store.put(FILES, bunkai_vuln::Provenance::Original);
         let r = route(&rules).run::<Report>(&cx, &mut store, REPORT)?;
         out.analyzed_functions += r.analyzed_functions;
         out.findings.extend(r.findings.iter().cloned());
@@ -330,6 +333,11 @@ def f():\n    subprocess.call(request.args.get('a'), shell=True)\n";
         assert!(
             r.findings
                 .iter()
+                .all(|f| f.provenance == Provenance::Original)
+        );
+        assert!(
+            r.findings
+                .iter()
                 .all(|f| f.location.span.as_ref().unwrap().file == "app.py")
         );
     }
@@ -402,7 +410,10 @@ mod recovered_tests {
         let r = scan_decompiled(&p, lang, &RecoveredScan::default());
         let rules: Vec<&str> = r.findings.iter().map(|f| f.rule.as_str()).collect();
         assert_eq!(rules, ["predictable-seed", "hardcoded-credential"], "{r:?}");
+        // the rule says 0.75; code that a decompiler made is trusted a tenth less
+        assert!((r.findings[0].confidence - 0.675).abs() < 1e-6, "{r:?}");
         for f in &r.findings {
+            assert_eq!(f.provenance, Provenance::Recovered);
             let addr = f.location.addr.unwrap();
             assert!(
                 p.function_containing(addr)
