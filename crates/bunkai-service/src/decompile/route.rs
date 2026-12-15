@@ -28,6 +28,9 @@ pub const SOURCE: Kind = Kind("source");
 /// the method of a JVM program ([`bunkai_java::Method`])
 pub const JAVA_METHOD: Kind = Kind("java-method");
 
+/// what the rules for decompiled code found (`Vec<Finding>`)
+pub const FINDINGS: Kind = Kind("findings");
+
 /// The structured function, with the structures that it was made against.
 pub struct Ast {
     pub functions: Vec<ast::Function>,
@@ -117,6 +120,54 @@ impl Stage<Request<'_>> for Print {
                 lines,
             },
         );
+        Ok(())
+    }
+}
+
+/// the rules for decompiled code: the AST says what the code does, the printed text where
+/// each statement is, so that a finding has the line of the text and the machine address
+struct Detect;
+impl Stage<Request<'_>> for Detect {
+    fn name(&self) -> &'static str {
+        "detect"
+    }
+    fn needs(&self) -> &[Need] {
+        &[Need::One(AST), Need::One(SOURCE)]
+    }
+    fn gives(&self) -> &[Kind] {
+        &[FINDINGS]
+    }
+    fn run(&self, cx: &Request, store: &mut Store) -> Result<(), String> {
+        let ast = store.need::<Ast>(AST)?;
+        let text = store.need::<Rendered>(SOURCE)?;
+        let base =
+            cx.f.blocks
+                .iter()
+                .map(|b| b.start)
+                .min()
+                .unwrap_or(cx.f.addr);
+        let mut found = vec![];
+        for d in &ast.functions {
+            found.extend(bunkai_vuln::recovered::check(d, cx.f.addr, base));
+        }
+        for f in &mut found {
+            // where the statement is in the text that the user reads
+            let line = f
+                .location
+                .addr
+                .and_then(|a| text.lines.iter().position(|l| *l == Some(a)));
+            if let Some(i) = line {
+                let width = text.text.lines().nth(i).map_or(0, |l| l.chars().count());
+                f.location.span = Some(bunkai_vuln::SourceSpan {
+                    file: format!("{}{}", bunkai_vuln::DECOMPILED, cx.f.name),
+                    line: i as u32 + 1,
+                    col: 1,
+                    end_line: i as u32 + 1,
+                    end_col: width as u32 + 1,
+                });
+            }
+        }
+        store.put(FINDINGS, found);
         Ok(())
     }
 }
@@ -238,6 +289,7 @@ fn route<'a>(p: &Program) -> Route<Request<'a>> {
             Box::new(Lift),
             Box::new(Structure),
             Box::new(Print { native: true }),
+            Box::new(Detect),
         ])
     }
 }
@@ -285,6 +337,26 @@ pub(super) fn source(
     let source = route(p).run::<Rendered>(&cx, &mut store, SOURCE)?;
     drop(store);
     Ok(source)
+}
+
+/// What the rules for decompiled code find in one function. Only native code has them.
+pub(crate) fn findings(
+    p: &Program,
+    f: &Function,
+    lang: &dyn Lang,
+) -> Result<Arc<Vec<bunkai_vuln::Finding>>, String> {
+    let cx = Request {
+        p,
+        f,
+        lang,
+        style: TypeStyle::Fixed,
+        edits: &[],
+        renamed: &|_| None,
+    };
+    let mut store = Store::new();
+    let found = route(p).run::<Vec<bunkai_vuln::Finding>>(&cx, &mut store, FINDINGS)?;
+    drop(store);
+    Ok(found)
 }
 
 #[cfg(test)]

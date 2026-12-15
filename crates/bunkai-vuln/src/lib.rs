@@ -8,6 +8,7 @@
 pub mod detectors;
 pub mod eval;
 mod memory;
+pub mod recovered;
 pub mod sarif;
 pub mod source;
 
@@ -106,6 +107,9 @@ pub struct Evidence {
     #[serde(default)]
     pub path: Vec<TraceStep>,
 }
+
+/// The start of the `file` of a [`SourceSpan`] in the text of decompiled code (`decompiled:<function>`).
+pub const DECOMPILED: &str = "decompiled:";
 
 /// A range of a source file, with 1-based lines and columns.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

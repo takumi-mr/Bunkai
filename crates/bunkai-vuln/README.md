@@ -55,9 +55,18 @@
 - データフローの規則は `bunkai-py` のカタログ（`catalog/python.txt`）の規則です。
 - ネイティブ側の検出器は `Detector::languages()`（既定は `native` と `jvm`）で対象の系統を宣言し、`Scanner` はプログラムの系統に合うものだけを走らせます。
 
+## デコンパイル結果
+
+[recovered.rs](src/recovered.rs) が、デコンパイラの AST（不完全なソース）を調べる規則を持ちます（[ADR-0037](../../docs/adr/0037-compose-analysis-as-typed-stages-chosen-by-language.md)）。リフトした IR の検出器とは別で、`bunkai vuln <binary> --decompiled` のときだけ走ります（全関数をデコンパイルするので時間がかかります。`/usr/bin/python3` で約 1 分半）。
+
+- `hardcoded-credential`（CWE-798）：`mysql_real_connect` / `ssh_userauth_password` / `PQsetdbLogin` のパスワード引数が文字列定数（確信度 0.8）。`strcmp` / `strncmp` / `strcasecmp` / `memcmp` の比較相手が、パスワードらしい定数（確信度 0.4）。パスワードらしい定数は、区切り（`_` `-` `.` `:`）を含まず、英小文字・英大文字・数字・記号（`!@#$%^&*`）の 3 種類以上を含む 6〜32 文字。オプション（`--help`）、キーワード（`secp256r1` `base64`）、メッセージは除く。`admin123` のような弱いものは見逃す。
+- `predictable-seed`（CWE-337）：`srand` / `srandom` / `srand48` の引数が `time` / `getpid` / `clock` などの呼び出しを含む（`time` は 0.75、そのほかは 0.6）。
+- 結果の場所は、文のアドレス（`Stmt::Loc` から）と、デコンパイルした文字列の行（`span`：`decompiled:<関数名>` の行・列）の両方です。SARIF ではバイナリの artifact のアドレスとして出します（`decompiled:` はファイルではないので `region` にしません）。
+- ステージは `bunkai-service` の `decompile/route.rs` の `detect`（AST と印字した文字列の 2 つを入力にする）です。
+
 ## 使う側
 
-- CLI：`bunkai vuln <file> [関数] [--min-confidence 0.5] [--cwe 134] [--format text|json|sarif] [--raw-ir]`。`<file>` が `.py` のファイルかディレクトリのときは、ソースの規則で調べる（関数は指定できない。隠しディレクトリと `site-packages` などは見ない）
+- CLI：`bunkai vuln <file> [関数] [--min-confidence 0.5] [--cwe 134] [--format text|json|sarif] [--raw-ir] [--decompiled]`。`<file>` が `.py` のファイルかディレクトリのときは、ソースの規則で調べる（関数は指定できない。隠しディレクトリと `site-packages` などは見ない）
 - API：`GET /api/vulns`（`target` `min_confidence` `cwe`）、`GET /api/vulns/sarif`
 - MCP：`vulns` ツール（`format` は `text` `json` `sarif`）
 - 窓口は `bunkai-service` の `Service::vulns` / `Service::vulns_sarif` です。API の応答はすべて英語です。

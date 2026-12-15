@@ -40,6 +40,8 @@ fn sarif_location(
 ) -> Value {
     let mut loc = serde_json::Map::new();
     let mut phys = serde_json::Map::new();
+    // the text of decompiled code is not a file: such a finding stays at its address in the binary
+    let span = span.filter(|s| !s.file.starts_with(crate::DECOMPILED));
     if let Some(sp) = span {
         // a finding in a source: the file, and the region of it
         phys.insert(
@@ -262,7 +264,9 @@ pub fn to_sarif(report: &Report, binary_path: &str) -> Value {
     let files: BTreeSet<String> = report
         .findings
         .iter()
-        .filter_map(|f| f.location.span.as_ref().map(|s| normalize_uri(&s.file)))
+        .filter_map(|f| f.location.span.as_ref())
+        .filter(|s| !s.file.starts_with(crate::DECOMPILED))
+        .map(|s| normalize_uri(&s.file))
         .collect();
     let artifacts: Vec<Value> = if files.is_empty() {
         vec![json!({ "location": { "uri": uri } })]

@@ -21,7 +21,7 @@
 - [ ] 🟡 型付きステージへの移行の続き（[ADR-0037](docs/adr/0037-compose-analysis-as-typed-stages-chosen-by-language.md)）。ネイティブのデコンパイル（`lift` → `structure` → `print`、`bunkai-service/src/decompile/route.rs`）は移した。残り：
   - Java と WebAssembly の経路は移した（`route(p)` がプログラムの種類で選ぶ）。Java は `bunkai-java` の `decompile` / `print` を 1 つの成果物（メソッド）から AST と文字列に分ける形。残り：WebAssembly の `wasm_decompile.rs` の中（スタックの型付けと構造化）や、`bunkai-java` の中の段（式の復元・`try` の復元）は、まだ 1 つのステージ
   - ソースの診断（`bunkai-service/src/vuln_route.rs`：`lower` / `syntax` / `taint` / `report`）は経路に載せた。残り：ネイティブの診断（`Scanner::scan` が関数ごとにリフトして走る）を同じ経路の終点にする。規則は `Detector::languages()` で系統を宣言するまで。規則が「ソース、かつ AST か IR」のような複数入力を宣言する形は、ステージの仕組み（`Need::Any`）にはあるが、規則側にはまだない（`Needs` は `Syntax` か `AnalysisIr` の 1 つ）
-  - `Source` の出自（`Original` / `Recovered`）と、デコンパイル結果への指摘を行とアドレスの両方で示す方式
+  - デコンパイル結果への診断は入れた（`bunkai vuln --decompiled`。`decompile/route.rs` の `detect`：AST と印字した文字列の 2 入力。指摘は文のアドレスと行の両方を持つ）。残り：`Source` の出自（`Original` / `Recovered`）を成果物の型として持たせること（今は結果の `span.file` の `decompiled:` で区別している）、規則を増やすこと（`system` の引数、`gets` などは IR の検出器にある）。パスワードらしい定数の判定は、`/usr/bin` の 8 本（bash・openssl・curl・perl・python3 など）で誤検出 1 件（`curveSM2`）。本物のパスワードを埋め込んだバイナリでの検出率は、手元の 1 本のサンプル（`samples/vuln_recovered.elf`）でしか確かめていない
   - 種類 `Bytes` / `Program` を成果物にする（今はリクエストの文脈が持っている）。`AnalysisPass`（ADR-0004）との統合
   - 成果物を関数単位にする粒度と、一部の関数が失敗したときの扱い、CLI / API で経路を指定する方法
   - `--profile` の段（`profile::Stage`）をステージ単位の計測に寄せる
