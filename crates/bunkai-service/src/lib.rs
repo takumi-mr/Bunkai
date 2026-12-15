@@ -1777,8 +1777,11 @@ impl Service {
             Some(t) => Some(addr(&self.resolve(t)?.addr)?),
             None => None,
         };
-        self.read(|s| {
+        let scanned = self.read(|s| {
             let lang = s.display_lang();
+            let _job = self
+                .progress
+                .begin("vulnerability scan", progress::scan_nodes());
             let opts = vuln_route::ProgramScan {
                 target: target_addr,
                 min_confidence,
@@ -1786,8 +1789,21 @@ impl Service {
                 lang: s.ann.lang.clone(),
                 raw_ir: false,
                 decompiled: false,
+                observer: Some(bunkai_vuln::Observer(Arc::new(progress::ScanWatch(
+                    Arc::clone(&self.progress),
+                )))),
             };
-            let mut report = vuln_route::scan_program(&s.prog, &opts).map_err(Error::internal)?;
+            self.progress.start(progress::SCAN);
+            let started = std::time::Instant::now();
+            let mut report = vuln_route::scan_program(&s.prog, &opts).map_err(|e| {
+                self.progress.fail(&e);
+                Error::internal(e)
+            })?;
+            if report.stopped {
+                self.progress.fail(bunkai_core::CANCELLED);
+            } else {
+                self.progress.finish(progress::SCAN, started.elapsed());
+            }
             for f in &mut report.findings {
                 if let Some(fa) = f.location.func
                     && let Some((shown, _)) = s.display_name(fa, lang)
@@ -1803,7 +1819,10 @@ impl Service {
                 }
             }
             Ok((report, s.prog.bin.info.path.clone()))
-        })
+        });
+        // the job ended the work of the decompiler's preparation: it goes on
+        self.start_background();
+        scanned
     }
 
     /// Scan lifted LLVM IR for vulnerabilities (whole binary, or the function at `target`).
@@ -1891,6 +1910,7 @@ pub fn vuln_report(report: bunkai_vuln::Report) -> VulnReport {
             .collect(),
         analyzed_functions: report.analyzed_functions,
         optimized_ir: report.optimized_ir,
+        stopped: report.stopped,
     }
 }
 

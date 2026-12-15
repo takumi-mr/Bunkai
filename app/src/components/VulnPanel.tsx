@@ -1,6 +1,8 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { api } from "../api";
 import { useStore } from "../store";
+import { usePipeline } from "./PipelineView";
 import type { VulnFinding, VulnSeverity } from "../types";
 import { big } from "../util";
 
@@ -19,6 +21,14 @@ export function VulnPanel() {
   const [min, setMin] = useState(0.5);
   const [cwe, setCwe] = useState("");
   const [q, setQ] = useState("");
+  const [stopping, setStopping] = useState(false);
+  // how far the scan is, from the pipeline of the service
+  const state = usePipeline(vulnsBusy);
+  const step = state?.nodes.find(n => n.id === "scan");
+  const pct = step?.progress?.total ? Math.floor((100 * step.progress.done) / step.progress.total) : null;
+  useEffect(() => {
+    if (!vulnsBusy) setStopping(false);
+  }, [vulnsBusy]);
 
   const cwes = useMemo(
     () =>
@@ -64,8 +74,24 @@ export function VulnPanel() {
     <>
       <div className="vbar">
         <button disabled={vulnsBusy} title={t("vulns.scanTitle")} onClick={() => void scanVulns()}>
-          {vulnsBusy ? t("vulns.scanning") : t(vulns ? "vulns.rescan" : "vulns.scan")}
+          {vulnsBusy
+            ? pct != null
+              ? t("vulns.scanningAt", { pct, done: step?.progress?.done, total: step?.progress?.total })
+              : t("vulns.scanning")
+            : t(vulns ? "vulns.rescan" : "vulns.scan")}
         </button>
+        {vulnsBusy && (
+          <button
+            disabled={stopping}
+            title={t("vulns.stopTitle")}
+            onClick={() => {
+              setStopping(true);
+              api.cancelPipeline().catch(() => setStopping(false));
+            }}
+          >
+            {t(stopping ? "vulns.stopping" : "vulns.stop")}
+          </button>
+        )}
         <select value={min} onChange={e => setMin(Number(e.target.value))}>
           {LEVELS.map(l => (
             <option key={l} value={l}>
@@ -90,6 +116,7 @@ export function VulnPanel() {
       ) : (
         <>
           <div className="vsum">{t("vulns.summary", { count: shown.length, functions })}</div>
+          {vulns.stopped && <div className="hint">{t("vulns.stopped", { count: vulns.analyzed_functions })}</div>}
           <div className="list vlist">
             {shown.length === 0 && <div className="empty">{t("vulns.none")}</div>}
             {shown.map(({ f, i }) => (

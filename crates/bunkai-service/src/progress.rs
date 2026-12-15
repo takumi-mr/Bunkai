@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 pub const LOAD: &str = "load";
 /// the step that matches the code of well-known library functions
 pub const SIGNATURES: &str = "signatures";
+/// the step of a scan for vulnerabilities
+pub const SCAN: &str = "scan";
 /// the step of the user's edit of a function
 pub const EDIT: &str = "edit";
 /// the decompiler's work on the whole program, which goes on after the file is open
@@ -329,6 +331,32 @@ impl PassObserver for NoCancel<'_> {
     fn skipped(&self, pass: &str) {
         self.0.skip(pass);
     }
+}
+
+/// Shows how far a scan is, and stops it when the job is asked to.
+pub struct ScanWatch(pub Arc<Progress>);
+
+impl bunkai_vuln::ScanObserver for ScanWatch {
+    fn done(&self, done: usize, total: usize) {
+        self.0.progress(SCAN, done as u64, total as u64);
+    }
+    fn cancelled(&self) -> bool {
+        self.0.is_cancelled()
+    }
+}
+
+/// The step of a scan.
+pub fn scan_nodes() -> Vec<PipelineNode> {
+    vec![PipelineNode {
+        id: SCAN.to_string(),
+        label: "vulnerability scan".to_string(),
+        kind: PipelineKind::Pass,
+        status: PipelineStatus::Pending,
+        elapsed_ms: None,
+        detail: None,
+        progress: None,
+        requires: vec![],
+    }]
 }
 
 /// The steps of editing a function: the edit, and each pass that depends on the functions.

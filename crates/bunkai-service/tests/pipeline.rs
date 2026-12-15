@@ -126,3 +126,23 @@ fn the_preparation_can_be_stopped() {
         .unwrap();
     assert!(svc.decompile(&main.addr).is_ok());
 }
+
+#[test]
+fn a_scan_is_a_step_of_the_pipeline() {
+    let svc = Service::new();
+    svc.open_path(&sample("hello_x64.elf"), &RawOptions::default())
+        .unwrap();
+    // without LLVM the lifted IR is not there, and the scan reports nothing: the step still ran
+    let report = svc.vulns(None, None, None).unwrap();
+    assert!(!report.stopped);
+    let p = svc.pipeline();
+    assert_eq!(p.nodes.len(), 1);
+    assert_eq!(p.nodes[0].id, "scan");
+    assert_eq!(p.nodes[0].status, PipelineStatus::Done);
+    assert!(
+        p.nodes[0]
+            .progress
+            .as_ref()
+            .is_some_and(|x| x.done == x.total)
+    );
+}
