@@ -1599,14 +1599,15 @@ impl Service {
         };
         self.read(|s| {
             let lang = s.display_lang();
-            let opts = bunkai_vuln::ScanOptions {
+            let opts = vuln_route::ProgramScan {
                 target: target_addr,
                 min_confidence,
                 cwe,
                 lang: s.ann.lang.clone(),
                 raw_ir: false,
+                decompiled: false,
             };
-            let mut report = bunkai_vuln::scan(&s.prog, &opts).map_err(Error::internal)?;
+            let mut report = vuln_route::scan_program(&s.prog, &opts).map_err(Error::internal)?;
             for f in &mut report.findings {
                 if let Some(fa) = f.location.func
                     && let Some((shown, _)) = s.display_name(fa, lang)
