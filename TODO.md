@@ -266,8 +266,6 @@
 
 ## アプリ / UI
 
-- [ ] ブラウザ幅 984px の日本語表示で、ヘッダーのボタンの文言が折り返されて上下が切れる。
-
 - [ ] 🟢 型の生成（`tools/openapi/`）を `app/` に統合する（[ADR-0003](docs/adr/0003-one-http-api-described-by-openapi.md)）
   - 申し送り：TypeScript 7.1 の安定版だけでは足りず、TS 7 で動く生成ツールへの乗り換えが要る。`openapi-typescript` は 2026-09 にメンテナンスモードになり、更新されない（[告知](https://github.com/openapi-ts/openapi-typescript/issues/2874)）。2026-12 時点では `@hey-api/openapi-ts` 0.99 も TS 7.0 で起動に失敗する。7.1 の安定版が出たら候補を調べ直す。同じリポジトリの `openapi-fetch` の扱いも合わせて確認する。乗り換えるときは ADR にする
 - [ ] 🟡 プロジェクト DB の続き（[ADR-0010](docs/adr/0010-annotations-in-a-sidecar-file-and-projects-as-directories.md) / [ADR-0023](docs/adr/0023-cache-project-analysis-snapshots.md)）

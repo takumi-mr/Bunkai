@@ -13,11 +13,12 @@ input:focus, select:focus { outline: 1px solid var(--acc); }
 a { color: var(--acc); cursor: pointer; }
 .dim { color: var(--dim); }
 #app { display: grid; grid-template-rows: 38px 1fr 22px; height: 100%; }
-header { display: flex; align-items: center; gap: 8px; padding: 0 10px; background: var(--bg2); border-bottom: 1px solid var(--line); }
+header { display: flex; min-width: 0; align-items: center; gap: 8px; padding: 0 10px; background: var(--bg2); border-bottom: 1px solid var(--line); }
+header button { white-space: nowrap; }
 header .logo { display: flex; align-items: center; gap: 6px; font-weight: 700; letter-spacing: .5px; color: var(--acc); }
 header .file { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40vw; }
 .sp { flex: 1; }
-.goto { width: 220px; font-family: var(--mono); }
+.goto { width: 220px; min-width: 8ch; font-family: var(--mono); }
 main { display: grid; min-height: 0; }
 .splitter { background: var(--line); cursor: col-resize; }
 .splitter:hover { background: var(--acc); }
