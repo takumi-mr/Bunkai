@@ -6,3 +6,6 @@ app/src/schema.d.ts text eol=lf
 app/src/**/*.ts text eol=lf
 app/src/**/*.tsx text eol=lf
 app/src/**/*.css text eol=lf
+
+# The debug entrypoint runs in Linux containers.
+docker/debug/*.sh text eol=lf
