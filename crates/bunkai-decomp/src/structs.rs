@@ -1221,6 +1221,12 @@ fn frame_address(e: &Expr, frames: &HashSet<String>) -> Option<(String, i128)> {
             let (v, base) = frame_address(a, frames)?;
             Some((v, base + k))
         }
+        // AArch64 reaches the frame from its top: `frame + 0x90 - 0x98`
+        Expr::Bin(BinOp::Sub, a, b) => {
+            let Expr::Int(k) = **b else { return None };
+            let (v, base) = frame_address(a, frames)?;
+            Some((v, base - k))
+        }
         _ => None,
     }
 }
@@ -1314,6 +1320,8 @@ pub fn frame_structs(f: &mut Function, model: &DataModel) {
                     && let Some(a) = frame_address(e, &frames)
                 {
                     loose.push(a);
+                    // its parts (`frame` in `frame + 0x78`) are the same address
+                    cover(e, &mut covered);
                 }
             })
         });

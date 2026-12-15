@@ -605,6 +605,34 @@ pub fn glibc_version(symbol_versions: &[String]) -> Option<(u16, u16, u16)> {
         .max()
 }
 
+/// The catalog layouts that a binary uses, from the C library it is linked with.
+/// Only a dynamically linked ELF says which one: `libc.so.6` is glibc (in the version
+/// that its symbol versions call for), `libc.musl-<arch>.so.1` is musl (which has no
+/// symbol versions, so the newest build of the catalog is taken).
+pub fn layouts_for(
+    format: bunkai_core::Format,
+    arch: bunkai_core::Arch,
+    libraries: &[String],
+    symbol_versions: &[String],
+) -> Option<Layouts> {
+    use bunkai_core::{Arch, Format};
+    if format != Format::Elf {
+        return None;
+    }
+    let arch = match arch {
+        Arch::X86_64 => "x86_64",
+        Arch::Arm64 => "arm64",
+        _ => return None,
+    };
+    if libraries.iter().any(|l| l == "libc.so.6") {
+        Some(Layouts::new("glibc", arch).with_version(glibc_version(symbol_versions)))
+    } else if libraries.iter().any(|l| l.starts_with("libc.musl-")) {
+        Some(Layouts::new("musl", arch))
+    } else {
+        None
+    }
+}
+
 pub fn model_for(p: &Program) -> DataModel {
     use bunkai_core::{Arch, Format};
     let i = &p.bin.info;
@@ -618,13 +646,7 @@ pub fn model_for(p: &Program) -> DataModel {
         },
         _ => DataModel::ILP32,
     };
-    // the catalog has the glibc x86-64 layouts; a dynamically linked ELF of that
-    // architecture that needs `libc.so.6` is taken to use them, in the version that
-    // its symbol versions call for
-    let layouts = (i.format == Format::Elf
-        && i.arch == Arch::X86_64
-        && i.libraries.iter().any(|l| l == "libc.so.6"))
-    .then(|| Layouts::new("glibc", "x86_64").with_version(glibc_version(&p.bin.symbol_versions)));
+    let layouts = layouts_for(i.format, i.arch, &i.libraries, &p.bin.symbol_versions);
     let m = DataModel { layouts, ..m };
     m.with_char_signed(match i.arch {
         Arch::Arm | Arch::Thumb | Arch::Arm64 => windows || i.format == Format::MachO,
@@ -1062,6 +1084,31 @@ mod version_tests {
         // 2.34 is newer than 2.4 and 2.2.5 (numbers, not text)
         assert_eq!(glibc_version(&v), Some((2, 34, 0)));
         assert_eq!(glibc_version(&needs(&["GLIBC_2.2.5"])), Some((2, 2, 5)));
+    }
+
+    #[test]
+    fn the_layouts_follow_the_c_library_and_the_architecture() {
+        use super::{Layouts, layouts_for};
+        use bunkai_core::{Arch, Format};
+        let glibc = needs(&["libc.so.6"]);
+        let v = needs(&["GLIBC_2.34"]);
+        assert_eq!(
+            layouts_for(Format::Elf, Arch::X86_64, &glibc, &v),
+            Some(Layouts::new("glibc", "x86_64").with_version(Some((2, 34, 0))))
+        );
+        assert_eq!(
+            layouts_for(Format::Elf, Arch::Arm64, &glibc, &[]),
+            Some(Layouts::new("glibc", "arm64"))
+        );
+        let musl = needs(&["libc.musl-aarch64.so.1"]);
+        assert_eq!(
+            layouts_for(Format::Elf, Arch::Arm64, &musl, &[]),
+            Some(Layouts::new("musl", "arm64"))
+        );
+        // no C library named (a static binary), another architecture, another format
+        assert_eq!(layouts_for(Format::Elf, Arch::X86_64, &[], &v), None);
+        assert_eq!(layouts_for(Format::Elf, Arch::Arm, &glibc, &v), None);
+        assert_eq!(layouts_for(Format::MachO, Arch::Arm64, &glibc, &v), None);
     }
 
     #[test]

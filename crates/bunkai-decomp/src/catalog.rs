@@ -185,7 +185,12 @@ pub fn parse_sigs(text: &str) -> SigLibrary {
     lib
 }
 
-const TYPES: [&str; 1] = [include_str!("../catalog/types/glibc-2.39-x86_64.txt")];
+const TYPES: [&str; 4] = [
+    include_str!("../catalog/types/glibc-2.39-x86_64.txt"),
+    include_str!("../catalog/types/glibc-2.39-arm64.txt"),
+    include_str!("../catalog/types/musl-1.2.5-x86_64.txt"),
+    include_str!("../catalog/types/musl-1.2.5-arm64.txt"),
+];
 
 /// Every structure library of the catalog, one per build.
 pub fn type_libraries() -> &'static [TypeLibrary] {
@@ -459,6 +464,29 @@ mod tests {
         assert_eq!(at("3.0"), Some("old"));
         assert_eq!(at("3.1"), Some("new"));
         assert_eq!(at("10.0"), Some("new"));
+    }
+
+    #[test]
+    fn struct_stat_of_every_build_of_the_catalog() {
+        // (library, arch, size, offset of st_mode, offset of st_size)
+        for (library, arch, size, mode, st_size) in [
+            ("glibc", "x86_64", 144, 24, 48),
+            ("musl", "x86_64", 144, 24, 48),
+            ("glibc", "arm64", 128, 16, 48),
+            ("musl", "arm64", 128, 16, 48),
+        ] {
+            let s = find_struct(library, Some(arch), None, "stat")
+                .unwrap_or_else(|| panic!("{library} {arch}"));
+            assert_eq!(s.size, size, "{library} {arch}");
+            let at = |name: &str| s.fields.iter().find(|f| f.name == name).unwrap().offset;
+            assert_eq!(at("st_mode"), mode, "{library} {arch}");
+            assert_eq!(at("st_size"), st_size, "{library} {arch}");
+            assert!(s.fields.windows(2).all(|w| w[0].offset < w[1].offset));
+            assert!(s.fields.iter().all(|f| f.offset < s.size));
+        }
+        // glibc on AArch64 holds from 2.27, the oldest release it was measured on
+        assert!(find_struct("glibc", Some("arm64"), Some("2.26"), "stat").is_none());
+        assert!(find_struct("glibc", Some("arm64"), Some("2.27"), "stat").is_some());
     }
 
     #[test]

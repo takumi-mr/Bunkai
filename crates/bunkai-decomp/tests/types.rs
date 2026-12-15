@@ -503,11 +503,33 @@ fn a_library_buffer_takes_the_catalog_field_names() {
 }
 
 #[test]
+fn each_architecture_and_library_has_its_own_layout() {
+    // the same offsets name other fields on AArch64: 24 is `st_uid` there, `st_mode` on x86-64
+    let name_at_24 = |library, arch| {
+        let model = DataModel {
+            layouts: Some(Layouts::new(library, arch)),
+            ..DataModel::LP64
+        };
+        recovered(PROBE, &model)
+    };
+    for (library, arch, field) in [
+        ("glibc", "x86_64", "->st_mode"),
+        ("musl", "x86_64", "->st_mode"),
+        ("glibc", "arm64", "->st_uid"),
+        ("musl", "arm64", "->st_uid"),
+    ] {
+        let out = name_at_24(library, arch);
+        assert!(out.contains(field), "{library} {arch}: {out}");
+        assert!(out.contains("->st_size"), "{library} {arch}: {out}");
+    }
+}
+
+#[test]
 fn the_catalog_layout_is_used_only_for_its_target() {
     // another architecture has other offsets; without a target nothing is known
     for model in [
         DataModel {
-            layouts: Some(Layouts::new("glibc", "aarch64")),
+            layouts: Some(Layouts::new("glibc", "riscv64")),
             ..DataModel::LP64
         },
         DataModel::LP64,
@@ -584,4 +606,47 @@ fn a_frame_buffer_that_is_written_or_shared_stays_as_it_was() {
         assert!(!out.contains("stat_buf"), "{out}");
     }
     assert!(!recovered(FRAME_PROBE, &DataModel::LP64).contains("stat_buf"));
+}
+
+#[test]
+fn a_frame_address_may_be_reached_by_a_subtraction() {
+    // AArch64 writes `frame + 0x90 - 0x98` for an address 8 bytes below the frame's start
+    let ir = FRAME_PROBE
+        .replace(
+            "%s = add i64 %f1, 24",
+            "%s0 = add i64 %f1, 144\n  %s = sub i64 %s0, 152",
+        )
+        .replace("add i64 %f2, 48", "add i64 %f2, 8")
+        .replace("add i64 %f3, 72", "add i64 %f3, 40");
+    let model = DataModel {
+        layouts: Some(Layouts::new("glibc", "arm64")),
+        ..DataModel::LP64
+    };
+    // the structure starts at -8: st_mode (16) is at 8, st_size (48) at 40
+    let out = recovered(&ir, &model);
+    assert!(out.contains("stat_buf.st_mode"), "{out}");
+    assert!(out.contains("stat_buf.st_size"), "{out}");
+}
+
+#[test]
+fn another_address_in_the_frame_does_not_spoil_a_structure_that_lies_below() {
+    // the structure starts at -8, so offset 0 is inside it; the canary slot at
+    // `frame + 0x78` holds `frame` too, which is not a use of offset 0
+    let ir = FRAME_PROBE
+        .replace("%s = add i64 %f1, 24", "%s0 = add i64 %f1, 144\n  %s = sub i64 %s0, 152")
+        .replace("add i64 %f2, 48", "add i64 %f2, 8")
+        .replace("add i64 %f3, 72", "add i64 %f3, 40")
+        .replace(
+            "  %wide = zext",
+            "  %f4 = ptrtoint ptr %frame to i64\n  %c = add i64 %f4, 120\n  %cp = inttoptr i64 %c to ptr\n  store i64 7, ptr %cp\n  %wide = zext",
+        );
+    let model = DataModel {
+        layouts: Some(Layouts::new("glibc", "arm64")),
+        ..DataModel::LP64
+    };
+    let out = recovered(&ir, &model);
+    assert!(out.contains("stat_buf.st_size"), "{out}");
+    // a store inside the structure still keeps it as it was
+    let inside = ir.replace("store i64 7, ptr %cp", "store i64 7, ptr %zp");
+    assert!(!recovered(&inside, &model).contains("stat_buf"));
 }
