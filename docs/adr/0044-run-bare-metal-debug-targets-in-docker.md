@@ -1,4 +1,4 @@
-# ADR-0042: Run optional bare-metal debug targets in Docker Compose
+# ADR-0044: Run optional bare-metal debug targets in Docker Compose
 
 - Status: Accepted
 - Date: 2026-12-15

@@ -54,6 +54,7 @@ task build                                 # target/release/bunkai を作るだ�
 ./target/release/bunkai export  samples/hello.exe > analysis.json
 ./target/release/bunkai funcs firmware.bin --raw thumb --base 0x08000000
 ./target/release/bunkai plugins                        # 組み込みのローダ / アーキテクチャ / 解析パスの一覧
+./target/release/bunkai pipeline                       # bunkai.toml が選ぶパイプラインと、実行するパスの一覧
 ./target/release/bunkai checksec samples/hello_x64.elf              # 防御機構（NX・PIE・RELRO・スタックカナリア・FORTIFY・CET / BTI。PE と Mach-O にも対応）
 ./target/release/bunkai vuln-eval samples/vuln_eval                  # 検出器の検出率・誤検出率（Juliet 形式のスイート。gcc が要る）
 ./target/release/bunkai vuln    samples/hello_x64.elf --format sarif   # 脆弱性の候補（gets / strcpy / sprintf / 書式文字列 / スタックのバッファ）
@@ -69,6 +70,24 @@ UI だけを開発するときは、`task serve -- <file>` を起動したまま
 WebAssembly コアモジュールは `bunkai funcs module.wasm`、`bunkai disasm module.wasm`、`bunkai decompile module.wasm <関数名>` で調べられます。命令アドレスにはファイル内オフセットを表示します。CFG と呼び出し・グローバル・データの相互参照に対応します。デコンパイルはオペランドの受け渡しを疑似 C に変換し、基本ブロック内のスタックの一時変数は式にまとめます。符号付き比較・シフト・拡張・浮動小数点との変換は C の演算子とキャストで書き、線形メモリへのアクセスやトラップしうる除算などは `__wasm_*` の組み込み操作で表します。
 
 ロード・ストアの組み込み操作は、アドレス（ストアでは続けて値）、バイトオフセットの順で表示します。命令のアラインメント指定がアクセス幅と異なる場合は、最後にアラインメントもバイト単位で表示します。たとえば `__wasm_i32_load8_s(addr, 4)` はオフセット 4 の符号付き 8 ビット読み取りです。
+
+### アプリの設定とワークスペースのファイル
+
+デスクトップ版のヘッダーの「設定」から、表示言語、最近使ったワークスペース（保存する数と、一覧から外す操作）、開いているワークスペースのファイルの差し替えと削除ができます。設定は利用者の設定フォルダの `bunkai/settings.json` に保存します（`BUNKAI_CONFIG_DIR` で場所を変えられます）。削除はワークスペースが持つコピーと、付けた名前・コメントを消すので、確認を出します。ワークスペースが参照しているだけの外のファイルは、削除も上書きもしません。
+
+### パイプラインの設定
+
+開くときに走らせる解析を、`bunkai.toml`（カレントディレクトリ、または `--config <ファイル>`）で選べます。`bunkai pipeline` で結果を確認できます。
+
+```toml
+[pipeline]
+profile = "fast"      # fast（パスだけ）| standard（既定）| full（デコンパイラの準備まで）
+passes = ["labels", "functions", "xrefs"]   # 省略すると全パス。指定したパスと、それが必要とするパスだけ走る
+signatures = false    # 既知のライブラリ関数に名前を付ける
+decompile = "off"     # off | lazy | background | eager
+```
+
+`passes` を指定すると、プロジェクトの解析キャッシュは使いません。GUI からの切り替えは未対応です。
 
 ### 外部アーキテクチャプラグイン
 

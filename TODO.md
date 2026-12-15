@@ -15,7 +15,7 @@
 ### 組み込みプラグインとパイプラインの残り
 
 - [ ] 🟢 GUI でもプラグインの一覧を表示する（CLI は `bunkai plugins`）
-- [ ] 🟡 パイプラインを設定ファイル（`bunkai.toml`）で選ぶ（例：速い解析だけ / デコンパイルまで）
+- [ ] 🟢 パイプラインの設定の続き（[ADR-0042](docs/adr/0042-choose-the-pipeline-in-bunkai-toml.md)）：GUI から選ぶ、プロセスごとではなくファイルごとの設定、`vuln` / 診断をパイプラインに含める選択、外部プラグインのパスの設定
 - [ ] 🟢 関数の編集の続き（[ADR-0040](docs/adr/0040-edit-functions-and-run-only-the-passes-that-depend-on-them.md)）：`xrefs` を関数単位の差分で作り直す（今は全関数から作り直す）。ブロックや命令の範囲の編集、データの定義（`thunks` が付けた名前の扱い）
 - [ ] 🟡 型付きステージへの移行の続き（[ADR-0037](docs/adr/0037-compose-analysis-as-typed-stages-chosen-by-language.md)）。ネイティブのデコンパイル（`lift` → `structure` → `print`、`bunkai-service/src/decompile/route.rs`）は移した。残り：
   - Java と WebAssembly の経路は移した（`route(p)` がプログラムの種類で選ぶ）。Java は `bunkai-java` の `decompile` / `print` を 1 つの成果物（メソッド）から AST と文字列に分ける形。残り：WebAssembly の `wasm_decompile.rs` の中（スタックの型付けと構造化）や、`bunkai-java` の中の段（式の復元・`try` の復元）は、まだ 1 つのステージ
@@ -269,10 +269,10 @@
 - [ ] 🟢 型の生成（`tools/openapi/`）を `app/` に統合する（[ADR-0003](docs/adr/0003-one-http-api-described-by-openapi.md)）
   - 申し送り：TypeScript 7.1 の安定版だけでは足りず、TS 7 で動く生成ツールへの乗り換えが要る。`openapi-typescript` は 2026-09 にメンテナンスモードになり、更新されない（[告知](https://github.com/openapi-ts/openapi-typescript/issues/2874)）。2026-12 時点では `@hey-api/openapi-ts` 0.99 も TS 7.0 で起動に失敗する。7.1 の安定版が出たら候補を調べ直す。同じリポジトリの `openapi-fetch` の扱いも合わせて確認する。乗り換えるときは ADR にする
 - [ ] 🟡 プロジェクト DB の続き（[ADR-0010](docs/adr/0010-annotations-in-a-sidecar-file-and-projects-as-directories.md) / [ADR-0023](docs/adr/0023-cache-project-analysis-snapshots.md)）
-  - [ ] ブラウザ版のワークスペース（今はアップロードのみ）。最近使ったワークスペースの保存を `localStorage` からアプリの設定へ移す
+  - [ ] ブラウザ版のワークスペース（今はアップロードのみ）。設定の保存（`settings.json`）はデスクトップ版のみで、ブラウザ版に持ち込むにはサーバー側でどこに置くかを決める
   - [ ] MCP のツールからワークスペースのファイルを扱う
   - [ ] インポートをプロジェクト内のライブラリのエクスポートにつなげる。依存ライブラリを自動で追加する
-  - [ ] ファイルの削除と差し替え
+  - [ ] ファイルの差し替えで、注釈をアドレスでなく内容で引き継ぐ（今は同じアドレスのまま残る）。ファイルの削除・差し替えを MCP とブラウザ版にも出す
 - [ ] 🟢 デバッガとの連携（gdb-remote）
 
 ## CI / リリース

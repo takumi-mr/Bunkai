@@ -12,6 +12,7 @@ import { useEmu } from "./emu/store";
 import { Listing } from "./components/Listing";
 import { OpenDialog, useOpener } from "./components/OpenDialog";
 import { PackageDialog } from "./components/PackageDialog";
+import { SettingsDialog } from "./components/SettingsDialog";
 import { WorkspaceDialog } from "./components/WorkspaceDialog";
 import { PipelineBadge, PipelineOverlay } from "./components/PipelineView";
 import { PromptModal } from "./components/PromptModal";
@@ -186,6 +187,7 @@ export default function App() {
       ) : (
         s.openDialog && <OpenDialog />
       )}
+      {s.settingsDialog && <SettingsDialog />}
       {s.pkgDialog && s.pkg && <PackageDialog />}
       <PromptModal />
       {s.toast && <div className="toast">{s.toast}</div>}

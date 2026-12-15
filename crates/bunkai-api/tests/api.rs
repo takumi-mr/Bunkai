@@ -90,6 +90,7 @@ async fn files_are_reachable_by_path_only_on_the_desktop() {
         Arc::new(Service::new()),
         Some(Desktop {
             startup_file: Some("x".into()),
+            ..Desktop::default()
         }),
     );
     let (status, body) = call(&desktop, Method::POST, "/api/open_path", open()).await;
@@ -299,4 +300,117 @@ async fn protections_of_the_opened_executable() {
             .unwrap()
             .contains("ELF, PE and Mach-O")
     );
+}
+
+#[tokio::test]
+async fn files_of_a_workspace_can_be_replaced_and_removed() {
+    let samples = std::path::Path::new(SAMPLE).parent().unwrap();
+    let dir = std::env::temp_dir().join(format!("bunkai-api-rm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let router = bunkai_api::router(Arc::new(Service::new()), Some(Desktop::default()));
+    let post = |path: &'static str, body: serde_json::Value| {
+        call(&router, Method::POST, path, body.to_string().into_bytes())
+    };
+    post("/api/workspace/create", json!({ "path": dir })).await;
+    let lib = samples.join("libgreet.so");
+    let (_, ws) = post("/api/workspace/add", json!({ "path": lib })).await;
+    assert_eq!(ws["files"][0]["id"], "libgreet.so");
+    let (_, ws) = post("/api/workspace/add", json!({ "path": SAMPLE })).await;
+    let app = ws["current"].as_str().unwrap().to_string();
+
+    // replacing keeps the entry and puts the new bytes in the workspace's copy
+    let other = samples.join("app_dyn.elf");
+    let (status, ws) = post(
+        "/api/workspace/replace",
+        json!({ "id": app, "path": other }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{ws}");
+    assert_eq!(ws["current"], app.as_str());
+    assert_eq!(
+        std::fs::read(dir.join(&app)).unwrap(),
+        std::fs::read(&other).unwrap()
+    );
+    let (status, _) = post(
+        "/api/workspace/replace",
+        json!({ "id": "x", "path": other }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // removing the open file closes it, and deletes the workspace's copy
+    let (status, ws) = post("/api/workspace/remove", json!({ "id": app })).await;
+    assert_eq!(status, StatusCode::OK, "{ws}");
+    assert!(ws["current"].is_null());
+    assert_eq!(ws["files"].as_array().unwrap().len(), 1);
+    assert!(!dir.join(&app).exists());
+    assert!(dir.join("libgreet.so").is_file());
+    let (status, _) = call(&router, Method::GET, "/api/info", vec![]).await;
+    assert_ne!(status, StatusCode::OK);
+    let (status, _) = post("/api/workspace/remove", json!({ "id": app })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn settings_remember_the_workspaces_that_were_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let router = bunkai_api::router(
+        Arc::new(Service::new()),
+        Some(Desktop {
+            settings: Some(dir.path().join("config").join("settings.json")),
+            ..Desktop::default()
+        }),
+    );
+    let (_, s) = call(&router, Method::GET, "/api/settings", vec![]).await;
+    assert_eq!(s["recent_workspaces"], json!([]));
+
+    let one = dir.path().join("one");
+    let two = dir.path().join("two");
+    for (route, w) in [("create", &one), ("create", &two), ("open", &one)] {
+        let body = json!({ "path": w }).to_string().into_bytes();
+        let uri = format!("/api/workspace/{route}");
+        let (status, _) = call(&router, Method::POST, &uri, body).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (_, s) = call(&router, Method::GET, "/api/settings", vec![]).await;
+    let recent: Vec<&str> = s["recent_workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(recent.len(), 2);
+    assert!(recent[0].ends_with("one") && recent[1].ends_with("two"));
+
+    // a client edits the list; the answer is what was kept
+    let edit = json!({ "recent_workspaces": [recent[1], recent[1]], "recent_limit": 1 });
+    let (status, kept) = call(
+        &router,
+        Method::PUT,
+        "/api/settings",
+        edit.to_string().into_bytes(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{kept}");
+    assert_eq!(kept["recent_workspaces"], json!([recent[1]]));
+    let (_, s) = call(&router, Method::GET, "/api/settings", vec![]).await;
+    assert_eq!(s, kept);
+
+    // a server without a settings file reports the defaults and refuses to save
+    let bare = bunkai_api::router(Arc::new(Service::new()), Some(Desktop::default()));
+    let (_, s) = call(&bare, Method::GET, "/api/settings", vec![]).await;
+    assert_eq!(s["recent_limit"], 8);
+    let (status, _) = call(
+        &bare,
+        Method::PUT,
+        "/api/settings",
+        edit.to_string().into_bytes(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // and it is not offered to browsers at all
+    let browser = bunkai_api::router(Arc::new(Service::new()), None);
+    let (status, _) = call(&browser, Method::GET, "/api/settings", vec![]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

@@ -9,6 +9,7 @@ use axum::{
     http::{HeaderValue, Method, Request, Response, StatusCode, header},
     response::IntoResponse,
 };
+use bunkai_service::settings::{self, Settings};
 use bunkai_service::types::*;
 use bunkai_service::{Error, ErrorKind, RawOptions, Service};
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,8 @@ const MAX_BODY: usize = 1 << 30;
 pub struct Desktop {
     /// file given on the command line
     pub startup_file: Option<String>,
+    /// where the app's settings are kept; none: they are not kept, and the API gives the defaults
+    pub settings: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone)]
@@ -83,11 +86,15 @@ fn internal(message: impl ToString) -> Error {
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> bunkai_service::Result<T> + Send + 'static,
 ) -> Reply<T> {
-    reply(
-        tokio::task::spawn_blocking(f)
-            .await
-            .unwrap_or_else(|e| Err(internal(e))),
-    )
+    reply(run_blocking(f).await)
+}
+
+async fn run_blocking<T: Send + 'static>(
+    f: impl FnOnce() -> bunkai_service::Result<T> + Send + 'static,
+) -> bunkai_service::Result<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .unwrap_or_else(|e| Err(internal(e)))
 }
 
 // ------------------------------------------------------------------ requests
@@ -217,6 +224,13 @@ struct PackageState {
 #[derive(Deserialize, ToSchema)]
 struct IdRequest {
     id: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+struct ReplaceRequest {
+    id: String,
+    /// the file that takes its place
+    path: String,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -543,7 +557,9 @@ async fn workspace(State(s): State<St>) -> Json<WorkspaceState> {
     request_body = PathRequest,
     responses((status = 200, body = Workspace), (status = "default", body = ErrorBody)))]
 async fn workspace_create(State(s): State<St>, Json(r): Json<PathRequest>) -> Reply<Workspace> {
-    blocking(move || s.svc.workspace_create(&r.path)).await
+    let s2 = s.clone();
+    let w = run_blocking(move || s.svc.workspace_create(&r.path)).await;
+    remembered(&s2, w)
 }
 
 /// Desktop only: open an existing workspace and its main binary.
@@ -551,7 +567,60 @@ async fn workspace_create(State(s): State<St>, Json(r): Json<PathRequest>) -> Re
     request_body = PathRequest,
     responses((status = 200, body = Workspace), (status = "default", body = ErrorBody)))]
 async fn workspace_open(State(s): State<St>, Json(r): Json<PathRequest>) -> Reply<Workspace> {
-    blocking(move || s.svc.workspace_open(&r.path)).await
+    let s2 = s.clone();
+    let w = run_blocking(move || s.svc.workspace_open(&r.path)).await;
+    remembered(&s2, w)
+}
+
+/// Keep a workspace that was entered at the front of the recent list.
+fn remembered(s: &St, w: bunkai_service::Result<Workspace>) -> Reply<Workspace> {
+    if let (Ok(w), Some(path)) = (&w, &s.desktop.settings) {
+        let mut settings = settings::load(path);
+        settings.remember(&w.path);
+        // a settings file that cannot be written must not stop the workspace from opening
+        let _ = settings::save(path, settings);
+    }
+    reply(w)
+}
+
+/// Desktop only: the app's settings.
+#[utoipa::path(get, path = "/api/settings", operation_id = "settings",
+    responses((status = 200, body = Settings)))]
+async fn get_settings(State(s): State<St>) -> Json<Settings> {
+    Json(match &s.desktop.settings {
+        Some(path) => settings::load(path),
+        None => Settings::default(),
+    })
+}
+
+/// Desktop only: replace the app's settings. The answer is what was kept.
+#[utoipa::path(put, path = "/api/settings", operation_id = "saveSettings",
+    request_body = Settings,
+    responses((status = 200, body = Settings), (status = "default", body = ErrorBody)))]
+async fn put_settings(State(s): State<St>, Json(r): Json<Settings>) -> Reply<Settings> {
+    match &s.desktop.settings {
+        Some(path) => reply(settings::save(path, r)),
+        None => reply(Err(Error {
+            kind: ErrorKind::BadRequest,
+            message: "this app keeps no settings file".into(),
+        })),
+    }
+}
+
+/// Desktop only: take a file out of the open workspace.
+#[utoipa::path(post, path = "/api/workspace/remove", operation_id = "removeFromWorkspace",
+    request_body = IdRequest,
+    responses((status = 200, body = Workspace), (status = "default", body = ErrorBody)))]
+async fn workspace_remove(State(s): State<St>, Json(r): Json<IdRequest>) -> Reply<Workspace> {
+    blocking(move || s.svc.workspace_remove(&r.id)).await
+}
+
+/// Desktop only: put a new version of a workspace file in its place.
+#[utoipa::path(post, path = "/api/workspace/replace", operation_id = "replaceInWorkspace",
+    request_body = ReplaceRequest,
+    responses((status = 200, body = Workspace), (status = "default", body = ErrorBody)))]
+async fn workspace_replace(State(s): State<St>, Json(r): Json<ReplaceRequest>) -> Reply<Workspace> {
+    blocking(move || s.svc.workspace_replace(&r.id, &r.path)).await
 }
 
 /// Desktop only: open another file of the open workspace.
@@ -626,6 +695,9 @@ fn routes(desktop: bool) -> OpenApiRouter<St> {
         .routes(routes!(workspace_open))
         .routes(routes!(workspace_add))
         .routes(routes!(workspace_select))
+        .routes(routes!(workspace_remove))
+        .routes(routes!(workspace_replace))
+        .routes(routes!(get_settings, put_settings))
 }
 
 /// The `/api/...` routes. `desktop` adds the ones that read and write files by path.

@@ -208,3 +208,68 @@ fn ids_cannot_leave_the_project() {
     assert!(Project::open(&work).is_err());
     std::fs::remove_dir_all(work).unwrap();
 }
+
+#[test]
+fn removing_a_file_takes_its_debug_files_and_state_with_it() {
+    let work = workdir("remove");
+    let mut p = Project::create(&work.join("proj")).unwrap();
+    let dir = p.dir();
+    // a copy the project holds, and a file it only refers to
+    let held = p
+        .import(&work.join("app.elf"), None, RawOptions::default())
+        .unwrap()
+        .id
+        .clone();
+    std::fs::create_dir(work.join("lib")).unwrap();
+    std::fs::copy(SAMPLE, work.join("lib/ref.elf")).unwrap();
+    let referred = add(&mut p, &work.join("lib/ref.elf"), Role::Library, None).unwrap();
+    p.analyze(&held).unwrap();
+    std::fs::write(work.join("app.dbg"), b"debug").unwrap();
+    add(&mut p, &work.join("app.dbg"), Role::Debug, Some(&held)).unwrap();
+    assert!(dir.join("cache").read_dir().unwrap().count() > 0);
+    assert!(dir.join(&held).is_file());
+
+    assert!(p.remove("nothing").is_err());
+    let gone = p.remove(&held).unwrap();
+    assert_eq!(gone, [held.clone(), "app.dbg".to_string()]);
+    assert!(!dir.join(&held).exists());
+    assert_eq!(dir.join("cache").read_dir().unwrap().count(), 0);
+    assert_eq!(Project::open(&dir).unwrap().files().len(), 1);
+    // the debug file was outside the project, so it stays where it was
+    assert!(work.join("app.dbg").is_file());
+
+    p.remove(&referred).unwrap();
+    assert!(work.join("lib/ref.elf").is_file());
+    assert!(p.files().is_empty());
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
+fn a_replaced_file_is_analysed_again() {
+    let work = workdir("replace");
+    let mut p = Project::create(&work.join("proj")).unwrap();
+    let id = p
+        .import(&work.join("app.elf"), None, RawOptions::default())
+        .unwrap()
+        .id
+        .clone();
+    let before = p.analyze(&id).unwrap();
+    let other = Path::new(SAMPLE).with_file_name("app_dyn.elf");
+    p.replace(&id, &other).unwrap();
+    assert_eq!(
+        std::fs::read(p.dir().join(&id)).unwrap(),
+        std::fs::read(&other).unwrap()
+    );
+    // the cache described the old bytes
+    assert!(p.cached(p.entry(&id).unwrap()).is_none());
+    assert_ne!(p.analyze(&id).unwrap().sha256, before.sha256);
+
+    // a file the project does not hold is not overwritten
+    let outside = add(&mut p, &other, Role::Library, None).unwrap();
+    assert!(p.replace(&outside, &work.join("app.elf")).is_err());
+    assert_eq!(
+        std::fs::read(&other).unwrap(),
+        std::fs::read(Path::new(SAMPLE).with_file_name("app_dyn.elf")).unwrap()
+    );
+    std::fs::remove_dir_all(work).unwrap();
+}

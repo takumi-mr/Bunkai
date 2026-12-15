@@ -23,7 +23,7 @@ use std::path::Path;
 const MAGIC: &[u8; 8] = b"BKAISNAP";
 /// Bump whenever the layout or a serialized type (`Function`, `Insn`, `Xref`...) changes:
 /// unlike the analyzer version, it also protects development builds.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 const DIGEST_LEN: usize = 32;
 
 /// What a snapshot describes. It is used only when every field matches.
@@ -34,6 +34,8 @@ pub(super) struct Key {
     sha256: String,
     debug_sha256: Vec<String>,
     raw: RawOptions,
+    /// what the pipeline of the analysis decides about the results (`config::Pipeline::fingerprint`)
+    pipeline: String,
 }
 
 impl Key {
@@ -44,6 +46,7 @@ impl Key {
             sha256,
             debug_sha256,
             raw: raw.clone(),
+            pipeline: crate::config::pipeline().fingerprint(),
         }
     }
 
