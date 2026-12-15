@@ -175,6 +175,10 @@ enum Cmd {
         /// scan the IR as lifted, without optimization
         #[arg(long)]
         raw_ir: bool,
+        /// also run the rules for decompiled code (a password in the code, a seed from the time);
+        /// each function is decompiled, so it takes longer
+        #[arg(long)]
+        decompiled: bool,
         /// source language profile: auto (detect), c, rust or go
         #[arg(long, default_value = "auto")]
         lang: String,
@@ -624,7 +628,8 @@ fn print_vulns(r: &bunkai_vuln::Report) {
     }
     for f in &r.findings {
         let at = match (&f.location.span, f.location.addr) {
-            (Some(s), _) => format!("{}:{}:{}", s.file, s.line, s.col),
+            (Some(s), Some(a)) => format!("{}:{}:{} (0x{a:x})", s.file, s.line, s.col),
+            (Some(s), None) => format!("{}:{}:{}", s.file, s.line, s.col),
             (None, Some(a)) => format!("0x{a:x}"),
             (None, None) => "?".to_string(),
         };
@@ -819,6 +824,7 @@ fn main() -> Result<()> {
             cwe,
             format,
             raw_ir,
+            decompiled,
             lang,
         } => {
             if !(0.0..=1.0).contains(&min_confidence) {
@@ -872,7 +878,30 @@ fn main() -> Result<()> {
                 lang: Some(lang.id().to_string()),
                 raw_ir,
             };
-            let report = bunkai_vuln::scan(&p, &scan).map_err(anyhow::Error::msg)?;
+            let mut report = bunkai_vuln::scan(&p, &scan).map_err(anyhow::Error::msg)?;
+            if decompiled {
+                let more = bunkai_service::vuln_route::scan_decompiled(
+                    &p,
+                    lang,
+                    &bunkai_service::vuln_route::RecoveredScan {
+                        min_confidence,
+                        cwe,
+                    },
+                );
+                report.findings.extend(more.findings);
+                report.findings.sort_by(|a, b| {
+                    a.location
+                        .addr
+                        .cmp(&b.location.addr)
+                        .then_with(|| a.cwe.cmp(&b.cwe))
+                        .then_with(|| a.rule.cmp(&b.rule))
+                });
+                for r in more.rules {
+                    if !report.rules.iter().any(|x| x.id == r.id) {
+                        report.rules.push(r);
+                    }
+                }
+            }
             match format.as_str() {
                 "json" => println!("{}", serde_json::to_string_pretty(&report)?),
                 "sarif" => println!("{}", bunkai_vuln::to_sarif_string(&report, &file)),

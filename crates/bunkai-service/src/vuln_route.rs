@@ -174,6 +174,63 @@ pub fn scan_files(files: Vec<SourceFile>, opts: &SourceScan) -> Result<Report, S
     Ok(out)
 }
 
+/// What a scan of the decompiled code takes.
+#[derive(Debug, Clone, Default)]
+pub struct RecoveredScan {
+    pub min_confidence: f32,
+    pub cwe: Option<u32>,
+}
+
+/// Scans the decompiled code of every function with the rules for decompiled code ([ADR-0037]).
+///
+/// Each function goes through the route of its program (lift, structure, print, detect), on all
+/// cores; a function that cannot be decompiled is left out. The findings are those of
+/// [`bunkai_vuln::recovered`].
+///
+/// [ADR-0037]: ../../../docs/adr/0037-compose-analysis-as-typed-stages-chosen-by-language.md
+pub fn scan_decompiled(
+    p: &bunkai_core::Program,
+    lang: &dyn bunkai_lang::Lang,
+    opts: &RecoveredScan,
+) -> Report {
+    use rayon::prelude::*;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let funcs: Vec<&bunkai_core::Function> = p
+        .functions
+        .values()
+        .filter(|f| f.thunk_of.is_none())
+        .collect();
+    let per: Vec<(bool, Vec<Finding>)> = funcs
+        .par_iter()
+        .map(|f| {
+            match catch_unwind(AssertUnwindSafe(|| {
+                crate::decompile::recovered_findings(p, f, lang)
+            })) {
+                Ok(Ok(found)) => (true, found.as_ref().clone()),
+                _ => (false, vec![]),
+            }
+        })
+        .collect();
+    let analyzed = per.iter().filter(|(ok, _)| *ok).count();
+    let mut findings: Vec<Finding> = per.into_iter().flat_map(|(_, f)| f).collect();
+    findings.retain(|f| {
+        f.confidence >= opts.min_confidence.clamp(0.0, 1.0) && opts.cwe.is_none_or(|c| f.cwe == c)
+    });
+    findings.sort_by(|a, b| {
+        a.location
+            .addr
+            .cmp(&b.location.addr)
+            .then_with(|| a.cwe.cmp(&b.cwe))
+            .then_with(|| a.rule.cmp(&b.rule))
+    });
+    Report {
+        findings,
+        rules: bunkai_vuln::recovered::rules(),
+        analyzed_functions: analyzed,
+        optimized_ir: false,
+    }
+}
+
 /// The source files under `path`: the file itself, or the files of a directory. Hidden
 /// directories and the places where installed packages live are left out.
 pub fn read_sources(path: &Path) -> Result<Vec<SourceFile>, String> {
@@ -317,5 +374,61 @@ def f():\n    subprocess.call(request.args.get('a'), shell=True)\n";
                 .findings
                 .is_empty()
         );
+    }
+}
+
+#[cfg(test)]
+mod recovered_tests {
+    use super::*;
+    use bunkai_core::{Binary, LoadOptions, Program};
+
+    #[test]
+    fn the_decompiled_code_of_a_binary_is_scanned_with_lines_and_addresses() {
+        if bunkai_llvm::opt::backend().is_none() {
+            return;
+        }
+        let path = format!(
+            "{}/../../samples/vuln_recovered.elf",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let bin = Binary::load(
+            &path,
+            std::fs::read(&path).unwrap(),
+            &LoadOptions::default(),
+        )
+        .unwrap();
+        let p = Program::analyze(bin).unwrap();
+        let lang = bunkai_lang::select(&p, None).unwrap();
+        let r = scan_decompiled(&p, lang, &RecoveredScan::default());
+        let rules: Vec<&str> = r.findings.iter().map(|f| f.rule.as_str()).collect();
+        assert_eq!(rules, ["predictable-seed", "hardcoded-credential"], "{r:?}");
+        for f in &r.findings {
+            let addr = f.location.addr.unwrap();
+            assert!(
+                p.function_containing(addr)
+                    .is_some_and(|g| g.name == "main")
+            );
+            let span = f.location.span.as_ref().unwrap();
+            assert_eq!(span.file, "decompiled:main");
+            assert!(span.line >= 1);
+        }
+        let only = scan_decompiled(
+            &p,
+            lang,
+            &RecoveredScan {
+                cwe: Some(337),
+                ..RecoveredScan::default()
+            },
+        );
+        assert_eq!(only.findings.len(), 1);
+        let strict = scan_decompiled(
+            &p,
+            lang,
+            &RecoveredScan {
+                min_confidence: 0.5,
+                ..RecoveredScan::default()
+            },
+        );
+        assert_eq!(strict.findings.len(), 1);
     }
 }

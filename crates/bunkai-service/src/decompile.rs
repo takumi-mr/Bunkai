@@ -15,6 +15,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 mod route;
 
+pub(crate) use route::findings as recovered_findings;
+
 type ParsedModule = Arc<[ir::Func]>;
 /// String literals by global name and by address.
 type Literals = (Arc<HashMap<String, String>>, Arc<HashMap<u64, String>>);
