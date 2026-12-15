@@ -259,8 +259,7 @@
 - [ ] 🟡 防御機構の確認（`checksec`）の続き。`bunkai_core::protections::scan` と `bunkai checksec`・`GET /api/protections`・MCP の `protections` は入った。残り：
   - [ ] PE：MSVC でビルドしたバイナリでの確認（サンプルは MinGW の `hello.exe` だけで、load configuration がない。`/GS` の SecurityCookie、SafeSEH の `SEHandlerTable`、CFG の `GuardFlags` は読む位置を仕様から決めただけで、実物では未確認）。署名（Authenticode）と `/guard:ehcont`・`/CETCOMPAT`（`IMAGE_DLLCHARACTERISTICS_EX`）も読んでいない
   - [ ] Mach-O：サンプルは arm64 の 3 個だけ。ハードランタイム・ARC・`-fstack-protector` の判定（コード署名の blob を読む）、ユニバーサルバイナリの全スライス（今は最初の 1 個）
-  - [ ] ELF：静的リンクでシンボルを剥がしたバイナリのカナリア・FORTIFY は `Unknown`（命令を調べていない）。`-fstack-clash-protection`・`-ftrivial-auto-var-init`・Intel CET の `-z cet-report` は読んでいない。BTI / PAC は実物で確認できていない（この環境のクロスツールチェーンがノートを出力せず、手で組み立てた ELF のテストだけ）
-  - [ ] APK の `lib/` の各 `.so` を一度に調べる
+  - [ ] ELF：静的リンクでシンボルを剥がしたバイナリの FORTIFY は `Unknown`（`__*_chk` の名前が無く、呼び出し先を調べていない）。カナリアは機械語の `%fs:0x28` の読み出しで「あり」までは言えるが、静的な libc 自身のコードも数えるので、ユーザーコードのカナリアとは区別できない。`-ftrivial-auto-var-init` は機械語から確実に判別できる形がなく読んでいない。AArch64 のスタッククラッシュ保護は GCC が 64 KiB を超えるフレームでしかプローブを出さず、サンプルで確認できていない
   - 申し送り：x86-64 の ELF は `readelf` の出力（`GNU_RELRO`・`BIND_NOW`・`FLAGS_1`・`x86 feature`）と全項目が一致し、`-fcf-protection` の 3 通り（none / branch / full）と `-z execstack`・`-no-pie`・`-z norelro` でも期待どおりだった。PE は `DllCharacteristics` を Python で直接読んだ値と一致
 - [ ] 🟢 LLM による検出結果の絞り込み（根拠を渡して誤検出の候補を示す。検出結果は消さない）
 

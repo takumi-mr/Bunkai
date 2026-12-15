@@ -108,6 +108,48 @@ impl std::fmt::Display for Unsupported {
 
 impl std::error::Error for Unsupported {}
 
+/// The protections of one native library of an APK.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LibraryReport {
+    /// the entry name (`lib/arm64-v8a/libfoo.so`)
+    pub name: String,
+    /// the ABI directory of the entry
+    pub abi: Option<String>,
+    pub report: Option<Report>,
+    /// why the library has no report
+    pub error: Option<String>,
+}
+
+/// Read the protections of every native library (`lib/<abi>/*.so`) of the APK in `data`.
+/// A library that cannot be read has an error and the others are still reported.
+pub fn scan_apk(data: &[u8]) -> Result<Vec<LibraryReport>, Unsupported> {
+    use crate::android::{self, EntryKind};
+    if !android::is_apk(data) {
+        return Err(Unsupported("not an APK".into()));
+    }
+    let apk = android::inspect(data).map_err(Unsupported)?;
+    Ok(apk
+        .entries
+        .into_iter()
+        .filter(|e| e.kind == EntryKind::NativeLib)
+        .map(|e| {
+            let result = android::extract(data, &e.name)
+                .map_err(|m| m.to_string())
+                .and_then(|bytes| scan(&bytes).map_err(|m| m.to_string()));
+            let (report, error) = match result {
+                Ok(r) => (Some(r), None),
+                Err(m) => (None, Some(m)),
+            };
+            LibraryReport {
+                name: e.name,
+                abi: e.abi,
+                report,
+                error,
+            }
+        })
+        .collect())
+}
+
 /// Read the protections of the executable in `data`.
 ///
 /// A universal Mach-O file (several architectures in one) is read at its first slice.
@@ -262,6 +304,97 @@ fn flags(f: u32) -> String {
     )
 }
 
+/// What the machine code of an ELF file shows about protections that leave no symbol.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct CodeFacts {
+    /// reads of the stack guard in the thread block (`%fs:0x28`, `%gs:0x14`)
+    canary_reads: usize,
+    /// AArch64 `paciasp` / `pacibsp`: return addresses are signed
+    pac_signs: usize,
+    /// stack probes (the 4 KiB steps of `-fstack-clash-protection`)
+    clash_probes: usize,
+}
+
+/// `bytes` is little-endian code of `machine`.
+fn code_facts_of(machine: u16, little_endian: bool, bytes: &[u8]) -> CodeFacts {
+    use elf::header::{EM_386, EM_AARCH64, EM_X86_64};
+    let mut f = CodeFacts::default();
+    match machine {
+        EM_X86_64 | EM_386 => {
+            for (i, w) in bytes.windows(5).enumerate() {
+                let at = |n: usize| bytes.get(i + n).copied();
+                // mov reg, fs:[0x28]: 64 REX.W 8b /r (modrm 00 reg 100) 25 28 00 00 00
+                if machine == EM_X86_64
+                    && w[0] == 0x64
+                    && matches!(w[1], 0x48 | 0x4c)
+                    && w[2] == 0x8b
+                    && w[3] & 0xc7 == 0x04
+                    && w[4] == 0x25
+                    && bytes.get(i + 5..i + 9) == Some(&[0x28, 0, 0, 0])
+                {
+                    f.canary_reads += 1;
+                }
+                // mov eax, gs:[0x14] (65 a1 ...), or mov reg, gs:[0x14] (65 8b modrm 00 reg 101 ...)
+                if machine == EM_386
+                    && w[0] == 0x65
+                    && ((w[1] == 0xa1 && bytes.get(i + 2..i + 6) == Some(&[0x14, 0, 0, 0]))
+                        || (w[1] == 0x8b
+                            && w[2] & 0xc7 == 0x05
+                            && bytes.get(i + 3..i + 7) == Some(&[0x14, 0, 0, 0])))
+                {
+                    f.canary_reads += 1;
+                }
+                // sub rsp, 0x1000 ; or qword [rsp], 0
+                if machine == EM_X86_64
+                    && w == [0x48, 0x81, 0xec, 0x00, 0x10]
+                    && at(5) == Some(0)
+                    && at(6) == Some(0)
+                    && bytes.get(i + 7..i + 12) == Some(&[0x48, 0x83, 0x0c, 0x24, 0x00])
+                {
+                    f.clash_probes += 1;
+                }
+            }
+        }
+        EM_AARCH64 if little_endian => {
+            let words: Vec<u32> = bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| u32::from_le_bytes(*c))
+                .collect();
+            for (i, w) in words.iter().enumerate() {
+                match *w {
+                    0xd503_233f | 0xd503_237f => f.pac_signs += 1, // paciasp, pacibsp
+                    // sub sp, sp, #1, lsl #12 ; str xzr, [sp]
+                    0xd140_04ff if words.get(i + 1) == Some(&0xf900_03ff) => f.clash_probes += 1,
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    f
+}
+
+/// The facts of the executable segments (the section table may be stripped).
+fn code_facts(e: &elf::Elf, data: &[u8]) -> CodeFacts {
+    let mut total = CodeFacts::default();
+    for ph in e
+        .program_headers
+        .iter()
+        .filter(|p| p.p_type == elf::program_header::PT_LOAD && p.p_flags & PF_X != 0)
+    {
+        let range = ph.p_offset as usize..(ph.p_offset.saturating_add(ph.p_filesz)) as usize;
+        if let Some(code) = data.get(range) {
+            let f = code_facts_of(e.header.e_machine, e.little_endian, code);
+            total.canary_reads += f.canary_reads;
+            total.pac_signs += f.pac_signs;
+            total.clash_probes += f.clash_probes;
+        }
+    }
+    total
+}
+
 fn elf_checks(e: &elf::Elf, data: &[u8]) -> Vec<Check> {
     let mut out = vec![];
     let dynamic = |tag: u64| {
@@ -350,7 +483,43 @@ fn elf_checks(e: &elf::Elf, data: &[u8]) -> Vec<Check> {
         .filter_map(|s| e.dynstrtab.get_at(s.st_name))
         .chain(e.syms.iter().filter_map(|s| e.strtab.get_at(s.st_name)))
         .collect();
-    out.extend(name_checks(names.iter().copied(), !names.is_empty()));
+    let code = code_facts(e, data);
+    let mut named = name_checks(names.iter().copied(), !names.is_empty());
+    // a stripped static file has no names: the guard reads in the code still tell
+    if named[0].status == Status::Unknown && code.canary_reads > 0 {
+        named[0] = check(
+            "canary",
+            "Stack canary",
+            Status::Enabled,
+            format!(
+                "{} reads of the stack guard (a static libc can account for them)",
+                code.canary_reads
+            ),
+        );
+    }
+    out.extend(named);
+    // stack clash protection leaves probes only in functions with frames of 4 KiB or more
+    if matches!(
+        e.header.e_machine,
+        elf::header::EM_X86_64 | elf::header::EM_AARCH64
+    ) && !relocatable
+    {
+        out.push(if code.clash_probes > 0 {
+            check(
+                "clash",
+                "Stack clash protection",
+                Status::Enabled,
+                format!("{} stack probes", code.clash_probes),
+            )
+        } else {
+            check(
+                "clash",
+                "Stack clash protection",
+                Status::Unknown,
+                "no probes; only functions with frames of 4 KiB or more have them",
+            )
+        });
+    }
 
     // a library search path written into the file
     out.push(if !e.rpaths.is_empty() {
@@ -400,17 +569,14 @@ fn elf_checks(e: &elf::Elf, data: &[u8]) -> Vec<Check> {
         }
         EM_AARCH64 => {
             let f = features.filter(|(m, _)| *m == GNU_PROPERTY_AARCH64_FEATURE_1_AND);
-            out.push(match f.map(|(_, v)| v) {
-                Some(v) if v & 3 == 3 => {
-                    check("bti", "BTI and PAC", Status::Enabled, "BTI and PAC")
-                }
-                Some(v) if v & 3 != 0 => check(
-                    "bti",
-                    "BTI and PAC",
-                    Status::Partial,
-                    if v & 1 != 0 { "BTI only" } else { "PAC only" },
-                ),
-                _ => check(
+            let bits = f.map_or(0, |(_, v)| v);
+            // BTI only counts when the note asks the loader to enforce it; PAC is in the code
+            let (bti, pac) = (bits & 1 != 0, bits & 2 != 0 || code.pac_signs > 0);
+            out.push(match (bti, pac) {
+                (true, true) => check("bti", "BTI and PAC", Status::Enabled, "BTI and PAC"),
+                (true, false) => check("bti", "BTI and PAC", Status::Partial, "BTI only"),
+                (false, true) => check("bti", "BTI and PAC", Status::Partial, "PAC only"),
+                (false, false) => check(
                     "bti",
                     "BTI and PAC",
                     Status::Disabled,
@@ -689,6 +855,36 @@ mod tests {
     fn data_that_is_no_executable_has_no_report() {
         assert!(scan(b"not a binary at all").is_err());
         assert!(scan(&[]).is_err());
+    }
+
+    #[test]
+    fn code_facts_are_found_in_the_bytes() {
+        use elf::header::{EM_386, EM_AARCH64, EM_X86_64};
+        // mov rax, fs:[0x28]
+        let x64 = [0x64, 0x48, 0x8b, 0x04, 0x25, 0x28, 0, 0, 0];
+        assert_eq!(code_facts_of(EM_X86_64, true, &x64).canary_reads, 1);
+        // the same bytes are no guard read on another machine
+        assert_eq!(code_facts_of(EM_AARCH64, true, &x64).canary_reads, 0);
+        // another offset of the thread block is not the guard
+        let other = [0x64, 0x48, 0x8b, 0x04, 0x25, 0x30, 0, 0, 0];
+        assert_eq!(code_facts_of(EM_X86_64, true, &other).canary_reads, 0);
+        // mov eax, gs:[0x14]
+        let x86 = [0x65, 0xa1, 0x14, 0, 0, 0];
+        assert_eq!(code_facts_of(EM_386, true, &x86).canary_reads, 1);
+        // sub rsp, 0x1000 ; or qword [rsp], 0
+        let probe = [0x48, 0x81, 0xec, 0, 0x10, 0, 0, 0x48, 0x83, 0x0c, 0x24, 0];
+        assert_eq!(code_facts_of(EM_X86_64, true, &probe).clash_probes, 1);
+        // a large `sub` without the probe is not one
+        assert_eq!(code_facts_of(EM_X86_64, true, &probe[..7]).clash_probes, 0);
+        // paciasp, then a probe step
+        let arm: Vec<u8> = [0xd503_233f_u32, 0xd140_04ff, 0xf900_03ff]
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        let f = code_facts_of(EM_AARCH64, true, &arm);
+        assert_eq!((f.pac_signs, f.clash_probes), (1, 1));
+        // big-endian code is not decoded
+        assert_eq!(code_facts_of(EM_AARCH64, false, &arm), CodeFacts::default());
     }
 
     #[test]

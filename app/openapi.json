@@ -467,6 +467,35 @@
         }
       }
     },
+    "/api/package/protections": {
+      "get": {
+        "summary": "The protections of every native library of the open APK.",
+        "operationId": "packageProtections",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/LibraryProtections"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/package/select": {
       "post": {
         "summary": "Analyse a part of the open package: a DEX file, a native library, or all of it.",
@@ -2395,6 +2424,45 @@
           },
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "LibraryProtections": {
+        "type": "object",
+        "description": "The protections of one native library of the open APK.",
+        "required": [
+          "name",
+          "abi",
+          "protections",
+          "error"
+        ],
+        "properties": {
+          "abi": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "why the library has no report"
+          },
+          "name": {
+            "type": "string",
+            "description": "the entry name (`lib/arm64-v8a/libfoo.so`)"
+          },
+          "protections": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Protections"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },

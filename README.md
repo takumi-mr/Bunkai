@@ -55,7 +55,7 @@ task build                                 # target/release/bunkai を作るだ�
 ./target/release/bunkai funcs firmware.bin --raw thumb --base 0x08000000
 ./target/release/bunkai plugins                        # 組み込みのローダ / アーキテクチャ / 解析パスの一覧
 ./target/release/bunkai pipeline                       # bunkai.toml が選ぶパイプラインと、実行するパスの一覧
-./target/release/bunkai checksec samples/hello_x64.elf              # 防御機構（NX・PIE・RELRO・スタックカナリア・FORTIFY・CET / BTI。PE と Mach-O にも対応）
+./target/release/bunkai checksec samples/hello_x64.elf              # 防御機構（NX・PIE・RELRO・スタックカナリア・FORTIFY・スタッククラッシュ保護・CET / BTI / PAC。PE と Mach-O にも対応。APK は `lib/` の各 `.so` を順に調べる）
 ./target/release/bunkai vuln-eval samples/vuln_eval                  # 検出器の検出率・誤検出率（Juliet 形式のスイート。gcc が要る）
 ./target/release/bunkai vuln    samples/hello_x64.elf --format sarif   # 脆弱性の候補（gets / strcpy / sprintf / 書式文字列 / スタックのバッファ）
 ./target/release/bunkai vuln    samples/vuln_recovered.elf --decompiled   # デコンパイル結果への規則（コード中のパスワード・時刻による乱数の種）
@@ -135,7 +135,7 @@ claude mcp add bunkai -- /path/to/bunkai mcp --allow-hw --deny debug_write_memor
 | ツール | 内容 |
 |---|---|
 | `open` `info` `functions` `disasm` `xrefs` `strings` `symbols` `callgraph` `hex` | 静的解析。名前でもアドレスでも指定できる |
-| `protections` | 防御機構（`checksec` 相当）。ELF は NX・PIE・RELRO・スタックカナリア・FORTIFY・RPATH・CET / BTI、PE は ASLR・DEP・CFG・/GS・SafeSEH、Mach-O は PIE・NX・カナリア・コード署名。`text` `json` で返す |
+| `protections` | 防御機構（`checksec` 相当）。ELF は NX・PIE・RELRO・スタックカナリア・FORTIFY・スタッククラッシュ保護・RPATH・CET / BTI / PAC、APK を丸ごと開いているときは `lib/` の各 `.so`、PE は ASLR・DEP・CFG・/GS・SafeSEH、Mach-O は PIE・NX・カナリア・コード署名。`text` `json` で返す |
 | `vulns` | 脆弱性の候補（CWE・場所・根拠・確信度）。`text` `json` `sarif` で返す |
 | `rename` `comment` | 解析結果の記録（GUI と共有） |
 | `naming_queue` `naming_context` `suggest_name` `suggestions` | 仮の名前付け。名前のない関数を呼ばれる側から順に並べ、推測に使う材料を渡し、確信度つきの仮の名前として記録する |
