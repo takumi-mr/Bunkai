@@ -2,7 +2,9 @@
 
 use crate::profile::{self, Stage};
 use bunkai_core::{Function, Program};
-use bunkai_decomp::{DataModel, Options, TypeStyle, ast, ir, legalize, proto, structs, unit};
+use bunkai_decomp::{
+    DataModel, Layouts, Options, TypeStyle, ast, ir, legalize, proto, structs, unit,
+};
 use bunkai_lang::Lang;
 use rayon::prelude::*;
 use std::borrow::Borrow;
@@ -583,6 +585,26 @@ pub fn c_ident(name: &str) -> String {
 /// The C data model a binary was most likely compiled for, from its format and architecture.
 /// 64-bit Windows is LLP64 (`long` stays 32 bits), other 64-bit targets LP64, the rest ILP32;
 /// plain `char` is unsigned on ARM (except Apple and Windows), PowerPC and RISC-V.
+/// The newest glibc release that the symbol versions a binary needs name
+/// (`GLIBC_2.33` -> 2.33.0). The binary was linked with that release or a later one,
+/// so this is a lower bound; `GLIBC_PRIVATE` and the other libraries' versions are
+/// not releases.
+pub fn glibc_version(symbol_versions: &[String]) -> Option<(u16, u16, u16)> {
+    symbol_versions
+        .iter()
+        .filter_map(|v| {
+            let mut parts = v.strip_prefix("GLIBC_")?.split('.');
+            let major = parts.next()?.parse().ok()?;
+            let minor = parts.next()?.parse().ok()?;
+            let patch = match parts.next() {
+                Some(p) => p.parse().ok()?,
+                None => 0,
+            };
+            parts.next().is_none().then_some((major, minor, patch))
+        })
+        .max()
+}
+
 pub fn model_for(p: &Program) -> DataModel {
     use bunkai_core::{Arch, Format};
     let i = &p.bin.info;
@@ -597,11 +619,12 @@ pub fn model_for(p: &Program) -> DataModel {
         _ => DataModel::ILP32,
     };
     // the catalog has the glibc x86-64 layouts; a dynamically linked ELF of that
-    // architecture that needs `libc.so.6` is taken to use them
+    // architecture that needs `libc.so.6` is taken to use them, in the version that
+    // its symbol versions call for
     let layouts = (i.format == Format::Elf
         && i.arch == Arch::X86_64
         && i.libraries.iter().any(|l| l == "libc.so.6"))
-    .then_some(("glibc", "x86_64"));
+    .then(|| Layouts::new("glibc", "x86_64").with_version(glibc_version(&p.bin.symbol_versions)));
     let m = DataModel { layouts, ..m };
     m.with_char_signed(match i.arch {
         Arch::Arm | Arch::Thumb | Arch::Arm64 => windows || i.format == Format::MachO,
@@ -1016,5 +1039,38 @@ mod tests {
         ));
         p.add_function(fib.clone());
         assert!(!Arc::ptr_eq(&shared, &analysis(&p, lang)));
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::glibc_version;
+
+    fn needs(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_newest_glibc_release_is_the_lower_bound() {
+        let v = needs(&[
+            "GCC_3.0",
+            "GLIBC_2.2.5",
+            "GLIBC_2.34",
+            "GLIBC_2.4",
+            "GLIBC_PRIVATE",
+        ]);
+        // 2.34 is newer than 2.4 and 2.2.5 (numbers, not text)
+        assert_eq!(glibc_version(&v), Some((2, 34, 0)));
+        assert_eq!(glibc_version(&needs(&["GLIBC_2.2.5"])), Some((2, 2, 5)));
+    }
+
+    #[test]
+    fn versions_of_other_libraries_say_nothing() {
+        assert_eq!(
+            glibc_version(&needs(&["GCC_3.0", "CXXABI_1.3", "GLIBC_PRIVATE"])),
+            None
+        );
+        assert_eq!(glibc_version(&[]), None);
+        assert_eq!(glibc_version(&needs(&["GLIBC_2.x"])), None);
     }
 }

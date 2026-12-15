@@ -23,7 +23,7 @@ pub mod structure;
 pub mod structurize;
 pub mod unit;
 
-pub use datamodel::{DataModel, TypeStyle, with_style};
+pub use datamodel::{DataModel, Layouts, TypeStyle, with_style};
 pub use structure::{ArityEnv, Options, arity, arity_in, decompile_func};
 
 /// Decompile every function of an IR module.

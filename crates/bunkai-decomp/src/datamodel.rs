@@ -22,10 +22,39 @@ pub struct DataModel {
     pub pointer: u32,
     /// `wchar_t`
     pub wchar: u32,
-    /// The C library and the architecture of the target, when the catalog has the
-    /// structure layouts of that build (`("glibc", "x86_64")`). `None` names no
-    /// structure from the catalog.
-    pub layouts: Option<(&'static str, &'static str)>,
+    /// The C library of the target, when the catalog has the structure layouts of
+    /// that build. `None` names no structure from the catalog.
+    pub layouts: Option<Layouts>,
+}
+
+/// Which structure layouts of the catalog the target uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Layouts {
+    pub library: &'static str,
+    /// as `Arch` prints it (`x86_64`)
+    pub arch: &'static str,
+    /// the version of the library as far as the binary tells: major, minor, patch
+    /// (`None`: unknown, so the newest build of the catalog is taken)
+    pub version: Option<(u16, u16, u16)>,
+}
+
+impl Layouts {
+    pub fn new(library: &'static str, arch: &'static str) -> Layouts {
+        Layouts {
+            library,
+            arch,
+            version: None,
+        }
+    }
+
+    pub fn with_version(self, version: Option<(u16, u16, u16)>) -> Layouts {
+        Layouts { version, ..self }
+    }
+
+    /// The version as the catalog writes it (`2.33.0`).
+    pub fn version_text(&self) -> Option<String> {
+        self.version.map(|(a, b, c)| format!("{a}.{b}.{c}"))
+    }
 }
 
 impl DataModel {

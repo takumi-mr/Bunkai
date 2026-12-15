@@ -42,6 +42,7 @@ pub(crate) fn empty(
             file_size: 0,
             libraries: vec![],
         },
+        symbol_versions: vec![],
         sections: vec![],
         symbols: vec![],
         imports: vec![],

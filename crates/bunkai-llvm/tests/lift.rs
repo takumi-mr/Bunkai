@@ -706,6 +706,7 @@ fn synthetic_go_elf(arch: Arch, code: Vec<u8>, syms: Vec<(u64, &str, u64)>) -> P
             file_size: code.len() as u64,
             libraries: vec![],
         },
+        symbol_versions: vec![],
         arm_modes: vec![],
         handlers: vec![],
         jvm: None,
