@@ -257,7 +257,7 @@
 - [ ] 🟡 確保の大きさが定数でないヒープへの書き込み（CWE-122）、加算などほかの整数オーバーフロー（CWE-190）
 - [ ] 🟢 Java / Android（解析 IR に下ろしてから）：SQL・コマンドの注入、安全でないデシリアライズ、埋め込まれた鍵、証明書検証の無効化、公開されたコンポーネント
 - [ ] 🟡 防御機構の確認（`checksec`）の続き。`bunkai_core::protections::scan` と `bunkai checksec`・`GET /api/protections`・MCP の `protections` は入った。残り：
-  - [ ] PE：MSVC でビルドしたバイナリでの確認（サンプルは MinGW の `hello.exe` だけで、load configuration がない。`/GS` の SecurityCookie、SafeSEH の `SEHandlerTable`、CFG の `GuardFlags` は読む位置を仕様から決めただけで、実物では未確認）。署名（Authenticode）と `/guard:ehcont`・`/CETCOMPAT`（`IMAGE_DLLCHARACTERISTICS_EX`）も読んでいない
+  - [ ] PE：`/GS` は、クッキーを読んでフレームと混ぜるプロローグの数で判定している。静的にリンクした CRT の関数も数えるので、ユーザーのコードだけが `/GS` かどうかは分からない（`/GS-` でも CRT 分で「あり」になる）。シンボルや PDB を読めば分けられる。Authenticode は証明書テーブルの有無だけで、チェーンも改ざんも検証していない。MSVC 2019 と ARM64 のビルド、`/guard:xfg`・`/guard:cf` の抑制付きエクスポートは未確認（確認したのは VS 2022 の x64 / x86）
   - [ ] Mach-O：サンプルは arm64 の 3 個だけ。ハードランタイム・ARC・`-fstack-protector` の判定（コード署名の blob を読む）、ユニバーサルバイナリの全スライス（今は最初の 1 個）
   - [ ] ELF：静的リンクでシンボルを剥がしたバイナリのカナリア・FORTIFY は `Unknown`（命令を調べていない）。`-fstack-clash-protection`・`-ftrivial-auto-var-init`・Intel CET の `-z cet-report` は読んでいない。BTI / PAC は実物で確認できていない（この環境のクロスツールチェーンがノートを出力せず、手で組み立てた ELF のテストだけ）
   - [ ] APK の `lib/` の各 `.so` を一度に調べる

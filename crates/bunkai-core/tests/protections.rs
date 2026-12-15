@@ -155,3 +155,50 @@ fn the_feature_note_of_x86_gives_cet() {
         assert_eq!(status(&r, "cet"), status_, "{bits}");
     }
 }
+
+// The `msvc_*` files were built with Visual Studio 2022 (`samples/build_msvc.bat`), and the
+// expectations come from `dumpbin /headers /loadconfig`: the cookie and call-target counts,
+// the SafeSEH table, the extended DLL flags.
+
+#[test]
+fn an_msvc_x64_image_with_every_option_on() {
+    let r = report("msvc_x64_signed.exe");
+    for id in ["aslr", "dep", "cfg", "gs", "ehcont", "cet", "signature"] {
+        assert_eq!(status(&r, id), Status::Enabled, "{id}");
+    }
+    assert_eq!(status(&r, "seh"), Status::NotApplicable);
+    // 0x33 call targets and 0xd continuation targets in the load configuration
+    assert!(
+        r.get("cfg")
+            .unwrap()
+            .detail
+            .contains("51 valid call targets")
+    );
+    assert!(r.get("ehcont").unwrap().detail.starts_with("13 targets"));
+}
+
+#[test]
+fn an_msvc_x64_image_with_the_options_off() {
+    let r = report("msvc_x64_plain.exe");
+    for id in ["aslr", "dep", "cfg", "ehcont", "cet", "signature"] {
+        assert_eq!(status(&r, id), Status::Disabled, "{id}");
+    }
+    // the static part of the CRT still uses the cookie; only `main` was left out
+    assert_eq!(status(&r, "gs"), Status::Enabled);
+}
+
+#[test]
+fn an_msvc_x86_image_has_its_safeseh_table_read() {
+    // the data directory says 0x40 bytes, the structure itself 0xc0: the table is past the cut
+    let r = report("msvc_x86_hardened.exe");
+    assert_eq!(status(&r, "seh"), Status::Enabled);
+    assert_eq!(status(&r, "cfg"), Status::Enabled);
+    assert!(
+        r.get("cfg")
+            .unwrap()
+            .detail
+            .contains("53 valid call targets")
+    );
+    assert_eq!(status(&r, "gs"), Status::Enabled);
+    assert_eq!(status(&r, "ehcont"), Status::NotApplicable);
+}

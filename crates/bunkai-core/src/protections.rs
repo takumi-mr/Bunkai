@@ -477,6 +477,12 @@ const DYNAMIC_BASE: u16 = 0x0040;
 const NX_COMPAT: u16 = 0x0100;
 const NO_SEH: u16 = 0x0400;
 const GUARD_CF: u16 = 0x4000;
+/// `GuardFlags` of the load configuration
+const CF_FUNCTION_TABLE_PRESENT: u32 = 0x400;
+const EH_CONTINUATION_TABLE_PRESENT: u32 = 0x40_0000;
+/// `IMAGE_DEBUG_TYPE_EX_DLLCHARACTERISTICS`: its data is a word of extended DLL flags
+const DEBUG_TYPE_EX_DLLCHARACTERISTICS: u32 = 20;
+const EX_CET_COMPAT: u32 = 0x1;
 
 fn pe_checks(p: &pe::PE, data: &[u8]) -> Vec<Check> {
     let Some(oh) = p.header.optional_header else {
@@ -529,12 +535,6 @@ fn pe_checks(p: &pe::PE, data: &[u8]) -> Vec<Check> {
             "no NX_COMPAT",
         )
     });
-    out.push(if dll & GUARD_CF != 0 {
-        check("cfg", "Control Flow Guard", Status::Enabled, "GUARD_CF")
-    } else {
-        check("cfg", "Control Flow Guard", Status::Disabled, "no GUARD_CF")
-    });
-
     let load_config = load_config(p, data);
     let word = |at: usize| -> Option<u64> {
         let b = load_config.as_ref()?;
@@ -546,22 +546,62 @@ fn pe_checks(p: &pe::PE, data: &[u8]) -> Vec<Check> {
             )))
         }
     };
-    // `/GS`: the load configuration names the cookie the checks compare with
-    let cookie = if p.is_64 { 0x58 } else { 0x3c };
-    out.push(match (&load_config, word(cookie)) {
-        (_, Some(v)) if v != 0 => check(
+    let dword = |at: usize| -> Option<u32> {
+        let b = load_config.as_ref()?;
+        Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+    };
+    // offsets of IMAGE_LOAD_CONFIG_DIRECTORY32 / 64
+    let (cookie_at, cf_count_at, guard_flags_at, eh_count_at) = if p.is_64 {
+        (0x58, 0x88, 0x90, 0x110)
+    } else {
+        (0x3c, 0x54, 0x58, 0xa8)
+    };
+    let guard_flags = dword(guard_flags_at).unwrap_or(0);
+
+    // CFG: the image opts in, and the linker lists the valid call targets
+    out.push(if dll & GUARD_CF == 0 {
+        check("cfg", "Control Flow Guard", Status::Disabled, "no GUARD_CF")
+    } else if guard_flags & CF_FUNCTION_TABLE_PRESENT != 0 {
+        let n = word(cf_count_at).unwrap_or(0);
+        check(
+            "cfg",
+            "Control Flow Guard",
+            Status::Enabled,
+            format!("GUARD_CF, {n} valid call targets"),
+        )
+    } else {
+        check(
+            "cfg",
+            "Control Flow Guard",
+            Status::Partial,
+            "GUARD_CF without a function table",
+        )
+    });
+
+    // `/GS`: the cookie is set up by the load configuration, and the functions that use it
+    // load it and mix in the frame pointer. The CRT's own code counts as well.
+    let cookie = word(cookie_at).filter(|v| *v != 0);
+    let uses = cookie.map_or(0, |c| cookie_uses(p, data, c));
+    out.push(match (&load_config, cookie) {
+        (_, Some(_)) if uses > 0 => check(
             "gs",
             "Stack cookie (/GS)",
             Status::Enabled,
-            "SecurityCookie set",
+            format!("{uses} functions check the cookie (the CRT's own count too)"),
         ),
-        (Some(_), _) => check(
+        (_, Some(_)) => check(
+            "gs",
+            "Stack cookie (/GS)",
+            Status::Disabled,
+            "SecurityCookie set, but no function uses it",
+        ),
+        (Some(_), None) => check(
             "gs",
             "Stack cookie (/GS)",
             Status::Disabled,
             "no SecurityCookie",
         ),
-        (None, _) => check(
+        (None, None) => check(
             "gs",
             "Stack cookie (/GS)",
             Status::Disabled,
@@ -591,7 +631,139 @@ fn pe_checks(p: &pe::PE, data: &[u8]) -> Vec<Check> {
             _ => check("seh", "SafeSEH", Status::Disabled, "no SEHandlerTable"),
         }
     });
+
+    // `/guard:ehcont`: valid exception-handler return targets, for shadow stacks (x64 only)
+    out.push(if !p.is_64 {
+        check(
+            "ehcont",
+            "EH continuation (/guard:ehcont)",
+            Status::NotApplicable,
+            "x64 only",
+        )
+    } else if guard_flags & EH_CONTINUATION_TABLE_PRESENT != 0 {
+        check(
+            "ehcont",
+            "EH continuation (/guard:ehcont)",
+            Status::Enabled,
+            format!("{} targets", word(eh_count_at).unwrap_or(0)),
+        )
+    } else {
+        check(
+            "ehcont",
+            "EH continuation (/guard:ehcont)",
+            Status::Disabled,
+            "no EH continuation table",
+        )
+    });
+
+    // `/CETCOMPAT`: hardware shadow stacks may be turned on for the image
+    out.push(
+        if extended_dll_characteristics(p, data).is_some_and(|v| v & EX_CET_COMPAT != 0) {
+            check(
+                "cet",
+                "CET shadow stack (/CETCOMPAT)",
+                Status::Enabled,
+                "CET compatible",
+            )
+        } else {
+            check(
+                "cet",
+                "CET shadow stack (/CETCOMPAT)",
+                Status::Disabled,
+                "not marked CET compatible",
+            )
+        },
+    );
+
+    // an Authenticode signature: only its presence is read, the chain is not checked
+    let signed = oh
+        .data_directories
+        .get_certificate_table()
+        .filter(|d| d.virtual_address != 0 && d.size != 0);
+    out.push(match signed {
+        Some(d) => check(
+            "signature",
+            "Authenticode signature",
+            Status::Enabled,
+            format!("certificate table of {} bytes (not verified)", d.size),
+        ),
+        None => check(
+            "signature",
+            "Authenticode signature",
+            Status::Disabled,
+            "no certificate table",
+        ),
+    });
     out
+}
+
+/// The extended DLL characteristics, a debug directory entry of its own.
+fn extended_dll_characteristics(p: &pe::PE, data: &[u8]) -> Option<u32> {
+    let oh = p.header.optional_header?;
+    let dir = oh.data_directories.get_debug_table()?;
+    let offset = pe::utils::find_offset(
+        dir.virtual_address as usize,
+        &p.sections,
+        oh.windows_fields.file_alignment,
+        &pe::options::ParseOptions::default(),
+    )?;
+    let dword = |at: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?))
+    };
+    // IMAGE_DEBUG_DIRECTORY is 28 bytes: the type is at 12, the raw data's file offset at 24
+    (0..dir.size as usize / 28).find_map(|i| {
+        let e = offset + i * 28;
+        (dword(e + 12)? == DEBUG_TYPE_EX_DLLCHARACTERISTICS && dword(e + 16)? >= 4)
+            .then(|| dword(dword(e + 24)? as usize))
+            .flatten()
+    })
+}
+
+/// How many places in the code load the security cookie and mix the frame into it (the
+/// prologue `/GS` writes). `cookie` is the cookie's virtual address.
+fn cookie_uses(p: &pe::PE, data: &[u8], cookie: u64) -> usize {
+    const MEM_EXECUTE: u32 = 0x2000_0000;
+    let base = p.image_base;
+    let mut n = 0;
+    for s in p
+        .sections
+        .iter()
+        .filter(|s| s.characteristics & MEM_EXECUTE != 0)
+    {
+        let start = s.pointer_to_raw_data as usize;
+        let len = (s
+            .size_of_raw_data
+            .min(s.virtual_size.max(s.size_of_raw_data))) as usize;
+        let Some(code) = data.get(start..start.saturating_add(len)) else {
+            continue;
+        };
+        let rva = u64::from(s.virtual_address);
+        for (i, w) in code.windows(10).enumerate() {
+            if p.is_64 {
+                // mov reg, [rip+disp32] ; then xor reg, rsp|rbp (REX.W 33 /r)
+                let rex = matches!(w[0], 0x48 | 0x4c);
+                if rex && w[1] == 0x8b && w[2] & 0xc7 == 0x05 {
+                    let disp = i64::from(i32::from_le_bytes([w[3], w[4], w[5], w[6]]));
+                    let target = (base + rva + i as u64 + 7).wrapping_add_signed(disp);
+                    if target == cookie
+                        && matches!(w[7], 0x48 | 0x4c)
+                        && w[8] == 0x33
+                        && matches!(w[9] & 0x07, 4 | 5)
+                    {
+                        n += 1;
+                    }
+                }
+            } else if w[0] == 0xa1
+                && u64::from(u32::from_le_bytes([w[1], w[2], w[3], w[4]])) == cookie
+            {
+                // mov eax, [cookie] ; then xor eax, esp|ebp, or xor [ebp+disp8], eax
+                if (w[5] == 0x33 && matches!(w[6], 0xc4 | 0xc5)) || (w[5] == 0x31 && w[6] == 0x45) {
+                    n += 1;
+                }
+            }
+        }
+    }
+    n
 }
 
 /// The load configuration directory of the image, as bytes.
@@ -607,8 +779,13 @@ fn load_config(p: &pe::PE, data: &[u8]) -> Option<Vec<u8>> {
         oh.windows_fields.file_alignment,
         &pe::options::ParseOptions::default(),
     )?;
-    data.get(offset..offset + dir.size as usize)
-        .map(<[u8]>::to_vec)
+    // The structure says how long it is. Older linkers wrote a shorter size in the data
+    // directory (0x40 for a 0xc0 structure), which would cut off the fields read later.
+    let own = data
+        .get(offset..offset + 4)
+        .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let len = own.clamp(dir.size, 0x1000) as usize;
+    data.get(offset..offset + len).map(<[u8]>::to_vec)
 }
 
 // ------------------------------------------------------------------- Mach-O
