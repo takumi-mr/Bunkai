@@ -19,7 +19,7 @@
 - [ ] 🟡 ユーザーの変更（関数の再定義など）で成果物を無効化し、影響のあるパスだけ実行し直す
 - [ ] 🟢 GUI でパイプラインと各パスの所要時間を表示する
 - [ ] 🟡 型付きステージへの移行の続き（[ADR-0037](docs/adr/0037-compose-analysis-as-typed-stages-chosen-by-language.md)）。ネイティブのデコンパイル（`lift` → `structure` → `print`、`bunkai-service/src/decompile/route.rs`）は移した。残り：
-  - Java（`bunkai-java`）と WebAssembly（`wasm_decompile.rs`）の経路。`render` / `decompile` は今も先に分岐している
+  - Java と WebAssembly の経路は移した（`route(p)` がプログラムの種類で選ぶ）。Java は `bunkai-java` の `decompile` / `print` を 1 つの成果物（メソッド）から AST と文字列に分ける形。残り：WebAssembly の `wasm_decompile.rs` の中（スタックの型付けと構造化）や、`bunkai-java` の中の段（式の復元・`try` の復元）は、まだ 1 つのステージ
   - ソースの診断（`bunkai-service/src/vuln_route.rs`：`lower` / `syntax` / `taint` / `report`）は経路に載せた。残り：ネイティブの診断（`Scanner::scan` が関数ごとにリフトして走る）を同じ経路の終点にする。規則は `Detector::languages()` で系統を宣言するまで。規則が「ソース、かつ AST か IR」のような複数入力を宣言する形は、ステージの仕組み（`Need::Any`）にはあるが、規則側にはまだない（`Needs` は `Syntax` か `AnalysisIr` の 1 つ）
   - `Source` の出自（`Original` / `Recovered`）と、デコンパイル結果への指摘を行とアドレスの両方で示す方式
   - 種類 `Bytes` / `Program` を成果物にする（今はリクエストの文脈が持っている）。`AnalysisPass`（ADR-0004）との統合

@@ -1,4 +1,9 @@
-//! The route of native code ([ADR-0037]): LLVM IR, then the AST, then the printed C.
+//! The routes of decompilation ([ADR-0037]): which stages make the structured function and
+//! the printed text of a program, by what the program is.
+//!
+//! - native code: LLVM IR, then the AST, then the printed C;
+//! - WebAssembly: the AST from the typed stack, then the printed text;
+//! - JVM bytecode: the method, then its AST or its printed Java.
 //!
 //! Each step is a stage of [`bunkai_core::stage`], so that what a goal needs runs in order
 //! and nothing else does: the structured form (`ast`) never prints, and a caller that
@@ -6,7 +11,7 @@
 //!
 //! [ADR-0037]: ../../../../docs/adr/0037-compose-analysis-as-typed-stages-chosen-by-language.md
 
-use super::{ParsedModule, Rendered, analysis, native_line_addrs, structure};
+use super::{ParsedModule, Rendered, analysis, is_java, line_addrs, native_line_addrs, structure};
 use bunkai_core::stage::{Kind, Need, Route, Stage, Store};
 use bunkai_core::{Function, Program};
 use bunkai_decomp::{TypeStyle, ast, structs};
@@ -19,6 +24,9 @@ pub const LLVM_IR: Kind = Kind("llvm-ir");
 pub const AST: Kind = Kind("ast");
 /// the printed C and the machine address of each of its lines ([`Rendered`])
 pub const SOURCE: Kind = Kind("source");
+
+/// the method of a JVM program ([`bunkai_java::Method`])
+pub const JAVA_METHOD: Kind = Kind("java-method");
 
 /// The structured function, with the structures that it was made against.
 pub struct Ast {
@@ -33,6 +41,8 @@ struct Request<'a> {
     lang: &'a dyn Lang,
     style: TypeStyle,
     edits: &'a [structs::Edit],
+    /// the user's names, which the Java output needs
+    renamed: &'a dyn Fn(u64) -> Option<String>,
 }
 
 /// machine code to the IR that the structurer reads
@@ -75,7 +85,12 @@ impl Stage<Request<'_>> for Structure {
 }
 
 /// the AST to pseudo-C and its line map
-struct Print;
+struct Print {
+    /// native code gets the display rewrites ([ADR-0027]) before it is printed
+    ///
+    /// [ADR-0027]: ../../../../../docs/adr/0027-rewrite-decompiled-ast-for-display.md
+    native: bool,
+}
 impl Stage<Request<'_>> for Print {
     fn name(&self) -> &'static str {
         "print"
@@ -88,7 +103,11 @@ impl Stage<Request<'_>> for Print {
     }
     fn run(&self, cx: &Request, store: &mut Store) -> Result<(), String> {
         let ast = store.need::<Ast>(AST)?;
-        let (text, lines) = native_line_addrs(cx.f, &ast.functions, cx.style);
+        let (text, lines) = if self.native {
+            native_line_addrs(cx.f, &ast.functions, cx.style)
+        } else {
+            line_addrs(cx.f, &ast.functions, cx.style)
+        };
         store.put(
             SOURCE,
             Rendered {
@@ -102,11 +121,128 @@ impl Stage<Request<'_>> for Print {
     }
 }
 
-fn route<'a>() -> Route<Request<'a>> {
-    Route::new(vec![Box::new(Lift), Box::new(Structure), Box::new(Print)])
+/// the typed stack of a WebAssembly function to structured statements
+struct WasmStructure;
+impl Stage<Request<'_>> for WasmStructure {
+    fn name(&self) -> &'static str {
+        "wasm-structure"
+    }
+    fn needs(&self) -> &[Need] {
+        &[]
+    }
+    fn gives(&self) -> &[Kind] {
+        &[AST]
+    }
+    fn run(&self, cx: &Request, store: &mut Store) -> Result<(), String> {
+        let functions = vec![crate::wasm_decompile::decompile(cx.p, cx.f)?];
+        store.put(
+            AST,
+            Ast {
+                functions,
+                structs: Arc::default(),
+            },
+        );
+        Ok(())
+    }
 }
 
-/// The structured function of native code.
+/// the operand stack and the exception table of a JVM method to its structured form
+struct JavaMethod;
+impl Stage<Request<'_>> for JavaMethod {
+    fn name(&self) -> &'static str {
+        "java-decompile"
+    }
+    fn needs(&self) -> &[Need] {
+        &[]
+    }
+    fn gives(&self) -> &[Kind] {
+        &[JAVA_METHOD]
+    }
+    fn run(&self, cx: &Request, store: &mut Store) -> Result<(), String> {
+        store.put(JAVA_METHOD, bunkai_java::decompile(cx.p, cx.f, cx.renamed)?);
+        Ok(())
+    }
+}
+
+/// the method as an AST, for the callers that want the structure and not the text
+struct JavaAst;
+impl Stage<Request<'_>> for JavaAst {
+    fn name(&self) -> &'static str {
+        "java-ast"
+    }
+    fn needs(&self) -> &[Need] {
+        &[Need::One(JAVA_METHOD)]
+    }
+    fn gives(&self) -> &[Kind] {
+        &[AST]
+    }
+    fn run(&self, _: &Request, store: &mut Store) -> Result<(), String> {
+        let method = store.need::<bunkai_java::Method>(JAVA_METHOD)?;
+        store.put(
+            AST,
+            Ast {
+                functions: vec![method.function.clone()],
+                structs: Arc::default(),
+            },
+        );
+        Ok(())
+    }
+}
+
+/// the method as Java, with the machine address that each line maps to
+struct JavaPrint;
+impl Stage<Request<'_>> for JavaPrint {
+    fn name(&self) -> &'static str {
+        "java-print"
+    }
+    fn needs(&self) -> &[Need] {
+        &[Need::One(JAVA_METHOD)]
+    }
+    fn gives(&self) -> &[Kind] {
+        &[SOURCE]
+    }
+    fn run(&self, cx: &Request, store: &mut Store) -> Result<(), String> {
+        let method = store.need::<bunkai_java::Method>(JAVA_METHOD)?;
+        let (text, lines) = bunkai_java::print(&method);
+        store.put(
+            SOURCE,
+            Rendered {
+                structs: Arc::default(),
+                functions: vec![method.function.clone()],
+                text,
+                lines: lines
+                    .into_iter()
+                    .map(|l| l.map(|l| cx.f.addr + u64::from(l) - 1))
+                    .collect(),
+            },
+        );
+        Ok(())
+    }
+}
+
+/// The stages of the program's kind: what the program is decides them.
+fn route<'a>(p: &Program) -> Route<Request<'a>> {
+    if p.bin.wasm.is_some() {
+        Route::new(vec![
+            Box::new(WasmStructure),
+            Box::new(Print { native: false }),
+        ])
+    } else if is_java(p) {
+        Route::new(vec![
+            Box::new(JavaMethod),
+            Box::new(JavaAst),
+            Box::new(JavaPrint),
+        ])
+    } else {
+        Route::new(vec![
+            Box::new(Lift),
+            Box::new(Structure),
+            Box::new(Print { native: true }),
+        ])
+    }
+}
+
+/// The structured function, by the route of the program's kind.
 pub(super) fn ast(
     p: &Program,
     f: &Function,
@@ -119,20 +255,22 @@ pub(super) fn ast(
         lang,
         style: TypeStyle::Fixed,
         edits,
+        renamed: &|_| None,
     };
     let mut store = Store::new();
-    let ast = route().run::<Ast>(&cx, &mut store, AST)?;
+    let ast = route(p).run::<Ast>(&cx, &mut store, AST)?;
     // the store held the other reference
     drop(store);
     Ok(ast)
 }
 
-/// The printed C of native code.
+/// The printed text, by the route of the program's kind.
 pub(super) fn source(
     p: &Program,
     f: &Function,
     lang: &dyn Lang,
     style: TypeStyle,
+    renamed: &dyn Fn(u64) -> Option<String>,
     edits: &[structs::Edit],
 ) -> Result<Arc<Rendered>, String> {
     let cx = Request {
@@ -141,9 +279,64 @@ pub(super) fn source(
         lang,
         style,
         edits,
+        renamed,
     };
     let mut store = Store::new();
-    let source = route().run::<Rendered>(&cx, &mut store, SOURCE)?;
+    let source = route(p).run::<Rendered>(&cx, &mut store, SOURCE)?;
     drop(store);
     Ok(source)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bunkai_core::{Binary, LoadOptions};
+
+    fn program(name: &str, bytes: Vec<u8>) -> Program {
+        let bin = Binary::load(name, bytes, &LoadOptions::default()).unwrap();
+        Program::analyze(bin).unwrap()
+    }
+
+    fn sample(name: &str) -> Program {
+        let path = format!("{}/../../samples/{name}", env!("CARGO_MANIFEST_DIR"));
+        program(&path, std::fs::read(&path).unwrap())
+    }
+
+    fn plan(p: &Program, goal: Kind) -> Vec<&'static str> {
+        route(p).plan(&[], goal).unwrap()
+    }
+
+    #[test]
+    fn the_kind_of_the_program_decides_the_stages() {
+        let native = sample("hello_x64.elf");
+        assert_eq!(plan(&native, AST), ["lift", "structure"]);
+        assert_eq!(plan(&native, SOURCE), ["lift", "structure", "print"]);
+
+        let java = sample("java/Hello.class");
+        assert_eq!(plan(&java, AST), ["java-decompile", "java-ast"]);
+        assert_eq!(plan(&java, SOURCE), ["java-decompile", "java-print"]);
+
+        let wasm = program(
+            "a.wasm",
+            wat::parse_str("(module (func (result i32) i32.const 1))").unwrap(),
+        );
+        assert_eq!(plan(&wasm, AST), ["wasm-structure"]);
+        assert_eq!(plan(&wasm, SOURCE), ["wasm-structure", "print"]);
+    }
+
+    #[test]
+    fn the_structure_of_a_java_method_is_asked_for_without_printing_it() {
+        let p = sample("java/Hello.class");
+        let f = p
+            .functions
+            .values()
+            .find(|f| f.name.ends_with("parse"))
+            .unwrap();
+        let lang = bunkai_lang::select(&p, None).unwrap();
+        let ast = ast(&p, f, lang, &[]).unwrap();
+        assert_eq!(ast.functions.len(), 1);
+        let shown = source(&p, f, lang, TypeStyle::Fixed, &|_| None, &[]).unwrap();
+        assert_eq!(shown.functions[0].name, ast.functions[0].name);
+        assert!(shown.text.contains("parse"), "{}", shown.text);
+    }
 }
