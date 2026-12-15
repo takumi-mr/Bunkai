@@ -112,6 +112,12 @@
 - [ ] 🟢 データモデルの判定材料を増やす（`.comment` のコンパイラ、PE のリンカ版、ELF の OS ABI。MinGW や Cygwin、`-mabi=ilp32` の x32 などの例外）
 - [ ] 🟢 カタログの拡充：プロトタイプ（`va_list` やワイド文字を取る `printf` 系、POSIX の残り、macOS / Darwin、Linux 固有、C++ 標準ライブラリ、Windows API の残り）、対象 OS による絞り込み、カタログ一覧の CLI / API / GUI 表示
 - [ ] 🟡 型ライブラリ：`struct stat` や `FILE`、Windows の構造体の定義（フィールドの名前・型・オフセット）をカタログに持ち、`p->field_8` を `st->st_size` のように表示する
+  - 申し送り：版ごとの管理は入った（`catalog/types/` に 1 ファイル 1 版、`catalog.rs` の `find_struct` が `library` / `arch` / `version` で選ぶ。版を指定しないと同じ arch で最新の版、指定した版がなければ別の版から推定しない）。
+  - 申し送り：`stat` / `fstat` / `lstat` の引数（`struct stat *`）から構造体に名前を当てる。対象は `DataModel.layouts` が決まるバイナリだけ（ELF・x86-64・`libc.so.6` に動的リンク）。静的リンクのバイナリや他の arch では当てない。OS は見ていない（ELF の OS ABI を読んでいないので、FreeBSD の x86-64 でも当たりうる。オフセットの照合で、構造体にない位置の読み書きがあれば当てない）。
+  - 申し送り：呼び出しに渡すバッファがスタックフレームのローカル変数（`struct stat st;`）のときは、`frame_structs`（`structs.rs`）が `struct stat stat_buf;` と `stat_buf.st_size` に書き換える。ポインタ変数（`v = frame` のように別名を作った形）に入れた場合は、これまでのポインタの経路になる。バッファへの書き込み・別の関数への受け渡し・フィールド全体でない読み出しがあれば書き換えない。
+  - 申し送り：オフセットは gcc（glibc 2.39 の Docker）の `offsetof` で全フィールドを照合した。`docker:regress` は `stat` を呼ぶ gcc 製の x86-64 ELF を含めて、失敗 0・未定義変数 0。そのバイナリは `samples/` に入れていない
+  - 残り：版の選び方。`GLIBC_` のシンボル版などから libc の版を決めて `find_struct` に渡す（今は arch だけで最新の版）。musl・aarch64・macOS の版を入れる。
+  - 残り：`FILE` は不透明な型として扱う。構造体の名前は、同じ名前の変数が複数あるときは `stat_2` のように付く
 
 ### 言語ごとの復元
 

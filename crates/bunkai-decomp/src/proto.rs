@@ -77,6 +77,17 @@ pub fn lookup(name: &str, m: &DataModel) -> Option<Proto> {
     })
 }
 
+/// The structure a library function takes a pointer to at `index` (`stat` takes a
+/// `struct stat *` as its second argument), as the tag `stat`.
+pub fn struct_param(name: &str, index: usize) -> Option<&'static str> {
+    let p = declaration(name)?.params.get(index)?.trim();
+    let tag = p.strip_suffix('*')?.trim_end();
+    let tag = tag.strip_prefix("const ").unwrap_or(tag).trim_end();
+    tag.strip_prefix("struct ")
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+}
+
 /// A catalog result with a specific pointee type, independent of the data model.
 pub(crate) fn typed_pointer_result(name: &str) -> Option<Ty> {
     pointer_type(declaration(name)?.ret.trim()).filter(|ty| *ty != Ty::Ptr)

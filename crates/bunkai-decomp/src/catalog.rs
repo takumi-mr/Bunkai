@@ -30,9 +30,58 @@
 //! memcpy 112 9f3a6c01d2e47b58
 //! ```
 //!
-//! Type and structure definitions get their own directory and entry type the same way.
+//! Structure layouts (`catalog/types/`) are kept per library version and architecture,
+//! because the same name can differ between builds (`struct stat` of glibc 2.33 and
+//! 2.39, or of musl and glibc). One file is one build; its structures give each field's
+//! offset, name and C type:
+//!
+//! ```text
+//! @name glibc
+//! @version 2.39
+//! @description GNU C library 2.39, LP64 x86-64
+//! @os linux
+//! @arch x86_64
+//! struct stat 144
+//! 0 st_dev : dev_t
+//! 8 st_ino : ino_t
+//! ```
+//!
+//! A field line is `offset name : type`, and a structure runs until the next `struct`
+//! line. Offsets are written out instead of derived, because the layout depends on the
+//! build, not on the C rules alone.
 
 use std::sync::OnceLock;
+
+/// One field of a structure, at a fixed offset.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldDef {
+    pub offset: u64,
+    pub name: String,
+    /// the C type as the file spells it (`dev_t`, `const char *`)
+    pub ty: String,
+}
+
+/// A structure of one build: its size in bytes and its fields in offset order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StructDef {
+    pub name: String,
+    pub size: u64,
+    pub fields: Vec<FieldDef>,
+}
+
+/// The structures of one library build (`glibc` 2.39 for x86-64).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TypeLibrary {
+    pub name: String,
+    /// the version as the file writes it (`2.39`); compared number by number
+    pub version: String,
+    pub description: String,
+    /// operating systems whose binaries use it; `any` for all of them
+    pub os: Vec<String>,
+    /// as `Arch` prints it (`x86_64`); `any` for all of them
+    pub arch: String,
+    pub structs: Vec<StructDef>,
+}
 
 /// One function declaration, as the file spells it.
 #[derive(Debug, Clone, PartialEq)]
@@ -129,6 +178,105 @@ pub fn parse_sigs(text: &str) -> SigLibrary {
     lib
 }
 
+const TYPES: [&str; 1] = [include_str!("../catalog/types/glibc-2.39-x86_64.txt")];
+
+/// Every structure library of the catalog, one per build.
+pub fn type_libraries() -> &'static [TypeLibrary] {
+    static L: OnceLock<Vec<TypeLibrary>> = OnceLock::new();
+    L.get_or_init(|| TYPES.iter().map(|t| parse_types(t)).collect())
+}
+
+/// The layout of structure `name` in library `library`.
+///
+/// `arch` and `version` narrow the builds to consider; `None` takes any. An
+/// architecture of `any` matches every request. Without a version, the newest build
+/// that has the structure is taken. A layout is never guessed from another build.
+pub fn find_struct(
+    library: &str,
+    arch: Option<&str>,
+    version: Option<&str>,
+    name: &str,
+) -> Option<&'static StructDef> {
+    select_struct(type_libraries(), library, arch, version, name)
+}
+
+fn select_struct<'a>(
+    libs: &'a [TypeLibrary],
+    library: &str,
+    arch: Option<&str>,
+    version: Option<&str>,
+    name: &str,
+) -> Option<&'a StructDef> {
+    libs.iter()
+        .filter(|l| l.name == library)
+        .filter(|l| arch.is_none_or(|a| l.arch == a || l.arch == "any"))
+        .filter(|l| version.is_none_or(|v| l.version == v))
+        .filter_map(|l| {
+            let s = l.structs.iter().find(|s| s.name == name)?;
+            Some((version_key(&l.version), s))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, s)| s)
+}
+
+/// A version as numbers, so that `2.9` sorts before `2.10`.
+fn version_key(v: &str) -> Vec<u64> {
+    v.split('.').filter_map(|p| p.parse().ok()).collect()
+}
+
+/// Read a structure file. Lines that are not attributes or structures are skipped.
+pub fn parse_types(text: &str) -> TypeLibrary {
+    let mut lib = TypeLibrary::default();
+    let mut current: Option<StructDef> = None;
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with("//") {
+            continue;
+        }
+        if let Some(attr) = line.strip_prefix('@') {
+            let (key, value) = attr.split_once(' ').unwrap_or((attr, ""));
+            let value = value.trim();
+            match key {
+                "name" => lib.name = value.to_string(),
+                "version" => lib.version = value.to_string(),
+                "description" => lib.description = value.to_string(),
+                "os" => lib.os = value.split(',').map(|s| s.trim().to_string()).collect(),
+                "arch" => lib.arch = value.to_string(),
+                _ => {}
+            }
+        } else if let Some(rest) = line.strip_prefix("struct ") {
+            lib.structs.extend(current.take());
+            let mut f = rest.split_whitespace();
+            if let (Some(name), Some(size)) = (f.next(), f.next())
+                && let Ok(size) = size.parse()
+            {
+                current = Some(StructDef {
+                    name: name.to_string(),
+                    size,
+                    fields: vec![],
+                });
+            }
+        } else if let (Some(s), Some((head, ty))) = (current.as_mut(), line.split_once(':'))
+            && let [offset, name] = head.split_whitespace().collect::<Vec<_>>()[..]
+            && let Some(offset) = parse_offset(offset)
+        {
+            s.fields.push(FieldDef {
+                offset,
+                name: name.to_string(),
+                ty: ty.trim().to_string(),
+            });
+        }
+    }
+    lib.structs.extend(current);
+    lib
+}
+
+fn parse_offset(s: &str) -> Option<u64> {
+    match s.strip_prefix("0x") {
+        Some(hex) => u64::from_str_radix(hex, 16).ok(),
+        None => s.parse().ok(),
+    }
+}
+
 fn parse(text: &'static str) -> Library {
     let mut lib = Library {
         name: "",
@@ -220,6 +368,72 @@ mod tests {
                 hash: 0x9f3a6c01d2e47b58
             }]
         );
+    }
+
+    #[test]
+    fn a_structure_file_is_read_per_build() {
+        let lib = parse_types(
+            "@name t\n@version 2.9\n@os linux, bsd\n@arch x86_64\n\
+             struct a 16\n0 x : int\n0x8 y : struct timespec\nbad line\n\
+             struct b 4\n0 z : char *\n",
+        );
+        assert_eq!(lib.version, "2.9");
+        assert_eq!(lib.os, vec!["linux", "bsd"]);
+        assert_eq!(lib.arch, "x86_64");
+        assert_eq!(lib.structs.len(), 2);
+        assert_eq!(lib.structs[0].size, 16);
+        assert_eq!(
+            lib.structs[0].fields[1],
+            FieldDef {
+                offset: 8,
+                name: "y".into(),
+                ty: "struct timespec".into()
+            }
+        );
+        assert_eq!(lib.structs[1].fields[0].ty, "char *");
+    }
+
+    #[test]
+    fn the_newest_build_that_has_the_structure_is_taken() {
+        let libs = [
+            parse_types("@name g\n@version 2.9\n@arch x86_64\nstruct s 8\n0 a : int\n"),
+            parse_types("@name g\n@version 2.10\n@arch x86_64\nstruct s 8\n0 b : int\n"),
+            parse_types("@name g\n@version 2.11\n@arch aarch64\nstruct s 8\n0 c : int\n"),
+            parse_types("@name g\n@version 2.12\n@arch any\nstruct t 8\n0 d : int\n"),
+        ];
+        let field = |s: Option<&StructDef>| s.map(|s| s.fields[0].name.clone());
+        // 2.10 sorts after 2.9, and 2.11 is for another architecture
+        assert_eq!(
+            field(select_struct(&libs, "g", Some("x86_64"), None, "s")).as_deref(),
+            Some("b")
+        );
+        assert_eq!(
+            field(select_struct(&libs, "g", Some("x86_64"), Some("2.9"), "s")).as_deref(),
+            Some("a")
+        );
+        // without an architecture, builds for every architecture are considered
+        assert_eq!(
+            field(select_struct(&libs, "g", None, None, "s")).as_deref(),
+            Some("c")
+        );
+        // a version that is not in the catalog is not guessed
+        assert!(select_struct(&libs, "g", Some("x86_64"), Some("2.8"), "s").is_none());
+        // an architecture of `any` matches every request
+        assert!(select_struct(&libs, "g", Some("riscv64"), None, "t").is_some());
+        assert!(select_struct(&libs, "g", None, None, "missing").is_none());
+    }
+
+    #[test]
+    fn struct_stat_of_glibc_on_x86_64() {
+        let s = find_struct("glibc", Some("x86_64"), Some("2.39"), "stat").unwrap();
+        assert_eq!(s.size, 144);
+        let at = |offset| s.fields.iter().find(|f| f.offset == offset).unwrap();
+        assert_eq!(at(48).name, "st_size");
+        assert_eq!(at(48).ty, "off_t");
+        assert_eq!(at(72).ty, "struct timespec");
+        assert!(s.fields.windows(2).all(|w| w[0].offset < w[1].offset));
+        assert!(s.fields.iter().all(|f| f.offset < s.size));
+        assert!(find_struct("glibc", Some("aarch64"), None, "stat").is_none());
     }
 
     #[test]
