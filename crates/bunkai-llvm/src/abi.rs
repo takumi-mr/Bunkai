@@ -159,7 +159,8 @@ impl Abi {
         }
     }
 
-    /// System V AMD64 (Linux, BSD, macOS): rdi rsi rdx rcx r8 r9.
+    /// System V AMD64 (Linux, BSD, macOS): rdi rsi rdx rcx r8 r9, then the stack right above the
+    /// return address.
     pub fn sysv() -> Abi {
         Abi {
             name: "sysv",
@@ -167,7 +168,7 @@ impl Abi {
             clobbered: regs(&["rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "rax"]),
             results: vec![],
             never_returns: none,
-            stack_args: None,
+            stack_args: Some(0),
             live_in: vec![],
             custom_clobbers: no_custom_clobbers,
             swift: None,

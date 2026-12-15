@@ -128,10 +128,27 @@ pub fn emit(
     }
     let mut called: BTreeSet<String> = BTreeSet::new();
     let mut named: BTreeSet<String> = BTreeSet::new();
+    // global variables read or written as the type they have (`Expr::AddrOf`)
+    let mut typed: BTreeMap<String, Ty> = BTreeMap::new();
+    let mut note = |ty: &Ty, ptr: &Expr| {
+        if let Expr::AddrOf(x) = ptr
+            && let Expr::Name(n) = &**x
+        {
+            typed.insert(n.clone(), ty.clone());
+        }
+    };
     for f in &functions {
         for s in &f.body {
             s.walk(&mut |x: &Stmt| {
+                if let Stmt::Store { ty, ptr, .. } = x {
+                    note(ty, ptr);
+                }
                 x.each_expr_shallow(&mut |e| {
+                    e.walk(&mut |y| {
+                        if let Expr::Deref { ty, ptr, .. } = y {
+                            note(ty, ptr);
+                        }
+                    });
                     e.walk(&mut |y| match y {
                         Expr::Call { callee, .. } => {
                             if let Expr::Global(g) = &**callee {
@@ -199,8 +216,14 @@ pub fn emit(
         for name in named
             .iter()
             .filter(|n| !defined.contains(*n) && !external.contains(*n) && !called.contains(*n))
+            .filter(|n| !typed.contains_key(*n))
         {
             let _ = writeln!(body, "extern char {name};");
+        }
+        // as `Stmt::Store` writes them: signed, a byte unsigned
+        for (name, ty) in &typed {
+            let signed = ty.bits() > 8;
+            let _ = writeln!(body, "extern {} {name};", ty.c(signed));
         }
         body.push('\n');
         for f in &functions {

@@ -78,6 +78,11 @@ impl Lang for Go {
     fn c_strings(&self) -> bool {
         false
     }
+    fn typed_globals(&self) -> bool {
+        // the rewriting of the runtime's idioms reads the write-barrier flag and static headers
+        // as they are loaded
+        false
+    }
     fn known_arity(&self, name: &str) -> Option<usize> {
         go_runtime_arity(name)
     }

@@ -9,6 +9,7 @@
 
 pub mod abi;
 mod clobber;
+pub mod globals;
 pub mod lift;
 pub mod operand;
 pub mod opt;

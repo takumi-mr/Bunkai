@@ -85,7 +85,7 @@ pub(crate) fn expr(e: &Expr, min: u8) -> String {
         Expr::Call { callee, args } => format!("{}({})", expr(callee, 16), list(args)),
         Expr::Cond(c, a, b) => format!("{} ? {} : {}", expr(c, 4), expr(a, 4), expr(b, 3)),
         // not produced for Java
-        Expr::Deref { ptr, .. } | Expr::Field(ptr, _) => expr(ptr, 14),
+        Expr::Deref { ptr, .. } | Expr::Field(ptr, _) | Expr::AddrOf(ptr) => expr(ptr, 14),
         Expr::PtrAdd(a, b) => format!("{} + {}", expr(a, 12), expr(b, 13)),
         Expr::ObjcMessage { .. } => bunkai_decomp::ast::expr(e, 0),
         Expr::Undef => "null".into(),

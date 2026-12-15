@@ -361,6 +361,33 @@ entry:
 }
 
 #[test]
+fn parameters_moved_on_to_an_indirect_call_are_used() {
+    use bunkai_decomp::ArityEnv;
+    // `func w(f func(int), x int) { f(x) }` with Go's registers: x moves from the second
+    // register to the first, f is called
+    let ms = bunkai_decomp::ir::parse_module(
+        r#"
+define i64 @w(i64 %arg_rax, i64 %arg_rbx, i64 %arg_rcx) {
+entry:
+  %p = inttoptr i64 %arg_rax to ptr
+  %r = call i64 %p(i64 %arg_rbx, i64 %arg_rbx, i64 %arg_rcx)
+  ret i64 %r
+}
+"#,
+    )
+    .unwrap();
+    let n = bunkai_decomp::arity_in(
+        &ms[0],
+        &ArityEnv {
+            known: &|_| None,
+            ignore_indirect_args: true,
+        },
+    );
+    // rcx is only passed along in its own register
+    assert_eq!(n, 2);
+}
+
+#[test]
 fn overflow_intrinsics_become_an_operation_and_a_flag() {
     let out = c(r#"
 declare { i64, i1 } @llvm.umul.with.overflow.i64(i64, i64)
