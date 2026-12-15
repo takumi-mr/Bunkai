@@ -11,7 +11,9 @@ workspace = true
 bunkai-core = { version = "0.1.0", path = "../bunkai-core" } # x-release-please-version
 bunkai-decomp = { version = "0.1.0", path = "../bunkai-decomp" } # x-release-please-version
 bunkai-lang = { version = "0.1.0", path = "../bunkai-lang" } # x-release-please-version
+bunkai-flow = { version = "0.1.0", path = "../bunkai-flow" } # x-release-please-version
 bunkai-llvm = { version = "0.1.0", path = "../bunkai-llvm" } # x-release-please-version
+bunkai-py = { version = "0.1.0", path = "../bunkai-py" } # x-release-please-version
 rayon = "1.12.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

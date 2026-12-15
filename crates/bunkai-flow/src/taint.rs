@@ -198,7 +198,30 @@ pub struct Catalog {
     checks: Vec<Rule>,
 }
 
+/// A rule of a catalog, as far as a report needs to say.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuleInfo {
+    pub rule: String,
+    pub cwe: u32,
+    pub severity: Severity,
+}
+
 impl Catalog {
+    /// The rules that the sinks and checks of the catalog give, once each, in the order of the catalog.
+    pub fn rules(&self) -> Vec<RuleInfo> {
+        let mut out: Vec<RuleInfo> = vec![];
+        for r in self.sinks.iter().chain(&self.checks) {
+            if !out.iter().any(|o| o.rule == r.rule) {
+                out.push(RuleInfo {
+                    rule: r.rule.clone(),
+                    cwe: r.cwe,
+                    severity: r.severity,
+                });
+            }
+        }
+        out
+    }
+
     /// Reads the catalog text; an error names the line.
     pub fn parse(text: &str) -> Result<Catalog, String> {
         let mut c = Catalog::default();

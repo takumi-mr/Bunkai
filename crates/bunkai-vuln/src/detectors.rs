@@ -276,9 +276,10 @@ pub(crate) fn finding(ctx: &IrContext<'_>, rule: &RuleMeta, inst: &Inst, hit: Hi
         confidence: hit.confidence,
         message: hit.message,
         location: Location {
-            addr,
+            addr: Some(addr),
             func: None,
             func_name: None,
+            span: None,
         },
         evidence: Evidence {
             ir: Some(ctx.format_inst(inst)),

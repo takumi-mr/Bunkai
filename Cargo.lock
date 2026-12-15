@@ -558,8 +558,10 @@ version = "0.1.0"
 dependencies = [
  "bunkai-core",
  "bunkai-decomp",
+ "bunkai-flow",
  "bunkai-lang",
  "bunkai-llvm",
+ "bunkai-py",
  "rayon",
  "serde",
  "serde_json",

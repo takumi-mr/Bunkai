@@ -33,7 +33,12 @@ fn gets_is_always_a_finding() {
     assert_eq!(f.len(), 1, "{all:#?}");
     assert_eq!(f[0].cwe, "CWE-242");
     assert!(f[0].confidence >= 0.9);
-    assert!(f[0].location.addr.starts_with("0x"));
+    assert!(
+        f[0].location
+            .addr
+            .as_deref()
+            .is_some_and(|a| a.starts_with("0x"))
+    );
     assert!(f[0].evidence.insn.as_deref().unwrap_or("").contains("call"));
 }
 

@@ -22,6 +22,7 @@ pub mod project;
 pub mod signatures;
 pub mod types;
 pub mod vuln_eval;
+pub mod vuln_route;
 mod wasm_decompile;
 mod wasm_simplify;
 pub use naming::Suggestion;
@@ -1632,58 +1633,7 @@ impl Service {
         cwe: Option<&str>,
     ) -> Result<VulnReport> {
         let (report, _) = self.run_vuln_scan(target, min_confidence, cwe)?;
-        Ok(VulnReport {
-            findings: report
-                .findings
-                .into_iter()
-                .map(|f| {
-                    let cwe_tag = f.cwe_tag();
-                    VulnFinding {
-                        rule: f.rule,
-                        cwe: cwe_tag,
-                        severity: f.severity.into(),
-                        confidence: f.confidence,
-                        message: f.message,
-                        location: VulnLocation {
-                            addr: h(f.location.addr),
-                            func: f.location.func.map(h),
-                            func_name: f.location.func_name,
-                        },
-                        evidence: VulnEvidence {
-                            ir: f.evidence.ir,
-                            insn: f.evidence.insn,
-                            note: f.evidence.note,
-                            path: f
-                                .evidence
-                                .path
-                                .into_iter()
-                                .map(|st| VulnStep {
-                                    kind: st.kind.into(),
-                                    addr: st.addr.map(h),
-                                    func: st.func.map(h),
-                                    func_name: st.func_name,
-                                    ir: st.ir,
-                                    note: st.note,
-                                })
-                                .collect(),
-                        },
-                    }
-                })
-                .collect(),
-            rules: report
-                .rules
-                .into_iter()
-                .map(|r| VulnRule {
-                    id: r.id,
-                    name: r.name,
-                    cwe: format!("CWE-{}", r.cwe),
-                    severity: r.severity.into(),
-                    description: r.description,
-                })
-                .collect(),
-            analyzed_functions: report.analyzed_functions,
-            optimized_ir: report.optimized_ir,
-        })
+        Ok(vuln_report(report))
     }
 
     /// Vulnerability scan results serialized as an OASIS SARIF 2.1.0 JSON document.
@@ -1695,6 +1645,69 @@ impl Service {
     ) -> Result<Value> {
         let (report, path) = self.run_vuln_scan(target, min_confidence, cwe)?;
         Ok(bunkai_vuln::to_sarif(&report, &path))
+    }
+}
+
+/// A report of the scanner as the API gives it.
+pub fn vuln_report(report: bunkai_vuln::Report) -> VulnReport {
+    VulnReport {
+        findings: report
+            .findings
+            .into_iter()
+            .map(|f| {
+                let cwe_tag = f.cwe_tag();
+                VulnFinding {
+                    rule: f.rule,
+                    cwe: cwe_tag,
+                    severity: f.severity.into(),
+                    confidence: f.confidence,
+                    message: f.message,
+                    location: VulnLocation {
+                        addr: f.location.addr.map(h),
+                        func: f.location.func.map(h),
+                        func_name: f.location.func_name,
+                        span: f.location.span.map(|s| VulnSpan {
+                            file: s.file,
+                            line: s.line,
+                            col: s.col,
+                            end_line: s.end_line,
+                            end_col: s.end_col,
+                        }),
+                    },
+                    evidence: VulnEvidence {
+                        ir: f.evidence.ir,
+                        insn: f.evidence.insn,
+                        note: f.evidence.note,
+                        path: f
+                            .evidence
+                            .path
+                            .into_iter()
+                            .map(|st| VulnStep {
+                                kind: st.kind.into(),
+                                addr: st.addr.map(h),
+                                func: st.func.map(h),
+                                func_name: st.func_name,
+                                ir: st.ir,
+                                note: st.note,
+                            })
+                            .collect(),
+                    },
+                }
+            })
+            .collect(),
+        rules: report
+            .rules
+            .into_iter()
+            .map(|r| VulnRule {
+                id: r.id,
+                name: r.name,
+                cwe: format!("CWE-{}", r.cwe),
+                severity: r.severity.into(),
+                description: r.description,
+            })
+            .collect(),
+        analyzed_functions: report.analyzed_functions,
+        optimized_ir: report.optimized_ir,
     }
 }
 

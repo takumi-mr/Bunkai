@@ -4,6 +4,9 @@
 
 mod lower;
 mod resolve;
+mod syntax;
+
+pub use syntax::{SyntaxFinding, SyntaxRule, scan_syntax, syntax_rules};
 
 use bunkai_flow::{CallGraph, Catalog, ProgramFlows, Span, TaintFinding, Unit};
 use std::sync::OnceLock;

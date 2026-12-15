@@ -1,6 +1,6 @@
 //! OASIS SARIF v2.1.0 output for vulnerability findings.
 
-use crate::{Finding, Report, RuleMeta, StepKind};
+use crate::{Finding, Report, RuleMeta, SourceSpan, StepKind};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,17 +35,35 @@ fn sarif_location(
     addr: Option<u64>,
     func_addr: Option<u64>,
     func_name: Option<&str>,
+    span: Option<&SourceSpan>,
     message: Option<String>,
 ) -> Value {
     let mut loc = serde_json::Map::new();
     let mut phys = serde_json::Map::new();
-    phys.insert(
-        "artifactLocation".into(),
-        json!({
-            "uri": uri,
-            "index": 0,
-        }),
-    );
+    if let Some(sp) = span {
+        // a finding in a source: the file, and the region of it
+        phys.insert(
+            "artifactLocation".into(),
+            json!({ "uri": normalize_uri(&sp.file) }),
+        );
+        phys.insert(
+            "region".into(),
+            json!({
+                "startLine": sp.line,
+                "startColumn": sp.col,
+                "endLine": sp.end_line,
+                "endColumn": sp.end_col,
+            }),
+        );
+    } else {
+        phys.insert(
+            "artifactLocation".into(),
+            json!({
+                "uri": uri,
+                "index": 0,
+            }),
+        );
+    }
     if let Some(a) = addr {
         phys.insert(
             "address".into(),
@@ -127,9 +145,10 @@ fn result_entry(f: &Finding, rule_index: Option<usize>, uri: &str) -> Value {
         "locations".into(),
         json!([sarif_location(
             uri,
-            Some(f.location.addr),
+            f.location.addr,
             f.location.func,
             f.location.func_name.as_deref(),
+            f.location.span.as_ref(),
             None,
         )]),
     );
@@ -161,6 +180,7 @@ fn result_entry(f: &Finding, rule_index: Option<usize>, uri: &str) -> Value {
                         step.addr,
                         step.func,
                         step.func_name.as_deref(),
+                        None,
                         Some(msg),
                     ),
                 })
@@ -238,6 +258,21 @@ pub fn to_sarif(report: &Report, binary_path: &str) -> Value {
         .map(|f| result_entry(f, rule_indices.get(f.rule.as_str()).copied(), &uri))
         .collect();
 
+    // the binary, or the source files that the findings are in
+    let files: BTreeSet<String> = report
+        .findings
+        .iter()
+        .filter_map(|f| f.location.span.as_ref().map(|s| normalize_uri(&s.file)))
+        .collect();
+    let artifacts: Vec<Value> = if files.is_empty() {
+        vec![json!({ "location": { "uri": uri } })]
+    } else {
+        files
+            .into_iter()
+            .map(|f| json!({ "location": { "uri": f } }))
+            .collect()
+    };
+
     json!({
         "$schema": SARIF_SCHEMA,
         "version": "2.1.0",
@@ -258,13 +293,7 @@ pub fn to_sarif(report: &Report, binary_path: &str) -> Value {
                         "taxa": taxa,
                     }
                 ],
-                "artifacts": [
-                    {
-                        "location": {
-                            "uri": uri,
-                        }
-                    }
-                ],
+                "artifacts": artifacts,
                 "results": results,
             }
         ]

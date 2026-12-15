@@ -31,6 +31,7 @@ export function Listing() {
     const order: VulnSeverity[] = ["low", "medium", "high", "critical"];
     const m = new Map<string, { sev: VulnSeverity; text: string }>();
     for (const f of vulns?.findings ?? []) {
+      if (!f.location.addr) continue;
       const a = hex(f.location.addr);
       const text = t("vulns.marker", { rule: f.rule, cwe: f.cwe, message: f.message });
       const old = m.get(a);

@@ -9,6 +9,7 @@ pub mod detectors;
 pub mod eval;
 mod memory;
 pub mod sarif;
+pub mod source;
 
 use bunkai_core::{
     AnalysisPass, Arch, Function, Insn, PluginInfo, PluginKind, PluginRegistry, Program,
@@ -106,15 +107,28 @@ pub struct Evidence {
     pub path: Vec<TraceStep>,
 }
 
-/// Where in the binary a vulnerability was found.
+/// A range of a source file, with 1-based lines and columns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceSpan {
+    pub file: String,
+    pub line: u32,
+    pub col: u32,
+    pub end_line: u32,
+    pub end_col: u32,
+}
+
+/// Where a vulnerability was found: an address of a binary, or a range of a source file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Location {
-    /// Address of the vulnerable instruction or site.
-    pub addr: u64,
+    /// Address of the vulnerable instruction or site (`None` for a finding in a source).
+    pub addr: Option<u64>,
     /// Address of the containing function, if inside one.
     pub func: Option<u64>,
     /// Name of the containing function.
     pub func_name: Option<String>,
+    /// The range of the source file (`None` for a finding in a binary).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<SourceSpan>,
 }
 
 /// One detected vulnerability candidate.
@@ -397,6 +411,13 @@ fn fmt_val(v: &ir::Value) -> String {
 pub trait Detector: Send + Sync {
     fn info(&self) -> RuleMeta;
 
+    /// The families of programs that the rule is for: `native` (lifted machine code) and
+    /// `jvm`. A scan runs only the rules that name the family of its program (ADR-0037);
+    /// the rules for source files are in [`source`].
+    fn languages(&self) -> &'static [&'static str] {
+        &["native", "jvm"]
+    }
+
     /// Inspect one native function's parsed LLVM IR.
     fn check_ir(&self, _ctx: &IrContext<'_>, _out: &mut Vec<Finding>) {}
 
@@ -438,6 +459,17 @@ impl Scanner {
 
     /// Lift (and optimize, when available) target functions to LLVM IR and run all detectors.
     pub fn scan(&self, prog: &Program, opts: &ScanOptions) -> Result<Report, String> {
+        let family = if prog.bin.info.arch == Arch::Jvm {
+            "jvm"
+        } else {
+            "native"
+        };
+        let active: Vec<Arc<dyn Detector>> = self
+            .detectors
+            .iter()
+            .filter(|d| d.languages().contains(&family))
+            .cloned()
+            .collect();
         let lang = bunkai_lang::select(prog, opts.lang.as_deref())?;
         let abi = lang.abi(prog);
         let can_opt = !opts.raw_ir && bunkai_llvm::opt::backend().is_some();
@@ -507,10 +539,10 @@ impl Scanner {
                     let parsed = ir::parse_module(&ir_text).ok()?;
                     let ir_fn = parsed.first()?;
                     let mut found = Vec::new();
-                    if !self.detectors.is_empty() {
+                    if !active.is_empty() {
                         let ctx =
                             IrContext::new(prog, f, ir_fn, &ir_text, is_opt, &globals, frame_entry);
-                        for det in &self.detectors {
+                        for det in &active {
                             det.check_ir(&ctx, &mut found);
                         }
                     }
@@ -527,7 +559,7 @@ impl Scanner {
         }
 
         if target_func.is_none() {
-            for det in &self.detectors {
+            for det in &active {
                 det.check_program(prog, &mut findings);
             }
         }
@@ -587,15 +619,17 @@ fn normalize_and_filter(prog: &Program, findings: &mut Vec<Finding>, opts: &Scan
             .location
             .func
             .and_then(|a| prog.functions.get(&a))
-            .or_else(|| prog.function_containing(f.location.addr));
+            .or_else(|| f.location.addr.and_then(|a| prog.function_containing(a)));
         if let Some(func) = owner {
             f.location.func.get_or_insert(func.addr);
             f.location
                 .func_name
                 .get_or_insert_with(|| func.name.clone());
         }
-        if f.evidence.insn.is_none() {
-            f.evidence.insn = find_insn_text(prog, owner, f.location.addr);
+        if f.evidence.insn.is_none()
+            && let Some(addr) = f.location.addr
+        {
+            f.evidence.insn = find_insn_text(prog, owner, addr);
         }
         for step in &mut f.evidence.path {
             if let Some(sa) = step.addr
@@ -734,7 +768,8 @@ mod tests {
                         confidence: 0.9,
                         message: format!("Call to `{name}`"),
                         location: Location {
-                            addr,
+                            addr: Some(addr),
+                            span: None,
                             func: None,
                             func_name: None,
                         },
@@ -788,7 +823,7 @@ mod tests {
             assert!(
                 insn.starts_with("call"),
                 "mapped insn was `{insn}` at 0x{:x}",
-                f.location.addr
+                f.location.addr.unwrap_or(0)
             );
             assert!(
                 f.evidence

@@ -3090,11 +3090,16 @@
         "required": [
           "addr",
           "func",
-          "func_name"
+          "func_name",
+          "span"
         ],
         "properties": {
           "addr": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "the address in a binary (`null` for a finding in a source)"
           },
           "func": {
             "type": [
@@ -3106,6 +3111,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "span": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/VulnSpan",
+                "description": "the range in a source file (`null` for a finding in a binary)"
+              },
+              {
+                "type": "null"
+              }
             ]
           }
         }
@@ -3176,6 +3192,42 @@
           "high",
           "critical"
         ]
+      },
+      "VulnSpan": {
+        "type": "object",
+        "description": "A range of a source file, with 1-based lines and columns.",
+        "required": [
+          "file",
+          "line",
+          "col",
+          "end_line",
+          "end_col"
+        ],
+        "properties": {
+          "col": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "end_col": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "end_line": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
       },
       "VulnStep": {
         "type": "object",
