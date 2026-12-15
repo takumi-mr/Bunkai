@@ -8,11 +8,15 @@ description = "Lift machine code to LLVM IR and simplify it with LLVM (decompile
 [features]
 # Run LLVM's optimizer in process (needs LLVM 18: llvm-config-18 or LLVM_SYS_181_PREFIX).
 # Without it the lifter still works and `opt` from PATH is used when present.
-llvm = ["dep:inkwell"]
+# `llvm` links `libLLVM` dynamically when it is found (development, tests); `llvm-static` links the
+# static libraries in, so the executable needs no LLVM at run time (release builds, ADR-0046).
+# Enable at most one of them.
+llvm = ["dep:inkwell", "inkwell/llvm18-1-prefer-dynamic"]
+llvm-static = ["dep:inkwell", "inkwell/llvm18-1-force-static"]
 
 [lints]
 workspace = true
 
 [dependencies]
 bunkai-core = { version = "0.2.0", path = "../bunkai-core" } # x-release-please-version
-inkwell = { version = "0.11.0", default-features = false, features = ["llvm18-1-prefer-dynamic", "target-x86", "target-aarch64", "target-riscv"], optional = true }
+inkwell = { version = "0.11.0", default-features = false, features = ["target-x86", "target-aarch64", "target-riscv"], optional = true }

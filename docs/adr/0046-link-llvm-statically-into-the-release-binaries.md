@@ -1,6 +1,6 @@
 # ADR-0046: Link LLVM 18 statically into the release binaries and the installers
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-16
 
 ## Context
@@ -18,8 +18,8 @@ Measured on Linux x86-64 (Ubuntu 24.04, `llvm-18-dev`), release profile, strippe
 
 ## Decision
 
-- **Link statically.** Release builds enable the feature `llvm` with `llvm18-1-force-static`. The result is one executable (and one installer) that needs no LLVM on the user's machine and always runs the LLVM version the output was tested with.
-- **Plumb the feature through.** `bunkai-service` and `bunkai-app` get a feature `llvm` that enables `bunkai-llvm/llvm`; `bunkai` enables the one of `bunkai-service`. `tauri build` passes it with `-- --features llvm`.
+- **Link statically.** Release builds enable the feature `llvm-static` of `bunkai-llvm` (inkwell's `llvm18-1-force-static`). The existing feature `llvm` stays for development and tests: it links `libLLVM` dynamically when it is found. At most one of the two is enabled. The result is one executable (and one installer) that needs no LLVM on the user's machine and always runs the LLVM version the output was tested with.
+- **Plumb the feature through.** `bunkai`, `bunkai-service` and `bunkai-app` get the features `llvm` and `llvm-static`, which enable those of `bunkai-llvm`. `tauri build` passes it with `-- --features llvm-static`.
 - **Keep development builds as they are.** Without the feature, nothing needs LLVM at build time, and the decompiler uses `opt` from `PATH` (ADR-0005, ADR-0016). `cargo build` and `task check` on a machine without LLVM keep working.
 - **Where the LLVM libraries come from.** `LLVM_SYS_181_PREFIX` points at an LLVM 18 with static libraries and `llvm-config`.
   - Linux: the `llvm-18-dev` package (from apt.llvm.org where the distribution lacks it).
@@ -42,4 +42,5 @@ Rejected alternatives:
   - About 60 MB more per executable (Linux measurement). The installers grow in the same way. Reducing it (linking only the components in use, `opt-level` and LTO settings) is left open.
   - A release build needs LLVM 18 libraries on every platform. The first Windows build compiles LLVM (tens of minutes); later ones restore it from the cache.
   - The binaries contain LLVM, so the license notice of LLVM (Apache-2.0 with LLVM exceptions) goes into the third-party notices.
-- **Left to do.** The plumbing and the `task` entries, the Linux and Windows jobs of `release.yml`, the final check above, and the macOS jobs; each is a line in TODO.md.
+- **Verified.** On Windows (MSVC 14.44), LLVM 18.1.8 built by `tools/llvm/build.py` takes about 40 minutes and 0.5 GB; the CLI (91 MB) and the installers (MSI 26 MB, NSIS 18 MB) build with it, and the CLI decompiles with only `System32` on `PATH`. On Linux the CLI decompiles under `env -i`.
+- **Left to do.** The jobs of `release.yml` have not run yet (the Windows cache, `ubuntu-22.04` and the arm runner, the macOS jobs); each is a line in TODO.md.

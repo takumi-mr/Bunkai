@@ -27,6 +27,10 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - name: Format
         run: task fmt:check
+      # the licenses of the dependencies are shipped with the binaries (ADR-0047)
+      - uses: taiki-e/install-action@cargo-about
+      - name: Third-party licenses
+        run: task licenses:check
       # the workspace includes the Tauri app; LLVM 18 lets the decompiler tests run
       - name: System deps
         run: |
@@ -49,3 +53,8 @@ jobs:
         env:
           LLVM_SYS_181_PREFIX: /usr/lib/llvm-18
         run: task test:llvm
+      # the release builds link LLVM in (ADR-0046): make sure that still links and runs
+      - name: Decompiler with statically linked LLVM
+        env:
+          LLVM_SYS_181_PREFIX: /usr/lib/llvm-18
+        run: cargo test -p bunkai-llvm --features llvm-static

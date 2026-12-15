@@ -46,6 +46,27 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev gdbserver
+      # LLVM 18 is linked in statically (ADR-0046): the installers and the executables need no LLVM
+      - name: LLVM 18 (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          wget -q https://apt.llvm.org/llvm.sh
+          sudo bash llvm.sh 18
+          sudo apt-get install -y llvm-18-dev libpolly-18-dev libzstd-dev zlib1g-dev
+          echo "LLVM_SYS_181_PREFIX=/usr/lib/llvm-18" >> "$GITHUB_ENV"
+      # the official Windows package has no static libraries: build them once (`task llvm:build`)
+      - name: LLVM 18 (Windows, cached)
+        if: runner.os == 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: .llvm/18.1.8
+          key: llvm-18.1.8-${{ matrix.target }}-${{ hashFiles('tools/llvm/build.py') }}
+      - name: LLVM 18 (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          python tools/llvm/build.py
+          echo "LLVM_SYS_181_PREFIX=$PWD/.llvm/18.1.8" >> "$GITHUB_ENV"
       # the emulator is a WebAssembly module that the frontend bundles (see `task emu:wasm`)
       - name: Emulator (WebAssembly)
         shell: bash
@@ -62,16 +83,30 @@ jobs:
         if: ${{ !matrix.cross }}
         run: cargo test --workspace --target ${{ matrix.target }}
       - name: CLI / browser-mode server
-        run: cargo build --release -p bunkai --target ${{ matrix.target }}
+        run: cargo build --release -p bunkai --features llvm-static --target ${{ matrix.target }}
+      # with nothing but the system directories on PATH there is no `opt` to fall back on
+      - name: The executable decompiles without LLVM installed
+        if: ${{ !matrix.cross }}
+        shell: bash
+        run: |
+          bin=target/${{ matrix.target }}/release/bunkai
+          if [ "$RUNNER_OS" = Windows ]; then
+            out=$(PATH="$SYSTEMROOT\\System32" "$bin.exe" decompile samples/hello_x64.elf fib)
+          else
+            out=$(env -i "$bin" decompile samples/hello_x64.elf fib)
+          fi
+          echo "$out"
+          echo "$out" | grep -q "fib("
       - name: Desktop app (installers)
         working-directory: app
-        run: bun run tauri build --target ${{ matrix.target }}
+        run: bun run tauri build --target ${{ matrix.target }} -- --features llvm-static
       - uses: actions/upload-artifact@v4
         with:
           name: bunkai-${{ matrix.target }}
           path: |
             target/${{ matrix.target }}/release/bunkai
             target/${{ matrix.target }}/release/bunkai.exe
+            THIRD_PARTY_LICENSES.md
             target/${{ matrix.target }}/release/bundle/**/*.deb
             target/${{ matrix.target }}/release/bundle/**/*.AppImage
             target/${{ matrix.target }}/release/bundle/**/*.dmg

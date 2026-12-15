@@ -19,7 +19,7 @@ pub fn backend() -> Option<String> {
     imp::backend()
 }
 
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "llvm-static"))]
 mod imp {
     use super::PIPELINE;
     use inkwell::OptimizationLevel;
@@ -77,7 +77,7 @@ mod imp {
     }
 }
 
-#[cfg(not(feature = "llvm"))]
+#[cfg(not(any(feature = "llvm", feature = "llvm-static")))]
 mod imp {
     use super::PIPELINE;
     use std::io::Write;
