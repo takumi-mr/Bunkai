@@ -827,6 +827,8 @@ fn synthetic_go_elf(arch: Arch, code: Vec<u8>, syms: Vec<(u64, &str, u64)>) -> P
             base: 0x1000,
             file_size: code.len() as u64,
             libraries: vec![],
+            search_paths: vec![],
+            reexports: vec![],
         },
         symbol_versions: vec![],
         toolchain: Default::default(),

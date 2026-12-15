@@ -193,7 +193,9 @@ pub struct Import {
 pub struct Export {
     pub name: String,
     pub addr: u64,
-    /// A PE forwarder string at `addr` naming the target in another DLL.
+    /// Where the export is really defined: a PE forwarder string (`DLL.name`, with the
+    /// string at `addr`), or for a Mach-O re-export the install name of the dylib and
+    /// the symbol joined by `!` (`/usr/lib/libfoo.dylib!_bar`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forwarder: Option<String>,
 }
@@ -209,6 +211,15 @@ pub struct BinaryInfo {
     pub base: u64,
     pub file_size: u64,
     pub libraries: Vec<String>,
+    /// The directories the file names to look for its libraries in, as written: ELF
+    /// `DT_RPATH` and `DT_RUNPATH` (may start with `$ORIGIN`), Mach-O `LC_RPATH` (may
+    /// start with `@loader_path` or `@executable_path`).
+    #[serde(default)]
+    pub search_paths: Vec<String>,
+    /// The Mach-O dylibs (of `libraries`) whose exports this one re-exports as its own
+    /// (`LC_REEXPORT_DYLIB`).
+    #[serde(default)]
+    pub reexports: Vec<String>,
 }
 
 /// What a file says about the system and the tools that made it. These are evidence

@@ -139,6 +139,15 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
     };
     let mut b = empty(path, Format::Elf, arch, endian, bits, entry);
     b.info.libraries = e.libraries.iter().map(|s| s.to_string()).collect();
+    // DT_RPATH and DT_RUNPATH are lists of directories joined by ':'
+    b.info.search_paths = e
+        .rpaths
+        .iter()
+        .chain(&e.runpaths)
+        .flat_map(|p| p.split(':'))
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect();
     b.toolchain.os_abi = Some(e.header.e_ident[EI_OSABI]);
     b.toolchain.compilers = comment_compilers(e, data);
     if let Some(needs) = &e.verneed {
