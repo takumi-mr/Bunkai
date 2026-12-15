@@ -1,6 +1,6 @@
 # ADR-0029: Scan script sources and their dependency manifests for vulnerabilities, starting with Python
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-14
 
 ## Context

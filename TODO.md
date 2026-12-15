@@ -20,7 +20,7 @@
 - [ ] 🟢 GUI でパイプラインと各パスの所要時間を表示する
 - [ ] 🟡 型付きステージへの移行の続き（[ADR-0037](docs/adr/0037-compose-analysis-as-typed-stages-chosen-by-language.md)）。ネイティブのデコンパイル（`lift` → `structure` → `print`、`bunkai-service/src/decompile/route.rs`）は移した。残り：
   - Java（`bunkai-java`）と WebAssembly（`wasm_decompile.rs`）の経路。`render` / `decompile` は今も先に分岐している
-  - スクリプトのソース → 解析 IR → 診断、ネイティブの LLVM IR → 診断を、同じ経路の終点として宣言する（診断は「ソース、かつ AST か IR」の複数入力）
+  - ソースの診断（`bunkai-service/src/vuln_route.rs`：`lower` / `syntax` / `taint` / `report`）は経路に載せた。残り：ネイティブの診断（`Scanner::scan` が関数ごとにリフトして走る）を同じ経路の終点にする。規則は `Detector::languages()` で系統を宣言するまで。規則が「ソース、かつ AST か IR」のような複数入力を宣言する形は、ステージの仕組み（`Need::Any`）にはあるが、規則側にはまだない（`Needs` は `Syntax` か `AnalysisIr` の 1 つ）
   - `Source` の出自（`Original` / `Recovered`）と、デコンパイル結果への指摘を行とアドレスの両方で示す方式
   - 種類 `Bytes` / `Program` を成果物にする（今はリクエストの文脈が持っている）。`AnalysisPass`（ADR-0004）との統合
   - 成果物を関数単位にする粒度と、一部の関数が失敗したときの扱い、CLI / API で経路を指定する方法
@@ -223,7 +223,6 @@
 
 方針は [ADR-0028](docs/adr/0028-analyze-vulnerabilities-on-a-shared-analysis-ir.md)（解析 IR・CFG・コールグラフ・関数要約・汚染解析を `bunkai-flow` に置く）、[ADR-0029](docs/adr/0029-scan-script-sources-for-vulnerabilities.md)（Python のソースと依存のマニフェストを対象にする。インストール済みのライブラリのコードは解析せず、カタログの要約で表す）、[ADR-0030](docs/adr/0030-parse-script-sources-with-tree-sitter.md)（tree-sitter で構文解析する）を参照してください。ネイティブより先に Python で解析 IR の設計を固めます。
 
-- [ ] 🔴 ADR-0029 を Accepted にする：Proposed のまま `main` に入っている。最初に実装する PR（CLI の `bunkai vuln <path>`）で Accepted にして、README と `crates/bunkai-vuln/README.md` も直す（[ADR-0031](docs/adr/0031-merge-proposed-adrs-and-accept-them-with-the-implementation.md)）
 - [ ] 🟡 Python の汚染解析の精度（`bunkai-py` / `bunkai-flow` の `taint.rs`）。カタログと解析は入っている（コマンド注入・コード注入・デシリアライズ・SQL・パス・SSRF など。標準ライブラリ全体でスキャン 2 秒、148 件）。残り：
   - Web フレームワークのルートのハンドラ：`@app.route('/<name>')` の引数、FastAPI の引数を入力元にする（デコレータは今は無視している。`request` という名前の引数だけは入力元にしている）
   - 無害化を CWE ごとに分ける（今は、どの無害化でもすべての注入のラベルが消える。`html.escape` を通した値を `os.system` に渡しても報告しない）
@@ -234,9 +233,8 @@
 - [ ] 🔴 依存のマニフェストを読む：`requirements*.txt`、`pyproject.toml`、`Pipfile.lock`、`poetry.lock`、`Dockerfile` の `pip install` 行から、パッケージとバージョン（固定か範囲）を取り出す。パッケージから入力元を選ぶ（Flask・Django などの request）
 - [ ] 🔴 カタログの項目にバージョンの条件を持たせ、危険なバージョンのときだけシンクにする（例：PyYAML 5.4 より前の Loader 指定なしの `yaml.load`、古い Jinja2 や Werkzeug）。バージョンが分からないときは確信度を下げて適用する
   - 申し送り：カタログの `when=` は、引数の条件（キーワード引数の定数、引数の数）だけを持つ（`taint.rs`）。バージョンの条件は `When` の条件の種類として足し、マニフェストから得たパッケージのバージョンを `Policy` に渡す
-- [ ] 🔴 構文木のパターンによる検出：埋め込まれた鍵やパスワード、`random` を秘密に使うもの、`assert` による検査など、値を追わなくても分かるもの
-- [ ] 🔴 結果の場所にソースの範囲（ファイル・行・列）を持たせ、アドレスを省略できるようにする。テキスト・JSON・SARIF（artifact の region）の出力。API の型とフロントエンドも同じ PR で合わせる（破壊的変更）
-- [ ] 🔴 CLI：`bunkai vuln <path>` で、`.py` ファイルかディレクトリならソースをスキャンする
+- [ ] 🔴 構文木のパターンによる検出の続き：`hardcoded-credential`（CWE-798）と `weak-random-secret`（CWE-338）は入れた（`bunkai-py/src/syntax.rs`）。残り：`assert` による検査、`==` での秘密の比較（定数時間でない比較、CWE-208）、`0.0.0.0` への bind など。Python の標準ライブラリ全体（`/usr/lib/python3`）の確認では、2 つの規則の指摘は 0 件で、裸の `token` や `pwd` を秘密として扱って出た 3 件の誤検出は名前の条件を絞って除いた。実際のアプリのコードでの誤検出は未確認
+- [ ] 🔴 ソースの結果を API・MCP・GUI で扱う。場所のソース範囲（`span`）は、CLI（テキスト・JSON・SARIF）と API の型（`addr` は `null` になりうる）に入れた。GUI は型を合わせただけで、ソースの結果を表示する画面（ファイルを開く・行へ移る）は未実装
 - [ ] 🟡 評価：ADR-0014 と同じレイアウト（`bad` / `good` の関数、ファイル名に CWE）の Python スイートを `samples/` に作り、`bunkai vuln-eval` で採点する（ビルドは要らない）。CTF の問題のような小さなサーバのコードも入れる
 - [ ] 🟡 MCP・API・GUI でソースを扱う。ソースのプロジェクトをワークスペース（[ADR-0010](docs/adr/0010-annotations-in-a-sidecar-file-and-projects-as-directories.md)）と GUI にどう載せるかは未定
 - [ ] 🟢 既知の脆弱性との照合（SCA）：マニフェストのパッケージとバージョンを、OSV などのデータベースと照らし合わせる。データを同梱するか、ネットワークで問い合わせるか（パッケージ名を外部に送る。オプトインにするか）を ADR で決める

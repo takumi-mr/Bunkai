@@ -621,11 +621,26 @@ pub struct VulnEvidence {
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct VulnLocation {
-    pub addr: String,
+    /// the address in a binary (`null` for a finding in a source)
+    #[schema(required)]
+    pub addr: Option<String>,
     #[schema(required)]
     pub func: Option<String>,
     #[schema(required)]
     pub func_name: Option<String>,
+    /// the range in a source file (`null` for a finding in a binary)
+    #[schema(required)]
+    pub span: Option<VulnSpan>,
+}
+
+/// A range of a source file, with 1-based lines and columns.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct VulnSpan {
+    pub file: String,
+    pub line: u32,
+    pub col: u32,
+    pub end_line: u32,
+    pub end_col: u32,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]

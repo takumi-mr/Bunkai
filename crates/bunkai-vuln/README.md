@@ -1,6 +1,6 @@
 # bunkai-vuln
 
-リフトした LLVM IR を調べて、脆弱性の候補を CWE・場所・根拠・確信度つきで報告します。ネイティブのバイナリでは、逆アセンブルや疑似 C の文字列ではなく、`bunkai-llvm` が作った IR（最適化できれば最適化後）を `bunkai-decomp` の IR パーサで読んで解析します。
+リフトした LLVM IR と、Python のソースファイルを調べて、脆弱性の候補を CWE・場所・根拠・確信度つきで報告します。ネイティブのバイナリでは、逆アセンブルや疑似 C の文字列ではなく、`bunkai-llvm` が作った IR（最適化できれば最適化後）を `bunkai-decomp` の IR パーサで読んで解析します。
 
 組み込みの検出器は [detectors.rs](src/detectors.rs) の 11 つです。ほかの検出は [TODO.md](../../TODO.md) の「脆弱性解析」にあります。
 
@@ -46,9 +46,18 @@
 
 `opt` が `strcpy` を `memcpy` に、`printf("x\n")` を `puts` に書き換えて、探している呼び出しが消えないように、スキャンでは呼び出しに `nobuiltin` を付けてから最適化します。
 
+## ソースファイル
+
+[source.rs](src/source.rs) が、Python のソースを調べる規則を持ちます（[ADR-0029](../../docs/adr/0029-scan-script-sources-for-vulnerabilities.md)）。結果の場所は、アドレスではなくソースの範囲（`Location::span`：ファイル・行・列）です。SARIF では artifact の `region` になります。
+
+- 規則（`SourceRule`）は、対象の言語と、経路に求めるもの（`Needs`）を宣言します。`Syntax` は構文木だけで調べるもの、`AnalysisIr` は解析 IR とデータフローを使うものです。`select` が言語と `--cwe` に合う規則だけを選び、その規則が必要とするステージだけが走ります（`bunkai-service` の `vuln_route.rs`、[ADR-0037](../../docs/adr/0037-compose-analysis-as-typed-stages-chosen-by-language.md)）。たとえば `--cwe 798` では、ファイルを解析 IR に落とす処理は走りません。
+- 構文木の規則（`bunkai-py` の `syntax.rs`）：`hardcoded-credential`（CWE-798。代入・キーワード引数・辞書の項目・`==` での比較に書かれた秘密。`password` `secret` `api_key` など、名前が秘密を指すもの。`PASSWORD_ENV` のような変数名や `https://` を含む値、空文字、説明文は除く）、`weak-random-secret`（CWE-338。秘密を作る代入や関数の戻り値に `random` モジュールを使う。`random.SystemRandom` と `secrets` は対象外）。
+- データフローの規則は `bunkai-py` のカタログ（`catalog/python.txt`）の規則です。
+- ネイティブ側の検出器は `Detector::languages()`（既定は `native` と `jvm`）で対象の系統を宣言し、`Scanner` はプログラムの系統に合うものだけを走らせます。
+
 ## 使う側
 
-- CLI：`bunkai vuln <file> [関数] [--min-confidence 0.5] [--cwe 134] [--format text|json|sarif] [--raw-ir]`
+- CLI：`bunkai vuln <file> [関数] [--min-confidence 0.5] [--cwe 134] [--format text|json|sarif] [--raw-ir]`。`<file>` が `.py` のファイルかディレクトリのときは、ソースの規則で調べる（関数は指定できない。隠しディレクトリと `site-packages` などは見ない）
 - API：`GET /api/vulns`（`target` `min_confidence` `cwe`）、`GET /api/vulns/sarif`
 - MCP：`vulns` ツール（`format` は `text` `json` `sarif`）
 - 窓口は `bunkai-service` の `Service::vulns` / `Service::vulns_sarif` です。API の応答はすべて英語です。

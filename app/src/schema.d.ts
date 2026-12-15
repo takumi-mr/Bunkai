@@ -1069,9 +1069,11 @@ export interface components {
             severity: components["schemas"]["VulnSeverity"];
         };
         VulnLocation: {
-            addr: string;
+            /** @description the address in a binary (`null` for a finding in a source) */
+            addr: string | null;
             func: string | null;
             func_name: string | null;
+            span: components["schemas"]["VulnSpan"] | null;
         };
         VulnReport: {
             analyzed_functions: number;
@@ -1089,6 +1091,18 @@ export interface components {
         };
         /** @enum {string} */
         VulnSeverity: "low" | "medium" | "high" | "critical";
+        /** @description A range of a source file, with 1-based lines and columns. */
+        VulnSpan: {
+            /** Format: int32 */
+            col: number;
+            /** Format: int32 */
+            end_col: number;
+            /** Format: int32 */
+            end_line: number;
+            file: string;
+            /** Format: int32 */
+            line: number;
+        };
         VulnStep: {
             addr: string | null;
             func: string | null;

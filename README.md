@@ -57,6 +57,7 @@ task build                                 # target/release/bunkai を作るだ�
 ./target/release/bunkai checksec samples/hello_x64.elf              # 防御機構（NX・PIE・RELRO・スタックカナリア・FORTIFY・CET / BTI。PE と Mach-O にも対応）
 ./target/release/bunkai vuln-eval samples/vuln_eval                  # 検出器の検出率・誤検出率（Juliet 形式のスイート。gcc が要る）
 ./target/release/bunkai vuln    samples/hello_x64.elf --format sarif   # 脆弱性の候補（gets / strcpy / sprintf / 書式文字列 / スタックのバッファ）
+./target/release/bunkai vuln    <.py ファイルかディレクトリ>             # Python のソースの脆弱性（コマンド注入・SQL・埋め込まれた秘密など。場所はファイル・行・列）
 ```
 
 UI だけを開発するときは、`task serve -- <file>` を起動したまま `task ui:dev` を実行します。`/api` は Vite が bunkai に転送します。
@@ -265,7 +266,7 @@ crates/
   bunkai-llvm/         LLVM IR へのリフト（x86-64 / AArch64 / RISC-V）と、LLVM による最適化
   bunkai-lang/         言語プロファイル：検出・呼び出し規約・デマングル・イディオム書き換え
   bunkai-emu/          サンドボックス内で 1 命令ずつ実行するエミュレータ（RV32IMC）。GUI へは WebAssembly で組み込む
-  bunkai-vuln/         リフトした IR からの脆弱性解析（検出結果の型、SARIF 出力、危険な API・書式文字列の検出器）
+  bunkai-vuln/         脆弱性解析（検出結果の型、SARIF 出力、リフトした IR の検出器、Python のソースの規則）
   bunkai-decomp/       最適化後の IR から AST（構造化）と疑似 C を作る（LLVM にも解析エンジンにも依存しない）
   bunkai-rewrite/      表示直前の AST を、命令アドレスとの対応を保ちながら読みやすくする
   bunkai-flow/         言語に依存しない解析の土台：解析 IR、CFG（支配木・ループ）、データフローの枠組み

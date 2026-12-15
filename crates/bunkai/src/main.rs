@@ -157,7 +157,8 @@ enum Cmd {
         #[arg(long, default_value = "auto")]
         lang: String,
     },
-    /// Scan the lifted LLVM IR for vulnerabilities (CWE, location, evidence, confidence)
+    /// Scan for vulnerabilities (CWE, location, evidence, confidence): the lifted LLVM IR of a
+    /// binary, or the source files of a `.py` file or a directory
     Vuln {
         file: String,
         /// scan only the function with this name or address (default: every function)
@@ -607,24 +608,32 @@ fn print_apk(r: &bunkai_core::android::ApkReport) {
 }
 
 fn print_vulns(r: &bunkai_vuln::Report) {
-    println!(
-        "{} findings in {} functions{}",
-        r.findings.len(),
-        r.analyzed_functions,
-        if r.optimized_ir {
-            " (optimized IR)"
-        } else {
-            ""
-        }
-    );
-    for f in &r.findings {
+    if r.analyzed_functions == 0 && r.findings.iter().all(|f| f.location.span.is_some()) {
+        println!("{} findings in source files", r.findings.len());
+    } else {
         println!(
-            "\n[{}] {} {} (confidence {:.2}) at 0x{:x}{}",
+            "{} findings in {} functions{}",
+            r.findings.len(),
+            r.analyzed_functions,
+            if r.optimized_ir {
+                " (optimized IR)"
+            } else {
+                ""
+            }
+        );
+    }
+    for f in &r.findings {
+        let at = match (&f.location.span, f.location.addr) {
+            (Some(s), _) => format!("{}:{}:{}", s.file, s.line, s.col),
+            (None, Some(a)) => format!("0x{a:x}"),
+            (None, None) => "?".to_string(),
+        };
+        println!(
+            "\n[{}] {} {} (confidence {:.2}) at {at}{}",
             f.severity.as_str(),
             f.cwe_tag(),
             f.rule,
             f.confidence,
-            f.location.addr,
             f.location
                 .func_name
                 .as_deref()
@@ -814,6 +823,37 @@ fn main() -> Result<()> {
         } => {
             if !(0.0..=1.0).contains(&min_confidence) {
                 return Err(anyhow!("--min-confidence must be between 0.0 and 1.0"));
+            }
+            let path = std::path::Path::new(&file);
+            if bunkai_service::vuln_route::is_source_target(path) {
+                // a script or a directory of them: the rules for source files
+                if target.is_some() {
+                    return Err(anyhow!("a function cannot be named when scanning sources"));
+                }
+                let cwe = match cwe.as_deref() {
+                    Some(c) => Some(bunkai_vuln::parse_cwe(c).map_err(anyhow::Error::msg)?),
+                    None => None,
+                };
+                let files =
+                    bunkai_service::vuln_route::read_sources(path).map_err(anyhow::Error::msg)?;
+                if files.is_empty() {
+                    return Err(anyhow!("no source files under {file}"));
+                }
+                let report = bunkai_service::vuln_route::scan_files(
+                    files,
+                    &bunkai_service::vuln_route::SourceScan {
+                        min_confidence,
+                        cwe,
+                    },
+                )
+                .map_err(anyhow::Error::msg)?;
+                match format.as_str() {
+                    "json" => println!("{}", serde_json::to_string_pretty(&report)?),
+                    "sarif" => println!("{}", bunkai_vuln::to_sarif_string(&report, &file)),
+                    "text" => print_vulns(&report),
+                    other => return Err(anyhow!("unknown format `{other}` (text, json, sarif)")),
+                }
+                return Ok(());
             }
             let p = analyze_file(&file, &opts)?;
             let lang = bunkai_lang::select(&p, Some(&lang)).map_err(anyhow::Error::msg)?;

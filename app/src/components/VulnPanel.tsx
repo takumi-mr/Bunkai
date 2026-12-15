@@ -8,8 +8,10 @@ const RANK: Record<VulnSeverity, number> = { critical: 0, high: 1, medium: 2, lo
 const LEVELS = [0, 0.3, 0.5, 0.7, 0.9];
 
 /** the place a finding is reported at: `name+0x10` */
-const where = (f: VulnFinding) =>
-  f.location.func_name ? `${f.location.func_name}  ${f.location.addr}` : f.location.addr;
+const where = (f: VulnFinding) => {
+  const at = f.location.addr ?? (f.location.span ? `${f.location.span.file}:${f.location.span.line}` : "");
+  return f.location.func_name ? `${f.location.func_name}  ${at}` : at;
+};
 
 export function VulnPanel() {
   const { t } = useTranslation();
@@ -41,17 +43,21 @@ export function VulnPanel() {
         (a, b) =>
           RANK[a.f.severity] - RANK[b.f.severity] ||
           b.f.confidence - a.f.confidence ||
-          (big(a.f.location.addr) < big(b.f.location.addr) ? -1 : 1),
+          (big(a.f.location.addr ?? "0x0") < big(b.f.location.addr ?? "0x0") ? -1 : 1),
       );
   }, [vulns, min, cwe, q]);
 
-  const functions = useMemo(() => new Set(shown.map(({ f }) => f.location.func ?? f.location.addr)).size, [shown]);
+  const functions = useMemo(
+    () => new Set(shown.map(({ f }) => f.location.func ?? f.location.addr ?? "")).size,
+    [shown],
+  );
   const sel = vuln !== null ? vulns?.findings[vuln] : undefined;
   const rule = sel && vulns?.rules.find(r => r.id === sel.rule);
 
   const open = (i: number) => {
     selectVuln(i);
-    void go(vulns!.findings[i].location.addr);
+    const a = vulns!.findings[i].location.addr;
+    if (a) void go(a);
   };
 
   return (
@@ -108,7 +114,7 @@ export function VulnPanel() {
                 <dd>{rule ? `${rule.name} (${sel.rule})` : sel.rule}</dd>
                 <dt>{t("vulns.where")}</dt>
                 <dd>
-                  <span className="tok addr" onClick={() => void go(sel.location.addr)}>
+                  <span className="tok addr" onClick={() => sel.location.addr && void go(sel.location.addr)}>
                     {where(sel)}
                   </span>
                 </dd>

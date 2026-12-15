@@ -18,4 +18,4 @@ pub use summary::{
     ArgPos, CallFlow, CallShape, FunctionFlows, Label, Labels, NoPolicy, Policy, ProgramFlows,
     Summary, analyze, analyze_with_policy,
 };
-pub use taint::{Catalog, Severity, TaintFinding, scan};
+pub use taint::{Catalog, RuleInfo, Severity, TaintFinding, scan};
