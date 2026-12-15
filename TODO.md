@@ -18,6 +18,13 @@
 - [ ] 🟡 パイプラインを設定ファイル（`bunkai.toml`）で選ぶ（例：速い解析だけ / デコンパイルまで）
 - [ ] 🟡 ユーザーの変更（関数の再定義など）で成果物を無効化し、影響のあるパスだけ実行し直す
 - [ ] 🟢 GUI でパイプラインと各パスの所要時間を表示する
+- [ ] 🟡 型付きステージへの移行の続き（[ADR-0037](docs/adr/0037-compose-analysis-as-typed-stages-chosen-by-language.md)）。ネイティブのデコンパイル（`lift` → `structure` → `print`、`bunkai-service/src/decompile/route.rs`）は移した。残り：
+  - Java（`bunkai-java`）と WebAssembly（`wasm_decompile.rs`）の経路。`render` / `decompile` は今も先に分岐している
+  - スクリプトのソース → 解析 IR → 診断、ネイティブの LLVM IR → 診断を、同じ経路の終点として宣言する（診断は「ソース、かつ AST か IR」の複数入力）
+  - `Source` の出自（`Original` / `Recovered`）と、デコンパイル結果への指摘を行とアドレスの両方で示す方式
+  - 種類 `Bytes` / `Program` を成果物にする（今はリクエストの文脈が持っている）。`AnalysisPass`（ADR-0004）との統合
+  - 成果物を関数単位にする粒度と、一部の関数が失敗したときの扱い、CLI / API で経路を指定する方法
+  - `--profile` の段（`profile::Stage`）をステージ単位の計測に寄せる
 
 ### WASM による外部プラグイン
 

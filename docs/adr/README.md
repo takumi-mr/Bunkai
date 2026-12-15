@@ -56,4 +56,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0034](0034-use-namespaced-identifiers-for-plugin-architectures.md) | Use namespaced identifiers for plugin architectures | Accepted |
 | [0035](0035-run-architecture-plugins-as-wasm-components.md) | Run architecture plugins as WebAssembly components | Accepted |
 | [0036](0036-preserve-java-method-declarations-across-archive-boundaries.md) | Preserve Java method declarations across archive boundaries | Accepted |
-| [0037](0037-compose-analysis-as-typed-stages-chosen-by-language.md) | Compose analysis as typed stages, with the route chosen by the language | Proposed |
+| [0037](0037-compose-analysis-as-typed-stages-chosen-by-language.md) | Compose analysis as typed stages, with the route chosen by the language | Accepted |

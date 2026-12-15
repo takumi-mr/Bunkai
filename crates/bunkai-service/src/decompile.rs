@@ -13,6 +13,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+mod route;
+
 type ParsedModule = Arc<[ir::Func]>;
 /// String literals by global name and by address.
 type Literals = (Arc<HashMap<String, String>>, Arc<HashMap<u64, String>>);
@@ -164,6 +166,22 @@ fn with_structs(
     lang: &dyn Lang,
     edits: &[structs::Edit],
 ) -> Result<(Vec<ast::Function>, Arc<structs::Table>), String> {
+    let a = route::ast(p, f, lang, edits)?;
+    Ok(match Arc::try_unwrap(a) {
+        Ok(a) => (a.functions, a.structs),
+        Err(a) => (a.functions.clone(), Arc::clone(&a.structs)),
+    })
+}
+
+/// The structured function from its optimized IR `module`, the structures it chose from,
+/// and the types of its calls: the stage of the route that makes the AST.
+fn structure(
+    p: &Program,
+    f: &Function,
+    module: &ParsedModule,
+    lang: &dyn Lang,
+    edits: &[structs::Edit],
+) -> Result<(Vec<ast::Function>, Arc<structs::Table>), String> {
     let whole = program(p, lang);
     let same = p.functions.get(&f.addr).is_some_and(|g| std::ptr::eq(f, g));
     let mut fs = match whole
@@ -172,7 +190,10 @@ fn with_structs(
         .and_then(|w| w.plain.get(&f.addr))
     {
         Some(fs) => fs.clone(),
-        None => plain(p, f, lang)?,
+        None => {
+            let o = profile::time(Stage::Options, || options(p, module, lang));
+            decompile_module(p, lang, module, &o)
+        }
     };
     let model = model_for(p);
     let table = match &whole {
@@ -292,12 +313,6 @@ pub fn prepare(p: &Program, lang: &dyn Lang) {
         return;
     }
     let _ = program(p, lang);
-}
-
-/// Everything but the structures, which are decided from this form.
-fn plain(p: &Program, f: &Function, lang: &dyn Lang) -> Result<Vec<ast::Function>, String> {
-    let (module, o) = prepared(p, f, lang)?;
-    Ok(decompile_module(p, lang, &module, &o))
 }
 
 /// The module of a function and the options its decompilation needs.
@@ -515,14 +530,13 @@ pub fn render(
                 .collect(),
         });
     }
-    let (functions, structs) = with_structs(p, f, lang, edits)?;
-    let (text, lines) = native_line_addrs(f, &functions, style);
-    Ok(Rendered {
-        structs,
-        functions,
-        text,
-        lines,
-    })
+    let r = route::source(p, f, lang, style, edits)?;
+    Ok(Arc::try_unwrap(r).unwrap_or_else(|r| Rendered {
+        functions: r.functions.clone(),
+        structs: Arc::clone(&r.structs),
+        text: r.text.clone(),
+        lines: r.lines.clone(),
+    }))
 }
 
 /// What a language adds to the structured output: readable symbol names, then its idioms.

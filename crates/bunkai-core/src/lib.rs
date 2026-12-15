@@ -16,6 +16,7 @@ pub mod passes;
 pub mod plugin;
 pub mod protections;
 pub mod signature;
+pub mod stage;
 pub mod strings;
 
 pub use analysis::{AnalysisSnapshot, Artifacts, BasicBlock, Function, Program, Xref, XrefKind};
