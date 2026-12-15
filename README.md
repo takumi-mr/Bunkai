@@ -142,6 +142,8 @@ claude mcp add bunkai -- /path/to/bunkai mcp --allow-hw --deny debug_write_memor
 | Black Magic Probe | `/dev/ttyACM0`（Windows では `COM3` など） |
 | UART | `uart_open` に `/dev/ttyUSB0@115200` |
 
+[Docker でベアメタルのデバッグ環境を起動する](docker/debug/README.md)（QEMU の ARM・RISC-V と OpenOCD + Spike の仮想 JTAG）
+
 ### キー操作（Ghidra / IDA 風）
 
 | キー | 動作 |

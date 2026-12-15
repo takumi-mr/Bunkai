@@ -1,0 +1,37 @@
+name: bunkai-debug
+x-common: &common
+  init: true
+  pull_policy: never
+  healthcheck:
+    # Check port 3333 (0D05) in LISTEN (0A) without taking a debugger slot.
+    test: ["CMD", "grep", "-q", ":0D05 .* 0A ", "/proc/net/tcp", "/proc/net/tcp6"]
+    interval: 3s
+    timeout: 2s
+    retries: 10
+x-target: &target
+  <<: *common
+  image: bunkai-qemu:local
+services:
+  arm:
+    <<: *target
+    build:
+      context: .
+      target: qemu
+    command: ["arm"]
+    ports: ["127.0.0.1:3331:3333"]
+  rv32:
+    <<: *target
+    command: ["rv32"]
+    ports: ["127.0.0.1:3332:3333"]
+  rv64:
+    <<: *target
+    command: ["rv64"]
+    ports: ["127.0.0.1:3333:3333"]
+  spike:
+    <<: *common
+    image: bunkai-spike:local
+    build:
+      context: .
+      target: jtag
+    command: ["spike"]
+    ports: ["127.0.0.1:3334:3333"]

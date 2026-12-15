@@ -41,7 +41,7 @@
 
 入口は `bunkai mcp` です（[ADR-0011](docs/adr/0011-mcp-server-for-agents-with-hardware-tools-opt-in.md)）。エージェントは解析と実行を行き来しながら仮説を検証し、結果を名前やコメントとして残します。AI が付けた名前は仮のラベルとして扱います（[ADR-0012](docs/adr/0012-ai-names-as-provisional-labels.md)）。
 
-- [ ] 🔴 実機で確認する：OpenOCD + STM32 などの SWD、Black Magic Probe、QEMU（ARM / RISC-V のベアメタル）
+- [ ] 🔴 実機で確認する：OpenOCD + STM32 などの SWD、Black Magic Probe
 - [ ] 🟢 ウォッチポイントで止まった後の再開：x86 はアクセスの後で止まるのでそのまま進めるが、AArch64 などアクセスの前で止まるアーキテクチャでは、GDB のようにウォッチポイントを外して 1 命令進める処理が要る。OpenOCD などの実機では確認していない
 - [ ] 🟡 probe-rs を `DebugTarget` として組み込む（gdb サーバを立てずに SWD / JTAG を直接扱う）
 - [ ] 🟡 GUI にデバッグビューを作る（エージェントの操作をリアルタイムに表示し、人間が途中で介入できる）
