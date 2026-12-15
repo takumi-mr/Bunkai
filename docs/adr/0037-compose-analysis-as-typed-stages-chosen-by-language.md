@@ -1,6 +1,6 @@
 # ADR-0037: Compose analysis as typed stages, with the route chosen by the language
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-15
 
 ## Context
@@ -65,4 +65,7 @@ Rejected alternatives:
   - how fine the per-function artifacts are, as against caching the whole program;
   - whether a stage reports a partial result (some functions failed) as an artifact or as a failure;
   - the way a user names a route from the CLI and the API, if the profile's choice is not what they want.
-- This ADR changes no behavior by itself. Its status becomes Accepted in the PR that moves the first route, and the remaining routes go to `TODO.md`.
+- The first implementation is `bunkai_core::stage` (artifact kinds, stages, routes) and the native route of `bunkai-service` (`lift` → `structure` → `print`, kinds `llvm-ir`, `ast` and `source`).
+  The engine is generic over the request context, so that it does not depend on the crates that define the artifact types, and it keeps the error of a failing stage as the stage gave it (the stage is recorded in the store), so that moving a route changes no message.
+  The decompiled output of the samples and of the dumped functions was identical before and after the move.
+- The kinds `Bytes`, `Program`, `AnalysisIr` and `Findings`, the Java, WebAssembly and script routes, the provenance of a `Source`, and the stages that scan for vulnerabilities are not moved yet. They are listed in `TODO.md`.
