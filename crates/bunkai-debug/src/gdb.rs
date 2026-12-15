@@ -467,6 +467,81 @@ impl GdbRemote {
         // A step moves only the current thread (the others stay stopped, as GDB's
         // scheduler locking does); a continue resumes all of them.
         let thread = self.selected.take().or_else(|| self.stop_thread());
+        let points = self.pre_access_watchpoints(thread.as_deref())?;
+        if !points.is_empty() {
+            // Execute the faulting access once, then re-arm before continuing.
+            let mut removed = Vec::new();
+            let step = (|| {
+                for (addr, len, kind) in points {
+                    self.remove_watchpoint(addr, len, kind)?;
+                    removed.push((addr, len, kind));
+                }
+                self.resume_with_breakpoints(b"s", REPLY_TIMEOUT, thread.as_deref())
+            })();
+            let mut restored = Ok(());
+            for (addr, len, kind) in removed {
+                restored = restored.and(self.set_watchpoint(addr, len, kind));
+            }
+            restored?;
+            let stop = step?;
+            if cmd == b"s"
+                || !matches!(&stop, StopReason::Signal { signal: 5, info, .. } if info.is_empty())
+            {
+                return Ok(stop);
+            }
+            // A breakpoint at the next instruction must still fire.
+            return self.run_until_stop(cmd, timeout, thread.as_deref());
+        }
+        self.resume_with_breakpoints(cmd, timeout, thread.as_deref())
+    }
+
+    fn pre_access_watchpoints(
+        &mut self,
+        thread: Option<&str>,
+    ) -> Result<Vec<(u64, u64, WatchKind)>, String> {
+        let Some(StopReason::Signal {
+            signal: 5,
+            info,
+            thread: stopped,
+            ..
+        }) = &self.last_stop
+        else {
+            return Ok(vec![]);
+        };
+        let arch = self.arch.as_deref().unwrap_or_default();
+        if stopped.as_deref() != thread {
+            return Ok(vec![]);
+        }
+        let Some(hit) = info.iter().find_map(|(key, value)| {
+            matches!(key.as_str(), "watch" | "rwatch" | "awatch")
+                .then(|| u64::from_str_radix(value.trim_start_matches("0x"), 16).ok())
+                .flatten()
+        }) else {
+            return Ok(vec![]);
+        };
+        // RISC-V triggers and AArch64 watchpoints can trap before the access.
+        // Physical Cortex-M probes may report it afterwards, unlike QEMU.
+        if !(arch.starts_with("riscv")
+            || arch.starts_with("aarch64")
+            || (arch.starts_with("arm")
+                && self.command(b"qqemu.sstepbits")?.starts_with(b"ENABLE=")))
+        {
+            return Ok(vec![]);
+        }
+        Ok(self
+            .watchpoints
+            .iter()
+            .copied()
+            .filter(|&(addr, len, _)| hit >= addr && hit - addr < len)
+            .collect())
+    }
+
+    fn resume_with_breakpoints(
+        &mut self,
+        cmd: &[u8],
+        timeout: Duration,
+        thread: Option<&str>,
+    ) -> Result<StopReason, String> {
         // Resuming from a breakpoint would hit it again: step over it with the
         // breakpoint removed first (what GDB does).
         if let Ok(pc) = self.pc()
@@ -474,7 +549,7 @@ impl GdbRemote {
         {
             let k = self.breakpoint_kind(pc);
             self.command_ok(format!("z{z},{pc:x},{k}").as_bytes())?;
-            self.send_resume(b"s", thread.as_deref())?;
+            self.send_resume(b"s", thread)?;
             let stepped = self
                 .wait_stop(REPLY_TIMEOUT)?
                 .ok_or("step over breakpoint timed out")?;
@@ -484,7 +559,16 @@ impl GdbRemote {
                 return Ok(stepped);
             }
         }
-        self.send_resume(cmd, thread.as_deref())?;
+        self.run_until_stop(cmd, timeout, thread)
+    }
+
+    fn run_until_stop(
+        &mut self,
+        cmd: &[u8],
+        timeout: Duration,
+        thread: Option<&str>,
+    ) -> Result<StopReason, String> {
+        self.send_resume(cmd, thread)?;
         self.last_stop = Some(StopReason::Running);
         if let Some(s) = self.wait_stop(timeout)? {
             return Ok(s);
@@ -718,14 +802,16 @@ impl DebugTarget for GdbRemote {
     }
 
     fn remove_watchpoint(&mut self, addr: u64, len: u64, on: WatchKind) -> Result<(), String> {
-        if !self.watchpoints.remove(&(addr, len, on)) {
+        if !self.watchpoints.contains(&(addr, len, on)) {
             return Err(format!(
                 "no {} watchpoint of {len} bytes at 0x{addr:x}",
                 on.name()
             ));
         }
         let z = Self::watch_type(on);
-        self.command_ok(format!("z{z},{addr:x},{len:x}").as_bytes())
+        self.command_ok(format!("z{z},{addr:x},{len:x}").as_bytes())?;
+        self.watchpoints.remove(&(addr, len, on));
+        Ok(())
     }
 
     fn points(&self) -> Vec<Point> {
