@@ -72,6 +72,8 @@ export const api = {
   importAnnotations: (annotations: Record<string, never>) => body(client.POST("/api/project", { body: annotations })),
 
   // desktop only: these read and write files by path
+  defineFunction: (addr: string) => body(client.POST("/api/function/define", { body: { addr } })),
+  undefineFunction: (addr: string) => body(client.POST("/api/function/undefine", { body: { addr } })),
   pipeline: () => body(client.GET("/api/pipeline")),
   cancelPipeline: () => body(client.POST("/api/pipeline/cancel")),
 

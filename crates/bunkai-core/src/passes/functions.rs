@@ -143,6 +143,54 @@ fn discover(p: &mut Program) -> Result<(), String> {
     descend(p, &mut known, extra.into_iter().collect())
 }
 
+/// Find the function that starts at `addr` (and the functions it calls that are not known),
+/// replacing the one that is there. Returns the addresses of the functions that were added or
+/// replaced. The program is not changed when it fails.
+pub(crate) fn define(p: &mut Program, addr: u64) -> Result<Vec<u64>, String> {
+    if !p.bin.is_exec(addr) {
+        return Err(format!("0x{addr:x} is not in executable code"));
+    }
+    if let Some(f) = p.function_containing(addr)
+        && f.addr != addr
+    {
+        return Err(format!(
+            "0x{addr:x} is inside {} (0x{:x}); undefine that function first",
+            f.name, f.addr
+        ));
+    }
+    let before: HashSet<u64> = p.functions.keys().copied().collect();
+    let old = p.remove_function(addr);
+    let mut known: HashSet<u64> = before.iter().copied().collect();
+    known.insert(addr);
+    // the callees that exist already are not explored again
+    let result = descend(p, &mut known, vec![addr]);
+    if result.is_ok() && p.functions.contains_key(&addr) {
+        return Ok(p
+            .functions
+            .keys()
+            .copied()
+            .filter(|a| *a == addr || !before.contains(a))
+            .collect());
+    }
+    // put back what was there
+    let added: Vec<u64> = p
+        .functions
+        .keys()
+        .copied()
+        .filter(|a| !before.contains(a) || *a == addr)
+        .collect();
+    for a in added {
+        p.remove_function(a);
+    }
+    if let Some(old) = old {
+        p.add_function(old);
+    }
+    match result {
+        Err(e) => Err(e),
+        Ok(()) => Err(format!("no code could be read at 0x{addr:x}")),
+    }
+}
+
 /// Breadth-first rounds; each round explores its functions in parallel.
 fn descend(
     p: &mut Program,

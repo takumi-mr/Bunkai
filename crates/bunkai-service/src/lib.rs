@@ -332,6 +332,10 @@ pub struct Annotations {
     /// source language profile chosen by the user (`None`: detect)
     #[serde(default)]
     pub lang: Option<String>,
+    /// where the user said a function starts (`true`) or does not (`false`), in the order
+    /// the edits were made; made again when the file is opened
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub function_edits: Vec<(u64, bool)>,
 }
 
 pub struct Session {
@@ -543,6 +547,13 @@ impl Service {
         let mut s = Session::new(prog, sidecar);
         if let Some(libs) = libs {
             s.links = link::link(&s.prog.bin, libs);
+        }
+        if !s.ann.function_edits.is_empty() {
+            let _ = s.prog.replay_function_edits(
+                bunkai_core::PluginRegistry::global(),
+                &s.ann.function_edits,
+                &progress::NoCancel(&self.progress),
+            );
         }
         let v = s.summary();
         *self.inner.write().unwrap() = Some(s);
@@ -1097,6 +1108,56 @@ impl Service {
             s.save()?;
             Ok(Ack { ok: true })
         })
+    }
+
+    /// The user says a function starts at `at`. It is found again from there (the function that
+    /// is there is replaced), and only the passes that depend on the functions run again.
+    pub fn define_function(&self, at: &str) -> Result<FunctionEdited> {
+        self.edit_function(at, true)
+    }
+
+    /// The user says no function starts at `at`; see [`Service::define_function`].
+    pub fn undefine_function(&self, at: &str) -> Result<FunctionEdited> {
+        self.edit_function(at, false)
+    }
+
+    fn edit_function(&self, at: &str, defined: bool) -> Result<FunctionEdited> {
+        let a = addr(at)?;
+        let registry = bunkai_core::PluginRegistry::global();
+        let label = format!("{} 0x{a:x}", if defined { "define" } else { "undefine" });
+        let edited = self.write(|s| {
+            let nodes = progress::editing_nodes(registry, &label);
+            let _job = self.progress.begin(&label, nodes);
+            let observer = progress::NoCancel(&self.progress);
+            self.progress.start(progress::EDIT);
+            let t = std::time::Instant::now();
+            let ran = if defined {
+                s.prog.define_function(registry, a, &observer)
+            } else {
+                s.prog.undefine_function(registry, a, &observer)
+            };
+            let ran = match ran {
+                Ok(r) => {
+                    self.progress.finish(progress::EDIT, t.elapsed());
+                    r
+                }
+                Err(e) => {
+                    self.progress.fail(&e);
+                    return Err(Error::bad(e));
+                }
+            };
+            s.ann.function_edits.retain(|(x, _)| *x != a);
+            s.ann.function_edits.push((a, defined));
+            s.save()?;
+            Ok(FunctionEdited {
+                addr: format!("0x{a:x}"),
+                functions: s.prog.functions.len(),
+                reran: ran,
+            })
+        })?;
+        // what the decompiler worked out from all functions is out of date
+        self.start_background();
+        Ok(edited)
     }
 
     /// Choose the source language the decompiler assumes: `auto` or a profile id (`c`, `rust`, `go`).

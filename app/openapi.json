@@ -151,6 +151,76 @@
         }
       }
     },
+    "/api/function/define": {
+      "post": {
+        "operationId": "defineFunction",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FunctionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FunctionEdited"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/function/undefine": {
+      "post": {
+        "operationId": "undefineFunction",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FunctionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FunctionEdited"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/function/{addr}": {
       "get": {
         "operationId": "function",
@@ -1821,6 +1891,43 @@
           "xrefs": {
             "type": "integer",
             "minimum": 0
+          }
+        }
+      },
+      "FunctionEdited": {
+        "type": "object",
+        "description": "What editing a function changed.",
+        "required": [
+          "addr",
+          "functions",
+          "reran"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string"
+          },
+          "functions": {
+            "type": "integer",
+            "description": "the functions of the program now",
+            "minimum": 0
+          },
+          "reran": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "the passes that ran again because of the edit; the others kept their results"
+          }
+        }
+      },
+      "FunctionRequest": {
+        "type": "object",
+        "required": [
+          "addr"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string"
           }
         }
       },

@@ -16,7 +16,7 @@
 
 - [ ] 🟢 GUI でもプラグインの一覧を表示する（CLI は `bunkai plugins`）
 - [ ] 🟡 パイプラインを設定ファイル（`bunkai.toml`）で選ぶ（例：速い解析だけ / デコンパイルまで）
-- [ ] 🟡 ユーザーの変更（関数の再定義など）で成果物を無効化し、影響のあるパスだけ実行し直す
+- [ ] 🟢 関数の編集の続き（[ADR-0040](docs/adr/0040-edit-functions-and-run-only-the-passes-that-depend-on-them.md)）：`xrefs` を関数単位の差分で作り直す（今は全関数から作り直す）。ブロックや命令の範囲の編集、データの定義（`thunks` が付けた名前の扱い）
 - [ ] 🟡 型付きステージへの移行の続き（[ADR-0037](docs/adr/0037-compose-analysis-as-typed-stages-chosen-by-language.md)）。ネイティブのデコンパイル（`lift` → `structure` → `print`、`bunkai-service/src/decompile/route.rs`）は移した。残り：
   - Java と WebAssembly の経路は移した（`route(p)` がプログラムの種類で選ぶ）。Java は `bunkai-java` の `decompile` / `print` を 1 つの成果物（メソッド）から AST と文字列に分ける形。残り：WebAssembly の `wasm_decompile.rs` の中（スタックの型付けと構造化）や、`bunkai-java` の中の段（式の復元・`try` の復元）は、まだ 1 つのステージ
   - 診断は、ソース（`lower` / `syntax` / `taint` / `report`）もバイナリ（`ir-scan` / `recovered-scan` / `report`）も `vuln_route.rs` の経路の終点（`report`）にした。残り：`ir-scan` は `Scanner::scan` を丸ごと 1 つのステージにしている（関数ごとのリフト・最適化・検出器は `bunkai-vuln` の中）。IR を成果物（`llvm-ir`）として `bunkai-service` のデコンパイルの経路と共有し、検出器が `Need::One(LLVM_IR)` を宣言する形にすると、デコンパイルと診断で同じ関数を 2 度リフトしなくなる。規則が複数入力（ソースと AST か IR）を宣言する形も未実装（`Needs` は `Syntax` か `AnalysisIr` の 1 つ）。`--cwe` で IR の規則が 1 つも合わないとき、`ir-scan` は走らず `analyzed_functions` は 0 になる（以前は全関数をリフトしてから空の結果を返していた）

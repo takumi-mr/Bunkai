@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 pub const LOAD: &str = "load";
 /// the step that matches the code of well-known library functions
 pub const SIGNATURES: &str = "signatures";
+/// the step of the user's edit of a function
+pub const EDIT: &str = "edit";
 /// the decompiler's work on the whole program, which goes on after the file is open
 pub const DECOMPILE: &str = "decompile";
 
@@ -311,6 +313,45 @@ impl PassObserver for Progress {
     fn cancelled(&self) -> bool {
         self.is_cancelled()
     }
+}
+
+/// Tells a [`Progress`] of the passes, and never asks them to stop: the passes that run after an
+/// edit leave the program as the edit made it only when all of them ran.
+pub struct NoCancel<'a>(pub &'a Progress);
+
+impl PassObserver for NoCancel<'_> {
+    fn started(&self, pass: &str) {
+        self.0.start(pass);
+    }
+    fn finished(&self, pass: &str, elapsed: Duration) {
+        self.0.finish(pass, elapsed);
+    }
+    fn skipped(&self, pass: &str) {
+        self.0.skip(pass);
+    }
+}
+
+/// The steps of editing a function: the edit, and each pass that depends on the functions.
+pub fn editing_nodes(registry: &PluginRegistry, label: &str) -> Vec<PipelineNode> {
+    let node = |id: &str, label: &str, requires: Vec<String>| PipelineNode {
+        id: id.to_string(),
+        label: label.to_string(),
+        kind: PipelineKind::Pass,
+        status: PipelineStatus::Pending,
+        elapsed_ms: None,
+        detail: None,
+        progress: None,
+        requires,
+    };
+    let mut out = vec![node(EDIT, label, vec![])];
+    let stale = bunkai_core::Program::dependents(registry, "functions");
+    for pass in registry.passes() {
+        let name = pass.info().name;
+        if stale.contains(&name) {
+            out.push(node(&name, &name, vec![EDIT.to_string()]));
+        }
+    }
+    out
 }
 
 /// The steps of opening a file: reading it, the passes of the registry in the order they

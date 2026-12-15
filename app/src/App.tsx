@@ -118,6 +118,12 @@ export default function App() {
       } else if (k === "n" || k === "N") {
         e.preventDefault();
         st.renameAt();
+      } else if (k === "p" || k === "P") {
+        e.preventDefault();
+        st.editFunction(true);
+      } else if (k === "u" || k === "U") {
+        e.preventDefault();
+        st.editFunction(false);
       } else if (k === ";" || k === "/") {
         e.preventDefault();
         st.commentAt();
