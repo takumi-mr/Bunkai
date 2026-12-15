@@ -1,39 +1,59 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../api";
 import { useStore } from "../store";
 import type { Workspace } from "../types";
 
-const RECENT_KEY = "bunkai.recentWorkspaces";
+/** The list the app kept in the browser's storage before it had settings of its own. */
+const LEGACY_KEY = "bunkai.recentWorkspaces";
 
-function recent(): string[] {
+function legacy(): string[] {
   try {
-    return JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]") as string[];
+    return JSON.parse(localStorage.getItem(LEGACY_KEY) ?? "[]") as string[];
   } catch {
     return [];
   }
-}
-
-function remember(path: string) {
-  localStorage.setItem(RECENT_KEY, JSON.stringify([path, ...recent().filter(p => p !== path)].slice(0, 8)));
 }
 
 /** The first screen of the desktop app: pick a workspace or make one. */
 export function WorkspaceDialog() {
   const { t } = useTranslation();
   const { info, workspaceDialog, setWorkspace, setWorkspaceDialog, loadAll, showToast, setBusy } = useStore();
-  const [paths, setPaths] = useState(recent);
+  const [paths, setPaths] = useState<string[]>([]);
+
+  // the list lives in the app's settings; an older list in local storage is moved there once
+  useEffect(() => {
+    void (async () => {
+      try {
+        let settings = await api.settings();
+        if (!settings) return;
+        const old = legacy();
+        if (old.length > 0) {
+          const merged = [...settings.recent_workspaces, ...old.filter(p => !settings!.recent_workspaces.includes(p))];
+          settings = await api.saveSettings({ ...settings, recent_workspaces: merged });
+        }
+        localStorage.removeItem(LEGACY_KEY);
+        setPaths(settings.recent_workspaces);
+      } catch {
+        // without settings the list is just empty
+      }
+    })();
+  }, []);
 
   const enter = async (path: string, make: boolean) => {
     setBusy(path);
     try {
       const w: Workspace = make ? await api.createWorkspace(path) : await api.openWorkspace(path);
-      remember(w.path);
       setWorkspace(w);
       await loadAll(); // shows the file dialog when the workspace has no binary yet
     } catch (e) {
       showToast(t("workspace.failed", { message: (e as Error).message }), 5000);
-      setPaths(recent().filter(p => p !== path));
+      // a workspace that cannot be opened is dropped from the list
+      void api
+        .settings()
+        .then(c => c && api.saveSettings({ ...c, recent_workspaces: c.recent_workspaces.filter(p => p !== path) }))
+        .then(c => c && setPaths(c.recent_workspaces))
+        .catch(() => {});
     } finally {
       setBusy(null);
     }

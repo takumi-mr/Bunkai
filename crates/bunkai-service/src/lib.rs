@@ -21,6 +21,7 @@ mod package;
 pub mod profile;
 pub mod progress;
 pub mod project;
+pub mod settings;
 pub mod signatures;
 pub mod types;
 pub mod vuln_eval;
@@ -764,6 +765,30 @@ impl Service {
             return Err(Error::bad("a debug file cannot be opened"));
         }
         self.open_entry(&p, &e)?;
+        Ok(self.workspace_info(&p))
+    }
+
+    /// Take a file out of the open workspace. When it was the open file, nothing is open
+    /// afterwards, and the screen goes back to the workspace's file list.
+    pub fn workspace_remove(&self, id: &str) -> Result<Workspace> {
+        let mut p = self.workspace_project()?;
+        let gone = p.remove(id)?;
+        let open = self.current.read().unwrap().clone();
+        if open.is_some_and(|c| gone.contains(&c)) {
+            *self.inner.write().unwrap() = None;
+            *self.current.write().unwrap() = None;
+        }
+        Ok(self.workspace_info(&p))
+    }
+
+    /// Put a new version of a workspace file in its place. An open file is analysed again.
+    pub fn workspace_replace(&self, id: &str, path: &str) -> Result<Workspace> {
+        let p = self.workspace_project()?;
+        let e = p.replace(id, std::path::Path::new(path))?.clone();
+        let open = self.current.read().unwrap().clone();
+        if open.as_deref() == Some(id) && e.role != project::Role::Debug {
+            self.open_entry(&p, &e)?;
+        }
         Ok(self.workspace_info(&p))
     }
 

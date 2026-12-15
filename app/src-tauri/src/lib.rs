@@ -9,6 +9,7 @@ use std::sync::Arc;
 pub fn run() {
     let desktop = Desktop {
         startup_file: std::env::args().skip(1).find(|a| !a.starts_with('-')),
+        settings: bunkai_service::settings::default_path(),
     };
     let router = bunkai_api::router(
         Arc::new(Service::with_background_decompile()),

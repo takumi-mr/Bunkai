@@ -27,6 +27,7 @@ export type HexDump = Schemas["HexDump"];
 export type Resolved = Schemas["Resolved"];
 export type CallGraph = Schemas["CallGraph"];
 export type Workspace = Schemas["Workspace"];
+export type Settings = Schemas["Settings"];
 export type PackageInfo = Schemas["PackageInfo"];
 export type PackageComponent = Schemas["PackageComponent"];
 export type RawOptions = Schemas["RawOptions"];

@@ -45,6 +45,7 @@ interface State {
   /** the directory that holds the analysed files (desktop) */
   workspace: Workspace | null;
   workspaceDialog: boolean;
+  settingsDialog: boolean;
   /** the Android package that is open (an APK or one of its parts) */
   pkg: PackageInfo | null;
   pkgDialog: boolean;
@@ -82,6 +83,7 @@ interface State {
   setOpenDialog(v: boolean): void;
   setWorkspace(w: Workspace | null): void;
   setWorkspaceDialog(v: boolean): void;
+  setSettingsDialog(v: boolean): void;
   setPkgDialog(v: boolean): void;
   /** analyse a DEX file or native library of the package, or all of it (`null`) */
   openPackageEntry(entry: string | null): Promise<void>;
@@ -107,6 +109,7 @@ export const useStore = create<State>((set, get) => ({
   openDialog: false,
   workspace: null,
   workspaceDialog: false,
+  settingsDialog: false,
   pkg: null,
   pkgDialog: false,
   rev: 0,
@@ -389,5 +392,8 @@ export const useStore = create<State>((set, get) => ({
   },
   setWorkspaceDialog(workspaceDialog) {
     set({ workspaceDialog });
+  },
+  setSettingsDialog(settingsDialog) {
+    set({ settingsDialog });
   },
 }));

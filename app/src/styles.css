@@ -221,3 +221,10 @@ header button.on { border-color: var(--acc); color: var(--acc); }
 .protections .enabled { color: var(--green); }
 .protections .partial { color: var(--yellow); }
 .protections .disabled { color: var(--red); }
+.card.settings { width: min(640px, 92vw); max-height: 84vh; overflow: auto; }
+.card.settings h3 { margin: 16px 0 6px; font-size: 14px; }
+.card.settings .row2 > span { min-width: 120px; }
+.card.settings input[type="number"] { width: 72px; }
+.files { list-style: none; margin: 6px 0 0; padding: 0; max-height: 220px; overflow: auto; }
+.files li { display: flex; gap: 8px; align-items: center; padding: 3px 0; }
+.files li > span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
