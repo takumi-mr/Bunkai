@@ -29,6 +29,8 @@ export const api = {
   /** scan every function; the confidence filter is applied by the panel */
   vulns: () => body(client.GET("/api/vulns")),
   protections: () => body(client.GET("/api/protections")),
+  /** the protections of every native library of the open APK */
+  packageProtections: () => body(client.GET("/api/package/protections")),
   symbols: () => body(client.GET("/api/symbols")),
   strings: () => body(client.GET("/api/strings")),
   xrefs: (addr: string) => body(client.GET("/api/xrefs/{addr}", at(addr))),

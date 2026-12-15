@@ -175,6 +175,7 @@ export const en = {
     not_applicable: "N/A",
     unknown: "Unknown",
     empty: "No checks available",
+    noLibraries: "The package has no native libraries",
   },
   vulns: {
     scan: "Scan",

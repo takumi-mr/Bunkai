@@ -741,6 +741,20 @@ impl From<bunkai_core::protections::Report> for Protections {
     }
 }
 
+/// The protections of one native library of the open APK.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct LibraryProtections {
+    /// the entry name (`lib/arm64-v8a/libfoo.so`)
+    pub name: String,
+    #[schema(required)]
+    pub abi: Option<String>,
+    #[schema(required)]
+    pub protections: Option<Protections>,
+    /// why the library has no report
+    #[schema(required)]
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct VulnReport {
     pub findings: Vec<VulnFinding>,
