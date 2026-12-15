@@ -81,6 +81,23 @@ pub(crate) fn dwarf(m: &mach::MachO, data: &[u8]) -> crate::debuginfo::DebugInfo
     )
 }
 
+/// The install names that `LC_REEXPORT_DYLIB` commands name.
+fn reexported_dylibs(m: &mach::MachO, data: &[u8]) -> Vec<String> {
+    use mach::load_command::CommandVariant;
+    m.load_commands
+        .iter()
+        .filter_map(|lc| {
+            let CommandVariant::ReexportDylib(c) = &lc.command else {
+                return None;
+            };
+            let start = lc.offset.checked_add(c.dylib.name as usize)?;
+            let tail = data.get(start..)?;
+            let end = tail.iter().position(|&b| b == 0)?;
+            std::str::from_utf8(&tail[..end]).ok().map(str::to_string)
+        })
+        .collect()
+}
+
 fn load_macho(path: &str, m: &mach::MachO, data: &[u8]) -> Binary {
     use mach::constants::cputype::*;
     let arch = match m.header.cputype() {
@@ -105,6 +122,8 @@ fn load_macho(path: &str, m: &mach::MachO, data: &[u8]) -> Binary {
         .filter(|l| **l != "self")
         .map(|s| s.to_string())
         .collect();
+    b.info.search_paths = m.rpaths.iter().map(|s| s.to_string()).collect();
+    b.info.reexports = reexported_dylibs(m, data);
     for seg in &m.segments {
         let segname = seg.name().unwrap_or("?").to_string();
         if segname == "__PAGEZERO" {
@@ -161,10 +180,21 @@ fn load_macho(path: &str, m: &mach::MachO, data: &[u8]) -> Binary {
     chained::apply(&mut b, m, data);
     if let Ok(exps) = m.exports() {
         for e in exps {
+            let (addr, forwarder) = match &e.info {
+                mach::exports::ExportInfo::Reexport {
+                    lib,
+                    lib_symbol_name,
+                    ..
+                } => {
+                    let sym = lib_symbol_name.filter(|s| !s.is_empty()).unwrap_or(&e.name);
+                    (0, Some(format!("{lib}!{sym}")))
+                }
+                _ => (b.info.base + e.offset, None),
+            };
             b.exports.push(Export {
                 name: e.name.clone(),
-                addr: b.info.base + e.offset,
-                forwarder: None,
+                addr,
+                forwarder,
             });
         }
     }

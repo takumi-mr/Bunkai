@@ -16,6 +16,8 @@ pub fn load_raw(path: &str, data: &[u8], arch: Arch, bits: u32, base: u64, big: 
             base,
             file_size: len,
             libraries: vec![],
+            search_paths: vec![],
+            reexports: vec![],
         },
         symbol_versions: vec![],
         toolchain: Default::default(),
