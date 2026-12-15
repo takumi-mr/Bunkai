@@ -153,9 +153,6 @@ pub fn optimized(p: &Program, f: &Function, locs: bool, lang: &dyn Lang) -> Resu
 
 /// Decompile the function into AST form (statements carry `Stmt::Loc` markers, see [`line_addrs`]).
 pub fn decompile(p: &Program, f: &Function, lang: &dyn Lang) -> Result<Vec<ast::Function>, String> {
-    if p.bin.wasm.is_some() {
-        return Ok(vec![crate::wasm_decompile::decompile(p, f)?]);
-    }
     Ok(with_structs(p, f, lang, &[])?.0)
 }
 
@@ -507,30 +504,7 @@ pub fn render(
     renamed: &dyn Fn(u64) -> Option<String>,
     edits: &[structs::Edit],
 ) -> Result<Rendered, String> {
-    if p.bin.wasm.is_some() {
-        let functions = vec![crate::wasm_decompile::decompile(p, f)?];
-        let (text, lines) = line_addrs(f, &functions, style);
-        return Ok(Rendered {
-            functions,
-            structs: Arc::default(),
-            text,
-            lines,
-        });
-    }
-    if is_java(p) {
-        let method = bunkai_java::decompile(p, f, renamed)?;
-        let (text, lines) = bunkai_java::print(&method);
-        return Ok(Rendered {
-            structs: Arc::default(),
-            functions: vec![method.function],
-            text,
-            lines: lines
-                .into_iter()
-                .map(|l| l.map(|l| f.addr + u64::from(l) - 1))
-                .collect(),
-        });
-    }
-    let r = route::source(p, f, lang, style, edits)?;
+    let r = route::source(p, f, lang, style, renamed, edits)?;
     Ok(Arc::try_unwrap(r).unwrap_or_else(|r| Rendered {
         functions: r.functions.clone(),
         structs: Arc::clone(&r.structs),
