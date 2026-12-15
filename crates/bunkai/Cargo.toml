@@ -2,6 +2,7 @@
 name = "bunkai"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [lints]
 workspace = true
@@ -36,6 +37,8 @@ wit-parser = "0.263.0"
 [features]
 # run LLVM's optimizer in process (needs LLVM 18 development files)
 llvm = ["bunkai-llvm/llvm"]
+# with the LLVM libraries linked in (release builds)
+llvm-static = ["bunkai-llvm/llvm-static"]
 
 [target."cfg(unix)".dependencies]
 libc = "0.2.191"

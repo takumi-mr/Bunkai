@@ -7,6 +7,11 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# run LLVM's optimizer in process, see `bunkai-llvm`
+llvm = ["bunkai-llvm/llvm"]
+llvm-static = ["bunkai-llvm/llvm-static"]
+
 [dependencies]
 bunkai-core = { version = "0.2.0", path = "../bunkai-core" } # x-release-please-version
 bunkai-decomp = { version = "0.2.0", path = "../bunkai-decomp" } # x-release-please-version

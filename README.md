@@ -234,7 +234,13 @@ int64_t fib(int64_t rdi) {
 }
 ```
 
-最適化には LLVM 18 を使います。`cargo build --features llvm` でプロセス内に組み込むか（`llvm-18-dev` が必要）、PATH に `opt` があればそれを呼びます。変換だけなら LLVM は要りません。
+最適化には LLVM 18 を使います。リリースの実行ファイルとインストーラには LLVM が静的リンクされていて、別に入れる必要はありません（[ADR-0046](docs/adr/0046-link-llvm-statically-into-the-release-binaries.md)）。
+
+自分でビルドするときは、次のどれかを選びます。変換だけなら LLVM は要りません。
+
+- `task build:llvm` / `task app:build:llvm`：LLVM を静的リンクした CLI / インストーラを作ります（feature `llvm-static`）。`LLVM_SYS_181_PREFIX` に静的ライブラリ付きの LLVM 18（Linux は `llvm-18-dev`）があればそれを使い、なければ `task llvm:build` が LLVM をソースから `.llvm/` にビルドします（Windows 向け。CMake・Ninja・MSVC のビルドツールが要り、初回は 1 時間ほどかかります）。
+- `cargo build --features llvm`：`libLLVM` を動的にリンクしてプロセス内に組み込みます（`llvm-18-dev` が必要。開発・テスト用）。
+- feature なし：PATH に `opt`（LLVM 18）があればそれを呼びます。
 
 ### Java のデコンパイル
 

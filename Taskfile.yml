@@ -105,6 +105,21 @@ tasks:
     cmds:
       - cargo build --release -p bunkai
 
+  llvm:build:
+    desc: "Build the static LLVM 18 libraries into .llvm/ (once; Windows, see ADR-0046). Not needed where LLVM_SYS_181_PREFIX is set"
+    cmds:
+      - '{{.PY}} tools/llvm/build.py'
+    vars:
+      PY: '{{if eq OS "windows"}}python{{else}}python3{{end}}'
+
+  build:llvm:
+    desc: Build the CLI / browser-mode server with LLVM linked in (release; needs no LLVM at run time)
+    deps: [ui, "llvm:build"]
+    env:
+      LLVM_SYS_181_PREFIX: '{{.LLVM_SYS_181_PREFIX | default (printf "%s/.llvm/18.1.8" (.ROOT_DIR | toSlash))}}'
+    cmds:
+      - cargo build --release -p bunkai --features llvm-static
+
   cli:
     desc: "Run the CLI: task cli -- info samples/hello_x64.elf"
     deps: [ui]
@@ -132,6 +147,15 @@ tasks:
     dir: app
     cmds:
       - bun run tauri build
+
+  app:build:llvm:
+    desc: Build the desktop app installers with LLVM linked in (needs no LLVM at run time)
+    deps: [install, emu:wasm, "llvm:build"]
+    dir: app
+    env:
+      LLVM_SYS_181_PREFIX: '{{.LLVM_SYS_181_PREFIX | default (printf "%s/.llvm/18.1.8" (.ROOT_DIR | toSlash))}}'
+    cmds:
+      - bun run tauri build -- --features llvm-static
 
   # --- checks ---
 
@@ -175,6 +199,22 @@ tasks:
       BUNKAI_EQUIV_CC: '{{.CC}}'
     cmds:
       - cargo test --locked -p bunkai --test equiv -- --nocapture
+
+  licenses:
+    desc: "Write THIRD_PARTY_LICENSES.md (needs cargo-about: cargo install cargo-about --locked --features cli)"
+    deps: [install]
+    cmds:
+      - '{{.PY}} tools/licenses/build.py'
+    vars:
+      PY: '{{if eq OS "windows"}}python{{else}}python3{{end}}'
+
+  licenses:check:
+    desc: Check that THIRD_PARTY_LICENSES.md is up to date
+    deps: [install]
+    cmds:
+      - '{{.PY}} tools/licenses/build.py --check'
+    vars:
+      PY: '{{if eq OS "windows"}}python{{else}}python3{{end}}'
 
   adr-check:
     desc: "Check docs/adr: numbering, titles, the index, and that Accepted records are unchanged since BASE (default origin/main; ADR-0001)"
