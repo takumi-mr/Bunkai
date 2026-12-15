@@ -25,6 +25,9 @@ struct Cli {
     /// Big endian for --raw
     #[arg(long, global = true)]
     big_endian: bool,
+    /// Settings file (default: bunkai.toml in the current directory, if there is one)
+    #[arg(long, global = true, value_name = "FILE")]
+    config: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -114,6 +117,8 @@ enum Cmd {
     Export { file: String },
     /// List the registered loader / architecture / analysis-pass plugins
     Plugins,
+    /// Show the pipeline that the settings (bunkai.toml) choose, and the passes it runs
+    Pipeline,
     /// Group related files (binary, libraries, debug files) and cache their analysis
     ///
     /// `serve` and `mcp` accept a project directory and open its first binary.
@@ -376,6 +381,24 @@ fn project(cmd: ProjectCmd, raw: RawOptions) -> Result<()> {
 use bunkai_service::project::{Project, Role};
 use bunkai_service::{RawOptions, parse_addr};
 use std::path::PathBuf;
+
+/// The pipeline the settings choose, and made the one that files are opened with: the file that
+/// `--config` names, or `bunkai.toml` in the current directory.
+fn load_settings(explicit: Option<&std::path::Path>) -> Result<bunkai_service::config::Pipeline> {
+    use bunkai_service::config::{Config, FILE_NAME};
+    let path = match explicit {
+        Some(p) => Some(p.to_path_buf()),
+        None => std::env::current_dir().ok().and_then(|d| Config::find(&d)),
+    };
+    let pipeline = match path {
+        Some(p) => Config::read(&p)
+            .and_then(|c| c.pipeline())
+            .map_err(|e| anyhow!("{FILE_NAME}: {e}"))?,
+        None => Default::default(),
+    };
+    bunkai_service::config::set(pipeline.clone());
+    Ok(pipeline)
+}
 
 fn analyze_file(path: &str, opts: &LoadOptions) -> Result<Program> {
     if matches!(opts.raw_arch, Some(bunkai_core::Arch::External(_))) {
@@ -683,6 +706,7 @@ fn main() -> Result<()> {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
     let cli = Cli::parse();
+    let settings = load_settings(cli.config.as_deref())?;
     let raw = RawOptions {
         arch: cli.raw.clone(),
         base: Some(cli.base.clone()),
@@ -690,6 +714,27 @@ fn main() -> Result<()> {
     };
     let opts = raw.to_load_options()?;
     match cli.cmd {
+        Cmd::Pipeline => {
+            let goals = settings
+                .goals(bunkai_core::PluginRegistry::global())
+                .map_err(anyhow::Error::msg)?;
+            let goals: Option<Vec<&str>> = goals
+                .as_ref()
+                .map(|g| g.iter().map(String::as_str).collect());
+            let passes: Vec<String> = bunkai_core::PluginRegistry::global()
+                .pipeline(goals.as_deref())
+                .map_err(anyhow::Error::msg)?
+                .iter()
+                .map(|p| p.info().name)
+                .collect();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "pipeline": settings,
+                    "runs": passes,
+                }))?
+            );
+        }
         Cmd::Project { cmd } => project(cmd, raw)?,
         Cmd::Mcp {
             file,

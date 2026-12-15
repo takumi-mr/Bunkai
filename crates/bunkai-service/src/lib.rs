@@ -13,6 +13,7 @@ use std::sync::{Arc, RwLock};
 use types::*;
 use utoipa::ToSchema;
 
+pub mod config;
 pub mod decompile;
 pub mod link;
 pub mod naming;
@@ -131,12 +132,21 @@ fn load_binary(name: &str, data: Vec<u8>, opts: &LoadOptions) -> Result<Binary> 
     .map_err(Error::bad)
 }
 
+/// Tells nothing of the passes.
+struct Quiet;
+impl bunkai_core::PassObserver for Quiet {}
+
 fn analyze_binary(bin: Binary) -> Result<Program> {
     let registry = bunkai_core::PluginRegistry::global();
     let job = progress::current();
+    let pipeline = config::pipeline();
+    let goals = pipeline.goals(registry).map_err(Error::bad)?;
+    let goals: Option<Vec<&str>> = goals
+        .as_ref()
+        .map(|g| g.iter().map(String::as_str).collect());
     let analyzed = match &job {
-        Some(pr) => Program::analyze_observed(bin, registry, pr.as_ref()),
-        None => Program::analyze(bin),
+        Some(pr) => Program::analyze_goals(bin, registry, goals.as_deref(), pr.as_ref()),
+        None => Program::analyze_goals(bin, registry, goals.as_deref(), &Quiet),
     };
     let mut p = analyzed.map_err(|e| {
         if let Some(pr) = &job {
@@ -145,7 +155,9 @@ fn analyze_binary(bin: Binary) -> Result<Program> {
         Error::bad(e)
     })?;
     let identify = |p: &mut Program| signatures::identify_builtin(p);
-    if let Some(pr) = &job {
+    if !pipeline.signatures {
+        // left out by the settings
+    } else if let Some(pr) = &job {
         pr.step(progress::SIGNATURES, || {
             identify(&mut p);
             Ok(())
@@ -440,10 +452,88 @@ impl Service {
         }
     }
 
+    /// The settings say that the decompiler does not work out what all functions share: each
+    /// function is decompiled alone.
+    fn leave_decompiler_alone(&self) {
+        let g = self
+            .inner
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(s) = g.as_ref()
+            && !decompile::is_java(&s.prog)
+            && s.prog.bin.wasm.is_none()
+            && let Ok(lang) = bunkai_lang::select(&s.prog, s.ann.lang.as_deref())
+        {
+            decompile::begin_background(&s.prog, lang);
+        }
+    }
+
+    /// The settings say that the decompiler is prepared before the file is shown: it is the last
+    /// step of opening it, and a request to stop ends it (the functions are then decompiled alone).
+    fn prepare_decompiler_now(&self) {
+        let lang = {
+            let g = self
+                .inner
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(s) = g.as_ref() else { return };
+            if decompile::is_java(&s.prog) || s.prog.bin.wasm.is_some() {
+                self.progress.skip(progress::DECOMPILE);
+                return;
+            }
+            match bunkai_lang::select(&s.prog, s.ann.lang.as_deref()) {
+                Ok(l) => l,
+                Err(_) => return,
+            }
+        };
+        self.progress.start(progress::DECOMPILE);
+        let started = std::time::Instant::now();
+        loop {
+            if self.progress.is_cancelled() {
+                // not worked out: each function is decompiled alone from now on
+                self.progress.fail(bunkai_core::CANCELLED);
+                if let Some(s) = self
+                    .inner
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                {
+                    decompile::begin_background(&s.prog, lang);
+                }
+                return;
+            }
+            let step = {
+                let g = self
+                    .inner
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some(s) = g.as_ref() else { return };
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    decompile::advance(&s.prog, lang)
+                }))
+            };
+            match step {
+                Ok(decompile::Advance::More(done, total)) => {
+                    self.progress
+                        .progress(progress::DECOMPILE, done as u64, total as u64);
+                }
+                _ => {
+                    self.progress.finish(progress::DECOMPILE, started.elapsed());
+                    return;
+                }
+            }
+        }
+    }
+
     /// Work the decompiler's whole-program analysis out, chunk after chunk, on a thread of
     /// its own that holds the program only for one chunk at a time. Requests that come
     /// before it is ready decompile the function alone.
     fn start_background(&self) {
+        match config::pipeline().decompile {
+            config::Decompile::Off => return self.leave_decompiler_alone(),
+            config::Decompile::Lazy => return,
+            config::Decompile::Background | config::Decompile::Eager => {}
+        }
         if !self.background {
             return;
         }
@@ -517,7 +607,7 @@ impl Service {
     pub(crate) fn open_job(&self, label: &str) -> progress::Job {
         self.progress.begin(
             label,
-            progress::opening_nodes(bunkai_core::PluginRegistry::global()),
+            progress::opening_nodes(bunkai_core::PluginRegistry::global(), &config::pipeline()),
         )
     }
 
@@ -557,7 +647,11 @@ impl Service {
         }
         let v = s.summary();
         *self.inner.write().unwrap() = Some(s);
-        self.start_background();
+        if config::pipeline().decompile == config::Decompile::Eager {
+            self.prepare_decompiler_now();
+        } else {
+            self.start_background();
+        }
         // the caller sets the package again when the file is one
         self.set_package(None);
         v

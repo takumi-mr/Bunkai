@@ -384,7 +384,10 @@ pub fn editing_nodes(registry: &PluginRegistry, label: &str) -> Vec<PipelineNode
 
 /// The steps of opening a file: reading it, the passes of the registry in the order they
 /// run (each after the passes that give what it needs), and the matching of library code.
-pub fn opening_nodes(registry: &PluginRegistry) -> Vec<PipelineNode> {
+pub fn opening_nodes(
+    registry: &PluginRegistry,
+    pipeline: &crate::config::Pipeline,
+) -> Vec<PipelineNode> {
     let node = |id: &str, label: &str, kind, requires: Vec<String>| PipelineNode {
         id: id.to_string(),
         label: label.to_string(),
@@ -396,7 +399,11 @@ pub fn opening_nodes(registry: &PluginRegistry) -> Vec<PipelineNode> {
         requires,
     };
     let mut out = vec![node(LOAD, "load", PipelineKind::Load, vec![])];
-    let passes = registry.pipeline(None).unwrap_or_default();
+    let goals = pipeline.goals(registry).ok().flatten();
+    let goals: Option<Vec<&str>> = goals
+        .as_ref()
+        .map(|g| g.iter().map(String::as_str).collect());
+    let passes = registry.pipeline(goals.as_deref()).unwrap_or_default();
     for pass in &passes {
         let name = pass.info().name;
         let mut requires: Vec<String> = pass
@@ -422,16 +429,32 @@ pub fn opening_nodes(registry: &PluginRegistry) -> Vec<PipelineNode> {
         .filter(|n| n.kind == PipelineKind::Pass)
         .map(|n| n.id.clone())
         .collect();
-    out.push(node(
-        SIGNATURES,
-        "signatures",
-        PipelineKind::Pass,
-        if last.is_empty() {
-            vec![LOAD.to_string()]
+    let last = if last.is_empty() {
+        vec![LOAD.to_string()]
+    } else {
+        last
+    };
+    if pipeline.signatures {
+        out.push(node(
+            SIGNATURES,
+            "signatures",
+            PipelineKind::Pass,
+            last.clone(),
+        ));
+    }
+    if pipeline.decompile == crate::config::Decompile::Eager {
+        let after = if pipeline.signatures {
+            vec![SIGNATURES.to_string()]
         } else {
             last
-        },
-    ));
+        };
+        out.push(node(
+            DECOMPILE,
+            "decompiler",
+            PipelineKind::Decompile,
+            after,
+        ));
+    }
     out
 }
 
@@ -440,7 +463,10 @@ mod tests {
     use super::*;
 
     fn nodes() -> Vec<PipelineNode> {
-        opening_nodes(PluginRegistry::global())
+        opening_nodes(
+            PluginRegistry::global(),
+            &crate::config::Pipeline::default(),
+        )
     }
 
     fn status(p: &Progress, id: &str) -> PipelineStatus {

@@ -412,7 +412,15 @@ impl Project {
             bin.attach_debug_file(bytes)
                 .map_err(|err| Error::bad(err.to_string()))?;
         }
+        // the results of a pipeline with passes left out are not what a cache stands for
+        let complete = crate::config::pipeline().is_complete();
+        if require_cache && !complete {
+            return Err(Error::bad(
+                "a project keeps the results of every pass: do not choose `passes` in bunkai.toml",
+            ));
+        }
         let cache_path = match self.cache_dir() {
+            _ if !complete => None,
             Ok(dir) => Some(dir.join(format!("{}.analysis.msgpack", e.id))),
             Err(error) if require_cache => return Err(error),
             Err(_) => None,

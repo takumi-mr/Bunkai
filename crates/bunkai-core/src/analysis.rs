@@ -279,9 +279,48 @@ impl Program {
         registry: &PluginRegistry,
         observer: &dyn PassObserver,
     ) -> Result<Program, String> {
+        Program::analyze_goals(bin, registry, None, observer)
+    }
+
+    /// [`Program::analyze_observed`] with only the passes that the artifacts `goals` need (all
+    /// passes when `None`).
+    pub fn analyze_goals(
+        bin: Binary,
+        registry: &PluginRegistry,
+        goals: Option<&[&str]>,
+        observer: &dyn PassObserver,
+    ) -> Result<Program, String> {
         let mut p = Program::new(bin, registry)?;
-        p.run_passes_observed(registry, None, observer)?;
+        p.run_passes_observed(registry, goals, observer)?;
         Ok(p)
+    }
+
+    /// The artifacts that the passes called `names` provide. A name that no pass has is an error.
+    pub fn artifacts_of(
+        registry: &PluginRegistry,
+        names: &[String],
+    ) -> Result<Vec<String>, String> {
+        let mut out: Vec<String> = vec![];
+        for name in names {
+            let pass = registry
+                .passes()
+                .iter()
+                .find(|p| p.info().name == *name)
+                .ok_or_else(|| {
+                    let known: Vec<String> =
+                        registry.passes().iter().map(|p| p.info().name).collect();
+                    format!(
+                        "no pass named `{name}` (the passes are {})",
+                        known.join(", ")
+                    )
+                })?;
+            for a in pass.provides() {
+                if !out.iter().any(|x| x == a) {
+                    out.push(a.to_string());
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// An unanalyzed program (strings extracted, nothing else).
@@ -425,16 +464,22 @@ impl Program {
         observer: &dyn PassObserver,
     ) -> Result<Vec<String>, String> {
         let stale = Program::dependents(registry, artifact);
+        // only what was made before is made again: a pass that was left out stays out
+        let mut goals: Vec<String> = vec![];
         for pass in registry.passes() {
             if stale.contains(&pass.info().name) {
                 for a in pass.provides() {
+                    if self.artifacts.has(a) {
+                        goals.push(a.to_string());
+                    }
                     self.artifacts.invalidate(a);
                 }
             }
         }
         self.artifacts.clear_shared();
         let before = self.pass_times.len();
-        self.run_passes_observed(registry, None, observer)?;
+        let goals: Vec<&str> = goals.iter().map(String::as_str).collect();
+        self.run_passes_observed(registry, Some(&goals), observer)?;
         Ok(self.pass_times[before..]
             .iter()
             .map(|(n, _)| n.clone())

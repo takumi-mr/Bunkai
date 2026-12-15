@@ -547,6 +547,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "tempfile",
+ "toml",
  "utoipa",
  "wasmparser",
  "wat",
