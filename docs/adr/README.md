@@ -61,3 +61,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0039](0039-prepare-the-decompiler-in-the-background.md) | Prepare the decompiler for the whole program in the background | Accepted |
 | [0040](0040-edit-functions-and-run-only-the-passes-that-depend-on-them.md) | Edit functions, and run only the passes that depend on them | Accepted |
 | [0041](0041-stop-a-long-scan-and-keep-what-it-found.md) | Stop a long scan, and keep what it found | Accepted |
+| [0042](0042-choose-the-pipeline-in-bunkai-toml.md) | Choose the pipeline in bunkai.toml | Accepted |

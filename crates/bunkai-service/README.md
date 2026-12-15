@@ -33,6 +33,10 @@ GUI と MCP は `Service` のメソッドを使い、CLI の一部は同じク�
 
 - 脆弱性スキャンも `scan` ノードとして進捗を出し、中断できます。中断したスキャンはエラーにせず、見終えた関数の結果を `stopped: true` で返します（[ADR-0041](../../docs/adr/0041-stop-a-long-scan-and-keep-what-it-found.md)）。
 
+### パイプラインの設定
+
+- `bunkai.toml`（カレントディレクトリ、または `--config`）の `[pipeline]` で、開くときに走らせるものを選びます（`profile = "fast" | "standard" | "full"`、`passes`、`signatures`、`decompile = "off" | "lazy" | "background" | "eager"`）。読み込みは [config.rs](src/config.rs)、`config::set` で一度だけ決め、`analyze_binary` とサービスが参照します。`passes` を指定したときは、プロジェクトの解析キャッシュを使いません（[ADR-0042](../../docs/adr/0042-choose-the-pipeline-in-bunkai-toml.md)）。
+
 ### デコンパイラの準備
 
 - 全関数から求める共有の情報（構造体・戻り値の型）は、`with_background_decompile` で作った `Service`（サーバーとデスクトップアプリ）ではファイルを開いた後に裏のスレッドで 64 関数ずつ進めます。その間のデコンパイルは関数ごとの経路で答えるので、最初の関数を待たせません。終わると共有の情報を使います。
