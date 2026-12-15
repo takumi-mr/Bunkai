@@ -747,6 +747,8 @@ pub struct VulnReport {
     pub rules: Vec<VulnRule>,
     pub analyzed_functions: usize,
     pub optimized_ir: bool,
+    /// the scan was stopped before every function was looked at
+    pub stopped: bool,
 }
 
 /// What kind of step a node of the pipeline is.

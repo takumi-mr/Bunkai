@@ -1203,6 +1203,8 @@ export interface components {
             findings: components["schemas"]["VulnFinding"][];
             optimized_ir: boolean;
             rules: components["schemas"]["VulnRule"][];
+            /** @description the scan was stopped before every function was looked at */
+            stopped: boolean;
         };
         VulnRule: {
             /** @description e.g. `CWE-134` */

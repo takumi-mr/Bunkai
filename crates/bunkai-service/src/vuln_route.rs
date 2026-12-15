@@ -118,6 +118,7 @@ impl Stage<Request> for Collect {
                 rules: cx.rules.iter().map(|r| r.meta.clone()).collect(),
                 analyzed_functions: 0,
                 optimized_ir: false,
+                stopped: false,
             },
         );
         Ok(())
@@ -198,6 +199,8 @@ pub struct ProgramScan {
     pub raw_ir: bool,
     /// also run the rules for decompiled code, which decompile every function
     pub decompiled: bool,
+    /// told how far the scan is, and asked whether to stop
+    pub observer: Option<bunkai_vuln::Observer>,
 }
 
 struct ProgramRequest<'a> {
@@ -225,6 +228,7 @@ impl Stage<ProgramRequest<'_>> for IrScan {
             cwe: cx.opts.cwe,
             lang: cx.opts.lang.clone(),
             raw_ir: cx.opts.raw_ir,
+            observer: cx.opts.observer.clone(),
         };
         store.put(IR_FINDINGS, bunkai_vuln::scan(cx.p, &o)?);
         Ok(())
@@ -249,6 +253,7 @@ impl Stage<ProgramRequest<'_>> for RecoveredScanStage {
             min_confidence: cx.opts.min_confidence,
             cwe: cx.opts.cwe,
             target: cx.opts.target,
+            observer: cx.opts.observer.clone(),
         };
         store.put(RECOVERED_FINDINGS, scan_decompiled(cx.p, lang, &o));
         Ok(())
@@ -276,6 +281,7 @@ impl Stage<ProgramRequest<'_>> for Merge {
                 out.findings.extend(r.findings.iter().cloned());
                 out.analyzed_functions += r.analyzed_functions;
                 out.optimized_ir |= r.optimized_ir;
+                out.stopped |= r.stopped;
                 for m in &r.rules {
                     if !out.rules.iter().any(|x| x.id == m.id) {
                         out.rules.push(m.clone());
@@ -358,6 +364,7 @@ pub struct RecoveredScan {
     pub cwe: Option<u32>,
     /// scan only the function that contains this address
     pub target: Option<u64>,
+    pub observer: Option<bunkai_vuln::Observer>,
 }
 
 /// Scans the decompiled code of every function with the rules for decompiled code ([ADR-0037]).
@@ -386,9 +393,19 @@ pub fn scan_decompiled(
             .filter(|f| f.thunk_of.is_none())
             .collect(),
     };
+    let looked = std::sync::atomic::AtomicUsize::new(0);
+    let stopped = std::sync::atomic::AtomicBool::new(false);
     let per: Vec<(bool, Vec<Finding>)> = funcs
         .par_iter()
         .map(|f| {
+            if let Some(o) = &opts.observer {
+                if o.0.cancelled() {
+                    stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+                    return (false, vec![]);
+                }
+                let n = looked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                o.0.done(n, funcs.len());
+            }
             match catch_unwind(AssertUnwindSafe(|| {
                 crate::decompile::recovered_findings(p, f, lang)
             })) {
@@ -414,6 +431,7 @@ pub fn scan_decompiled(
         rules: bunkai_vuln::recovered::rules(),
         analyzed_functions: analyzed,
         optimized_ir: false,
+        stopped: stopped.load(std::sync::atomic::Ordering::SeqCst),
     }
 }
 

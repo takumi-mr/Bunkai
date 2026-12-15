@@ -31,6 +31,8 @@ GUI と MCP は `Service` のメソッドを使い、CLI の一部は同じク�
 - [progress.rs](src/progress.rs) の `Progress` が、ファイルを開く間のノード（`load`、パスごと、`signatures`）の状態と所要時間を持ちます。`GET /api/pipeline` が読み、`POST /api/pipeline/cancel` が中断を求めます。どちらもセッションのロックを取らないので、開く処理の最中にも答えます。
 - 中断はパスの境目で効きます（`bunkai-core` の `PassObserver`）。中断された開く処理は `cancelled` のエラーで終わります（[ADR-0038](../../docs/adr/0038-show-the-analysis-as-a-pipeline-with-progress-and-cancel.md)）。
 
+- 脆弱性スキャンも `scan` ノードとして進捗を出し、中断できます。中断したスキャンはエラーにせず、見終えた関数の結果を `stopped: true` で返します（[ADR-0041](../../docs/adr/0041-stop-a-long-scan-and-keep-what-it-found.md)）。
+
 ### デコンパイラの準備
 
 - 全関数から求める共有の情報（構造体・戻り値の型）は、`with_background_decompile` で作った `Service`（サーバーとデスクトップアプリ）ではファイルを開いた後に裏のスレッドで 64 関数ずつ進めます。その間のデコンパイルは関数ごとの経路で答えるので、最初の関数を待たせません。終わると共有の情報を使います。

@@ -3433,7 +3433,8 @@
           "findings",
           "rules",
           "analyzed_functions",
-          "optimized_ir"
+          "optimized_ir",
+          "stopped"
         ],
         "properties": {
           "analyzed_functions": {
@@ -3454,6 +3455,10 @@
             "items": {
               "$ref": "#/components/schemas/VulnRule"
             }
+          },
+          "stopped": {
+            "type": "boolean",
+            "description": "the scan was stopped before every function was looked at"
           }
         }
       },

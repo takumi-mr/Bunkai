@@ -1,6 +1,7 @@
 mod server;
 
 mod batch;
+mod interrupt;
 mod wasm_plugins;
 
 use anyhow::{Result, anyhow};
@@ -880,9 +881,16 @@ fn main() -> Result<()> {
                     lang: Some(lang.id().to_string()),
                     raw_ir,
                     decompiled,
+                    observer: Some(bunkai_vuln::Observer(interrupt::watch())),
                 },
             )
             .map_err(anyhow::Error::msg)?;
+            if report.stopped {
+                eprintln!(
+                    "stopped: the report has the {} functions that were looked at",
+                    report.analyzed_functions
+                );
+            }
             match format.as_str() {
                 "json" => println!("{}", serde_json::to_string_pretty(&report)?),
                 "sarif" => println!("{}", bunkai_vuln::to_sarif_string(&report, &file)),

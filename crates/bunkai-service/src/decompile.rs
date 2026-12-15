@@ -373,6 +373,28 @@ struct Build {
     plain: HashMap<u64, Vec<ast::Function>>,
 }
 
+/// The threads that work out the whole program, apart from the global pool.
+fn work_pool() -> &'static rayon::ThreadPool {
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .thread_name(|i| format!("bunkai-whole-{i}"))
+            .build()
+            .expect("a thread pool")
+    })
+}
+
+/// Run `f` on the threads of the work's own pool, and wait for it without taking up other work.
+/// A rayon worker that waits for another pool takes up tasks of its own pool meanwhile, so the
+/// wait is made on a thread of the standard library.
+fn in_work_pool<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    std::thread::scope(|s| {
+        s.spawn(|| work_pool().install(f))
+            .join()
+            .unwrap_or_else(|e| std::panic::resume_unwind(e))
+    })
+}
+
 /// How far [`advance`] got.
 pub enum Advance {
     /// functions done of the total
@@ -457,9 +479,13 @@ impl Analysis {
                 .filter_map(|a| p.functions.get(a))
                 .collect();
             b.next = end;
-            // LLVM takes most of the time and each function is independent: all cores
-            chunk.par_iter().for_each(|f| {
-                let _ = catch_unwind(AssertUnwindSafe(|| self.module(p, f, lang)));
+            // LLVM takes most of the time and each function is independent: all cores. The
+            // pool is the work's own: a thread of the global pool that waits here, with the lock
+            // of the whole held, would take up a task that asks for the whole, and wait for itself.
+            in_work_pool(|| {
+                chunk.par_iter().for_each(|f| {
+                    let _ = catch_unwind(AssertUnwindSafe(|| self.module(p, f, lang)));
+                })
             });
             // The options are decided one function after the other, as they depend on
             // what was decided before; decompiling with them is independent.
@@ -471,13 +497,15 @@ impl Analysis {
                         .and_then(Result::ok)
                 })
                 .collect();
-            let done: Vec<Option<Vec<ast::Function>>> = jobs
-                .into_par_iter()
-                .map(|job| {
-                    let (module, o) = job?;
-                    catch_unwind(AssertUnwindSafe(|| decompile_module(p, lang, &module, &o))).ok()
-                })
-                .collect();
+            let done: Vec<Option<Vec<ast::Function>>> = in_work_pool(|| {
+                jobs.into_par_iter()
+                    .map(|job| {
+                        let (module, o) = job?;
+                        catch_unwind(AssertUnwindSafe(|| decompile_module(p, lang, &module, &o)))
+                            .ok()
+                    })
+                    .collect()
+            });
             for (f, fs) in chunk.iter().zip(done) {
                 let Some(d) = fs.as_ref().and_then(|fs| fs.first()) else {
                     continue;

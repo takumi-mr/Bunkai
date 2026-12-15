@@ -206,9 +206,32 @@ pub struct RuleMeta {
     pub description: String,
 }
 
+/// Told how far a long scan is, and able to stop it. A scan that is stopped keeps what it found
+/// in the functions it had done (see [`Report::stopped`]).
+pub trait ScanObserver: Send + Sync {
+    /// `done` of `total` functions were looked at.
+    fn done(&self, _done: usize, _total: usize) {}
+    /// The scan should end: the functions that have not begun are left out.
+    fn cancelled(&self) -> bool {
+        false
+    }
+}
+
+/// A [`ScanObserver`] in the options of a scan.
+#[derive(Clone)]
+pub struct Observer(pub Arc<dyn ScanObserver>);
+
+impl std::fmt::Debug for Observer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Observer")
+    }
+}
+
 /// Filtering and IR preparation options for a vulnerability scan.
 #[derive(Debug, Clone, Default)]
 pub struct ScanOptions {
+    /// told of the progress, and asked whether to stop
+    pub observer: Option<Observer>,
     /// Scan only the function containing this address (`None`: whole binary).
     pub target: Option<u64>,
     /// Discard findings with `confidence < min_confidence`.
@@ -228,6 +251,9 @@ pub struct Report {
     pub rules: Vec<RuleMeta>,
     pub analyzed_functions: usize,
     pub optimized_ir: bool,
+    /// the scan was stopped before it looked at every function
+    #[serde(default)]
+    pub stopped: bool,
 }
 
 /// Parse `"134"` or `"CWE-134"` (case-insensitive) into `134`.
@@ -547,6 +573,7 @@ impl Scanner {
         let mut findings = Vec::new();
         let mut analyzed_functions = 0usize;
         let mut used_opt = false;
+        let stopped = std::sync::atomic::AtomicBool::new(false);
 
         if !matches!(prog.bin.info.arch, Arch::Jvm | Arch::Unknown) {
             // not the optimized module that the decompiler keeps: it is made with the built-in
@@ -559,9 +586,20 @@ impl Scanner {
             };
 
             // one function after the other would wait for `opt` each time: all cores share them
+            let looked = std::sync::atomic::AtomicUsize::new(0);
+            let total = candidates.len();
+            let stop = || opts.observer.as_ref().is_some_and(|o| o.0.cancelled());
             let per_function: Vec<Option<(bool, Vec<Finding>)>> = candidates
                 .par_iter()
                 .map(|f| {
+                    if stop() {
+                        stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+                        return None;
+                    }
+                    let n = looked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    if let Some(o) = &opts.observer {
+                        o.0.done(n, total);
+                    }
                     let (ir_text, is_opt, frame_entry) =
                         if let Some(cached) = pre_opt.and_then(|m| m.0.get(&f.addr)) {
                             (cached.clone(), true, None)
@@ -613,6 +651,7 @@ impl Scanner {
             rules: self.rules(),
             analyzed_functions,
             optimized_ir: used_opt,
+            stopped: stopped.load(std::sync::atomic::Ordering::SeqCst),
         })
     }
 }
@@ -833,6 +872,43 @@ mod tests {
         let bin =
             Binary::load(path, std::fs::read(path).unwrap(), &LoadOptions::default()).unwrap();
         Program::analyze(bin).unwrap()
+    }
+
+    struct Count {
+        seen: std::sync::atomic::AtomicUsize,
+        stop_after: usize,
+    }
+    impl ScanObserver for Count {
+        fn done(&self, _: usize, _: usize) {
+            self.seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        fn cancelled(&self) -> bool {
+            self.seen.load(std::sync::atomic::Ordering::SeqCst) >= self.stop_after
+        }
+    }
+
+    #[test]
+    fn a_scan_that_is_stopped_keeps_what_it_looked_at() {
+        let prog = sample_program();
+        let scan = |stop_after| {
+            let watch = Arc::new(Count {
+                seen: Default::default(),
+                stop_after,
+            });
+            let o = ScanOptions {
+                observer: Some(Observer(watch.clone())),
+                ..Default::default()
+            };
+            (Scanner::builtin().scan(&prog, &o).unwrap(), watch)
+        };
+        // asked to stop before the first function: nothing was looked at
+        let (r, watch) = scan(0);
+        assert!(r.stopped && r.analyzed_functions == 0 && r.findings.is_empty());
+        assert_eq!(watch.seen.load(std::sync::atomic::Ordering::SeqCst), 0);
+        // never asked: all of them, and the progress was told for each
+        let (r, watch) = scan(usize::MAX);
+        assert!(!r.stopped);
+        assert!(watch.seen.load(std::sync::atomic::Ordering::SeqCst) >= r.analyzed_functions);
     }
 
     #[test]
