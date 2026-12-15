@@ -1,0 +1,26 @@
+@name musl
+@version 1.2.5
+@description musl libc 1.2.5, LP64 AArch64
+@os linux
+@arch arm64
+
+// filled in by stat, fstat and lstat; the same layout as glibc on AArch64. The offsets
+// come from the `struct stat` of the Alpine 3.20 aarch64 headers, read at compile time
+struct stat 128
+0 st_dev : dev_t
+8 st_ino : ino_t
+16 st_mode : mode_t
+20 st_nlink : nlink_t
+24 st_uid : uid_t
+28 st_gid : gid_t
+32 st_rdev : dev_t
+40 __pad : unsigned long
+48 st_size : off_t
+56 st_blksize : blksize_t
+60 __pad2 : int
+64 st_blocks : blkcnt_t
+72 st_atim : struct timespec
+88 st_mtim : struct timespec
+104 st_ctim : struct timespec
+120 __unused0 : unsigned
+124 __unused1 : unsigned

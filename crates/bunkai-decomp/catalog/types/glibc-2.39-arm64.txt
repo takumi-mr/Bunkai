@@ -1,0 +1,27 @@
+@name glibc
+@version 2.39
+@since 2.27
+@description GNU C library 2.39, LP64 AArch64 (the generic kernel layout)
+@os linux
+@arch arm64
+
+// filled in by stat, fstat and lstat; the same offsets and size (128) on glibc 2.27, 2.31,
+// 2.36 and 2.39, measured with offsetof (cross compiler, run under qemu-user)
+struct stat 128
+0 st_dev : dev_t
+8 st_ino : ino_t
+16 st_mode : mode_t
+20 st_nlink : nlink_t
+24 st_uid : uid_t
+28 st_gid : gid_t
+32 st_rdev : dev_t
+40 __pad1 : unsigned long
+48 st_size : off_t
+56 st_blksize : blksize_t
+60 __pad2 : int
+64 st_blocks : blkcnt_t
+72 st_atim : struct timespec
+88 st_mtim : struct timespec
+104 st_ctim : struct timespec
+120 __glibc_reserved0 : int
+124 __glibc_reserved1 : int
