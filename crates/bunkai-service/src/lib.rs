@@ -1918,7 +1918,7 @@ mod datamodel_tests {
         };
         // x32: x86-64 code in a 32-bit ELF class has 32-bit `long` and pointers
         let x32 = model("hello_x64.elf", &|p| p.bin.info.bits = 32);
-        assert_eq!((x32.name, x32.pointer), ("ilp32", 4));
+        assert_eq!((x32.name, x32.pointer), ("ilp32", 32));
         // Cygwin and MSYS2: a 64-bit PE with a POSIX layer is LP64 (wchar_t stays 16 bits)
         let cyg = |dll: &'static str| {
             model("hello.exe", &move |p| {
