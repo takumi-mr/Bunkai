@@ -565,6 +565,17 @@ impl Service {
         self.inner.read().map(|g| g.is_some()).unwrap_or(false)
     }
 
+    /// The exploit mitigations (`checksec`) of the opened executable, read from its headers
+    /// and symbols. A file without that notion (raw code, Java, DEX, WebAssembly) is an
+    /// error.
+    pub fn protections(&self) -> Result<Protections> {
+        self.read(|s| {
+            bunkai_core::protections::scan(&s.prog.bin.data)
+                .map(Protections::from)
+                .map_err(|e| Error::bad(e.to_string()))
+        })
+    }
+
     pub fn info(&self) -> Result<Info> {
         self.read(|s| {
             let p = &s.prog;

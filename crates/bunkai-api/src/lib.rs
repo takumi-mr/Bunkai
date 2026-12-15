@@ -234,6 +234,12 @@ async fn info(State(s): State<St>) -> Reply<Info> {
     blocking(move || s.svc.info()).await
 }
 
+#[utoipa::path(get, path = "/api/protections", operation_id = "protections",
+    responses((status = 200, body = Protections), (status = "default", body = ErrorBody)))]
+async fn protections(State(s): State<St>) -> Reply<Protections> {
+    reply(s.svc.protections())
+}
+
 #[utoipa::path(get, path = "/api/functions", operation_id = "functions",
     responses((status = 200, body = Vec<FuncSummary>), (status = "default", body = ErrorBody)))]
 async fn functions(State(s): State<St>) -> Reply<Vec<FuncSummary>> {
@@ -544,6 +550,7 @@ fn routes(desktop: bool) -> OpenApiRouter<St> {
         .routes(routes!(functions))
         .routes(routes!(function))
         .routes(routes!(decompile))
+        .routes(routes!(protections))
         .routes(routes!(vulns))
         .routes(routes!(vulns_sarif))
         .routes(routes!(symbols))

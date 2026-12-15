@@ -90,6 +90,15 @@ enum Cmd {
         #[arg(long, default_value = "auto")]
         lang: String,
     },
+    /// Show the exploit mitigations of an executable, as `checksec` does: NX, PIE, RELRO,
+    /// stack canary, FORTIFY_SOURCE, RPATH and CET / BTI for ELF; ASLR, DEP, CFG, /GS and
+    /// SafeSEH for PE; PIE, NX, canary and code signature for Mach-O
+    Checksec {
+        file: String,
+        /// output: text or json
+        #[arg(long, default_value = "text")]
+        format: String,
+    },
     /// List strings
     Strings {
         file: String,
@@ -1068,6 +1077,20 @@ fn main() -> Result<()> {
                     "{:>#14x}  {:<8} {:<16} {:?}",
                     s.addr, s.encoding, s.section, s.value
                 );
+            }
+        }
+        Cmd::Checksec { file, format } => {
+            let data = std::fs::read(&file).map_err(|e| anyhow!("reading {file}: {e}"))?;
+            let report =
+                bunkai_core::protections::scan(&data).map_err(|e| anyhow!("{file}: {e}"))?;
+            match format.as_str() {
+                "json" => println!("{}", serde_json::to_string_pretty(&report)?),
+                "text" => {
+                    println!("File:   {file}");
+                    println!("Format: {}", report.format);
+                    print!("{}", report.to_text());
+                }
+                other => return Err(anyhow!("unknown format `{other}` (text, json)")),
             }
         }
         Cmd::Imports { file } => {

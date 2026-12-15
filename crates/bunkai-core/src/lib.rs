@@ -14,6 +14,7 @@ pub mod loader;
 pub mod loaders;
 pub mod passes;
 pub mod plugin;
+pub mod protections;
 pub mod signature;
 pub mod strings;
 
