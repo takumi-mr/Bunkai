@@ -41,6 +41,7 @@ export const en = {
     exports: "Exports",
     strings: "Strings",
     sections: "Sections",
+    protections: "Protections",
     vulns: "Vulnerabilities",
     inspector: "Inspector",
   },
@@ -144,6 +145,15 @@ export const en = {
     open: "Open workspace…",
     recent: "Recent",
     failed: "failed: {{message}}",
+  },
+  protections: {
+    loading: "Loading…",
+    enabled: "Enabled",
+    partial: "Partial",
+    disabled: "Disabled",
+    not_applicable: "N/A",
+    unknown: "Unknown",
+    empty: "No checks available",
   },
   vulns: {
     scan: "Scan",

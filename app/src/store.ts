@@ -15,7 +15,7 @@ import type {
 } from "./types";
 import { hex } from "./util";
 
-export type LeftTab = "functions" | "imports" | "exports" | "strings" | "sections" | "vulns";
+export type LeftTab = "functions" | "imports" | "exports" | "strings" | "sections" | "vulns" | "protections";
 export type CenterTab = "listing" | "decompile" | "graph" | "callgraph" | "hex";
 
 interface PromptState {

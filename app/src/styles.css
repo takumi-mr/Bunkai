@@ -13,11 +13,12 @@ input:focus, select:focus { outline: 1px solid var(--acc); }
 a { color: var(--acc); cursor: pointer; }
 .dim { color: var(--dim); }
 #app { display: grid; grid-template-rows: 38px 1fr 22px; height: 100%; }
-header { display: flex; align-items: center; gap: 8px; padding: 0 10px; background: var(--bg2); border-bottom: 1px solid var(--line); }
+header { display: flex; min-width: 0; align-items: center; gap: 8px; padding: 0 10px; background: var(--bg2); border-bottom: 1px solid var(--line); }
+header button { white-space: nowrap; }
 header .logo { display: flex; align-items: center; gap: 6px; font-weight: 700; letter-spacing: .5px; color: var(--acc); }
 header .file { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40vw; }
 .sp { flex: 1; }
-.goto { width: 220px; font-family: var(--mono); }
+.goto { width: 220px; min-width: 8ch; font-family: var(--mono); }
 main { display: grid; min-height: 0; }
 .splitter { background: var(--line); cursor: col-resize; }
 .splitter:hover { background: var(--acc); }
@@ -166,7 +167,7 @@ header button.on { border-color: var(--acc); color: var(--acc); }
 
 /* vulnerability scan */
 .vbar { display: flex; gap: 4px; padding: 6px 6px 0; flex: none; flex-wrap: wrap; }
-.vbar select { min-width: 0; flex: 1; }
+.vbar select { min-width: 0; flex: 1 1 auto; }
 .vsum { padding: 2px 8px; color: var(--dim); font-size: 12px; flex: none; }
 .vlist { font-family: inherit; }
 .vitem { display: grid; grid-template-columns: auto auto auto 1fr; gap: 2px 8px; padding: 3px 8px; cursor: pointer; border-bottom: 1px solid var(--line); align-items: baseline; }
@@ -213,3 +214,10 @@ header button.on { border-color: var(--acc); color: var(--acc); }
 .pl-node.pending { opacity: .6; }
 .spinner.small { width: 10px; height: 10px; border-width: 2px; flex: none; }
 .badge { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; color: var(--acc); }
+
+.protections { overflow: auto; overflow-wrap: anywhere; }
+.protections > div { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.protections .dim { grid-column: 1 / -1; }
+.protections .enabled { color: var(--green); }
+.protections .partial { color: var(--yellow); }
+.protections .disabled { color: var(--red); }

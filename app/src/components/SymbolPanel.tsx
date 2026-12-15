@@ -3,6 +3,7 @@ import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useStore, type LeftTab } from "../store";
 import { big } from "../util";
+import { ProtectionsPanel } from "./ProtectionsPanel";
 import { VulnPanel } from "./VulnPanel";
 
 interface Col {
@@ -20,7 +21,7 @@ interface Row {
   prov?: boolean;
 }
 
-const TABS: LeftTab[] = ["functions", "imports", "exports", "strings", "sections", "vulns"];
+const TABS: LeftTab[] = ["functions", "imports", "exports", "strings", "sections", "vulns", "protections"];
 
 export function SymbolPanel() {
   const { t, i18n } = useTranslation();
@@ -125,6 +126,7 @@ export function SymbolPanel() {
             .map(s => ({ key: s.addr + s.name, go: s.addr, cells: [s.name, s.addr, String(s.size), s.perm] })),
         };
       // the findings have a panel of their own
+      case "protections":
       case "vulns":
         return { cols: [], rows: [] };
     }
@@ -161,6 +163,8 @@ export function SymbolPanel() {
       </div>
       {ltab === "vulns" ? (
         <VulnPanel />
+      ) : ltab === "protections" ? (
+        <ProtectionsPanel />
       ) : (
         <>
           <input

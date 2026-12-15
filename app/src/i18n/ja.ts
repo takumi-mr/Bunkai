@@ -42,6 +42,7 @@ export const ja: typeof en = {
     exports: "エクスポート",
     strings: "文字列",
     sections: "セクション",
+    protections: "防御機構",
     vulns: "脆弱性",
     inspector: "インスペクタ",
   },
@@ -145,6 +146,15 @@ export const ja: typeof en = {
     open: "ワークスペースを開く…",
     recent: "最近使ったもの",
     failed: "失敗：{{message}}",
+  },
+  protections: {
+    loading: "取得中…",
+    enabled: "有効",
+    partial: "一部有効",
+    disabled: "無効",
+    not_applicable: "対象外",
+    unknown: "不明",
+    empty: "判定項目がありません",
   },
   vulns: {
     scan: "スキャン",

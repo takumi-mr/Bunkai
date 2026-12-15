@@ -244,8 +244,6 @@
 
 ### ネイティブ（LLVM IR）
 
-- [ ] 🟢 脆弱性の GUI（`VulnPanel.tsx`）をブラウザで表示して確認する
-  - 申し送り：型チェック・lint・ビルドと、`/api/vulns` の応答は確認した。画面のレイアウトと色はまだ見ていない
 - [ ] 🟢 脆弱性の GUI の拡充：デコンパイル表示の該当行の印、関数を対象にしたスキャン（`target`）、改名後の一覧の更新、SARIF の書き出し、結果の保存（`*.bunkai.json`）
 - [ ] 🟡 評価：NIST Juliet C/C++ 本体で実行して、CWE ごとの数字を `docs/` か README に載せる
   - 申し送り：今はリポジトリの小さなスイート（`samples/vuln_eval`、23 ケース）でしか測っていない。本体は入っていないので、取得して `bunkai vuln-eval <dir>` を実行する。複数ファイルのケース（`a` `b` のような接尾辞）のビルドと、実行時間の確認が要る
@@ -259,7 +257,6 @@
 - [ ] 🟡 確保の大きさが定数でないヒープへの書き込み（CWE-122）、加算などほかの整数オーバーフロー（CWE-190）
 - [ ] 🟢 Java / Android（解析 IR に下ろしてから）：SQL・コマンドの注入、安全でないデシリアライズ、埋め込まれた鍵、証明書検証の無効化、公開されたコンポーネント
 - [ ] 🟡 防御機構の確認（`checksec`）の続き。`bunkai_core::protections::scan` と `bunkai checksec`・`GET /api/protections`・MCP の `protections` は入った。残り：
-  - [ ] GUI の結果一覧（`/api/protections` を表示する。脆弱性の検出結果とは別の一覧にする）
   - [ ] PE：MSVC でビルドしたバイナリでの確認（サンプルは MinGW の `hello.exe` だけで、load configuration がない。`/GS` の SecurityCookie、SafeSEH の `SEHandlerTable`、CFG の `GuardFlags` は読む位置を仕様から決めただけで、実物では未確認）。署名（Authenticode）と `/guard:ehcont`・`/CETCOMPAT`（`IMAGE_DLLCHARACTERISTICS_EX`）も読んでいない
   - [ ] Mach-O：サンプルは arm64 の 3 個だけ。ハードランタイム・ARC・`-fstack-protector` の判定（コード署名の blob を読む）、ユニバーサルバイナリの全スライス（今は最初の 1 個）
   - [ ] ELF：静的リンクでシンボルを剥がしたバイナリのカナリア・FORTIFY は `Unknown`（命令を調べていない）。`-fstack-clash-protection`・`-ftrivial-auto-var-init`・Intel CET の `-z cet-report` は読んでいない。BTI / PAC は実物で確認できていない（この環境のクロスツールチェーンがノートを出力せず、手で組み立てた ELF のテストだけ）
@@ -269,7 +266,6 @@
 
 ## アプリ / UI
 
-- [ ] 🟢 デスクトップ版の API 経路を macOS / Linux の実機で確認する
 - [ ] 🟢 型の生成（`tools/openapi/`）を `app/` に統合する（[ADR-0003](docs/adr/0003-one-http-api-described-by-openapi.md)）
   - 申し送り：TypeScript 7.1 の安定版だけでは足りず、TS 7 で動く生成ツールへの乗り換えが要る。`openapi-typescript` は 2026-09 にメンテナンスモードになり、更新されない（[告知](https://github.com/openapi-ts/openapi-typescript/issues/2874)）。2026-12 時点では `@hey-api/openapi-ts` 0.99 も TS 7.0 で起動に失敗する。7.1 の安定版が出たら候補を調べ直す。同じリポジトリの `openapi-fetch` の扱いも合わせて確認する。乗り換えるときは ADR にする
 - [ ] 🟡 プロジェクト DB の続き（[ADR-0010](docs/adr/0010-annotations-in-a-sidecar-file-and-projects-as-directories.md) / [ADR-0023](docs/adr/0023-cache-project-analysis-snapshots.md)）
@@ -280,6 +276,8 @@
 - [ ] 🟢 デバッガとの連携（gdb-remote）
 
 ## CI / リリース
+
+- [ ] LLVM の opt がない Windows で bunkai-service の tests/pipeline.rs のデコンパイル準備・停止テストが失敗する。LLVM ありの Docker では 7 件とも通る。ほかのデコンパイルテストと実行条件をそろえる。
 
 - [ ] 🟡 ADR Guard / ADR Immutability（`.github/workflows/adr.yml`）を、ブランチ保護の必須チェックにする。`adr-amend` ラベルをリポジトリに作る（[ADR-0001](docs/adr/0001-record-architecture-decisions.md)。どちらも GitHub の設定）
 - [ ] 🟡 タグを付けたら GitHub Releases にインストーラを添付する
