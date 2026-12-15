@@ -281,6 +281,12 @@
 
 - [ ] 🟡 ADR Guard / ADR Immutability（`.github/workflows/adr.yml`）を、ブランチ保護の必須チェックにする。`adr-amend` ラベルをリポジトリに作る（[ADR-0001](docs/adr/0001-record-architecture-decisions.md)。どちらも GitHub の設定）
 - [ ] 🟡 タグを付けたら GitHub Releases にインストーラを添付する
+- [ ] 🟡 リリース成果物に LLVM を静的リンクする（[ADR-0046](docs/adr/0046-link-llvm-statically-into-the-release-binaries.md)。Proposed）
+  - [ ] `bunkai-service` / `bunkai-app` に feature `llvm` を通し、`inkwell` を `llvm18-1-force-static` にする（今は `bunkai` だけが持ち、インストーラは LLVM なしで作られる）
+  - [ ] `tools/llvm/`：Windows で LLVM 18 を CMake でビルドするスクリプト（Release・静的・X86 / AArch64 / RISCV のみ）。`task llvm:build`、`task build:llvm`、`task app:build:llvm`
+  - [ ] `release.yml`：Linux は `llvm-18-dev`（22.04 / arm は apt.llvm.org）、Windows は上のスクリプトの結果をキャッシュ。ビルド後に `opt` のない PATH で例を逆コンパイルして、プロセス内の LLVM を使っていることを確認する
+  - [ ] macOS のジョブを戻すときは Homebrew の `llvm@18` を使う。LLVM のライセンス表記を第三者ライセンスに足す。サイズの削減（使う部品だけのリンク）
+  - 申し送り：Linux x86-64 では静的リンクで 44.6 MB → 104.1 MB（strip 後）になり、動作を確認した。Windows のビルドと、`ubuntu-22.04` / arm ランナーでのパッケージは、まだ試していない
 - [ ] 🟢 macOS の署名と公証、Windows の署名
 - [ ] 🟡 lint のルールを厳しくする（別タスク）。`[workspace.lints]`（ルートの `Cargo.toml`）に `clippy::pedantic` の一部（例：`unwrap_used` / `expect_used` は解析エンジンの入力処理から、`cast_*` は命令のデコードを除く）、`undocumented_unsafe_blocks`、rustc の `unreachable_pub` などを 1 つずつ足す。申し送り：まだ入れておらず、どれだけ指摘が出るかは未確認。1 ルールごとに PR を分け、指摘が多いものは `allow` を明示して段階的に外す。フロントは oxlint に `typescript` / `react` のルールを足す余地がある。
 - [ ] 🟢 Miri の導入を判断する。いまの `unsafe` は、`bunkai-emu` の WebAssembly 向け FFI（`#[unsafe(no_mangle)]` の公開関数）、`bunkai` の `main.rs` の `libc::signal` 1 箇所だけ（`unsafe_code = "deny"` で増えないようにしてあり、[ADR-0022](docs/adr/0022-deny-unsafe-code-in-the-workspace.md)）で、Miri が効く生ポインタ操作はほとんどない。そのため当面は入れない。`unsafe` が増えたとき（例：`bunkai-emu` の独自メモリ管理、外部プラグインの境界）に、該当クレートのユニットテストだけを nightly で定期実行する案で再検討する。申し送り：libc や LLVM を呼ぶテストは Miri で動かない。
