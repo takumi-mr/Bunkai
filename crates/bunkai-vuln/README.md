@@ -74,6 +74,10 @@
 - 結果の場所は、文のアドレス（`Stmt::Loc` から）と、デコンパイルした文字列の行（`span`：`decompiled:<関数名>` の行・列）の両方です。SARIF ではバイナリの artifact のアドレスとして出します（`decompiled:` はファイルではないので `region` にしません）。
 - ステージは `bunkai-service` の `decompile/route.rs` の `detect`（AST と印字した文字列の 2 つを入力にする）です。
 
+## バイナリの診断の経路
+
+`bunkai-service` の `vuln_route::scan_program` が、プログラムの系統（ネイティブ・バイトコード）と `--cwe` に合う規則を選び、その規則が必要とするステージ（`ir-scan`、`--decompiled` のとき `recovered-scan`）だけを走らせて、1 つの結果にまとめます（ソースの診断と同じ `report` が終点です）。たとえば `--decompiled --cwe 337` では、IR の検出器のためにプログラム全体をリフトすることはしません。
+
 ## 使う側
 
 - CLI：`bunkai vuln <file> [関数] [--min-confidence 0.5] [--cwe 134] [--format text|json|sarif] [--raw-ir] [--decompiled]`。`<file>` が `.py` のファイルかディレクトリのときは、ソースの規則で調べる（関数は指定できない。隠しディレクトリと `site-packages` などは見ない）

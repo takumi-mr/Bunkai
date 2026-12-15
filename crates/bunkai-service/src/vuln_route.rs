@@ -11,6 +11,7 @@ use bunkai_core::stage::{Kind, Need, Route, Stage, Store};
 use bunkai_vuln::source::{self, Needs, SourceFile, SourceRule};
 use bunkai_vuln::{Finding, Provenance, Report};
 use std::path::Path;
+use std::sync::Arc;
 
 /// the files of one language, as someone gave them ([`bunkai_vuln::Provenance::Original`])
 pub const FILES: Kind = Kind("source-files");
@@ -177,11 +178,186 @@ pub fn scan_files(files: Vec<SourceFile>, opts: &SourceScan) -> Result<Report, S
     Ok(out)
 }
 
+// ------------------------------------------------------------------ binaries
+
+/// what the detectors of the lifted IR found ([`Report`])
+pub const IR_FINDINGS: Kind = Kind("findings:ir");
+/// what the rules for decompiled code found ([`Report`])
+pub const RECOVERED_FINDINGS: Kind = Kind("findings:recovered");
+
+/// What a scan of a binary takes.
+#[derive(Debug, Clone, Default)]
+pub struct ProgramScan {
+    /// scan only the function that contains this address (`None`: the whole program)
+    pub target: Option<u64>,
+    pub min_confidence: f32,
+    pub cwe: Option<u32>,
+    /// language profile ID (`None`: detect)
+    pub lang: Option<String>,
+    /// scan the IR as lifted, without optimization
+    pub raw_ir: bool,
+    /// also run the rules for decompiled code, which decompile every function
+    pub decompiled: bool,
+}
+
+struct ProgramRequest<'a> {
+    p: &'a bunkai_core::Program,
+    opts: &'a ProgramScan,
+    rules: Vec<bunkai_vuln::RuleMeta>,
+}
+
+/// the detectors of the lifted IR (and, for bytecode, of the program as a whole)
+struct IrScan;
+impl Stage<ProgramRequest<'_>> for IrScan {
+    fn name(&self) -> &'static str {
+        "ir-scan"
+    }
+    fn needs(&self) -> &[Need] {
+        &[]
+    }
+    fn gives(&self) -> &[Kind] {
+        &[IR_FINDINGS]
+    }
+    fn run(&self, cx: &ProgramRequest, store: &mut Store) -> Result<(), String> {
+        let o = bunkai_vuln::ScanOptions {
+            target: cx.opts.target,
+            min_confidence: cx.opts.min_confidence,
+            cwe: cx.opts.cwe,
+            lang: cx.opts.lang.clone(),
+            raw_ir: cx.opts.raw_ir,
+        };
+        store.put(IR_FINDINGS, bunkai_vuln::scan(cx.p, &o)?);
+        Ok(())
+    }
+}
+
+/// the rules for decompiled code: each function through the decompilation route, then `detect`
+struct RecoveredScanStage;
+impl Stage<ProgramRequest<'_>> for RecoveredScanStage {
+    fn name(&self) -> &'static str {
+        "recovered-scan"
+    }
+    fn needs(&self) -> &[Need] {
+        &[]
+    }
+    fn gives(&self) -> &[Kind] {
+        &[RECOVERED_FINDINGS]
+    }
+    fn run(&self, cx: &ProgramRequest, store: &mut Store) -> Result<(), String> {
+        let lang = bunkai_lang::select(cx.p, cx.opts.lang.as_deref())?;
+        let o = RecoveredScan {
+            min_confidence: cx.opts.min_confidence,
+            cwe: cx.opts.cwe,
+            target: cx.opts.target,
+        };
+        store.put(RECOVERED_FINDINGS, scan_decompiled(cx.p, lang, &o));
+        Ok(())
+    }
+}
+
+/// puts what the stages found into one report, in the order of the addresses
+struct Merge {
+    needs: Vec<Need>,
+}
+impl Stage<ProgramRequest<'_>> for Merge {
+    fn name(&self) -> &'static str {
+        "report"
+    }
+    fn needs(&self) -> &[Need] {
+        &self.needs
+    }
+    fn gives(&self) -> &[Kind] {
+        &[REPORT]
+    }
+    fn run(&self, cx: &ProgramRequest, store: &mut Store) -> Result<(), String> {
+        let mut out = Report::default();
+        for k in [IR_FINDINGS, RECOVERED_FINDINGS] {
+            if let Some(r) = store.get::<Report>(k) {
+                out.findings.extend(r.findings.iter().cloned());
+                out.analyzed_functions += r.analyzed_functions;
+                out.optimized_ir |= r.optimized_ir;
+                for m in &r.rules {
+                    if !out.rules.iter().any(|x| x.id == m.id) {
+                        out.rules.push(m.clone());
+                    }
+                }
+            }
+        }
+        if out.rules.is_empty() {
+            out.rules = cx.rules.clone();
+        }
+        out.findings.sort_by(|a, b| {
+            a.location
+                .addr
+                .cmp(&b.location.addr)
+                .then_with(|| a.cwe.cmp(&b.cwe))
+                .then_with(|| a.rule.cmp(&b.rule))
+        });
+        store.put(REPORT, out);
+        Ok(())
+    }
+}
+
+/// Scans a binary with the rules that fit it: the detectors of the lifted IR, and, when
+/// asked and the program is native code, the rules for decompiled code ([ADR-0037]).
+///
+/// The rules are chosen first, by the program's family and the CWE; the stages that the
+/// chosen rules need are the ones that run. Asking for one CWE that only the rules for
+/// decompiled code give never lifts the IR of the whole program for the detectors.
+///
+/// [ADR-0037]: ../../../docs/adr/0037-compose-analysis-as-typed-stages-chosen-by-language.md
+pub fn scan_program(p: &bunkai_core::Program, opts: &ProgramScan) -> Result<Report, String> {
+    let (route, rules) = program_route(p, opts);
+    let cx = ProgramRequest { p, opts, rules };
+    let mut store = Store::new();
+    let report = route.run::<Report>(&cx, &mut store, REPORT)?;
+    drop(store);
+    Ok(Arc::try_unwrap(report).unwrap_or_else(|r| (*r).clone()))
+}
+
+/// The stages that the rules chosen for the program need, and the rules.
+fn program_route<'a>(
+    p: &bunkai_core::Program,
+    opts: &ProgramScan,
+) -> (Route<ProgramRequest<'a>>, Vec<bunkai_vuln::RuleMeta>) {
+    let wanted = |m: &bunkai_vuln::RuleMeta| opts.cwe.is_none_or(|c| m.cwe == c);
+    let ir_rules: Vec<_> = bunkai_vuln::Scanner::builtin()
+        .rules()
+        .into_iter()
+        .filter(wanted)
+        .collect();
+    // the decompiler's route has the rules' stage for native code only
+    let native = p.bin.wasm.is_none() && p.bin.info.arch != bunkai_core::Arch::Jvm;
+    let recovered_rules: Vec<_> = if opts.decompiled && native {
+        bunkai_vuln::recovered::rules()
+            .into_iter()
+            .filter(wanted)
+            .collect()
+    } else {
+        vec![]
+    };
+    let mut needs = vec![];
+    let mut stages: Vec<Box<dyn Stage<ProgramRequest>>> = vec![];
+    if !ir_rules.is_empty() {
+        needs.push(Need::One(IR_FINDINGS));
+        stages.push(Box::new(IrScan));
+    }
+    if !recovered_rules.is_empty() {
+        needs.push(Need::One(RECOVERED_FINDINGS));
+        stages.push(Box::new(RecoveredScanStage));
+    }
+    stages.push(Box::new(Merge { needs }));
+    let rules = ir_rules.into_iter().chain(recovered_rules).collect();
+    (Route::new(stages), rules)
+}
+
 /// What a scan of the decompiled code takes.
 #[derive(Debug, Clone, Default)]
 pub struct RecoveredScan {
     pub min_confidence: f32,
     pub cwe: Option<u32>,
+    /// scan only the function that contains this address
+    pub target: Option<u64>,
 }
 
 /// Scans the decompiled code of every function with the rules for decompiled code ([ADR-0037]).
@@ -198,11 +374,18 @@ pub fn scan_decompiled(
 ) -> Report {
     use rayon::prelude::*;
     use std::panic::{AssertUnwindSafe, catch_unwind};
-    let funcs: Vec<&bunkai_core::Function> = p
-        .functions
-        .values()
-        .filter(|f| f.thunk_of.is_none())
-        .collect();
+    let funcs: Vec<&bunkai_core::Function> = match opts.target {
+        Some(a) => p
+            .function_containing(a)
+            .filter(|f| f.thunk_of.is_none())
+            .into_iter()
+            .collect(),
+        None => p
+            .functions
+            .values()
+            .filter(|f| f.thunk_of.is_none())
+            .collect(),
+    };
     let per: Vec<(bool, Vec<Finding>)> = funcs
         .par_iter()
         .map(|f| {
@@ -382,6 +565,89 @@ def f():\n    subprocess.call(request.args.get('a'), shell=True)\n";
                 .findings
                 .is_empty()
         );
+    }
+}
+
+#[cfg(test)]
+mod program_tests {
+    use super::*;
+    use bunkai_core::{Binary, LoadOptions, Program};
+
+    fn program(sample: &str) -> Program {
+        let path = format!("{}/../../samples/{sample}", env!("CARGO_MANIFEST_DIR"));
+        let bin = Binary::load(
+            &path,
+            std::fs::read(&path).unwrap(),
+            &LoadOptions::default(),
+        )
+        .unwrap();
+        Program::analyze(bin).unwrap()
+    }
+
+    fn stages(p: &Program, opts: &ProgramScan) -> Vec<&'static str> {
+        program_route(p, opts).0.plan(&[], REPORT).unwrap()
+    }
+
+    #[test]
+    fn the_rules_that_fit_the_program_decide_the_stages() {
+        let p = program("vuln_recovered.elf");
+        let base = ProgramScan::default();
+        assert_eq!(stages(&p, &base), ["ir-scan", "report"]);
+        let with = ProgramScan {
+            decompiled: true,
+            ..base.clone()
+        };
+        assert_eq!(stages(&p, &with), ["ir-scan", "recovered-scan", "report"]);
+        // a CWE that only the rules for decompiled code give: the IR is never lifted
+        let seed = ProgramScan {
+            cwe: Some(337),
+            ..with.clone()
+        };
+        assert_eq!(stages(&p, &seed), ["recovered-scan", "report"]);
+        // and without them, no rule gives it
+        let none = ProgramScan {
+            cwe: Some(337),
+            ..base
+        };
+        assert_eq!(stages(&p, &none), ["report"]);
+    }
+
+    #[test]
+    fn rules_for_decompiled_code_are_for_native_code_only() {
+        let java = program("java/Hello.class");
+        let with = ProgramScan {
+            decompiled: true,
+            ..ProgramScan::default()
+        };
+        assert_eq!(stages(&java, &with), ["ir-scan", "report"]);
+        let wasm = Program::analyze(
+            Binary::load(
+                "a.wasm",
+                wat::parse_str("(module (func))").unwrap(),
+                &LoadOptions::default(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(stages(&wasm, &with), ["ir-scan", "report"]);
+    }
+
+    #[test]
+    fn a_report_names_the_rules_that_ran() {
+        let p = program("hello_x64.elf");
+        let r = scan_program(&p, &ProgramScan::default()).unwrap();
+        assert!(r.rules.iter().any(|m| m.id == "banned-function"));
+        assert!(!r.rules.iter().any(|m| m.id == "predictable-seed"));
+        let r = scan_program(
+            &p,
+            &ProgramScan {
+                decompiled: true,
+                ..ProgramScan::default()
+            },
+        );
+        // without LLVM the decompiler cannot run: the scan still reports, with no finding from it
+        let r = r.unwrap();
+        assert!(r.rules.iter().any(|m| m.id == "predictable-seed"));
     }
 }
 

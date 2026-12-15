@@ -871,37 +871,18 @@ fn main() -> Result<()> {
                 Some(c) => Some(bunkai_vuln::parse_cwe(c).map_err(anyhow::Error::msg)?),
                 None => None,
             };
-            let scan = bunkai_vuln::ScanOptions {
-                target,
-                min_confidence,
-                cwe,
-                lang: Some(lang.id().to_string()),
-                raw_ir,
-            };
-            let mut report = bunkai_vuln::scan(&p, &scan).map_err(anyhow::Error::msg)?;
-            if decompiled {
-                let more = bunkai_service::vuln_route::scan_decompiled(
-                    &p,
-                    lang,
-                    &bunkai_service::vuln_route::RecoveredScan {
-                        min_confidence,
-                        cwe,
-                    },
-                );
-                report.findings.extend(more.findings);
-                report.findings.sort_by(|a, b| {
-                    a.location
-                        .addr
-                        .cmp(&b.location.addr)
-                        .then_with(|| a.cwe.cmp(&b.cwe))
-                        .then_with(|| a.rule.cmp(&b.rule))
-                });
-                for r in more.rules {
-                    if !report.rules.iter().any(|x| x.id == r.id) {
-                        report.rules.push(r);
-                    }
-                }
-            }
+            let report = bunkai_service::vuln_route::scan_program(
+                &p,
+                &bunkai_service::vuln_route::ProgramScan {
+                    target,
+                    min_confidence,
+                    cwe,
+                    lang: Some(lang.id().to_string()),
+                    raw_ir,
+                    decompiled,
+                },
+            )
+            .map_err(anyhow::Error::msg)?;
             match format.as_str() {
                 "json" => println!("{}", serde_json::to_string_pretty(&report)?),
                 "sarif" => println!("{}", bunkai_vuln::to_sarif_string(&report, &file)),
