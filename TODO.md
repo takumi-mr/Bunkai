@@ -41,8 +41,9 @@
 
 入口は `bunkai mcp` です（[ADR-0011](docs/adr/0011-mcp-server-for-agents-with-hardware-tools-opt-in.md)）。エージェントは解析と実行を行き来しながら仮説を検証し、結果を名前やコメントとして残します。AI が付けた名前は仮のラベルとして扱います（[ADR-0012](docs/adr/0012-ai-names-as-provisional-labels.md)）。
 
-- [ ] 🔴 実機で確認する：OpenOCD + STM32 などの SWD、Black Magic Probe
-- [ ] 🟢 ウォッチポイントで止まった後の再開：x86 はアクセスの後で止まるのでそのまま進めるが、AArch64 などアクセスの前で止まるアーキテクチャでは、GDB のようにウォッチポイントを外して 1 命令進める処理が要る。OpenOCD などの実機では確認していない
+- [ ] 🔴 実機で確認する
+  - OpenOCD + STM32 などの SWD で、リセット後の停止、メモリ読み書き、ブレークポイント、ウォッチポイント停止後の再開を確認する。仮想 JTAG では物理 SWD や実機の停止タイミングは確認できない
+  - Black Magic Probe の USB シリアルで、接続、ターゲットのスキャン・アタッチ、停止・再開、切断を確認する。疑似端末では USB 認識とプローブ固有の応答は確認できない
 - [ ] 🟡 probe-rs を `DebugTarget` として組み込む（gdb サーバを立てずに SWD / JTAG を直接扱う）
 - [ ] 🟡 GUI にデバッグビューを作る（エージェントの操作をリアルタイムに表示し、人間が途中で介入できる）
 - [ ] 🟡 HTTP 版の MCP（Streamable HTTP）で、GUI と同じセッションをエージェントと共有する
@@ -259,8 +260,7 @@
 - [ ] 🟡 防御機構の確認（`checksec`）の続き。`bunkai_core::protections::scan` と `bunkai checksec`・`GET /api/protections`・MCP の `protections` は入った。残り：
   - [ ] PE：`/GS` は、クッキーを読んでフレームと混ぜるプロローグの数で判定している。静的にリンクした CRT の関数も数えるので、ユーザーのコードだけが `/GS` かどうかは分からない（`/GS-` でも CRT 分で「あり」になる）。シンボルや PDB を読めば分けられる。Authenticode は証明書テーブルの有無だけで、チェーンも改ざんも検証していない。MSVC 2019 と ARM64 のビルド、`/guard:xfg`・`/guard:cf` の抑制付きエクスポートは未確認（確認したのは VS 2022 の x64 / x86）
   - [ ] Mach-O：サンプルは arm64 の 3 個だけ。ハードランタイム・ARC・`-fstack-protector` の判定（コード署名の blob を読む）、ユニバーサルバイナリの全スライス（今は最初の 1 個）
-  - [ ] ELF：静的リンクでシンボルを剥がしたバイナリのカナリア・FORTIFY は `Unknown`（命令を調べていない）。`-fstack-clash-protection`・`-ftrivial-auto-var-init`・Intel CET の `-z cet-report` は読んでいない。BTI / PAC は実物で確認できていない（この環境のクロスツールチェーンがノートを出力せず、手で組み立てた ELF のテストだけ）
-  - [ ] APK の `lib/` の各 `.so` を一度に調べる
+  - [ ] ELF：静的リンクでシンボルを剥がしたバイナリの FORTIFY は `Unknown`（`__*_chk` の名前が無く、呼び出し先を調べていない）。カナリアは機械語の `%fs:0x28` の読み出しで「あり」までは言えるが、静的な libc 自身のコードも数えるので、ユーザーコードのカナリアとは区別できない。`-ftrivial-auto-var-init` は機械語から確実に判別できる形がなく読んでいない。AArch64 のスタッククラッシュ保護は GCC が 64 KiB を超えるフレームでしかプローブを出さず、サンプルで確認できていない
   - 申し送り：x86-64 の ELF は `readelf` の出力（`GNU_RELRO`・`BIND_NOW`・`FLAGS_1`・`x86 feature`）と全項目が一致し、`-fcf-protection` の 3 通り（none / branch / full）と `-z execstack`・`-no-pie`・`-z norelro` でも期待どおりだった。PE は `DllCharacteristics` を Python で直接読んだ値と一致
 - [ ] 🟢 LLM による検出結果の絞り込み（根拠を渡して誤検出の候補を示す。検出結果は消さない）
 

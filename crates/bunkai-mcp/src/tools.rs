@@ -152,7 +152,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "protections",
         title: "Exploit mitigations",
-        desc: "The exploit mitigations of the opened executable, as `checksec` reports them: NX, PIE, RELRO, stack canary, FORTIFY_SOURCE, RPATH and CET / BTI for ELF; ASLR, DEP, CFG, /GS and SafeSEH for PE; PIE, NX, canary and code signature for Mach-O. Each is enabled, partial, disabled, n/a or unknown, with what it was read from. `format` is `text` (default) or `json`.",
+        desc: "The exploit mitigations of the opened executable (when an APK is open as a whole: of each of its native libraries), as `checksec` reports them: NX, PIE, RELRO, stack canary, FORTIFY_SOURCE, RPATH and CET / BTI for ELF; ASLR, DEP, CFG, /GS and SafeSEH for PE; PIE, NX, canary and code signature for Mach-O. Each is enabled, partial, disabled, n/a or unknown, with what it was read from. `format` is `text` (default) or `json`.",
         params: &[("format", "string", "text or json", false)],
         hw: false,
         read_only: true,
@@ -1183,6 +1183,31 @@ fn disasm(s: &mut Server, a: &Args) -> Result<String, String> {
 }
 
 fn protections(s: &mut Server, a: &Args) -> Result<String, String> {
+    if s.service.package().is_some_and(|p| p.current.is_none()) {
+        let libs = svc(s.service.package_protections())?;
+        return match a.opt("format").unwrap_or("text") {
+            "json" => serde_json::to_string_pretty(&libs).map_err(|e| e.to_string()),
+            "text" => {
+                let mut o = String::new();
+                for l in libs.as_array().into_iter().flatten() {
+                    let _ = writeln!(o, "{}", s_of(l, "name"));
+                    for c in l["protections"]["checks"].as_array().into_iter().flatten() {
+                        let status = s_of(c, "status").replace("not_applicable", "n/a");
+                        let _ =
+                            writeln!(o, "  {}: {status} ({})", s_of(c, "name"), s_of(c, "detail"));
+                    }
+                    if let Some(e) = l["error"].as_str() {
+                        let _ = writeln!(o, "  {e}");
+                    }
+                }
+                if o.is_empty() {
+                    o.push_str("no native libraries\n");
+                }
+                Ok(o)
+            }
+            other => Err(format!("unknown format `{other}` (text, json)")),
+        };
+    }
     let v = svc(s.service.protections())?;
     match a.opt("format").unwrap_or("text") {
         "json" => serde_json::to_string_pretty(&v).map_err(|e| e.to_string()),

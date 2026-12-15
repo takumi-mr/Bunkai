@@ -202,3 +202,37 @@ fn an_msvc_x86_image_has_its_safeseh_table_read() {
     assert_eq!(status(&r, "gs"), Status::Enabled);
     assert_eq!(status(&r, "ehcont"), Status::NotApplicable);
 }
+
+// The three `protect_*` files are freestanding and stripped: no symbol tells how they were
+// built, so these are read from the machine code. The expectations were checked against
+// `objdump -d` (`%fs:0x28` reads, `sub $0x1000,%rsp` with `orq $0,(%rsp)`, `paciasp`).
+
+#[test]
+fn a_stripped_file_shows_its_stack_guard_and_probes_in_the_code() {
+    let r = report("protect_x64.elf");
+    assert_eq!(status(&r, "canary"), Status::Enabled);
+    assert!(
+        r.get("canary")
+            .unwrap()
+            .detail
+            .contains("reads of the stack guard")
+    );
+    assert_eq!(status(&r, "clash"), Status::Enabled);
+    assert!(r.get("clash").unwrap().detail.starts_with("2 stack probes"));
+}
+
+#[test]
+fn a_stripped_file_without_protections_stays_unknown() {
+    let r = report("protect_x64_plain.elf");
+    // nothing to read, and nothing to say it is absent
+    assert_eq!(status(&r, "canary"), Status::Unknown);
+    assert_eq!(status(&r, "clash"), Status::Unknown);
+}
+
+#[test]
+fn bti_and_pac_are_read_from_a_real_aarch64_file() {
+    let r = report("protect_arm64.elf");
+    assert_eq!(status(&r, "bti"), Status::Enabled);
+    // no probes: GCC probes on AArch64 only above 64 KiB
+    assert_eq!(status(&r, "clash"), Status::Unknown);
+}

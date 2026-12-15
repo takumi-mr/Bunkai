@@ -232,6 +232,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/package/protections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The protections of every native library of the open APK. */
+        get: operations["packageProtections"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/package/select": {
         parameters: {
             query?: never;
@@ -926,6 +943,15 @@ export interface components {
         LangChoice: {
             id: string;
             name: string;
+        };
+        /** @description The protections of one native library of the open APK. */
+        LibraryProtections: {
+            abi: string | null;
+            /** @description why the library has no report */
+            error: string | null;
+            /** @description the entry name (`lib/arm64-v8a/libfoo.so`) */
+            name: string;
+            protections: components["schemas"]["Protections"] | null;
         };
         /** @description An import's destination in a library file next to the analysed file. */
         Linked: {
@@ -1744,6 +1770,33 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PackageState"];
+                };
+            };
+        };
+    };
+    packageProtections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryProtections"][];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };

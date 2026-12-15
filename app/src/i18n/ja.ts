@@ -177,6 +177,7 @@ export const ja: typeof en = {
     not_applicable: "対象外",
     unknown: "不明",
     empty: "判定項目がありません",
+    noLibraries: "このパッケージにネイティブライブラリはありません",
   },
   vulns: {
     scan: "スキャン",

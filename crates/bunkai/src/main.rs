@@ -1197,6 +1197,29 @@ fn main() -> Result<()> {
         }
         Cmd::Checksec { file, format } => {
             let data = std::fs::read(&file).map_err(|e| anyhow!("reading {file}: {e}"))?;
+            // an APK is a zip: its native libraries are each read
+            if bunkai_core::android::is_apk(&data) {
+                let libs = bunkai_core::protections::scan_apk(&data)
+                    .map_err(|e| anyhow!("{file}: {e}"))?;
+                match format.as_str() {
+                    "json" => println!("{}", serde_json::to_string_pretty(&libs)?),
+                    "text" => {
+                        println!("File:   {file}");
+                        if libs.is_empty() {
+                            println!("no native libraries");
+                        }
+                        for l in &libs {
+                            println!("\n{}", l.name);
+                            match (&l.report, &l.error) {
+                                (Some(r), _) => print!("{}", r.to_text()),
+                                (None, e) => println!("  {}", e.as_deref().unwrap_or("no report")),
+                            }
+                        }
+                    }
+                    other => return Err(anyhow!("unknown format `{other}` (text, json)")),
+                }
+                return Ok(());
+            }
             let report =
                 bunkai_core::protections::scan(&data).map_err(|e| anyhow!("{file}: {e}"))?;
             match format.as_str() {

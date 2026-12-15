@@ -13,3 +13,6 @@ loop:
     adds r1, #1
     str r1, [r0]
     b loop
+.ltorg
+.org 0x40
+.ascii "BunkaiDebug"

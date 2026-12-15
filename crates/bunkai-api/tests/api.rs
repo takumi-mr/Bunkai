@@ -414,3 +414,25 @@ async fn settings_remember_the_workspaces_that_were_opened() {
     let (status, _) = call(&browser, Method::GET, "/api/settings", vec![]).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn protections_of_every_library_of_an_apk() {
+    let router = bunkai_api::router(Arc::new(Service::new()), None);
+    let (status, _) = call(&router, Method::GET, "/api/package/protections", vec![]).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let apk = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../samples/android/sample.apk"
+    ))
+    .unwrap();
+    call(&router, Method::POST, "/api/upload?name=a.apk", apk).await;
+    let (status, body) = call(&router, Method::GET, "/api/package/protections", vec![]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let libs = body.as_array().unwrap();
+    assert_eq!(libs.len(), 1);
+    assert_eq!(libs[0]["name"], "lib/x86_64/libgreet.so");
+    assert_eq!(libs[0]["abi"], "x86_64");
+    assert_eq!(libs[0]["protections"]["format"], "elf");
+    assert!(libs[0]["error"].is_null());
+}

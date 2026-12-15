@@ -55,7 +55,7 @@ task build                                 # target/release/bunkai を作るだ�
 ./target/release/bunkai funcs firmware.bin --raw thumb --base 0x08000000
 ./target/release/bunkai plugins                        # 組み込みのローダ / アーキテクチャ / 解析パスの一覧
 ./target/release/bunkai pipeline                       # bunkai.toml が選ぶパイプラインと、実行するパスの一覧
-./target/release/bunkai checksec samples/hello_x64.elf              # 防御機構（NX・PIE・RELRO・スタックカナリア・FORTIFY・CET / BTI。PE と Mach-O にも対応）
+./target/release/bunkai checksec samples/hello_x64.elf              # 防御機構（NX・PIE・RELRO・スタックカナリア・FORTIFY・スタッククラッシュ保護・CET / BTI / PAC。PE と Mach-O にも対応。APK は `lib/` の各 `.so` を順に調べる）
 ./target/release/bunkai vuln-eval samples/vuln_eval                  # 検出器の検出率・誤検出率（Juliet 形式のスイート。gcc が要る）
 ./target/release/bunkai vuln    samples/hello_x64.elf --format sarif   # 脆弱性の候補（gets / strcpy / sprintf / 書式文字列 / スタックのバッファ）
 ./target/release/bunkai vuln    samples/vuln_recovered.elf --decompiled   # デコンパイル結果への規則（コード中のパスワード・時刻による乱数の種）

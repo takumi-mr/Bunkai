@@ -253,6 +253,13 @@ async fn info(State(s): State<St>) -> Reply<Info> {
     blocking(move || s.svc.info()).await
 }
 
+/// The protections of every native library of the open APK.
+#[utoipa::path(get, path = "/api/package/protections", operation_id = "packageProtections",
+    responses((status = 200, body = Vec<LibraryProtections>), (status = "default", body = ErrorBody)))]
+async fn package_protections(State(s): State<St>) -> Reply<Vec<LibraryProtections>> {
+    reply(s.svc.package_protections())
+}
+
 #[utoipa::path(get, path = "/api/protections", operation_id = "protections",
     responses((status = 200, body = Protections), (status = "default", body = ErrorBody)))]
 async fn protections(State(s): State<St>) -> Reply<Protections> {
@@ -657,6 +664,7 @@ fn routes(desktop: bool) -> OpenApiRouter<St> {
         .routes(routes!(function))
         .routes(routes!(decompile))
         .routes(routes!(protections))
+        .routes(routes!(package_protections))
         .routes(routes!(pipeline))
         .routes(routes!(cancel_pipeline))
         .routes(routes!(define_function))

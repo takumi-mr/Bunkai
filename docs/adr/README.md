@@ -64,3 +64,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0042](0042-choose-the-pipeline-in-bunkai-toml.md) | Choose the pipeline in bunkai.toml | Accepted |
 | [0043](0043-keep-app-settings-in-a-user-config-file.md) | Keep the app's settings in a file in the user's configuration directory | Accepted |
 | [0044](0044-run-bare-metal-debug-targets-in-docker.md) | Run optional bare-metal debug targets in Docker Compose | Accepted |
+| [0045](0045-build-openocd-with-spike-trigger-support.md) | Build OpenOCD with Spike trigger support for debug tests | Accepted |

@@ -115,6 +115,32 @@ impl Service {
         }
     }
 
+    /// The protections of every native library of the open package (not only the one that is
+    /// analysed).
+    pub fn package_protections(&self) -> Result<Vec<LibraryProtections>> {
+        let data = {
+            let g = self
+                .package
+                .read()
+                .map_err(|_| Error::internal("lock poisoned"))?;
+            g.as_ref()
+                .ok_or_else(|| Error::not_found("no package is open"))?
+                .data
+                .clone()
+        };
+        let libs =
+            bunkai_core::protections::scan_apk(&data).map_err(|e| Error::bad(e.to_string()))?;
+        Ok(libs
+            .into_iter()
+            .map(|l| LibraryProtections {
+                name: l.name,
+                abi: l.abi,
+                protections: l.report.map(Protections::from),
+                error: l.error,
+            })
+            .collect())
+    }
+
     /// Analyse a part of the open package: a DEX file or a native library by its entry
     /// name, or all of the package when `entry` is none.
     pub fn package_select(&self, entry: Option<&str>) -> Result<Opened> {
