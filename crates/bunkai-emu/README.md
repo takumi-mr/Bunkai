@@ -36,6 +36,8 @@ ARM64 は単精度・倍精度の四則演算（スカラーと NEON）、ベク
 
 x86-64 は SSE / SSE2 の単精度・倍精度の四則演算（スカラーとパック形式）、MOVSS / MOVSD / MOVUPS / MOVUPD / MOVAPS / MOVAPD、浮動小数点のビット論理演算に対応します。スカラーの整数・精度変換、COMIS・UCOMIS と LDMXCSR・STMXCSR も扱います。MXCSR の丸め指定は CVTSS2SI と CVTSD2SI に適用し、比較・整数変換で一部の例外フラグを更新します。XMM は xmm0_lo と xmm0_hi のように表示します。
 
+AVX は VEX 形式の単精度・倍精度の四則演算、転送、ビット論理演算、VZEROUPPER と VZEROALL に対応します。YMM の下位 128 ビットは XMM と共有し、上位 128 ビットは ymm0_upper_lo と ymm0_upper_hi のように表示します。
+
 ## まだできないこと
 
 - FPCR は丸め指定の読み書きのみ、FPSR は読み書きと比較・整数変換の一部の例外フラグに対応します。算術の丸めモード変更、全例外フラグ、NaN のペイロードの厳密な再現（[ADR-0054](../../docs/adr/0054-expose-vector-registers-as-pairs-of-words.md)）。

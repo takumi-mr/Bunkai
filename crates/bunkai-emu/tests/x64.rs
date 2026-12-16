@@ -287,3 +287,51 @@ fn scalar_conversions_preserve_untouched_lanes() {
     assert_eq!(m.cpu().reg(20), 123);
     assert_eq!(m.cpu().reg(21), (-3f32).to_bits() as u64);
 }
+
+#[test]
+fn avx_wide_store_and_zero_upper_rewind() {
+    let mut m = machine(&[
+        0xc5, 0xf4, 0x58, 0xc2, 0xc5, 0xfc, 0x11, 0, 0xc5, 0xf8, 0x77,
+    ]);
+    m.cpu_mut().set_reg(0, 129);
+    for i in [19, 20, 21, 22, 52, 53, 54, 55] {
+        m.cpu_mut().set_reg(i, 0x3f800000_3f800000);
+    }
+    m.set_history(3);
+    assert_eq!(m.run(3), Stop::Limit);
+    assert_eq!(m.mem.peek(129, 32), 2f32.to_le_bytes().repeat(8));
+    assert_eq!(m.cpu().reg(50), 0);
+    m.back(1);
+    assert_eq!(m.cpu().reg(50), 0x40000000_40000000);
+    m.back(2);
+    assert_eq!(m.mem.peek(129, 32), [0; 32]);
+    assert_eq!(m.cpu().reg(50), 0);
+}
+#[test]
+fn vex_extended_registers_and_scalar_merge() {
+    let mut m = machine(&[
+        0xc4, 0x41, 0x3d, 0x59, 0xf9, 0xc5, 0xf2, 0x5c, 0xc2, 0xc5, 0xfc, 0x77,
+    ]);
+    for i in [33, 35, 67, 69] {
+        m.cpu_mut().set_reg(i, 3f64.to_bits());
+    }
+    m.cpu_mut().set_reg(19, 0x11111111_40400000);
+    m.cpu_mut().set_reg(21, 0x3f800000);
+    m.cpu_mut().set_reg(50, 123);
+    assert_eq!(m.run(2), Stop::Limit);
+    assert_eq!(m.cpu().reg(47), 9f64.to_bits());
+    assert_eq!(m.cpu().reg(81), 9f64.to_bits());
+    assert_eq!(m.cpu().reg(17), 0x11111111_40000000);
+    assert_eq!(m.cpu().reg(50), 0);
+    m.run(1);
+    assert_eq!(m.cpu().reg(47), 0);
+}
+#[test]
+fn vex_cross_page_store_is_atomic_on_fault() {
+    let mut m = machine(&[0xc5, 0xfc, 0x11, 0]);
+    m.cpu_mut().set_reg(0, 4080);
+    m.cpu_mut().set_reg(17, 123);
+    assert_eq!(m.run(1), Stop::Fault);
+    assert_eq!(m.mem.peek(4080, 16), [0; 16]);
+    assert_eq!(m.cpu().pc(), 0);
+}

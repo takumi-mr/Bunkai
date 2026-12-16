@@ -1,4 +1,5 @@
 //! Long-mode integer and SSE subset. Decode only bytes needed by the current instruction.
+mod avx;
 use crate::vector::{self, Op};
 use crate::{Cpu, Fault, Flow, Memory, Trap};
 
@@ -7,6 +8,7 @@ pub(crate) struct X64 {
     r: [u64; 17],
     xmm: [u128; 16],
     mxcsr: u64,
+    upper: [u128; 16],
     pc: u64,
 }
 const SP: usize = 4;
@@ -142,6 +144,25 @@ impl Decoder {
         Ok(Operand::Addr(base.wrapping_add(off)))
     }
 }
+fn binary(op: u8, a: u128, b: u128, bits: usize, width: usize) -> u128 {
+    let mask = vector::low(width);
+    match op {
+        0x54 => a & b,
+        0x55 => !a & b,
+        0x56 => a | b,
+        0x57 => a ^ b,
+        _ => {
+            let operation = match op {
+                0x58 => Op::Add,
+                0x59 => Op::Mul,
+                0x5c => Op::Sub,
+                0x5e => Op::Div,
+                _ => unreachable!(),
+            };
+            a & !mask | vector::float(a, b, bits, width, operation)
+        }
+    }
+}
 impl X64 {
     fn scalar_sse(&mut self, mem: &mut Memory, d: &mut Decoder, op: u8) -> Result<(), Trap> {
         let double = matches!(d.prefix, 0x66 | 0xf2);
@@ -267,20 +288,7 @@ impl X64 {
                     a & !mask | b & mask
                 }
             }
-            0x54 => a & b,
-            0x55 => !a & b,
-            0x56 => a | b,
-            0x57 => a ^ b,
-            _ => {
-                let operation = match op {
-                    0x58 => Op::Add,
-                    0x59 => Op::Mul,
-                    0x5c => Op::Sub,
-                    0x5e => Op::Div,
-                    _ => return Err(bad),
-                };
-                a & !mask | vector::float(a, b, bits, width, operation)
-            }
+            _ => binary(op, a, b, bits, width),
         };
         Ok(())
     }
@@ -510,16 +518,94 @@ impl Cpu for X64 {
     }
     fn reg_names(&self) -> &'static [&'static str] {
         &[
-            "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11",
-            "r12", "r13", "r14", "r15", "rflags", "xmm0_lo", "xmm0_hi", "xmm1_lo", "xmm1_hi",
-            "xmm2_lo", "xmm2_hi", "xmm3_lo", "xmm3_hi", "xmm4_lo", "xmm4_hi", "xmm5_lo", "xmm5_hi",
-            "xmm6_lo", "xmm6_hi", "xmm7_lo", "xmm7_hi", "xmm8_lo", "xmm8_hi", "xmm9_lo", "xmm9_hi",
-            "xmm10_lo", "xmm10_hi", "xmm11_lo", "xmm11_hi", "xmm12_lo", "xmm12_hi", "xmm13_lo",
-            "xmm13_hi", "xmm14_lo", "xmm14_hi", "xmm15_lo", "xmm15_hi", "mxcsr",
+            "rax",
+            "rcx",
+            "rdx",
+            "rbx",
+            "rsp",
+            "rbp",
+            "rsi",
+            "rdi",
+            "r8",
+            "r9",
+            "r10",
+            "r11",
+            "r12",
+            "r13",
+            "r14",
+            "r15",
+            "rflags",
+            "xmm0_lo",
+            "xmm0_hi",
+            "xmm1_lo",
+            "xmm1_hi",
+            "xmm2_lo",
+            "xmm2_hi",
+            "xmm3_lo",
+            "xmm3_hi",
+            "xmm4_lo",
+            "xmm4_hi",
+            "xmm5_lo",
+            "xmm5_hi",
+            "xmm6_lo",
+            "xmm6_hi",
+            "xmm7_lo",
+            "xmm7_hi",
+            "xmm8_lo",
+            "xmm8_hi",
+            "xmm9_lo",
+            "xmm9_hi",
+            "xmm10_lo",
+            "xmm10_hi",
+            "xmm11_lo",
+            "xmm11_hi",
+            "xmm12_lo",
+            "xmm12_hi",
+            "xmm13_lo",
+            "xmm13_hi",
+            "xmm14_lo",
+            "xmm14_hi",
+            "xmm15_lo",
+            "xmm15_hi",
+            "mxcsr",
+            "ymm0_upper_lo",
+            "ymm0_upper_hi",
+            "ymm1_upper_lo",
+            "ymm1_upper_hi",
+            "ymm2_upper_lo",
+            "ymm2_upper_hi",
+            "ymm3_upper_lo",
+            "ymm3_upper_hi",
+            "ymm4_upper_lo",
+            "ymm4_upper_hi",
+            "ymm5_upper_lo",
+            "ymm5_upper_hi",
+            "ymm6_upper_lo",
+            "ymm6_upper_hi",
+            "ymm7_upper_lo",
+            "ymm7_upper_hi",
+            "ymm8_upper_lo",
+            "ymm8_upper_hi",
+            "ymm9_upper_lo",
+            "ymm9_upper_hi",
+            "ymm10_upper_lo",
+            "ymm10_upper_hi",
+            "ymm11_upper_lo",
+            "ymm11_upper_hi",
+            "ymm12_upper_lo",
+            "ymm12_upper_hi",
+            "ymm13_upper_lo",
+            "ymm13_upper_hi",
+            "ymm14_upper_lo",
+            "ymm14_upper_hi",
+            "ymm15_upper_lo",
+            "ymm15_upper_hi",
         ]
     }
     fn reg(&self, i: usize) -> u64 {
-        if i == 49 {
+        if i >= 50 {
+            vector::half(&self.upper, i - 50)
+        } else if i == 49 {
             self.mxcsr
         } else if i < 17 {
             self.r[i]
@@ -528,7 +614,9 @@ impl Cpu for X64 {
         }
     }
     fn set_reg(&mut self, i: usize, v: u64) {
-        if i == 49 {
+        if i >= 50 {
+            vector::set_half(&mut self.upper, i - 50, v)
+        } else if i == 49 {
             self.mxcsr = v & 0xffff
         } else if let Some(r) = self.r.get_mut(i) {
             *r = v;
@@ -547,6 +635,7 @@ impl Cpu for X64 {
         self.r = [0; 17];
         self.xmm = [0; 16];
         self.mxcsr = 0x1f80;
+        self.upper.fill(0);
         self.r[SP] = sp;
         self.r[FLAGS] = 2;
     }
@@ -590,6 +679,7 @@ impl Cpu for X64 {
             return Err(bad);
         }
         match op {
+            0xc4 | 0xc5 if d.prefix == 0 && d.rex == 0 => self.avx(mem, &mut d)?,
             0x90 if d.rex & 1 == 0 => {}
             _ if matches!(d.prefix, 0xf2 | 0xf3) && op != 0x0f => return Err(bad),
             0xf8 => self.r[FLAGS] &= !CF,
