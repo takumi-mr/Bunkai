@@ -215,3 +215,40 @@ fn neon_tables_wrap_and_keep_out_of_range_bytes_only_for_tbx() {
     assert_eq!(m.run(1), Stop::Limit);
     assert_eq!((m.cpu().reg(33), m.cpu().reg(34)), (0x6666666611112266, 0));
 }
+
+#[test]
+fn neon_compare_masks_and_nan_status() {
+    let mut m = machine(&[0x4e22e420, 0x2e22e420]);
+    m.cpu_mut().set_reg(35, 0x7fc00000_80000000);
+    m.cpu_mut().set_reg(36, 0x3f800000_40000000);
+    m.cpu_mut().set_reg(38, 0x3f800000_3f800000);
+    m.set_history(2);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(
+        (m.cpu().reg(33), m.cpu().reg(34)),
+        (0xffff_ffff, 0xffff_ffff_0000_0000)
+    );
+    assert_eq!(m.cpu().reg(98), 0);
+    m.run(1);
+    assert_eq!((m.cpu().reg(33), m.cpu().reg(34)), (0xffff_ffff, 0));
+    assert_eq!(m.cpu().reg(98), 1);
+    m.back(1);
+    assert_eq!(m.cpu().reg(98), 0);
+}
+#[test]
+fn neon_double_zero_and_absolute_comparisons() {
+    for (word, expected) in [
+        (0x6ee2e420, 0),
+        (0x6ee2ec20, u64::MAX),
+        (0x6ee0d820, u64::MAX),
+        (0x4ee0e820, u64::MAX),
+        (0x4ee0d820, 0),
+    ] {
+        let mut m = machine(&[word]);
+        m.cpu_mut().set_reg(35, (-3f64).to_bits());
+        m.cpu_mut().set_reg(37, 2f64.to_bits());
+        assert_eq!(m.run(1), Stop::Limit, "{word:x}");
+        assert_eq!(m.cpu().reg(33), expected);
+    }
+    assert_eq!(machine(&[0x0e62e420]).run(1), Stop::Illegal);
+}
