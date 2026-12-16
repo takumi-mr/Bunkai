@@ -209,6 +209,40 @@ const REQUIRED_CASES: &[(&str, &str)] = &[
     ),
 ];
 
+/// Functions with `double` / `float` parameters and results, which only x86-64 passes in
+/// registers so far. The recompiled function takes the integer parameters first.
+const X86_FLOAT_CASES: &[(&str, &str)] = &[
+    (
+        "fp_scale",
+        r#"double x = fp_input(it), k = fp_input(it + 1);
+           double lhs = fp_scale(x, k), rhs = ((double (*)(double, double))d_fp_scale)(x, k);
+           CHECK(name, memcmp(&lhs, &rhs, sizeof lhs), 0);"#,
+    ),
+    (
+        "fp_mix",
+        r#"float a = fp_input(it), b = fp_input(it + 1); long n = rnd(), m = rnd();
+           float lhs = fp_mix(n, a, m, b), rhs = ((float (*)(long, long, float, float))d_fp_mix)(n, m, a, b);
+           CHECK(name, memcmp(&lhs, &rhs, sizeof lhs), 0);"#,
+    ),
+    (
+        "fp_above",
+        r#"double x = fp_input(it), lim = fp_input(it + 1);
+           CHECK(name, fp_above(x, lim), (int)((long (*)(double, double))d_fp_above)(x, lim));"#,
+    ),
+    (
+        "fp_poly",
+        r#"double x = fp_input(it); long n = rnd();
+           double lhs = fp_poly(x, n), rhs = ((double (*)(long, double))d_fp_poly)(n, x);
+           CHECK(name, memcmp(&lhs, &rhs, sizeof lhs), 0);"#,
+    ),
+    (
+        "fp_calls",
+        r#"double v = fp_input(it);
+           double lhs = fp_calls(v), rhs = ((double (*)(double))d_fp_calls)(v);
+           CHECK(name, memcmp(&lhs, &rhs, sizeof lhs), 0);"#,
+    ),
+];
+
 /// gcc settings, and what plain `char` is for clang: the output must not depend on
 /// it. `-O2` turns on `-fipa-ra`, which keeps values in registers that a call may
 /// change by the calling convention.
@@ -288,14 +322,18 @@ fn recompiled_functions_behave_like_the_originals() {
         let mut tests = String::new();
         let mut objects = vec![];
         let mut skipped = vec![];
-        for (name, body) in CASES.iter().chain(REQUIRED_CASES) {
+        let floats = if native { X86_FLOAT_CASES } else { &[] };
+        for (name, body) in CASES.iter().chain(REQUIRED_CASES).chain(floats) {
             let c = run(Command::new(env!("CARGO_BIN_EXE_bunkai"))
                 .args(["decompile", "orig", name, "--standalone"])
                 .current_dir(&dir));
             // jump tables and some instructions are not lifted yet
             if c.contains("__bunkai_unlifted") || c.contains("__bunkai_indirect_jump") {
                 assert!(
-                    !REQUIRED_CASES.iter().any(|(case, _)| case == name),
+                    !REQUIRED_CASES
+                        .iter()
+                        .chain(floats)
+                        .any(|(case, _)| case == name),
                     "{cpu} {flags:?}: {name} must be fully lifted\n{c}"
                 );
                 skipped.push(*name);

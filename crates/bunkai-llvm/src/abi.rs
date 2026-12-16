@@ -20,6 +20,10 @@ pub struct Abi {
     pub stack_args: Option<i64>,
     /// non-argument registers carrying an incoming runtime/context/FP value on entry
     pub live_in: Vec<usize>,
+    /// registers that carry floating-point arguments, in order (each takes the next argument of
+    /// that class); the first also carries a floating-point result. Empty where functions get no
+    /// floating-point parameters.
+    pub float_args: Vec<usize>,
     /// runtime helpers that preserve general registers except the returned slice (index 0 receives
     /// the call return value; any remaining indices receive `undef`)
     pub custom_clobbers: fn(&str) -> Option<&'static [usize]>,
@@ -173,8 +177,9 @@ impl Abi {
             results: vec![],
             never_returns: none,
             stack_args: Some(0),
-            // the floating-point arguments, not yet counted as parameters
+            // the floating-point argument registers a function takes no parameter in
             live_in: (XMM..XMM + 8).collect(),
+            float_args: (XMM..XMM + 8).collect(),
             custom_clobbers: no_custom_clobbers,
             swift: None,
         }
@@ -195,6 +200,7 @@ impl Abi {
             never_returns: none,
             stack_args: Some(0x20),
             live_in: (XMM..XMM + 4).collect(),
+            float_args: vec![],
             custom_clobbers: no_custom_clobbers,
             swift: None,
         }
@@ -212,6 +218,7 @@ impl Abi {
             never_returns: go_never_returns,
             stack_args: None,
             live_in: regs(&["rdx", "r14"]),
+            float_args: vec![],
             custom_clobbers: go_custom_clobbers,
             swift: None,
         }
@@ -229,6 +236,7 @@ impl Abi {
             never_returns: go_never_returns,
             stack_args: None,
             live_in: regs(&["rdx"]),
+            float_args: vec![],
             custom_clobbers: no_custom_clobbers,
             swift: None,
         }
@@ -248,6 +256,7 @@ impl Abi {
             never_returns: none,
             stack_args: Some(0),
             live_in: (33..=40).collect(),
+            float_args: vec![],
             custom_clobbers: no_custom_clobbers,
             swift: None,
         }
@@ -270,6 +279,7 @@ impl Abi {
             never_returns: none,
             stack_args: Some(0),
             live_in: (42..=49).collect(),
+            float_args: vec![],
             custom_clobbers: no_custom_clobbers,
             swift: None,
         }
@@ -285,6 +295,7 @@ impl Abi {
             never_returns: go_never_returns,
             stack_args: Some(8),
             live_in: [26, 28].into_iter().chain(33..=48).collect(),
+            float_args: vec![],
             custom_clobbers: go_arm64_custom_clobbers,
             swift: None,
         }
@@ -300,6 +311,7 @@ impl Abi {
             never_returns: go_never_returns,
             stack_args: Some(8),
             live_in: [26, 27].into_iter().chain(40..=49).chain(50..=55).collect(),
+            float_args: vec![],
             custom_clobbers: go_riscv64_custom_clobbers,
             swift: None,
         }

@@ -745,3 +745,47 @@ entry:
     assert!(out.contains("= bits_to_f64_i64(rdi);"), "{out}");
     assert!(!out.contains("(double)"), "{out}");
 }
+
+#[test]
+fn floating_point_parameters_come_after_the_integer_ones() {
+    let out = c(r#"
+define double @scale(i64 %arg_rdi, i64 %arg_rsi, i64 %arg_rdx, i64 %arg_rcx, i64 %arg_r8, i64 %arg_r9, double %arg_xmm0, double %arg_xmm1) {
+entry:
+  %m = fmul double %arg_xmm0, %arg_xmm1
+  %a = fadd double %m, 1.000000e+00
+  ret double %a
+}
+"#);
+    assert!(
+        out.contains("double scale(double xmm0, double xmm1)"),
+        "{out}"
+    );
+
+    let out = c(r#"
+declare float @mixf(i64, i64, i64, i64, i64, i64, float, float)
+
+define i64 @use(i64 %arg_rdi, i64 %arg_rsi, i64 %arg_rdx, i64 %arg_rcx, i64 %arg_r8, i64 %arg_r9, float %arg_xmm0) {
+entry:
+  %r = call float @mixf(i64 2, i64 3, i64 undef, i64 undef, i64 undef, i64 undef, float %arg_xmm0, float 5.000000e-01)
+  %i = fptosi float %r to i64
+  ret i64 %i
+}
+"#);
+    assert!(out.contains("use(float xmm0)"), "{out}");
+    assert!(out.contains("mixf(2, 3, xmm0, 0.5"), "{out}");
+}
+
+#[test]
+fn a_single_value_alloca_is_a_local_array() {
+    let out = c(r#"
+define double @f(i64 %arg_rdi, float %arg_xmm0) {
+entry:
+  %a = alloca double, align 16
+  store float %arg_xmm0, ptr %a, align 16
+  %v = load double, ptr %a, align 16
+  ret double %v
+}
+"#);
+    assert!(out.contains("uint8_t a[8];"), "{out}");
+    assert!(!out.contains("alloca"), "{out}");
+}

@@ -6,13 +6,15 @@
 //! writes it and the caller reads it afterwards, itself or as the argument of a later
 //! call. All other caller-saved registers stay unknown after the call, as the
 //! convention says.
+//!
+//! The same summaries give the floating-point signature of a function (see [`float_sig`]).
 
 use crate::abi::Abi;
 use crate::operand::{self, Operand};
 use bunkai_core::disasm::{Flow, Insn};
 use bunkai_core::lift::{Address, Condition, Effect, Registers, Semantics, Value};
 use bunkai_core::{Arch, Function, Program};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 /// One bit per register, numbered like the lifter numbers them.
@@ -81,38 +83,64 @@ struct Summary {
     writes: Set,
     /// registers whose value on entry it uses
     inputs: Set,
+    /// registers it writes on every way to its return
+    must: Set,
 }
 
 /// The registers the calling convention is about.
 #[derive(Clone, Copy)]
 struct Convention {
+    /// the argument registers, floating-point ones included
     args: Set,
     clobbered: Set,
     result: Set,
+    /// the floating-point argument registers; the first carries a floating-point result
+    floats: Set,
 }
 
 impl Convention {
     fn new(abi: &Abi, result: usize) -> Self {
         let set = |regs: &[usize]| regs.iter().fold(0, |s, &r| s | bit(r));
+        let floats = set(&abi.float_args);
         Convention {
-            args: set(&abi.args),
+            args: set(&abi.args) | floats,
             clobbered: set(&abi.clobbered),
             result: bit(result),
+            floats,
         }
+    }
+
+    /// The register a floating-point result comes back in.
+    fn float_result(&self) -> Set {
+        self.floats & self.floats.wrapping_neg()
     }
 }
 
-struct Summaries(HashMap<u64, Summary>);
+struct Summaries {
+    of: HashMap<u64, Summary>,
+    /// functions that return a floating-point value
+    float_results: HashSet<u64>,
+}
 
 impl Summaries {
     /// Imports, thunks and pointers may change everything the convention allows.
     fn of(&self, target: Option<u64>, c: Convention) -> Summary {
         target
-            .and_then(|t| self.0.get(&t).copied())
+            .and_then(|t| self.of.get(&t).copied())
             .unwrap_or(Summary {
                 writes: c.clobbered,
                 inputs: 0,
+                must: 0,
             })
+    }
+
+    /// What a function leaves for its caller to read.
+    fn exit(&self, f: u64, c: Convention) -> Set {
+        if self.float_results.contains(&f) {
+            c.result | c.float_result()
+        } else {
+            c.result
+        }
     }
 }
 
@@ -178,11 +206,45 @@ fn x86_step(i: &Insn, got: Option<u64>, blocks: &BTreeSet<u64>) -> Step {
         }
         _ => {}
     }
-    // ymm and zmm registers are not told apart from the xmm register they extend
-    if i.op_str.contains("ymm") || i.op_str.contains("zmm") || m == "vzeroall" {
-        all(&mut s);
-        s.reads |= XMMS;
-        s.writes |= XMMS;
+    if m == "vzeroall" {
+        s.writes = XMMS;
+        s.kills = XMMS;
+        return s;
+    }
+    // ymm and zmm registers stand for the xmm register they extend
+    if i.op_str.contains("ymm") || i.op_str.contains("zmm") {
+        let pieces = operand::split(&i.op_str);
+        let regs = |p: &str| vector(p).map_or_else(|| mentioned(&operand::parse(p)), bit);
+        let sources = pieces.iter().skip(1).fold(0, |a, p| a | regs(p));
+        match pieces.first().map(|p| (vector(p), operand::parse(p))) {
+            // a register written as a whole (no `{k1}` mask)
+            Some((Some(dst), _)) => {
+                s.writes = bit(dst);
+                if zeroing(m, &pieces) {
+                    s.kills = bit(dst);
+                } else if replaces_vector(m, pieces.len()) {
+                    s.reads = sources;
+                    s.kills = bit(dst);
+                } else {
+                    s.reads = sources | bit(dst);
+                }
+            }
+            // `vpmovmskb eax, ymm0`
+            Some((None, Some(Operand::Reg(dst)))) => {
+                s.reads = sources;
+                s.writes = bit(dst.id);
+                s.kills = bit(dst.id);
+            }
+            // a store
+            Some((None, Some(Operand::Mem(_)))) => {
+                s.reads = pieces.iter().fold(0, |a, p| a | regs(p));
+            }
+            _ => {
+                all(&mut s);
+                s.reads |= XMMS;
+                s.writes |= XMMS;
+            }
+        }
         return s;
     }
     let a = bit(RAX);
@@ -271,11 +333,12 @@ fn x86_step(i: &Insn, got: Option<u64>, blocks: &BTreeSet<u64>) -> Step {
             let d = bit(dst.id);
             s.writes = d;
             // `xor eax, eax` does not use the old value
-            let zeroing = matches!(m, "xor" | "sub" | "sbb") && ops.first() == ops.get(1);
+            let zeroing = zeroing(m, &operand::split(&i.op_str));
             let replaces = zeroing
                 || ["mov", "set", "cvt", "pextr", "vmov", "vcvt"]
                     .iter()
                     .any(|p| m.starts_with(p))
+                || dst.id >= operand::XMM && replaces_vector(m, ops.len())
                 || matches!(m, "lea" | "pop" | "popcnt" | "lzcnt" | "tzcnt" | "pmovmskb")
                 || matches!(
                     m,
@@ -295,6 +358,70 @@ fn x86_step(i: &Insn, got: Option<u64>, blocks: &BTreeSet<u64>) -> Step {
         }
     }
     s
+}
+
+/// `xor eax, eax`, `pxor xmm0, xmm0`, `vxorps xmm1, xmm1, xmm1`: a value that does not depend on
+/// the register.
+fn zeroing(m: &str, ops: &[&str]) -> bool {
+    let vex = m.starts_with('v') && ops.len() == 3;
+    let base = if vex { &m[1..] } else { m };
+    let same = if vex {
+        ops[1].trim() == ops[2].trim()
+    } else {
+        ops.len() == 2 && ops[0].trim() == ops[1].trim()
+    };
+    same && (matches!(
+        base,
+        "xor" | "sub" | "sbb" | "pxor" | "xorps" | "xorpd" | "pandn"
+    ) || ["psub", "pcmpeq"].iter().any(|p| base.starts_with(p)))
+}
+
+/// A vector instruction that writes its first operand without reading it: the three-operand
+/// forms of AVX (but not the ones that accumulate into it), and the SSE operations whose result
+/// does not depend on the destination (`sqrtsd xmm1, xmm0` only keeps its upper half).
+fn replaces_vector(m: &str, operands: usize) -> bool {
+    let accumulates = [
+        "vfm",
+        "vfnm",
+        "vpdp",
+        "vpmadd52",
+        "vpermi2",
+        "vpermt2",
+        "vpternlog",
+    ]
+    .iter()
+    .any(|p| m.starts_with(p));
+    let unary = [
+        "sqrt",
+        "rcp",
+        "rsqrt",
+        "round",
+        "pshufd",
+        "pshufhw",
+        "pshuflw",
+        "pmovzx",
+        "pmovsx",
+        "pabs",
+        "lddqu",
+        "vbroadcast",
+        "vpbroadcast",
+        "vperm",
+    ]
+    .iter()
+    .any(|p| m.starts_with(p));
+    unary && !accumulates || m.starts_with('v') && operands == 3 && !accumulates
+}
+
+/// The xmm register an `xmmN` / `ymmN` / `zmmN` operand (N < 16) is.
+fn vector(op: &str) -> Option<usize> {
+    let op = op.trim();
+    let n = ["xmm", "ymm", "zmm"]
+        .iter()
+        .find_map(|p| op.strip_prefix(p))?
+        .parse::<usize>()
+        .ok()
+        .filter(|&n| n < 16)?;
+    Some(operand::XMM + n)
 }
 
 // ---- architectures lowered to effects
@@ -525,7 +652,10 @@ fn liveness(
 fn summarize(prog: &Program, c: Convention) -> Summaries {
     let mut code = HashMap::new();
     let mut callers: HashMap<u64, Vec<u64>> = HashMap::new();
-    let mut summaries = Summaries(HashMap::new());
+    let mut summaries = Summaries {
+        of: HashMap::new(),
+        float_results: HashSet::new(),
+    };
     for (&addr, f) in &prog.functions {
         if f.thunk_of.is_some() || f.blocks.is_empty() {
             continue;
@@ -544,11 +674,12 @@ fn summarize(prog: &Program, c: Convention) -> Summaries {
                 _ => writes |= c.clobbered,
             }
         }
-        summaries.0.insert(
+        summaries.of.insert(
             addr,
             Summary {
                 writes: writes & c.clobbered,
                 inputs: 0,
+                must: 0,
             },
         );
         code.insert(addr, blocks);
@@ -558,7 +689,7 @@ fn summarize(prog: &Program, c: Convention) -> Summaries {
     while let Some(addr) = pending.pop_first() {
         let writes = summaries.of(Some(addr), c).writes;
         for caller in callers.get(&addr).into_iter().flatten() {
-            if let Some(s) = summaries.0.get_mut(caller)
+            if let Some(s) = summaries.of.get_mut(caller)
                 && s.writes | writes != s.writes
             {
                 s.writes |= writes;
@@ -568,20 +699,424 @@ fn summarize(prog: &Program, c: Convention) -> Summaries {
     }
     // and so does what it takes, for a function that only passes it on
     let mut pending: BTreeSet<u64> = code.keys().copied().collect();
+    let variadic: HashSet<u64> = code
+        .keys()
+        .copied()
+        .filter(|a| c.floats != 0 && saves_float_args(&prog.functions[a]))
+        .collect();
     while let Some(addr) = pending.pop_first() {
         let blocks = &code[&addr];
-        let inputs = liveness(blocks, 0, &summaries, c)
+        let mut inputs = liveness(blocks, 0, &summaries, c)
             .get(&addr)
             .copied()
             .unwrap_or(0);
-        if let Some(s) = summaries.0.get_mut(&addr)
+        // how many floating-point arguments it gets is up to the caller (and in `al`)
+        if variadic.contains(&addr) {
+            inputs &= !c.floats;
+        }
+        if let Some(s) = summaries.of.get_mut(&addr)
             && s.inputs != inputs
         {
             s.inputs = inputs;
             pending.extend(callers.get(&addr).into_iter().flatten());
         }
     }
+    if c.floats != 0 {
+        float_results(prog, &code, &callers, &mut summaries, c);
+    }
     summaries
+}
+
+/// A variadic function of System V saves every floating-point argument register for `va_arg`
+/// (`test al, al; je ...; movaps [rsp+0x50], xmm0; ...; movaps [rsp+0xc0], xmm7`).
+fn saves_float_args(f: &Function) -> bool {
+    let mut saved: Set = 0;
+    for i in f.blocks.iter().flat_map(|b| &b.insns) {
+        let m = i.mnemonic.strip_prefix('v').unwrap_or(&i.mnemonic);
+        if !matches!(m, "movaps" | "movups" | "movdqa" | "movdqu") {
+            continue;
+        }
+        if let [dst, src] = operand::split(&i.op_str)[..]
+            && dst.contains('[')
+            && let Some(r) = vector(src)
+        {
+            saved |= bit(r);
+        }
+    }
+    let first = (operand::XMM..operand::XMM + 8).fold(0, |a, r| a | bit(r));
+    saved & first == first
+}
+
+/// Finds the functions that return a floating-point value. A function leaves something in the
+/// result register whatever it returns, so it must write the register on every way to its return,
+/// and also either have a caller that reads the register after the call, or end each way to its
+/// return with a value just written to the register (see [`leaves_float`]).
+fn float_results(
+    prog: &Program,
+    code: &HashMap<u64, Vec<Block>>,
+    callers: &HashMap<u64, Vec<u64>>,
+    summaries: &mut Summaries,
+    c: Convention,
+) {
+    let mut pending: BTreeSet<u64> = code.keys().copied().collect();
+    while let Some(addr) = pending.pop_first() {
+        let entry = prog.functions[&addr].addr;
+        let must = must_write(&code[&addr], entry, summaries, c);
+        if let Some(s) = summaries.of.get_mut(&addr)
+            && s.must != must
+        {
+            s.must = must;
+            pending.extend(callers.get(&addr).into_iter().flatten());
+        }
+    }
+    let result = c.float_result();
+    loop {
+        let mut read = HashSet::new();
+        for (&addr, blocks) in code {
+            let exit = summaries.exit(addr, c);
+            let entry = liveness(blocks, exit, summaries, c);
+            for b in blocks {
+                let out = b
+                    .succs
+                    .iter()
+                    .fold(0, |s, t| s | entry.get(t).copied().unwrap_or(0));
+                b.steps.iter().rev().fold(out, |live, s| {
+                    let after = match s.transfer {
+                        Transfer::Call => live,
+                        Transfer::Tail | Transfer::Branch => exit,
+                        Transfer::None | Transfer::Ret => 0,
+                    };
+                    if after & result != 0
+                        && let Some(t) = s.target
+                    {
+                        read.insert(t);
+                    }
+                    before(s, live, exit, summaries, c, &mut |_, _| {})
+                });
+            }
+        }
+        for (&addr, blocks) in code {
+            if leaves_float(blocks, summaries, c) {
+                read.insert(addr);
+            }
+        }
+        read.retain(|t| summaries.of.get(t).is_some_and(|s| s.must & result != 0));
+        if read == summaries.float_results {
+            return;
+        }
+        summaries.float_results = read;
+    }
+}
+
+/// Whether every return of `blocks` comes right after a write of the floating-point result
+/// register that nothing reads, with no such write of the integer one: `addsd xmm0, xmm1; ret`,
+/// but not `mulsd xmm0, xmm0; movsd [rdi], xmm0; ret` (a `void` function storing what it computed)
+/// nor `cvttsd2si eax, xmm0; ret` (an integer result).
+fn leaves_float(blocks: &[Block], summaries: &Summaries, c: Convention) -> bool {
+    let index: HashMap<u64, usize> = blocks
+        .iter()
+        .enumerate()
+        .map(|(k, b)| (b.start, k))
+        .collect();
+    let mut preds: Vec<Vec<usize>> = vec![vec![]; blocks.len()];
+    for (k, b) in blocks.iter().enumerate() {
+        for t in &b.succs {
+            if let Some(&n) = index.get(t) {
+                preds[n].push(k);
+            }
+        }
+    }
+    let mut rets = blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.steps.last().is_some_and(|s| s.transfer == Transfer::Ret))
+        .peekable();
+    if rets.peek().is_none() {
+        return false;
+    }
+    let mut seen = HashSet::new();
+    rets.all(|(k, b)| {
+        leaves_float_from(
+            blocks,
+            &preds,
+            k,
+            b.steps.len() - 1,
+            false,
+            &mut seen,
+            summaries,
+            c,
+        )
+    })
+}
+
+/// [`leaves_float`] backwards from step `end` of block `k`; `int_read`: the integer result
+/// register is read on the way to the return.
+#[allow(clippy::too_many_arguments)]
+fn leaves_float_from(
+    blocks: &[Block],
+    preds: &[Vec<usize>],
+    k: usize,
+    end: usize,
+    mut int_read: bool,
+    seen: &mut HashSet<(usize, bool)>,
+    summaries: &Summaries,
+    c: Convention,
+) -> bool {
+    let result = c.float_result();
+    for s in blocks[k].steps[..end].iter().rev() {
+        match s.transfer {
+            Transfer::Call => {
+                return s
+                    .target
+                    .is_some_and(|t| summaries.float_results.contains(&t));
+            }
+            Transfer::Tail | Transfer::Ret => return false,
+            Transfer::Branch | Transfer::None => {}
+        }
+        if s.writes & c.result != 0 && !int_read {
+            return false;
+        }
+        if s.writes & result != 0 {
+            return true;
+        }
+        if s.reads & result != 0 {
+            return false;
+        }
+        int_read |= s.reads & c.result != 0;
+    }
+    // a loop back to where this already looked finds nothing new
+    if !seen.insert((k, int_read)) {
+        return true;
+    }
+    !preds[k].is_empty()
+        && preds[k].iter().all(|&p| {
+            let end = blocks[p].steps.len();
+            leaves_float_from(blocks, preds, p, end, int_read, seen, summaries, c)
+        })
+}
+
+/// The registers `blocks` certainly write before they return (or jump to another function),
+/// whichever way they go.
+fn must_write(blocks: &[Block], entry: u64, summaries: &Summaries, c: Convention) -> Set {
+    let index: HashMap<u64, usize> = blocks
+        .iter()
+        .enumerate()
+        .map(|(k, b)| (b.start, k))
+        .collect();
+    let Some(&first) = index.get(&entry).or_else(|| blocks.first().map(|_| &0)) else {
+        return 0;
+    };
+    let mut at: Vec<Option<Set>> = vec![None; blocks.len()];
+    at[first] = Some(0);
+    let mut work = vec![first];
+    let mut done: Option<Set> = None;
+    let mut end = |w: Set| done = Some(done.map_or(w, |d| d & w));
+    while let Some(k) = work.pop() {
+        let mut w = at[k].unwrap_or(0);
+        let mut ended = false;
+        for s in &blocks[k].steps {
+            match s.transfer {
+                Transfer::None => w |= s.kills,
+                Transfer::Call => w |= summaries.of(s.target, c).must,
+                Transfer::Ret => {
+                    end(w);
+                    ended = true;
+                }
+                Transfer::Tail => {
+                    end(w | summaries.of(s.target, c).must);
+                    ended = true;
+                }
+                Transfer::Branch => end(w | summaries.of(s.target, c).must),
+            }
+            if ended {
+                break;
+            }
+        }
+        if ended {
+            continue;
+        }
+        for t in &blocks[k].succs {
+            let Some(&n) = index.get(t) else { continue };
+            let new = at[n].map_or(w, |x| x & w);
+            if at[n] != Some(new) {
+                at[n] = Some(new);
+                work.push(n);
+            }
+        }
+    }
+    done.unwrap_or(0)
+}
+
+/// The floating-point parameters and result of a function, by type (`double` / `float`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct FloatSig {
+    pub params: Vec<&'static str>,
+    pub result: Option<&'static str>,
+}
+
+fn shared(prog: &Program, abi: &Abi, c: Convention) -> Arc<Summaries> {
+    prog.artifacts
+        .get_or_init_shared(&format!("llvm.registers.{}", abi.name), || {
+            summarize(prog, c)
+        })
+}
+
+/// The floating-point signature of `f` (x86-64): it takes a parameter in each floating-point
+/// argument register up to the last one it reads on entry (itself or by passing it on), and returns
+/// a value when [`float_results`] says so. The types come from the instructions that read the
+/// parameters and write the result (`addsd`: `double`, `addss`: `float`; `double` when they do not
+/// tell).
+pub(crate) fn float_sig(prog: &Program, f: &Function, abi: &Abi) -> FloatSig {
+    float_sig_within(prog, f, abi, 4)
+}
+
+/// [`float_sig`], looking `depth` callees deep for the type of a parameter passed on.
+fn float_sig_within(prog: &Program, f: &Function, abi: &Abi, depth: u32) -> FloatSig {
+    if abi.float_args.is_empty()
+        || abi.uses_go_stack()
+        || !abi.results.is_empty()
+        || prog.bin.info.arch != Arch::X86_64
+        || f.thunk_of.is_some()
+    {
+        return FloatSig::default();
+    }
+    let summaries = shared(prog, abi, Convention::new(abi, 0));
+    let Some(s) = summaries.of.get(&f.addr) else {
+        return FloatSig::default();
+    };
+    let count = abi
+        .float_args
+        .iter()
+        .rposition(|&r| s.inputs & bit(r) != 0)
+        .map_or(0, |k| k + 1);
+    let regs = &abi.float_args[..count];
+    let starts: BTreeSet<u64> = f.blocks.iter().map(|b| b.start).collect();
+    let mut blocks: Vec<_> = f.blocks.iter().collect();
+    blocks.sort_by_key(|b| b.start);
+    // each parameter has the type of the first instruction that reads it and tells
+    let mut types: Vec<Option<&'static str>> = vec![None; count];
+    // the registers that hold each parameter whose type is still open, copies included
+    // (`movaps xmm2, xmm0; ...; mulss xmm0, xmm2`, `movaps xmm2, xmm0; andps xmm2, mask;
+    // ucomiss xmm2, ...`)
+    let mut held: Vec<Set> = regs.iter().map(|&r| bit(r)).collect();
+    for i in blocks.iter().flat_map(|b| &b.insns) {
+        if held.iter().all(|&h| h == 0) {
+            break;
+        }
+        let step = x86_step(i, None, &starts);
+        let t = precision(&i.mnemonic, true);
+        // what an instruction that does not tell the type writes still holds the parameter
+        let copy = operand::split(&i.op_str)
+            .first()
+            .and_then(|op| {
+                vector(op).or(match operand::parse(op) {
+                    Some(Operand::Reg(r)) => Some(r.id),
+                    _ => None,
+                })
+            })
+            .filter(|&d| t.is_none() && step.writes & bit(d) != 0);
+        for (k, h) in held.iter_mut().enumerate() {
+            if *h & step.reads == 0 {
+                *h &= !step.kills;
+                continue;
+            }
+            if let Some(t) = t {
+                types[k] = Some(t);
+                *h = 0;
+                continue;
+            }
+            *h &= !step.kills;
+            if let Some(dst) = copy {
+                *h |= bit(dst);
+            }
+        }
+        if step.transfer != Transfer::None {
+            // a parameter passed on has the type the callee gives it
+            if let Some(g) = step.target.and_then(|t| prog.functions.get(&t))
+                && depth > 0
+            {
+                let theirs = float_sig_within(prog, g, abi, depth - 1).params;
+                for (j, t) in theirs.into_iter().enumerate() {
+                    for (k, h) in held.iter().enumerate() {
+                        if *h & bit(abi.float_args[j]) != 0 && types[k].is_none() {
+                            types[k] = Some(t);
+                        }
+                    }
+                }
+            }
+            held.fill(0);
+        }
+    }
+    let result = summaries.float_results.contains(&f.addr).then(|| {
+        // the type of the last instruction to write the register before a return
+        let r = abi.float_args[0];
+        let mut votes = blocks.iter().filter_map(|b| {
+            let last = b.insns.last()?;
+            if last.flow != Flow::Ret {
+                return None;
+            }
+            // through the moves (`movaps xmm0, xmm2`, `movq xmm0, rax`) that do not tell
+            let mut want = r;
+            b.insns.iter().rev().find_map(|i| {
+                let ops = operand::split(&i.op_str);
+                let step = x86_step(i, None, &starts);
+                if step.transfer != Transfer::None && step.transfer != Transfer::Ret {
+                    return Some(None);
+                }
+                if ops.first().copied().and_then(vector) != Some(want) {
+                    return None;
+                }
+                let t = precision(&i.mnemonic, false);
+                let m = i.mnemonic.strip_prefix('v').unwrap_or(&i.mnemonic);
+                if t.is_none() && m.starts_with("mov") {
+                    want = ops.get(1).copied().and_then(vector).unwrap_or(want);
+                    return None;
+                }
+                Some(t)
+            })?
+        });
+        votes.next().unwrap_or("double")
+    });
+    FloatSig {
+        params: types.into_iter().map(|t| t.unwrap_or("double")).collect(),
+        result,
+    }
+}
+
+/// The floating-point type an SSE / AVX instruction reads (`src`) or writes, when its mnemonic
+/// tells: `float` for the single-precision forms, `double` for the double-precision ones. Moves
+/// and bitwise operations, which compilers use for both, do not tell.
+fn precision(m: &str, src: bool) -> Option<&'static str> {
+    let m = m.strip_prefix('v').unwrap_or(m);
+    // the bits of a register in a general one, or the other way round
+    match m {
+        "movd" => return Some("float"),
+        "movq" => return Some("double"),
+        _ => {}
+    }
+    let of = |s: &str| match s {
+        "ss" | "ps" => Some("float"),
+        "sd" | "pd" => Some("double"),
+        _ => None,
+    };
+    if let Some((from, to)) = m
+        .strip_prefix("cvtt")
+        .or_else(|| m.strip_prefix("cvt"))
+        .and_then(|r| r.split_once('2'))
+    {
+        let side = if src { from } else { to };
+        return of(side.get(..2)?);
+    }
+    let ambiguous = [
+        "movap", "movup", "movntp", "and", "or", "xor", "unpck", "shuf", "blend",
+    ]
+    .iter()
+    .any(|p| m.starts_with(p))
+        || matches!(m, "movhlps" | "movlhps" | "movmskps" | "movmskpd");
+    if ambiguous {
+        return None;
+    }
+    of(m.get(m.len().saturating_sub(2)..)?)
 }
 
 /// The registers each call (or jump to another function) in `f` leaves as they were
@@ -594,20 +1129,17 @@ pub(crate) fn kept(prog: &Program, f: &Function, abi: &Abi, result: usize) -> Ha
         return kept;
     }
     let c = Convention::new(abi, result);
-    let summaries: Arc<Summaries> = prog
-        .artifacts
-        .get_or_init_shared(&format!("llvm.registers.{}", abi.name), || {
-            summarize(prog, c)
-        });
+    let summaries = shared(prog, abi, c);
     let blocks = blocks_of(prog, f);
-    let entry = liveness(&blocks, c.result, &summaries, c);
+    let exit = summaries.exit(f.addr, c);
+    let entry = liveness(&blocks, exit, &summaries, c);
     for b in &blocks {
         let out = b
             .succs
             .iter()
             .fold(0, |s, t| s | entry.get(t).copied().unwrap_or(0));
         b.steps.iter().rev().fold(out, |l, s| {
-            before(s, l, c.result, &summaries, c, &mut |s, live| {
+            before(s, l, exit, &summaries, c, &mut |s, live| {
                 if live & c.clobbered != 0 {
                     *kept.entry(s.at).or_insert(0) |= live & c.clobbered;
                 }
