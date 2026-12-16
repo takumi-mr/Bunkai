@@ -94,7 +94,7 @@ fn stop_text(stop: Stop, info: u64) -> String {
         }
         Stop::Divide => "stopped: division by zero or quotient overflow".into(),
         Stop::Trap => "stopped: breakpoint instruction".into(),
-        Stop::Misaligned => format!("stopped: jump to misaligned address 0x{info:x}"),
+        Stop::Misaligned => format!("stopped: misaligned address 0x{info:x}"),
         Stop::Reached => "stopped where asked".into(),
         Stop::History => "stopped: start of the recorded history".into(),
     }

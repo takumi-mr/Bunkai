@@ -1,9 +1,11 @@
-//! Long-mode integer subset. Decode only bytes needed by the current instruction.
+//! Long-mode integer and SSE subset. Decode only bytes needed by the current instruction.
+use crate::vector::{self, Op};
 use crate::{Cpu, Fault, Flow, Memory, Trap};
 
 #[derive(Default)]
 pub(crate) struct X64 {
     r: [u64; 17],
+    xmm: [u128; 16],
     pc: u64,
 }
 const SP: usize = 4;
@@ -17,7 +19,7 @@ const OF: u64 = 2048;
 
 struct Decoder {
     next: u64,
-    word: bool,
+    prefix: u8,
     rex: u8,
     op: u8,
 }
@@ -39,13 +41,13 @@ impl Decoder {
     fn new(pc: u64, mem: &Memory) -> Result<Self, Trap> {
         let mut d = Self {
             next: pc,
-            word: false,
+            prefix: 0,
             rex: 0,
             op: 0,
         };
         let mut b = d.byte(mem)?;
-        if b == 0x66 {
-            d.word = true;
+        if matches!(b, 0x66 | 0xf2 | 0xf3) {
+            d.prefix = b;
             b = d.byte(mem)?;
         }
         d.op = if (0x40..=0x4f).contains(&b) {
@@ -140,6 +142,77 @@ impl Decoder {
     }
 }
 impl X64 {
+    // Legacy SSE scalar register operations preserve the rest of the destination.
+    // A scalar MOV from memory instead clears all upper bits.
+    fn sse(&mut self, mem: &mut Memory, d: &mut Decoder, op: u8) -> Result<(), Trap> {
+        let bad = Trap::Illegal(0x0f00 | op as u32);
+        let scalar = matches!(d.prefix, 0xf2 | 0xf3);
+        let bits = if matches!(d.prefix, 0x66 | 0xf2) {
+            64
+        } else {
+            32
+        };
+        let width = if scalar { bits } else { 128 };
+        let bytes = width / 8;
+        let mask = vector::low(width);
+        if scalar && !matches!(op, 0x10 | 0x11 | 0x58 | 0x59 | 0x5c | 0x5e) {
+            return Err(bad);
+        }
+        let mr = d.byte(mem)?;
+        let dst = (mr >> 3 & 7 | (d.rex & 4) << 1) as usize;
+        let rm = d.operand(mem, &self.r, mr, 0)?;
+        let a = self.xmm[dst];
+        if matches!(op, 0x28 | 0x29)
+            && let Operand::Addr(addr) = rm
+            && addr & 15 != 0
+        {
+            return Err(Trap::Misaligned(addr));
+        }
+        if matches!(op, 0x11 | 0x29) {
+            match rm {
+                Operand::Reg(i) => self.xmm[i] = self.xmm[i] & !mask | a & mask,
+                Operand::Addr(addr) => {
+                    mem.fetch(addr, &mut [0; 16][..bytes])?;
+                    mem.write(addr, &a.to_le_bytes()[..bytes])?;
+                }
+                _ => unreachable!(),
+            }
+            return Ok(());
+        }
+        let b = match rm {
+            Operand::Reg(i) => self.xmm[i],
+            Operand::Addr(addr) => {
+                let mut buf = [0; 16];
+                mem.read(addr, &mut buf[..bytes])?;
+                u128::from_le_bytes(buf)
+            }
+            _ => unreachable!(),
+        };
+        self.xmm[dst] = match op {
+            0x10 | 0x28 => {
+                if matches!(rm, Operand::Addr(_)) {
+                    b
+                } else {
+                    a & !mask | b & mask
+                }
+            }
+            0x54 => a & b,
+            0x55 => !a & b,
+            0x56 => a | b,
+            0x57 => a ^ b,
+            _ => {
+                let operation = match op {
+                    0x58 => Op::Add,
+                    0x59 => Op::Mul,
+                    0x5c => Op::Sub,
+                    0x5e => Op::Div,
+                    _ => return Err(bad),
+                };
+                a & !mask | vector::float(a, b, bits, width, operation)
+            }
+        };
+        Ok(())
+    }
     fn shift(&mut self, kind: u8, mut v: u64, size: usize, count: u8) -> u64 {
         let count = count & if size == 8 { 63 } else { 31 };
         let mask = mask(size);
@@ -329,15 +402,25 @@ impl Cpu for X64 {
     fn reg_names(&self) -> &'static [&'static str] {
         &[
             "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11",
-            "r12", "r13", "r14", "r15", "rflags",
+            "r12", "r13", "r14", "r15", "rflags", "xmm0_lo", "xmm0_hi", "xmm1_lo", "xmm1_hi",
+            "xmm2_lo", "xmm2_hi", "xmm3_lo", "xmm3_hi", "xmm4_lo", "xmm4_hi", "xmm5_lo", "xmm5_hi",
+            "xmm6_lo", "xmm6_hi", "xmm7_lo", "xmm7_hi", "xmm8_lo", "xmm8_hi", "xmm9_lo", "xmm9_hi",
+            "xmm10_lo", "xmm10_hi", "xmm11_lo", "xmm11_hi", "xmm12_lo", "xmm12_hi", "xmm13_lo",
+            "xmm13_hi", "xmm14_lo", "xmm14_hi", "xmm15_lo", "xmm15_hi",
         ]
     }
     fn reg(&self, i: usize) -> u64 {
-        self.r.get(i).copied().unwrap_or(0)
+        if i < 17 {
+            self.r[i]
+        } else {
+            vector::half(&self.xmm, i - 17)
+        }
     }
     fn set_reg(&mut self, i: usize, v: u64) {
         if let Some(r) = self.r.get_mut(i) {
             *r = v;
+        } else {
+            vector::set_half(&mut self.xmm, i - 17, v)
         }
     }
     fn pc(&self) -> u64 {
@@ -349,6 +432,7 @@ impl Cpu for X64 {
     fn reset(&mut self, pc: u64, sp: u64) {
         self.pc = pc;
         self.r = [0; 17];
+        self.xmm = [0; 16];
         self.r[SP] = sp;
         self.r[FLAGS] = 2;
     }
@@ -380,7 +464,7 @@ impl Cpu for X64 {
         let mut d = Decoder::new(self.pc, mem)?;
         let size = if d.rex & 8 != 0 {
             8
-        } else if d.word {
+        } else if d.prefix == 0x66 {
             2
         } else {
             4
@@ -388,17 +472,22 @@ impl Cpu for X64 {
         let op = d.op;
         let bad = Trap::Illegal(op as u32);
         let reg = d.base(op);
-        if d.word && matches!(op, 0x50..=0x5f | 0xc9) {
+        if d.prefix == 0x66 && matches!(op, 0x50..=0x5f | 0xc9) {
             return Err(bad);
         }
         match op {
             0x90 if d.rex & 1 == 0 => {}
-            0xf3 if d.rex == 0 && d.bytes::<3>(mem)? == [15, 30, 250] => {}
+            _ if matches!(d.prefix, 0xf2 | 0xf3) && op != 0x0f => return Err(bad),
             0xcc => {
                 self.pc = d.next;
                 return Err(Trap::Break);
             }
             0x0f => match d.byte(mem)? {
+                0x1e if d.prefix == 0xf3 && d.rex == 0 && d.byte(mem)? == 0xfa => {}
+                code @ (0x10 | 0x11 | 0x28 | 0x29 | 0x54..=0x59 | 0x5c | 0x5e) => {
+                    self.sse(mem, &mut d, code)?
+                }
+                _ if matches!(d.prefix, 0xf2 | 0xf3) => return Err(bad),
                 5 => {
                     self.pc = d.next;
                     self.r[1] = d.next;
