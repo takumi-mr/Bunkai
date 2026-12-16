@@ -416,3 +416,44 @@ fn false_cmov_reads_memory_before_writeback() {
     assert_eq!(m.cpu().reg(1), u64::MAX);
     assert_eq!(m.cpu().pc(), 0);
 }
+
+#[test]
+fn compare_masks_nan_signaling_and_scalar_merge() {
+    for (pred, lo, hi, invalid) in [
+        (0, 0xffff_ffff, 0, false),
+        (1, 0, 0xffff_ffff, true),
+        (3, 0xffff_ffff_0000_0000, 0, false),
+        (7, 0xffff_ffff, u64::MAX, false),
+    ] {
+        let mut m = machine(&[15, 0xc2, 0xc1, pred]);
+        m.cpu_mut().set_reg(17, 0x7fc00000_80000000);
+        m.cpu_mut().set_reg(18, 0x40000000_00000000);
+        m.cpu_mut().set_reg(20, 0x3f800000_3f800000);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!((m.cpu().reg(17), m.cpu().reg(18)), (lo, hi));
+        assert_eq!(m.cpu().reg(49) & 1, invalid as u64);
+    }
+    let mut m = machine(&[0xf3, 15, 0xc2, 0xc1, 0]);
+    m.cpu_mut().set_reg(17, 0x12345678_00000000);
+    m.run(1);
+    assert_eq!(m.cpu().reg(17), 0x12345678_ffffffff);
+}
+#[test]
+fn packed_conversions_use_exact_source_width_and_clear_unused_lanes() {
+    // cvtps2pd xmm0,[rax]; cvttpd2dq xmm1,xmm0; cvtpd2dq xmm2,xmm0
+    let mut m = machine(&[15, 0x5a, 0, 0x66, 15, 0xe6, 0xc8, 0xf2, 15, 0xe6, 0xd0]);
+    m.cpu_mut().set_reg(0, 4088);
+    m.cpu_mut().set_reg(20, u64::MAX);
+    m.mem
+        .poke(4088, &0xbfe00000_40200000u64.to_le_bytes())
+        .unwrap();
+    m.set_history(3);
+    assert_eq!(m.run(3), Stop::Limit);
+    assert_eq!(m.cpu().reg(19), 0xffff_ffff_0000_0002);
+    assert_eq!(m.cpu().reg(20), 0);
+    assert_eq!(m.cpu().reg(21), 0xffff_fffe_0000_0002);
+    assert_eq!(m.cpu().reg(49), 0x1fa0);
+    m.back(3);
+    assert_eq!(m.cpu().reg(49), 0x1f80);
+    assert_eq!(m.cpu().reg(20), u64::MAX);
+}

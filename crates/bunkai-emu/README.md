@@ -34,7 +34,7 @@ RV64 では hello_rv64.elf の fib のように外部シンボルに依存しな
 
 ARM64 は単精度・倍精度の四則演算（スカラーと NEON）、ベクトル整数の加減算・論理演算、ZIP・UZP・TRN・EXT、TBL・TBX、単精度・倍精度のベクトル比較（FCMEQ・FCMGE・FCMGT・FACGE・FACGT とゼロ比較）、スカラーの FCMP・FCMPE・FCVT・SCVTF・UCVTF・FCVTZS・FCVTZU、汎用レジスタとの FMOV、即値オフセットのロードとストアを扱います。128 ビットのレジスタは v0_lo と v0_hi のように下位・上位の順に表示します。逆実行で両方を復元します。
 
-x86-64 は SSE / SSE2 の単精度・倍精度の四則演算（スカラーとパック形式）、MOVSS / MOVSD / MOVUPS / MOVUPD / MOVAPS / MOVAPD、浮動小数点のビット論理演算に対応します。スカラーの整数・精度変換、COMIS・UCOMIS と LDMXCSR・STMXCSR も扱います。MXCSR の丸め指定は CVTSS2SI と CVTSD2SI に適用し、比較・整数変換で一部の例外フラグを更新します。XMM は xmm0_lo と xmm0_hi のように表示します。
+x86-64 は SSE / SSE2 の単精度・倍精度の四則演算（スカラーとパック形式）、MOVSS / MOVSD / MOVUPS / MOVUPD / MOVAPS / MOVAPD、浮動小数点のビット論理演算に対応します。パック形式・スカラーの整数変換と単精度・倍精度間の変換、CMPPS・CMPPD・CMPSS・CMPSD、COMIS・UCOMIS と LDMXCSR・STMXCSR も扱います。MXCSR の丸め指定は CVTSS2SI・CVTSD2SI・CVTPS2DQ・CVTPD2DQ に適用し、比較・整数変換で一部の例外フラグを更新します。XMM は xmm0_lo と xmm0_hi のように表示します。
 
 AVX は VEX 形式の単精度・倍精度の四則演算、転送、ビット論理演算、VZEROUPPER と VZEROALL に対応します。YMM の下位 128 ビットは XMM と共有し、上位 128 ビットは ymm0_upper_lo と ymm0_upper_hi のように表示します。
 
