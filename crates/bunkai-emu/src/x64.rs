@@ -6,6 +6,7 @@ use crate::{Cpu, Fault, Flow, Memory, Trap};
 pub(crate) struct X64 {
     r: [u64; 17],
     xmm: [u128; 16],
+    mxcsr: u64,
     pc: u64,
 }
 const SP: usize = 4;
@@ -142,6 +143,76 @@ impl Decoder {
     }
 }
 impl X64 {
+    fn scalar_sse(&mut self, mem: &mut Memory, d: &mut Decoder, op: u8) -> Result<(), Trap> {
+        let double = matches!(d.prefix, 0x66 | 0xf2);
+        let int_size = if d.rex & 8 != 0 { 8 } else { 4 };
+        let mr = d.byte(mem)?;
+        let dst = (mr >> 3 & 7 | (d.rex & 4) << 1) as usize;
+        let rm = d.operand(mem, &self.r, mr, 0)?;
+        let raw = if op == 0x2a {
+            self.read(mem, &rm, int_size)?
+        } else {
+            match rm {
+                Operand::Reg(i) => self.xmm[i] as u64,
+                _ => self.read(mem, &rm, if double { 8 } else { 4 })?,
+            }
+        };
+        let value = vector::scalar(raw, double);
+        match op {
+            0x2e | 0x2f => {
+                let lhs = self.xmm[dst] as u64;
+                let order = vector::scalar(lhs, double).partial_cmp(&value);
+                if order.is_none()
+                    && (op == 0x2f
+                        || vector::signaling_nan(lhs, double)
+                        || vector::signaling_nan(raw, double))
+                {
+                    self.mxcsr |= 1;
+                }
+                use std::cmp::Ordering::*;
+                self.r[FLAGS] &= !(CF | PF | AF | ZF | SF | OF);
+                self.r[FLAGS] |= match order {
+                    Some(Less) => CF,
+                    Some(Equal) => ZF,
+                    Some(Greater) => 0,
+                    None => CF | PF | ZF,
+                };
+            }
+            0x2c | 0x2d => {
+                let mode = if op == 0x2c { 3 } else { self.mxcsr >> 13 & 3 };
+                let rounded = match mode {
+                    0 => value.round_ties_even(),
+                    1 => value.floor(),
+                    2 => value.ceil(),
+                    _ => value.trunc(),
+                };
+                let limit = (1u64 << (int_size * 8 - 1)) as f64;
+                let result = if !(-limit..limit).contains(&rounded) {
+                    self.mxcsr |= 1;
+                    1u64 << (int_size * 8 - 1)
+                } else {
+                    if rounded != value {
+                        self.mxcsr |= 32
+                    }
+                    rounded as i64 as u64
+                };
+                self.write(mem, Operand::Reg(dst), int_size, result)?;
+            }
+            _ => {
+                let int = signed(raw, int_size);
+                let to_double = if op == 0x2a { double } else { !double };
+                let result = if to_double {
+                    (if op == 0x2a { int as f64 } else { value }).to_bits() as u128
+                } else {
+                    (if op == 0x2a { int as f32 } else { value as f32 }).to_bits() as u128
+                };
+                self.xmm[dst] =
+                    self.xmm[dst] & !vector::low(if to_double { 64 } else { 32 }) | result;
+            }
+        }
+        Ok(())
+    }
+
     // Legacy SSE scalar register operations preserve the rest of the destination.
     // A scalar MOV from memory instead clears all upper bits.
     fn sse(&mut self, mem: &mut Memory, d: &mut Decoder, op: u8) -> Result<(), Trap> {
@@ -444,18 +515,22 @@ impl Cpu for X64 {
             "xmm2_lo", "xmm2_hi", "xmm3_lo", "xmm3_hi", "xmm4_lo", "xmm4_hi", "xmm5_lo", "xmm5_hi",
             "xmm6_lo", "xmm6_hi", "xmm7_lo", "xmm7_hi", "xmm8_lo", "xmm8_hi", "xmm9_lo", "xmm9_hi",
             "xmm10_lo", "xmm10_hi", "xmm11_lo", "xmm11_hi", "xmm12_lo", "xmm12_hi", "xmm13_lo",
-            "xmm13_hi", "xmm14_lo", "xmm14_hi", "xmm15_lo", "xmm15_hi",
+            "xmm13_hi", "xmm14_lo", "xmm14_hi", "xmm15_lo", "xmm15_hi", "mxcsr",
         ]
     }
     fn reg(&self, i: usize) -> u64 {
-        if i < 17 {
+        if i == 49 {
+            self.mxcsr
+        } else if i < 17 {
             self.r[i]
         } else {
             vector::half(&self.xmm, i - 17)
         }
     }
     fn set_reg(&mut self, i: usize, v: u64) {
-        if let Some(r) = self.r.get_mut(i) {
+        if i == 49 {
+            self.mxcsr = v & 0xffff
+        } else if let Some(r) = self.r.get_mut(i) {
             *r = v;
         } else {
             vector::set_half(&mut self.xmm, i - 17, v)
@@ -471,6 +546,7 @@ impl Cpu for X64 {
         self.pc = pc;
         self.r = [0; 17];
         self.xmm = [0; 16];
+        self.mxcsr = 0x1f80;
         self.r[SP] = sp;
         self.r[FLAGS] = 2;
     }
@@ -524,6 +600,29 @@ impl Cpu for X64 {
                 return Err(Trap::Break);
             }
             0x0f => match d.byte(mem)? {
+                code @ (0x2a | 0x2c | 0x2d | 0x5a) if matches!(d.prefix, 0xf2 | 0xf3) => {
+                    self.scalar_sse(mem, &mut d, code)?
+                }
+                code @ (0x2e | 0x2f) if matches!(d.prefix, 0 | 0x66) => {
+                    self.scalar_sse(mem, &mut d, code)?
+                }
+                0xae if d.prefix == 0 => {
+                    let mr = d.byte(mem)?;
+                    let Operand::Addr(addr) = d.operand(mem, &self.r, mr, 0)? else {
+                        return Err(bad);
+                    };
+                    match mr >> 3 & 7 {
+                        2 => {
+                            let v = mem.read_u32(addr)?;
+                            if v > 0xffff {
+                                return Err(bad);
+                            }
+                            self.mxcsr = v as u64;
+                        }
+                        3 => self.write(mem, Operand::Addr(addr), 4, self.mxcsr)?,
+                        _ => return Err(bad),
+                    }
+                }
                 0x1e if d.prefix == 0xf3 && d.rex == 0 && d.byte(mem)? == 0xfa => {}
                 code @ (0x10 | 0x11 | 0x28 | 0x29 | 0x54..=0x59 | 0x5c | 0x5e) => {
                     self.sse(mem, &mut d, code)?
