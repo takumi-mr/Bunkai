@@ -3,9 +3,16 @@ use bunkai_core::{Binary, LoadOptions, Program};
 /// `samples/android/Dec.java` compiled with `d8 --debug`.
 const DEC: &[u8] = include_bytes!("../../../samples/android/dec.dex");
 
-fn program() -> Program {
-    let bin = Binary::load("dec.dex", DEC.to_vec(), &LoadOptions::default()).unwrap();
+/// The same with the lambdas kept as `invoke-custom` (`d8 --no-desugaring`).
+const INDY: &[u8] = include_bytes!("../../../samples/android/dec_indy.dex");
+
+fn load(data: &[u8]) -> Program {
+    let bin = Binary::load("dec.dex", data.to_vec(), &LoadOptions::default()).unwrap();
     Program::analyze(bin).unwrap()
+}
+
+fn program() -> Program {
+    load(DEC)
 }
 
 fn java(p: &Program, name: &str) -> String {
@@ -42,15 +49,12 @@ fn loops_and_conditions() {
     let p = program();
     assert_eq!(
         body(&p, "sum"),
-        "i = 0; i2 = i; while (i < arg0.length) { i2 += arg0[i]; i++; } return i2; }"
+        "s = 0; i = 0; while (i < a.length) { s += a[i]; i++; } return s; }"
     );
-    assert_eq!(
-        body(&p, "max"),
-        "if (arg0 > arg1) { return arg0; } return arg1; }"
-    );
+    assert_eq!(body(&p, "max"), "if (a > b) { return a; } return b; }");
     // the `boolean` of a field and a comparison of `long`s
-    assert!(java(&p, "isBig").contains("return arg0 > 1000L && this.flag;"));
-    assert!(java(&p, "grade").contains("return arg0 >= 90 ? 'A' : arg0 >= 60 ? 'B' : 'C';"));
+    assert!(java(&p, "isBig").contains("return v > 1000L && this.flag;"));
+    assert!(java(&p, "grade").contains("return score >= 90 ? 'A' : score >= 60 ? 'B' : 'C';"));
     let text = java(&p, "loop");
     assert!(text.contains("i--;"), "{text}");
     assert!(text.contains("} while (i > 10);"), "{text}");
@@ -60,15 +64,15 @@ fn loops_and_conditions() {
 fn switch_and_calls() {
     let p = program();
     let text = java(&p, "describe");
-    assert!(text.contains("switch (arg0) {"), "{text}");
+    assert!(text.contains("switch (n) {"), "{text}");
     assert!(text.contains("case 2:"), "{text}");
     assert!(
-        text.contains("new StringBuilder().append(\"many:\").append(arg0).toString()"),
+        text.contains("new StringBuilder().append(\"many:\").append(n).toString()"),
         "{text}"
     );
     let text = java(&p, "fill");
-    assert!(text.contains("arrayList = new ArrayList();"), "{text}");
-    assert!(text.contains("arrayList.add(new StringBuilder()"), "{text}");
+    assert!(text.contains("out = new ArrayList();"), "{text}");
+    assert!(text.contains("out.add(new StringBuilder()"), "{text}");
 }
 
 #[test]
@@ -76,11 +80,8 @@ fn try_catch_and_finally_are_restored() {
     let p = program();
     let text = java(&p, "parse");
     assert!(text.contains("try {"), "{text}");
-    assert!(text.contains("i = Integer.parseInt(arg0);"), "{text}");
-    assert!(
-        text.contains("catch (NumberFormatException numberFormatException) {"),
-        "{text}"
-    );
+    assert!(text.contains("i = Integer.parseInt(s);"), "{text}");
+    assert!(text.contains("catch (NumberFormatException e) {"), "{text}");
     // the code of the `finally` is written once, not at each way out
     assert!(text.contains("} finally {"), "{text}");
     assert_eq!(text.matches("this.count++;").count(), 1, "{text}");
@@ -96,14 +97,14 @@ fn try_catch_and_finally_are_restored() {
 fn synchronized_blocks() {
     let p = program();
     let text = java(&p, "guarded");
-    assert!(text.contains("synchronized (arg0) {"), "{text}");
+    assert!(text.contains("synchronized (lock) {"), "{text}");
     assert!(!text.contains("monitor"), "{text}");
     let text = java(&p, "locked");
-    assert!(text.contains("synchronized (arg0) {"), "{text}");
+    assert!(text.contains("synchronized (lock) {"), "{text}");
     assert!(!text.contains("monitor"), "{text}");
     // a `finally` in a `synchronized`
     let text = java(&p, "both");
-    assert!(text.contains("synchronized (arg0) {"), "{text}");
+    assert!(text.contains("synchronized (lock) {"), "{text}");
     assert!(text.contains("} finally {"), "{text}");
     assert_eq!(text.matches("this.total").count(), 1, "{text}");
 }
@@ -112,9 +113,29 @@ fn synchronized_blocks() {
 fn types_are_recovered_from_use() {
     let p = program();
     let text = java(&p, "mix");
-    assert!(text.contains("double d;"), "{text}");
-    assert!(text.contains("(double) arg0 * arg1"), "{text}");
+    assert!(text.contains("double r;"), "{text}");
+    assert!(text.contains("(double) f * d"), "{text}");
     let text = java(&p, "cast");
-    assert!(text.contains("arg0 instanceof String"), "{text}");
-    assert!(text.contains("((String) arg0).length()"), "{text}");
+    assert!(text.contains("o instanceof String"), "{text}");
+    assert!(text.contains("((String) o).length()"), "{text}");
+}
+
+#[test]
+fn lambdas_are_written_as_lambdas() {
+    // made by a synthetic class, and by `invoke-custom`
+    for p in [program(), load(INDY)] {
+        let text = java(&p, "task");
+        assert!(
+            text.contains("return () -> System.out.println(new StringBuilder().append(msg).append(this.count).toString());"),
+            "{text}"
+        );
+        let text = java(&p, "adder");
+        assert!(
+            text.contains("return (x, y) -> { int s = x + y + base; return s * 2; };"),
+            "{text}"
+        );
+        assert!(java(&p, "hello").contains("return () -> System.out.println(\"hi\");"));
+    }
+    // a method reference stays one
+    assert!(java(&load(INDY), "len").contains("return String::length;"));
 }
