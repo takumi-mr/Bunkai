@@ -857,3 +857,31 @@ entry:
     assert!(out.contains("double v2;"), "{out}");
     assert!(out.contains("v2 = v0 * v1;"), "{out}");
 }
+
+#[test]
+fn microsoft_x64_floating_point_arguments_keep_their_positions() {
+    // each argument has the register of its position: `ldexp(x, 3)` passes x in xmm0 and 3 in
+    // edx, `g(2, 1.5f)` 2 in ecx and 1.5f in xmm1
+    let ir = r#"
+declare double @ldexp(double, i64, i64, i64)
+declare float @g(i64, float, i64, i64)
+define double @f(double %arg_xmm0, i64 %arg_rdx, i64 %arg_r8, i64 %arg_r9) {
+entry:
+  %a = call double @ldexp(double %arg_xmm0, i64 3, i64 %arg_r8, i64 %arg_r9)
+  %b = call float @g(i64 2, float 1.5, i64 undef, i64 undef)
+  %c = fpext float %b to double
+  %s = fadd double %a, %c
+  ret double %s
+}
+"#;
+    let options = Options {
+        positional_floats: true,
+        float_varargs_in_ints: true,
+        ..Default::default()
+    };
+    let out = decompile(ir, &options).unwrap()[0].to_c();
+    // the unused integer parameters after the last used one go
+    assert!(out.contains("double f(double xmm0)"), "{out}");
+    assert!(out.contains("ldexp(xmm0, 3)"), "{out}");
+    assert!(out.contains("g(2, 1.5)"), "{out}");
+}

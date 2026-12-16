@@ -661,7 +661,27 @@ impl Lifter<'_> {
         if self.go_stack.is_some() || self.abi.float_args.is_empty() {
             return Default::default();
         }
-        (self.abi.import_floats)(name).unwrap_or_default()
+        self.abi.import_sig(name).unwrap_or_default()
+    }
+
+    /// The IR types of the parameters of a function that takes `count` integer ones (registers,
+    /// then the stack) and the floating-point ones of `float`: those after the others, or where
+    /// each argument has a position, in place of the integer register of their position.
+    fn param_types(&self, count: usize, float: &crate::abi::FloatSig) -> Vec<String> {
+        let mut types = vec![self.word(); count];
+        if self.abi.positional() {
+            for (k, t) in float.floats() {
+                if let Some(slot) = types.get_mut(k) {
+                    *slot = t.to_string();
+                }
+            }
+        } else {
+            types.extend(float.floats().map(|(_, t)| t.to_string()));
+        }
+        if float.variadic {
+            types.push("...".into());
+        }
+        types
     }
 
     /// How many floating-point arguments the variadic call at the current instruction passes in
@@ -670,6 +690,8 @@ impl Lifter<'_> {
     /// the stack).
     fn variadic_floats(&self) -> usize {
         match (self.prog.bin.info.arch, self.prog.bin.info.format) {
+            // Microsoft x64 passes them in the integer registers too
+            (Arch::X86_64, Format::Pe) => 0,
             (Arch::X86_64, _) => self.vector_count().unwrap_or(0),
             (Arch::Arm64, Format::Elf) => self.cur.map_or(0, |at| {
                 clobber::float_args_set(self.prog, self.f, at, &self.abi)
@@ -796,12 +818,7 @@ impl Lifter<'_> {
             let word = self.word();
             let count = self.abi.args.len() + usize::from(self.swift_call(name).context);
             let float = self.import_float_sig(name);
-            let params = vec![word.as_str(); count]
-                .into_iter()
-                .chain(float.params.iter().copied())
-                .chain(float.variadic.then_some("..."))
-                .collect::<Vec<_>>()
-                .join(", ");
+            let params = self.param_types(count, &float).join(", ");
             (float.result.map_or(word, str::to_owned), params)
         };
         self.decls
@@ -836,12 +853,7 @@ impl Lifter<'_> {
                         .or_else(|| self.callee_stack_params(a))
                         .unwrap_or(0);
                 let float = self.float_sig(a);
-                let params = vec![word.as_str(); count]
-                    .into_iter()
-                    .chain(float.params.iter().copied())
-                    .chain(float.variadic.then_some("..."))
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                let params = self.param_types(count, &float).join(", ");
                 (float.result.map_or(word, str::to_owned), params)
             };
             if self.go_stack.is_some()
@@ -1243,6 +1255,37 @@ impl Lifter<'_> {
                 let f = self.calc(format!("sitofp i{iw} {v} to {fty}"));
                 let f = self.calc(format!("bitcast {fty} {f} to i{bits}"));
                 self.put_scalar(&ops[0], &upper, &f, bits, i)
+            })()),
+            // packed int32 -> float / double: `cvtdq2ps xmm0, xmm0` after `movd xmm0, ecx`
+            "cvtdq2ps" | "cvtdq2pd" => Some((|| {
+                if vex || ops.len() != 2 || !is_xmm(&ops[0]) {
+                    return None;
+                }
+                let (lanes, w, to) = if base == "cvtdq2ps" {
+                    (4, 32, "float")
+                } else {
+                    (2, 64, "double")
+                };
+                let src = if is_xmm(&ops[1]) {
+                    self.read(&ops[1], 128, i)?
+                } else {
+                    let v = self.read(&ops[1], 32 * lanes, i)?;
+                    if lanes == 4 {
+                        v
+                    } else {
+                        self.calc(format!("zext i64 {v} to i128"))
+                    }
+                };
+                let mut result = String::from("0");
+                for n in 0..lanes {
+                    let x = self.lane(&src, n, 32);
+                    let f = self.calc(format!("sitofp i32 {x} to {to}"));
+                    let f = self.calc(format!("bitcast {to} {f} to i{w}"));
+                    let v = self.calc(format!("zext i{w} {f} to i128"));
+                    let v = self.calc(format!("shl i128 {v}, {}", n * w));
+                    result = self.calc(format!("or i128 {result}, {v}"));
+                }
+                self.write(&ops[0], &result, 128, i)
             })()),
             // Assume the default MXCSR rounding mode for non-truncating conversions.
             "cvtss2si" | "cvtsd2si" | "cvttss2si" | "cvttsd2si" => Some((|| {
@@ -1919,13 +1962,18 @@ impl Lifter<'_> {
             (None, Some(name)) => self.import_float_sig(name),
             _ => Default::default(),
         };
-        if float.variadic {
+        let positional = self.abi.positional();
+        if float.variadic && !positional {
             // varargs travel as `double`
-            float.params = vec!["double"; self.variadic_floats()];
+            float.params = vec![Some("double"); self.variadic_floats()];
         }
-        for (k, t) in float.params.iter().enumerate() {
+        for (k, t) in float.floats().collect::<Vec<_>>() {
             let v = self.float_reg(k, t);
-            args.push(format!("{t} {v}"));
+            match args.get_mut(k) {
+                // in place of the integer register of its position
+                Some(slot) if positional => *slot = format!("{t} {v}"),
+                _ => args.push(format!("{t} {v}")),
+            }
         }
         self.outgoing.clear();
         self.pushed.clear();
@@ -1933,8 +1981,11 @@ impl Lifter<'_> {
         let rt = float.result.map_or(word.clone(), str::to_owned);
         // a variadic callee is called with its type
         let ty = if float.variadic {
-            let fixed = vec![word.as_str(); fixed].join(", ");
-            format!("{rt} ({fixed}, ...)")
+            let fixed: Vec<&str> = args[..fixed]
+                .iter()
+                .map(|a| a.split(' ').next().unwrap_or(""))
+                .collect();
+            format!("{rt} ({}, ...)", fixed.join(", "))
         } else {
             rt
         };
@@ -2785,23 +2836,33 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         .go_stack
         .as_ref()
         .map_or(float.result.unwrap_or("i64"), |layout| layout.ret_ty());
+    let positional = lf.abi.positional();
+    // the floating-point parameter in place of the integer register of its position
+    let in_place = |k: usize| {
+        float
+            .params
+            .get(k)
+            .copied()
+            .flatten()
+            .filter(|_| positional)
+    };
+    let mut params: Vec<String> = entry_args
+        .iter()
+        .map(|r| GPRS[*r])
+        .chain(stack_names.iter().map(String::as_str))
+        .enumerate()
+        .map(|(k, n)| match in_place(k) {
+            Some(t) => format!("{t} %arg_xmm{k}"),
+            None => format!("i64 %arg_{n}"),
+        })
+        .collect();
+    if !positional {
+        params.extend(float.floats().map(|(k, t)| format!("{t} %arg_xmm{k}")));
+    }
     let _ = writeln!(
         head,
         "define {ret} {fname}({}){} {{",
-        entry_args
-            .iter()
-            .map(|r| GPRS[*r])
-            .chain(stack_names.iter().map(String::as_str))
-            .map(|n| format!("i64 %arg_{n}"))
-            .chain(
-                float
-                    .params
-                    .iter()
-                    .enumerate()
-                    .map(|(k, t)| format!("{t} %arg_xmm{k}")),
-            )
-            .collect::<Vec<_>>()
-            .join(", "),
+        params.join(", "),
         if locs { " !dbg !1" } else { "" }
     );
     let _ = writeln!(head, "entry:");
@@ -2822,8 +2883,8 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
     }
     for k in 0..16 {
         let _ = writeln!(head, "  %xmm{k} = alloca i128");
-        if let Some(t) = float.params.get(k) {
-            let bits = if *t == "float" { 32 } else { 64 };
+        if let Some(t) = float.params.get(k).copied().flatten() {
+            let bits = if t == "float" { 32 } else { 64 };
             let _ = writeln!(head, "  %bits_xmm{k} = bitcast {t} %arg_xmm{k} to i{bits}");
             let _ = writeln!(head, "  %init_xmm{k} = zext i{bits} %bits_xmm{k} to i128");
             let _ = writeln!(head, "  store i128 %init_xmm{k}, ptr %xmm{k}");
@@ -2847,11 +2908,13 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         if r == "rsp" {
             continue;
         }
-        let init = if entry_args.iter().any(|a| GPRS[*a] == r) {
-            format!("%arg_{r}")
+        let position = entry_args.iter().position(|a| GPRS[*a] == r);
+        let init = if let Some(k) = position.filter(|&k| in_place(k).is_none()) {
+            format!("%arg_{}", GPRS[entry_args[k]])
         } else if r == lf.swift_error() && lf.swift_call(&f.name).throws {
             "0".into()
-        } else if lf.abi.live_in.iter().any(|&a| GPRS.get(a) == Some(&r)) {
+        } else if position.is_some() || lf.abi.live_in.iter().any(|&a| GPRS.get(a) == Some(&r)) {
+            // also the integer register of a position that carries a floating-point parameter
             lf.decls
                 .entry(format!("__bunkai_reg_{r}"))
                 .or_insert_with(|| {
