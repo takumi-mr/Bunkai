@@ -4,6 +4,7 @@
 //! Not emulated yet: CSRs, floating point (including the compressed loads and
 //! stores of floating-point registers). Such instructions stop the program as illegal.
 
+pub(crate) mod rv64;
 use crate::cpu::{Cpu, Flow, Trap};
 use crate::memory::{Fault, Memory};
 
@@ -20,15 +21,21 @@ pub struct Rv32 {
 }
 
 // aq/rl need no extra ordering: the single hart executes in program order.
-fn atomic_word(mem: &mut Memory, raw: u32, addr: u64, rhs: u32) -> Result<u32, Trap> {
+fn atomic(mem: &mut Memory, raw: u32, addr: u64, rhs: u64, double: bool) -> Result<u64, Trap> {
     let op = raw >> 27;
     if !matches!(op, 0..=4 | 8 | 12 | 16 | 20 | 24 | 28) || (op == 2 && (raw >> 20) & 31 != 0) {
         return Err(Trap::Illegal(raw));
     }
-    if addr & 3 != 0 {
+    let size = if double { 8 } else { 4 };
+    let rhs = if double {
+        rhs
+    } else {
+        rhs as u32 as i32 as u64
+    };
+    if addr & (size - 1) != 0 {
         return Err(Trap::Misaligned(addr));
     }
-    let reservation = Some((addr, 4));
+    let reservation = Some((addr, size as u8));
     if op == 3 {
         if !mem.is_mapped(addr) {
             return Err(Fault::Unmapped(addr).into());
@@ -36,10 +43,16 @@ fn atomic_word(mem: &mut Memory, raw: u32, addr: u64, rhs: u32) -> Result<u32, T
         if mem.reservation.take() != reservation {
             return Ok(1);
         }
-        mem.write(addr, &rhs.to_le_bytes())?;
+        mem.write(addr, &rhs.to_le_bytes()[..size as usize])?;
         return Ok(0);
     }
-    let old = mem.read_u32(addr)?;
+    let old = if double {
+        let mut buf = [0; 8];
+        mem.read(addr, &mut buf)?;
+        u64::from_le_bytes(buf)
+    } else {
+        mem.read_u32(addr)? as i32 as u64
+    };
     let new = match op {
         0 => old.wrapping_add(rhs),
         1 => rhs,
@@ -50,13 +63,13 @@ fn atomic_word(mem: &mut Memory, raw: u32, addr: u64, rhs: u32) -> Result<u32, T
         4 => old ^ rhs,
         8 => old | rhs,
         12 => old & rhs,
-        16 => (old as i32).min(rhs as i32) as u32,
-        20 => (old as i32).max(rhs as i32) as u32,
+        16 => (old as i64).min(rhs as i64) as u64,
+        20 => (old as i64).max(rhs as i64) as u64,
         24 => old.min(rhs),
         28 => old.max(rhs),
         _ => unreachable!(),
     };
-    mem.write(addr, &new.to_le_bytes())?;
+    mem.write(addr, &new.to_le_bytes()[..size as usize])?;
     Ok(old)
 }
 
@@ -99,7 +112,7 @@ impl Rv32 {
             Ok(((u16::from_le_bytes(half) as u32) << 16 | low as u32, 4))
         } else {
             // a compressed instruction is the same operation as a 32-bit one
-            let raw = expand(low).ok_or(Trap::Illegal(low as u32))?;
+            let raw = expand(low, false).ok_or(Trap::Illegal(low as u32))?;
             Ok((raw, 2))
         }
     }
@@ -275,7 +288,7 @@ fn sext(v: u32, width: u32) -> u32 {
 
 /// The 32-bit instruction that a 16-bit one stands for, or `None` when it is reserved or
 /// needs floating point.
-fn expand(half: u16) -> Option<u32> {
+fn expand(half: u16, rv64: bool) -> Option<u32> {
     let h = half as u32;
     let f3 = h >> 13;
     // the registers x8..x15 that the short forms can name
@@ -287,7 +300,21 @@ fn expand(half: u16) -> Option<u32> {
     let imm6 = sext(bits(h, 12, 12, 5) | bits(h, 6, 2, 0), 6);
     // word offset of c.lw / c.sw
     let off_w = bits(h, 12, 10, 3) | bits(h, 6, 6, 2) | bits(h, 5, 5, 6);
+    let off_d = bits(h, 12, 10, 3) | bits(h, 6, 5, 6);
     match (h & 3, f3) {
+        (0, 3) if rv64 => Some(enc_i(3, 3, rd_, rs1_, off_d)),
+        (0, 7) if rv64 => Some(enc_s(3, rs1_, rd_, off_d)),
+        (1, 1) if rv64 => (rd != 0).then(|| enc_i(0x1b, 0, rd, rd, imm6)),
+        (2, 3) if rv64 => (rd != 0).then(|| {
+            enc_i(
+                3,
+                3,
+                rd,
+                2,
+                bits(h, 12, 12, 5) | bits(h, 6, 5, 3) | bits(h, 4, 2, 6),
+            )
+        }),
+        (2, 7) if rv64 => Some(enc_s(3, 2, rs2, bits(h, 12, 10, 3) | bits(h, 9, 7, 6))),
         (0, 0) => {
             let imm = bits(h, 12, 11, 4) | bits(h, 10, 7, 6) | bits(h, 6, 6, 2) | bits(h, 5, 5, 3);
             (imm != 0).then(|| enc_i(0x13, 0, rd_, 2, imm))
@@ -324,13 +351,16 @@ fn expand(half: u16) -> Option<u32> {
         (1, 3) => (imm6 != 0 && rd != 0).then_some((imm6 & 0xfffff) << 12 | rd << 7 | 0x37),
         (1, 4) => {
             let r = rs1_;
-            let shamt = bits(h, 6, 2, 0);
+            let shamt = imm6 & 63;
             // on RV32 a shift amount of 32 or more is reserved
             let wide = h >> 12 & 1 != 0;
             match h >> 10 & 3 {
-                0 if !wide => Some(enc_i(0x13, 5, r, r, shamt)),
-                1 if !wide => Some(enc_i(0x13, 5, r, r, 0x400 | shamt)),
+                0 if rv64 || !wide => Some(enc_i(0x13, 5, r, r, shamt)),
+                1 if rv64 || !wide => Some(enc_i(0x13, 5, r, r, 0x400 | shamt)),
                 2 => Some(enc_i(0x13, 7, r, r, imm6)),
+                3 if rv64 && wide && h & 64 == 0 => {
+                    Some(enc_r(if h & 32 == 0 { 32 } else { 0 }, 0, r, r, rd_) | 8)
+                }
                 3 if !wide => {
                     let r2 = 8 + bits(h, 4, 2, 0);
                     let (f7, f3) = [(0x20, 0), (0, 4), (0, 6), (0, 7)][(h >> 5 & 3) as usize];
@@ -350,7 +380,7 @@ fn expand(half: u16) -> Option<u32> {
             );
             Some(enc_b(if f3 == 6 { 0 } else { 1 }, rs1_, 0, imm))
         }
-        (2, 0) if h >> 12 & 1 == 0 => Some(enc_i(0x13, 1, rd, rd, rs2)),
+        (2, 0) if rv64 || h >> 12 & 1 == 0 => Some(enc_i(0x13, 1, rd, rd, imm6 & 63)),
         (2, 2) => {
             let imm = bits(h, 12, 12, 5) | bits(h, 6, 4, 2) | bits(h, 3, 2, 6);
             (rd != 0).then(|| enc_i(0x03, 2, rd, 2, imm))
@@ -475,7 +505,7 @@ impl Cpu for Rv32 {
             0x2f if (raw >> 12) & 7 == 2 => {
                 let addr = self.x[(raw >> 15) as usize & 31] as u64;
                 let rhs = self.x[(raw >> 20) as usize & 31];
-                self.set(rd, atomic_word(mem, raw, addr, rhs)?);
+                self.set(rd, atomic(mem, raw, addr, rhs as u64, false)? as u32);
             }
             0x23 => self.store(mem, raw)?,
             0x13 => self.alu(raw, false)?,

@@ -65,10 +65,32 @@ pub trait Cpu {
 /// A processor for an architecture name (the lower-case names of `bunkai-core`'s `Arch`).
 pub fn create(arch: &str) -> Option<Box<dyn Cpu>> {
     match arch {
+        "riscv64" => Some(Box::new(crate::riscv::rv64::Rv64::default())),
         "riscv32" => Some(Box::new(crate::riscv::Rv32::default())),
         _ => None,
     }
 }
 
 /// The names [`create`] accepts.
-pub const ARCHS: &[&str] = &["riscv32"];
+pub const ARCHS: &[&str] = &["riscv32", "riscv64"];
+
+// Linux generic syscall numbers. No host I/O.
+pub(crate) fn linux(
+    n: u64,
+    [fd, addr, len]: [u64; 3],
+    mem: &mut Memory,
+    out: &mut Vec<u8>,
+) -> Result<(u64, Option<i64>), Fault> {
+    let result = match n {
+        93 | 94 => return Ok((fd, Some(fd as i32 as i64))),
+        64 if matches!(fd, 1 | 2) => {
+            let mut buf = vec![0; len.min(65536) as usize];
+            mem.read(addr, &mut buf)?;
+            out.extend_from_slice(&buf[..buf.len().min((1usize << 20).saturating_sub(out.len()))]);
+            buf.len() as u64
+        }
+        63 => 0,
+        _ => -38i64 as u64,
+    };
+    Ok((result, None))
+}

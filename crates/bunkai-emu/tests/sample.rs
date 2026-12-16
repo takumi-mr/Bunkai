@@ -6,9 +6,12 @@ use bunkai_emu::{Machine, Stop, Watch};
 const STACK: u64 = 0x8000_0000;
 
 fn load() -> (Binary, Machine) {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/emu_rv32.elf");
+    image("emu_rv32", "riscv32")
+}
+fn image(name: &str, arch: &str) -> (Binary, Machine) {
+    let path = &format!("{}/../../samples/{name}.elf", env!("CARGO_MANIFEST_DIR"));
     let bin = Binary::load(path, std::fs::read(path).unwrap(), &LoadOptions::default()).unwrap();
-    let mut m = Machine::new("riscv32").unwrap();
+    let mut m = Machine::new(arch).unwrap();
     for s in bin.sections.iter().filter(|s| s.addr != 0 && s.size > 0) {
         m.mem.map(s.addr, s.size).unwrap();
         if let Some(b) = bin.read(s.addr, s.file_size as usize) {
@@ -51,4 +54,45 @@ fn the_sample_can_be_stopped_at_a_function_and_a_variable() {
     assert_eq!(m.run(100_000), Stop::Watch);
     assert_eq!(m.info(), table);
     assert_eq!(m.mem.peek(table, 4), 2u32.to_le_bytes(), "fib(3)");
+}
+
+fn check_fib(name: &str, arch: &str, arg: usize, link: usize) {
+    let (bin, mut m) = image(name, arch);
+    let fib = bin.symbols.iter().find(|s| s.name == "fib").unwrap().addr;
+    let sp = 0x1_0001_0000;
+    m.mem.map(sp - 65536, 65536).unwrap();
+    m.reset(fib, sp);
+    m.cpu_mut().set_reg(arg, 10);
+    m.cpu_mut().set_reg(link, 0x8000);
+    m.set_goal(bunkai_emu::Goal::Out);
+    assert_eq!(
+        m.run(10000),
+        Stop::Reached,
+        "pc={:x} info={:x}",
+        m.cpu().pc(),
+        m.info()
+    );
+    assert_eq!(m.cpu().reg(arg), 55);
+    assert_eq!(m.cpu().pc(), 0x8000);
+}
+#[test]
+fn rv64_fib() {
+    check_fib("hello_rv64", "riscv64", 10, 1)
+}
+
+fn check_usage(name: &str, arch: &str, arg: usize) {
+    let (_, mut m) = image(name, arch);
+    for _ in 0..32 {
+        if m.cpu().flow(&m.mem) == bunkai_emu::Flow::Call {
+            assert_eq!(m.mem.peek(m.cpu().reg(arg), 6), b"usage:");
+            return;
+        }
+        assert_eq!(m.run(1), Stop::Limit);
+    }
+    panic!("did not reach the external call");
+}
+
+#[test]
+fn rv64_main() {
+    check_usage("hello_rv64", "riscv64", 10)
 }

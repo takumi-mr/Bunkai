@@ -197,9 +197,9 @@
 
 ## エミュレータ（サンドボックス内の実行）
 
-方式は [ADR-0013](docs/adr/0013-emulator-in-webassembly-inside-the-ui.md) を参照してください。今は RISC-V RV32IMAC だけです。
+方式は [ADR-0013](docs/adr/0013-emulator-in-webassembly-inside-the-ui.md) を参照してください。今は RISC-V RV32IMAC / RV64IMAC だけです。
 
-- [ ] 🟡 命令セットの追加：RV64（`hello_rv64.elf` のように Linux のユーザーランドを想定した形）、その後 ARM64 / x86-64
+- [ ] 🟡 命令セットの追加：ARM64 / x86-64
 - [ ] 🟢 Linux のユーザーランド向けの初期状態（`argv` / 環境変数 / auxv をスタックに積む）と、静的リンクの ELF を動かすためのシステムコール（`brk` / `mmap` / `writev` など）
 - [ ] 🟢 動的リンクされたプログラムの実行（読み込んだライブラリをメモリに置き、PLT / GOT を解決する）。ライブラリ関数をホスト側の実装に差し替える仕組み
 - [ ] 🟢 メモリの保護（実行・書き込み禁止の違反を例外にする）と、ウォッチポイントの長さ・読み取りの GUI からの指定
