@@ -336,3 +336,72 @@ pub fn print(m: &Method) -> (String, Vec<Option<u32>>) {
     p.line(0, "}", None);
     (p.text, p.lines)
 }
+
+/// A lambda on one line: `(a, b) -> body`. `None` if the body cannot be written like that.
+pub(crate) fn lambda(
+    params: &[String],
+    locals: &[(String, bunkai_decomp::ast::Ty)],
+    body: &[Stmt],
+) -> Option<String> {
+    let mut body: Vec<&Stmt> = body.iter().filter(|s| !matches!(s, Stmt::Loc(_))).collect();
+    if matches!(body.last(), Some(Stmt::Return(None))) {
+        body.pop();
+    }
+    let head = format!("({}) ->", params.join(", "));
+    if locals.is_empty()
+        && let [only] = body[..]
+    {
+        match only {
+            Stmt::Return(Some(e)) | Stmt::Expr(e) => return Some(format!("{head} {}", expr(e, 0))),
+            _ => {}
+        }
+    }
+    // a local is declared where it is first set, if that is a statement of the body itself
+    let mut declared: Vec<&str> = vec![];
+    let mut first: Vec<Option<usize>> = vec![];
+    for (n, _) in locals {
+        let at = body.iter().position(|s| {
+            let mut mentions = matches!(s, Stmt::Assign(v, _) if v == n);
+            s.walk(&mut |x| {
+                x.each_expr_shallow(&mut |e| {
+                    e.walk(&mut |y| mentions |= matches!(y, Expr::Var(v) if v == n))
+                });
+                mentions |= x.defines().any(|v| v == n);
+            });
+            mentions
+        });
+        first.push(
+            at.filter(|&k| matches!(body[k], Stmt::Assign(v, e) if v == n && !mentions_var(e, n))),
+        );
+    }
+    let mut p = Printer::default();
+    for ((n, t), at) in locals.iter().zip(&first) {
+        if at.is_none() {
+            p.line(0, &format!("{} {n};", t.c(true)), None);
+            declared.push(n);
+        }
+    }
+    for (k, s) in body.into_iter().enumerate() {
+        match (s, locals.iter().zip(&first).find(|(_, at)| **at == Some(k))) {
+            (Stmt::Assign(n, e), Some(((_, t), _))) => {
+                p.line(0, &format!("{} {n} = {};", t.c(true), expr(e, 0)), None)
+            }
+            _ => p.stmt(s, 0),
+        }
+    }
+    let lines: Vec<&str> = p.text.lines().map(str::trim).collect();
+    // a comment would swallow the rest of the line, and `goto` is not Java
+    if lines
+        .iter()
+        .any(|l| l.starts_with("//") || l.starts_with("goto "))
+    {
+        return None;
+    }
+    Some(format!("{head} {{ {} }}", lines.join(" ")))
+}
+
+fn mentions_var(e: &Expr, name: &str) -> bool {
+    let mut m = false;
+    e.walk(&mut |y| m |= matches!(y, Expr::Var(v) if v == name));
+    m
+}

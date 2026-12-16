@@ -80,10 +80,17 @@ fn uses_of(blocks: &mut [Block]) -> (HashMap<String, usize>, HashMap<String, usi
     (uses, defs)
 }
 
+fn holds_var(e: &Expr, name: &str) -> bool {
+    let mut holds = false;
+    e.walk(&mut |y| holds |= matches!(y, Expr::Var(n) if n == name));
+    holds
+}
+
 /// Put `value` where `name` is read, if nothing that it depends on can change before.
 fn substitute(es: Vec<&mut Expr>, name: &str, value: &Expr) -> bool {
     let value_impure = impure(value);
     let mut seen_impure = false;
+    let mut selectors: HashSet<*const Expr> = HashSet::new();
     let mut done = false;
     let mut blocked = false;
     for e in es {
@@ -98,11 +105,16 @@ fn substitute(es: Vec<&mut Expr>, name: &str, value: &Expr) -> bool {
                     *x = value.clone();
                     done = true;
                 }
+            } else if let Expr::Call { callee, .. } = x
+                && matches!(**callee, Expr::Member(..))
+            {
+                // naming the method to call reads nothing
+                selectors.insert(&**callee as *const Expr);
+                seen_impure |= !holds_var(x, name);
+            } else if matches!(x, Expr::Member(..)) && selectors.contains(&(x as *const Expr)) {
             } else if matches!(x, Expr::Call { .. } | Expr::Member(..) | Expr::Index(..)) {
                 // a node acts after its operands: the one that holds the variable is later
-                let mut holds = false;
-                x.walk(&mut |y| holds |= matches!(y, Expr::Var(n) if n == name));
-                seen_impure |= !holds;
+                seen_impure |= !holds_var(x, name);
             }
         });
         if done || blocked {

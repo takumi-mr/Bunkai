@@ -4,6 +4,7 @@
 use super::decode::{self, Op, decode};
 use super::infer::{self, Sig, arithmetic, literal_op};
 use super::inline;
+use super::lambda;
 use super::types::T;
 use super::webs::{self, Webs};
 use crate::exceptions::{Kind, Plan};
@@ -192,6 +193,7 @@ fn coerce(e: Expr, have: &T, want: &str) -> Expr {
 }
 
 struct Lift<'a> {
+    lambdas: lambda::Env<'a>,
     dex: &'a Dex,
     method: &'a DexMethod,
     ops: Vec<Op>,
@@ -335,7 +337,10 @@ impl Lift<'_> {
                     .dex
                     .type_name(self.ops[new].idx)
                     .ok_or_else(|| bad("type"))?;
-                let made = self.call(Expr::Name(format!("new {}", java_name(&ty))), args);
+                let made = match self.lambdas.class(&ty, &args) {
+                    Some(lambda) => lambda,
+                    None => self.call(Expr::Name(format!("new {}", java_name(&ty))), args),
+                };
                 let dw = self.def_web(new)?;
                 let Expr::Var(name) = self.var(dw) else {
                     return Err(bad("constructor"));
@@ -379,6 +384,14 @@ impl Lift<'_> {
                 .split_once("->")
                 .map(|(cl, rest)| (cl, rest.split('(').next().unwrap_or(rest)))
                 .unwrap_or(("", ""));
+            let proto = h
+                .target
+                .split_once("->")
+                .and_then(|(_, rest)| rest.find('(').map(|k| &rest[k..]))
+                .unwrap_or("");
+            if let Some(lambda) = self.lambdas.call_site(class, name, proto, args.clone()) {
+                return lambda;
+            }
             let reference = Expr::Name(format!("{}::{name}", java_name(class)));
             if args.is_empty() {
                 return reference;
@@ -1084,6 +1097,7 @@ pub(super) fn run(
     }
 
     let mut lift = Lift {
+        lambdas: lambda::Env { p, renamed },
         dex,
         method,
         ops,

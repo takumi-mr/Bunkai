@@ -135,4 +135,19 @@ public class Dec {
             flag = true;
         }
     }
+
+    public java.util.function.IntBinaryOperator adder(int base) {
+        return (x, y) -> {
+            int s = x + y + base;
+            return s * 2;
+        };
+    }
+
+    public static Runnable hello() {
+        return () -> System.out.println("hi");
+    }
+
+    public java.util.function.Function<String, Integer> len() {
+        return String::length;
+    }
 }

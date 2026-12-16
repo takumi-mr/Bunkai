@@ -11,6 +11,7 @@
 mod decode;
 mod infer;
 mod inline;
+mod lambda;
 mod lift;
 mod tries;
 mod types;
