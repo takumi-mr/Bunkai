@@ -93,4 +93,46 @@ public class Dec {
         }
         return null;
     }
+
+    public int tidy(int[] a) {
+        int n = 0;
+        try {
+            for (int x : a) {
+                if (x < 0) {
+                    return -1;
+                }
+                n += x;
+            }
+        } finally {
+            count++;
+        }
+        return n;
+    }
+
+    public void both(Object lock, String s) {
+        synchronized (lock) {
+            try {
+                count += s.length();
+            } finally {
+                total++;
+            }
+        }
+    }
+
+    public int locked(Object lock) {
+        synchronized (lock) {
+            if (flag) {
+                return 1;
+            }
+            return count;
+        }
+    }
+
+    public void plain() throws Exception {
+        try {
+            Thread.sleep(1L);
+        } finally {
+            flag = true;
+        }
+    }
 }

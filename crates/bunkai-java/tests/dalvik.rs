@@ -72,7 +72,7 @@ fn switch_and_calls() {
 }
 
 #[test]
-fn try_catch_is_restored() {
+fn try_catch_and_finally_are_restored() {
     let p = program();
     let text = java(&p, "parse");
     assert!(text.contains("try {"), "{text}");
@@ -81,6 +81,31 @@ fn try_catch_is_restored() {
         text.contains("catch (NumberFormatException numberFormatException) {"),
         "{text}"
     );
+    // the code of the `finally` is written once, not at each way out
+    assert!(text.contains("} finally {"), "{text}");
+    assert_eq!(text.matches("this.count++;").count(), 1, "{text}");
+    // a way out in the middle of a loop
+    let text = java(&p, "tidy");
+    assert!(text.contains("return -1;"), "{text}");
+    assert_eq!(text.matches("this.count++;").count(), 1, "{text}");
+    let text = java(&p, "plain");
+    assert!(text.contains("} finally {"), "{text}");
+}
+
+#[test]
+fn synchronized_blocks() {
+    let p = program();
+    let text = java(&p, "guarded");
+    assert!(text.contains("synchronized (arg0) {"), "{text}");
+    assert!(!text.contains("monitor"), "{text}");
+    let text = java(&p, "locked");
+    assert!(text.contains("synchronized (arg0) {"), "{text}");
+    assert!(!text.contains("monitor"), "{text}");
+    // a `finally` in a `synchronized`
+    let text = java(&p, "both");
+    assert!(text.contains("synchronized (arg0) {"), "{text}");
+    assert!(text.contains("} finally {"), "{text}");
+    assert_eq!(text.matches("this.total").count(), 1, "{text}");
 }
 
 #[test]
