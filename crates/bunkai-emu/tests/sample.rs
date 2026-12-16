@@ -105,3 +105,23 @@ fn arm64_fib() {
 fn arm64_main() {
     check_usage("hello_arm64", "arm64", 0)
 }
+
+#[test]
+fn x64_fib() {
+    let (bin, mut m) = image("hello_x64", "x86_64");
+    let fib = bin.symbols.iter().find(|s| s.name == "fib").unwrap().addr;
+    m.reset(fib, STACK - 8);
+    m.mem.poke(STACK - 8, &0x8000u64.to_le_bytes()).unwrap();
+    m.cpu_mut().set_reg(7, 10);
+    m.set_goal(bunkai_emu::Goal::Out);
+    assert_eq!(
+        m.run(10000),
+        Stop::Reached,
+        "pc={:x} info={:x}",
+        m.cpu().pc(),
+        m.info()
+    );
+    assert_eq!(m.cpu().reg(0), 55);
+    assert_eq!(m.cpu().reg(4), STACK);
+    assert_eq!(m.cpu().pc(), 0x8000);
+}
