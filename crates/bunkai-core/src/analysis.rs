@@ -574,7 +574,13 @@ impl Program {
                     .collect()
             })
             .unwrap_or_default();
+        if let Some(image) = self.bin.dex.as_deref() {
+            parts.extend(image.notes_at(i.addr));
+        }
         for r in refs {
+            if let Some(note) = self.bin.dex.as_deref().and_then(|d| d.notes.get(&r)) {
+                parts.push(note.clone());
+            }
             if let Some(s) = self.string_at(r) {
                 parts.push(format!("{:?}", truncate(&s.value, 60)));
             } else if let Some(n) = name_of(r) {

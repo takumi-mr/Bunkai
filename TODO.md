@@ -212,7 +212,9 @@
 - [ ] 🟢 APK の `.so` のプロジェクト対応の続き（[ADR-0048](docs/adr/0048-keep-apk-native-libraries-as-project-files.md)）
   - [ ] APK の差し替えで、増減したライブラリのエントリを同期する。同じ APK の `.so` どうしのつなぎ込み（今は `library` の役割のファイルだけを探す）
   - [ ] GUI の実機確認（ファイル一覧に `.so` が並ぶ表示、パッケージの切り替え）。型検査と API の確認のみ
-- [ ] 🟢 DEX の残りの読み込み：debug info（行番号・ローカル変数名）、アノテーション、`static_values`、`invoke-polymorphic` / `invoke-custom` の呼び出し先。逆アセンブル・関数・CFG・`try/catch`・xref は済み。`Program` に載せたが、GUI での見え方（Listing など）は確認していない
+- [ ] 🟢 DEX の読み込みの続き：引数のアノテーション（`annotation_set_ref_list`）、`invoke-custom` が `StringConcatFactory` のとき（レシピ文字列）の表示、ローカル変数名を逆アセンブルのオペランドに当てはめること。debug info・アノテーション・静的フィールドの初期値・`invoke-custom` / `invoke-polymorphic` の呼び出し先は、`Program` と CLI（`bunkai dex`）まで済み
+  - [ ] 実物の DEX での確認：サンプル（`samples/android/classes.dex`）はローカル変数名・アノテーション・`invoke-custom` を持たないため、これらは合成したバイト列の単体テストだけ。`d8 --debug` 付きの DEX と、ラムダを含む DEX を用意して確認する。大きい APK で、読み込みの時間とメモリが悪化していないことも確認する（アノテーションは全クラス分を読み込み時に文字列にしている）
+  - [ ] GUI の Listing での見え方を目で確認する（自動コメントに出る）
 - [ ] 🟢 APK の GUI の仕上げ：目で確認できていない（型検査と API の確認のみ）。コンポーネントからクラスへの移動は `funcs` の名前の前方一致で、Java の `native` メソッドと `.so` の関数の相互参照はない
 - [ ] 🟡 DEX の Java 風コードへのデコンパイル（`structurize.rs` と AST、`try` の復元、`reach.rs` は `bunkai-java` と共有する）
 - [ ] 🟢 `resources.arsc` の復号（文字列・リソース参照の解決）。マニフェストは済み。`@0x7f...` の参照（ラベル、`networkSecurityConfig` など）は未解決のまま出る

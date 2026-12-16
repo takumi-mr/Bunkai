@@ -546,10 +546,21 @@ fn dex_cmd(
                 print!(" implements {}", i.join(", "));
             }
             println!();
+            for a in &c.annotations {
+                println!("  {a}");
+            }
             if method.is_none() {
                 for f in &c.fields {
+                    for a in &f.annotations {
+                        println!("  {a}");
+                    }
+                    let value = f
+                        .value
+                        .as_ref()
+                        .map(|v| format!(" = {v}"))
+                        .unwrap_or_default();
                     println!(
-                        "  {}{} {}",
+                        "  {}{} {}{value}",
                         mods(dex::access_string(f.access, false)),
                         dex::java_type(&f.ty),
                         f.name
@@ -557,6 +568,9 @@ fn dex_cmd(
                 }
             }
             for m in methods {
+                for a in &m.annotations {
+                    println!("  {a}");
+                }
                 println!(
                     "  {}{}{}  [{} regs, {} units]",
                     mods(dex::access_string(m.access, true)),
@@ -566,8 +580,24 @@ fn dex_cmd(
                     m.size
                 );
                 if disasm {
+                    let info = m.code_off.and_then(|code_off| {
+                        d.debug_info(dex::MethodShape {
+                            class: &c.name,
+                            proto: &m.proto,
+                            is_static: m.access & 0x8 != 0,
+                            code_off,
+                            registers: m.registers,
+                            ins: m.ins,
+                            size: m.size,
+                        })
+                    });
                     for i in d.disassemble(m) {
-                        println!("    {:04x}: {}", i.offset, i.text);
+                        let line = info
+                            .as_ref()
+                            .and_then(|x| x.lines.iter().find(|l| l.0 == i.offset))
+                            .map(|l| format!("  ; line {}", l.1))
+                            .unwrap_or_default();
+                        println!("    {:04x}: {}{line}", i.offset, i.text);
                     }
                 }
             }
