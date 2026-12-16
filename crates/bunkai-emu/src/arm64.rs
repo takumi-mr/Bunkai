@@ -13,6 +13,60 @@ fn signed(v: u32, n: u32) -> u64 {
     ((v << (32 - n)) as i32 >> (32 - n)) as u64
 }
 
+fn shift(v: u64, kind: u32, count: u32, wide: bool) -> u64 {
+    if wide {
+        match kind {
+            0 => v << count,
+            1 => v >> count,
+            2 => ((v as i64) >> count) as u64,
+            _ => v.rotate_right(count),
+        }
+    } else {
+        let v = v as u32;
+        (match kind {
+            0 => v << count,
+            1 => v >> count,
+            2 => ((v as i32) >> count) as u32,
+            _ => v.rotate_right(count),
+        }) as u64
+    }
+}
+
+fn extend(value: u64, option: u32) -> u64 {
+    let sh = 64 - (8 << (option & 3));
+    if option & 4 != 0 {
+        ((value << sh) as i64 >> sh) as u64
+    } else {
+        value << sh >> sh
+    }
+}
+
+// SBFM, BFM and UBFM. A wrapped field inserts the low source bits above bit zero.
+fn bitfield(w: u32, src: u64, dst: u64) -> Result<u64, Trap> {
+    let wide = w >> 31 != 0;
+    let bits = if wide { 64 } else { 32 };
+    let (r, s) = (w >> 16 & 63, w >> 10 & 63);
+    if (w >> 22 & 1 != 0) != wide || r >= bits || s >= bits {
+        return Err(Trap::Illegal(w));
+    }
+    let (from, to, len) = if s >= r {
+        (r, 0, s - r + 1)
+    } else {
+        (0, bits - r, s + 1)
+    };
+    let low = u64::MAX >> (64 - len);
+    let v = (src >> from & low) << to;
+    Ok(match w >> 29 & 3 {
+        0 => {
+            let sh = 64 - to - len;
+            ((v << sh) as i64 >> sh) as u64
+        }
+        1 => dst & !(low << to) | v,
+        2 => v,
+        _ => return Err(Trap::Illegal(w)),
+    })
+}
+
 impl Arm64 {
     fn x(&self, i: usize) -> u64 {
         if i == 31 { 0 } else { self.r[i] }
@@ -103,7 +157,17 @@ impl Cpu for Arm64 {
         let mask = if wide { u64::MAX } else { u32::MAX as u64 };
         let mut next = self.pc.wrapping_add(4);
         let illegal = Trap::Illegal(w);
+        let count = w >> 10 & 63;
+        let kind = w >> 22 & 3;
+        let width = if wide { 64 } else { 32 };
         match w {
+            _ if w & 0x1f800000 == 0x13000000 => {
+                self.put(d, bitfield(w, self.x(n), self.x(d))? & mask)
+            }
+            _ if w & 0x7fe0f000 == 0x1ac02000 => self.put(
+                d,
+                shift(self.x(n), w >> 10 & 3, self.x(m) as u32 & (width - 1), wide),
+            ),
             0xd503201f => {}
             0xd4000001 => {
                 self.pc = next;
@@ -164,13 +228,29 @@ impl Cpu for Arm64 {
                 };
                 self.put(d, result & mask);
             }
-            _ if w & 0x1f800000 == 0x11000000 || w & 0x1fe0fc00 == 0x0b000000 => {
+            _ if w & 0x1f800000 == 0x11000000
+                || w & 0x1f200000 == 0x0b000000
+                || w & 0x1fe00000 == 0x0b200000 =>
+            {
                 let imm = w >> 24 & 31 == 17;
-                let a = if imm { self.r[n] } else { self.x(n) } & mask;
+                let extended = !imm && w >> 21 & 1 != 0;
+                let a = if imm || extended {
+                    self.r[n]
+                } else {
+                    self.x(n)
+                } & mask;
                 let b = if imm {
                     ((w >> 10 & 4095) as u64) << ((w >> 22 & 1) * 12)
+                } else if extended {
+                    if count & 7 > 4 {
+                        return Err(illegal);
+                    }
+                    (extend(self.x(m), w >> 13 & 7) << (count & 7)) & mask
                 } else {
-                    self.x(m) & mask
+                    if kind == 3 || count >= width {
+                        return Err(illegal);
+                    }
+                    shift(self.x(m), kind, count, wide)
                 };
                 let sub = w >> 30 & 1 != 0;
                 let res = if sub {
@@ -187,24 +267,28 @@ impl Cpu for Arm64 {
                         | (carry as u64) << 29
                         | (overflow as u64) << 28;
                     self.put(d, res);
-                } else if imm {
+                } else if imm || extended {
                     self.r[d] = res
                 } else {
                     self.put(d, res)
                 }
             }
-            _ if w & 0x1fe0fc00 == 0x0a000000 => {
+            _ if w & 0x1f000000 == 0x0a000000 => {
+                if count >= width {
+                    return Err(illegal);
+                }
                 let a = self.x(n);
-                let b = self.x(m);
-                self.put(
-                    d,
-                    match w >> 29 & 3 {
-                        0 => a & b,
-                        1 => a | b,
-                        2 => a ^ b,
-                        _ => return Err(illegal),
-                    } & mask,
-                )
+                let shifted = shift(self.x(m), kind, count, wide);
+                let b = if w >> 21 & 1 != 0 { !shifted } else { shifted };
+                let result = match w >> 29 & 3 {
+                    1 => a | b,
+                    2 => a ^ b,
+                    _ => a & b,
+                } & mask;
+                if w >> 29 & 3 == 3 {
+                    self.flags = ((result >> (width - 1)) << 31) | (((result == 0) as u64) << 30);
+                }
+                self.put(d, result)
             }
             _ if w & 0x7fe08000 == 0x1b000000 => self.put(
                 d,
@@ -213,12 +297,12 @@ impl Cpu for Arm64 {
                     .wrapping_add(self.x((w >> 10 & 31) as usize))
                     & mask,
             ),
-            _ if w & 0x3f800000 == 0x39000000 || w & 0x3fa0fc00 == 0x38206800 => {
+            _ if w & 0x3f800000 == 0x39000000 || w & 0x3fa04c00 == 0x38204800 => {
                 let len = 1usize << (w >> 30);
                 let off = if w >> 24 & 1 != 0 {
                     (w >> 10 & 4095) as u64 * len as u64
                 } else {
-                    self.x(m)
+                    extend(self.x(m), w >> 13 & 7) << if w >> 12 & 1 != 0 { w >> 30 } else { 0 }
                 };
                 let addr = self.r[n].wrapping_add(off);
                 if w >> 22 & 1 != 0 {

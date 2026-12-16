@@ -41,3 +41,26 @@ fn svc_write_and_exit() {
     assert_eq!(m.info(), 2);
     assert_eq!(m.take_output(), b"ok");
 }
+
+#[test]
+fn bitfield_boundaries_and_shifted_registers() {
+    for (word, expected) in [
+        (0x93401c20, 0xffff_ffff_ffff_ff81), // sxtb
+        (0xb3781c20, 0x128134),              // bfi x0,x1,8,8
+        (0xd340fc20, 0x81),                  // full-width ubfx
+        (0x8bc10020, 0),                     // reserved rotate on sub
+        (0x4ac10420, 0x800000c1),            // eor w0,w1,w1,ror 1
+        (0x9ac22020, 0x102),                 // lslv
+    ] {
+        let mut m = machine(&[word]);
+        m.cpu_mut().set_reg(0, 0x120034);
+        m.cpu_mut().set_reg(1, 0x81);
+        m.cpu_mut().set_reg(2, 65);
+        if word == 0x8bc10020 {
+            assert_eq!(m.run(1), Stop::Illegal);
+            continue;
+        }
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!(m.cpu().reg(0), expected, "{word:x}");
+    }
+}
