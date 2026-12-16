@@ -56,6 +56,8 @@ pub struct Memory {
     /// the writes of the program since the last [`Memory::drain_journal`], when kept
     journal: Vec<Overwritten>,
     journaling: bool,
+    /// Single-hart LR/SC reservation (address, size in bytes).
+    pub(crate) reservation: Option<(u64, u8)>,
 }
 
 impl Memory {
@@ -101,6 +103,12 @@ impl Memory {
                 .ok_or(Fault::Unmapped(at))?;
             let off = (at % PAGE) as usize;
             let n = rest.len().min(PAGE as usize - off);
+            if let Some((base, size)) = self.reservation
+                && at.saturating_sub(base) < u64::from(size)
+                && base.saturating_sub(at) < n as u64
+            {
+                self.reservation = None;
+            }
             page[off..off + n].copy_from_slice(&rest[..n]);
             rest = &rest[n..];
             at = at.wrapping_add(n as u64);

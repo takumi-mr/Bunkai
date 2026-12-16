@@ -1,7 +1,7 @@
-//! RISC-V RV32IMC: the base integer instructions, multiply / divide and the compressed
+//! RISC-V RV32IMAC: the base integer instructions, multiply / divide, atomics and the compressed
 //! (16-bit) instructions.
 //!
-//! Not emulated yet: CSRs, atomics, floating point (including the compressed loads and
+//! Not emulated yet: CSRs, floating point (including the compressed loads and
 //! stores of floating-point registers). Such instructions stop the program as illegal.
 
 use crate::cpu::{Cpu, Flow, Trap};
@@ -17,6 +17,47 @@ pub const NAMES: [&str; 32] = [
 pub struct Rv32 {
     x: [u32; 32],
     pc: u32,
+}
+
+// aq/rl need no extra ordering: the single hart executes in program order.
+fn atomic_word(mem: &mut Memory, raw: u32, addr: u64, rhs: u32) -> Result<u32, Trap> {
+    let op = raw >> 27;
+    if !matches!(op, 0..=4 | 8 | 12 | 16 | 20 | 24 | 28) || (op == 2 && (raw >> 20) & 31 != 0) {
+        return Err(Trap::Illegal(raw));
+    }
+    if addr & 3 != 0 {
+        return Err(Trap::Misaligned(addr));
+    }
+    let reservation = Some((addr, 4));
+    if op == 3 {
+        if !mem.is_mapped(addr) {
+            return Err(Fault::Unmapped(addr).into());
+        }
+        if mem.reservation.take() != reservation {
+            return Ok(1);
+        }
+        mem.write(addr, &rhs.to_le_bytes())?;
+        return Ok(0);
+    }
+    let old = mem.read_u32(addr)?;
+    let new = match op {
+        0 => old.wrapping_add(rhs),
+        1 => rhs,
+        2 => {
+            mem.reservation = reservation;
+            return Ok(old);
+        }
+        4 => old ^ rhs,
+        8 => old | rhs,
+        12 => old & rhs,
+        16 => (old as i32).min(rhs as i32) as u32,
+        20 => (old as i32).max(rhs as i32) as u32,
+        24 => old.min(rhs),
+        28 => old.max(rhs),
+        _ => unreachable!(),
+    };
+    mem.write(addr, &new.to_le_bytes())?;
+    Ok(old)
 }
 
 /// Sign-extended immediates of the instruction formats.
@@ -431,6 +472,11 @@ impl Cpu for Rv32 {
             }
             0x63 => return self.branch(raw, next),
             0x03 => self.load(mem, raw)?,
+            0x2f if (raw >> 12) & 7 == 2 => {
+                let addr = self.x[(raw >> 15) as usize & 31] as u64;
+                let rhs = self.x[(raw >> 20) as usize & 31];
+                self.set(rd, atomic_word(mem, raw, addr, rhs)?);
+            }
             0x23 => self.store(mem, raw)?,
             0x13 => self.alu(raw, false)?,
             0x33 => self.alu(raw, true)?,
