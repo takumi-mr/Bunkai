@@ -241,3 +241,49 @@ fn double_shifts_mask_counts_and_restore_flags() {
     assert_eq!(m.cpu().reg(0), 1 << 63);
     assert_eq!(m.cpu().reg(16), 2);
 }
+
+#[test]
+fn scalar_rounding_truncation_and_mxcsr_rewind() {
+    // ldmxcsr [rbx]; cvtsd2si eax,xmm1; cvttsd2si ecx,xmm1; stmxcsr [rbx]
+    let mut m = machine(&[
+        15, 0xae, 0x13, 0xf2, 15, 0x2d, 0xc1, 0xf2, 15, 0x2c, 0xc9, 15, 0xae, 0x1b,
+    ]);
+    m.cpu_mut().set_reg(3, 128);
+    m.mem.poke(128, &0x3f80u32.to_le_bytes()).unwrap();
+    m.cpu_mut().set_reg(19, (-1.25f64).to_bits());
+    m.set_history(4);
+    assert_eq!(m.run(4), Stop::Limit);
+    assert_eq!((m.cpu().reg(0), m.cpu().reg(1)), (0xffff_fffe, 0xffff_ffff));
+    assert_eq!(m.mem.read_u32(128).unwrap(), 0x3fa0);
+    m.back(4);
+    assert_eq!(m.cpu().reg(49), 0x1f80);
+    assert_eq!(m.mem.read_u32(128).unwrap(), 0x3f80);
+}
+
+#[test]
+fn unordered_compare_and_invalid_conversion() {
+    let mut m = machine(&[15, 0x2e, 0xc1, 15, 0x2f, 0xc1, 0xf3, 0x48, 15, 0x2c, 0xc1]);
+    m.cpu_mut().set_reg(19, f32::NAN.to_bits() as u64);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.cpu().reg(16) & 0x8d5, 0x45);
+    assert_eq!(m.cpu().reg(49), 0x1f80);
+    m.run(1);
+    assert_eq!(m.cpu().reg(49), 0x1f81);
+    m.run(1);
+    assert_eq!(m.cpu().reg(0), 1 << 63);
+}
+
+#[test]
+fn scalar_conversions_preserve_untouched_lanes() {
+    let mut m = machine(&[
+        0xf3, 15, 0x2a, 0xc0, 0xf3, 15, 0x5a, 0xc8, 0xf2, 15, 0x5a, 0xd1,
+    ]);
+    m.cpu_mut().set_reg(0, 0xffff_fffd);
+    m.cpu_mut().set_reg(17, u64::MAX);
+    m.cpu_mut().set_reg(20, 123);
+    assert_eq!(m.run(3), Stop::Limit);
+    assert_eq!(m.cpu().reg(17) >> 32, 0xffff_ffff);
+    assert_eq!(m.cpu().reg(19), (-3f64).to_bits());
+    assert_eq!(m.cpu().reg(20), 123);
+    assert_eq!(m.cpu().reg(21), (-3f32).to_bits() as u64);
+}
