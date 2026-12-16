@@ -256,7 +256,7 @@ fn stable(e: &Expr, assigned: Option<&str>) -> bool {
     ok
 }
 
-fn character(v: i128) -> Expr {
+pub(crate) fn character(v: i128) -> Expr {
     let c = u32::try_from(v).ok().and_then(char::from_u32);
     Expr::Name(match c {
         Some('\'') => "'\\''".into(),
@@ -279,7 +279,7 @@ fn coerce(item: Item, want: &str) -> Expr {
     }
 }
 
-fn floating(v: f64, suffix: &str, boxed: &str) -> Expr {
+pub(crate) fn floating(v: f64, suffix: &str, boxed: &str) -> Expr {
     Expr::Name(if v.is_nan() {
         format!("{boxed}.NaN")
     } else if v.is_infinite() {
@@ -1193,7 +1193,7 @@ impl Sim<'_> {
 
 /// The condition for `compare(a, b) <op> 0`, where the comparison gives `nan`
 /// when an operand is NaN.
-fn float_compare(op: BinOp, a: Expr, b: Expr, nan: i32) -> Expr {
+pub(crate) fn float_compare(op: BinOp, a: Expr, b: Expr, nan: i32) -> Expr {
     let (float, opposite, when_nan) = match op {
         BinOp::SLt => (BinOp::FLt, BinOp::FGe, nan < 0),
         BinOp::SGe => (BinOp::FGe, BinOp::FLt, nan > 0),

@@ -42,8 +42,8 @@ pub(crate) struct Plan {
     pub leave: HashSet<u64>,
 }
 
-type Code<'a> = BTreeMap<u64, &'a Insn>;
-type Ranges = Vec<(u64, u64)>;
+pub(crate) type Code<'a> = BTreeMap<u64, &'a Insn>;
+pub(crate) type Ranges = Vec<(u64, u64)>;
 
 fn opcode(i: &Insn) -> u8 {
     i.bytes.first().copied().unwrap_or(0)
@@ -91,7 +91,7 @@ fn copy_at(all: &Code, code: &[&Insn], mut at: u64) -> Option<u64> {
     Some(at)
 }
 
-fn within(ranges: &Ranges, at: u64) -> bool {
+pub(crate) fn within(ranges: &Ranges, at: u64) -> bool {
     ranges.iter().any(|r| r.0 <= at && at < r.1)
 }
 
@@ -248,6 +248,19 @@ pub(crate) fn analyze(f: &Function, handlers: &[&Handler]) -> Option<Plan> {
         }
     }
 
+    nest(found, &all, plan, &|i| opcode(i) == GOTO, &may_throw)
+}
+
+/// The statements for `found` (each with the ranges it covers) as a plan, outermost first;
+/// `None` if they do not nest. `inert` is an instruction no handler could see (a plain jump),
+/// `throws` one that can raise an exception.
+pub(crate) fn nest(
+    found: Vec<(Kind, Ranges)>,
+    all: &Code,
+    mut plan: Plan,
+    inert: &dyn Fn(&Insn) -> bool,
+    throws: &dyn Fn(&Insn) -> bool,
+) -> Option<Plan> {
     // (statement, instructions inside, those of them that can throw)
     let mut tries: Vec<(Try, HashSet<u64>)> = found
         .into_iter()
@@ -259,15 +272,11 @@ pub(crate) fn analyze(f: &Function, handlers: &[&Handler]) -> Option<Plan> {
                         && !plan.skip.contains_key(a)
                         && !plan.leave.contains(a)
                         // `goto` does nothing a handler could see
-                        && opcode(i) != GOTO
+                        && !inert(i)
                 })
                 .map(|(&a, _)| a)
                 .collect();
-            let throwing = covered
-                .iter()
-                .copied()
-                .filter(|a| may_throw(all[a]))
-                .collect();
+            let throwing = covered.iter().copied().filter(|a| throws(all[a])).collect();
             (Try { kind, covered }, throwing)
         })
         // what covered only copies is gone with them

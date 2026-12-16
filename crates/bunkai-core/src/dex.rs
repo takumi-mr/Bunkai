@@ -489,6 +489,14 @@ impl Dex {
             .collect()
     }
 
+    /// The `size` units of the code item at `code_off` (all there are if the file ends first).
+    pub fn code_units(&self, code_off: u32, size: u32) -> Vec<u16> {
+        let start = code_off as usize + 16;
+        (0..size as usize)
+            .map_while(|i| u16_at(&self.data, start + i * 2))
+            .collect()
+    }
+
     /// Disassemble a method's bytecode (empty for a method without code).
     pub fn disassemble(&self, m: &Method) -> Vec<Insn> {
         disassemble(self, &self.code(m))
