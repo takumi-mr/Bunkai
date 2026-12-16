@@ -28,11 +28,11 @@ RV64 では hello_rv64.elf の fib のように外部シンボルに依存しな
 
 単一ハートで実行し、LR の予約は重なる書き込みや SC で解除し、逆実行で復元します。未整列のアトミックアクセスは Misaligned で止まります。
 
-[arm64.rs](src/arm64.rs) は ARM64 の整数命令の一部（シフト付き加減算・論理演算（即値を含む）・条件選択・ビットフィールド・乗加算・分岐・ロードとストア・ペアの退避と復元）と Linux の SVC に対応します。hello_arm64.elf の fib を実行できます。条件フラグは nzcv として表示します。
+[arm64.rs](src/arm64.rs) は ARM64 の整数命令の一部（シフト付き加減算・論理演算（即値を含む）・条件選択・条件付き比較（CCMP・CCMN）・ビットフィールド・乗加算・分岐・ロードとストア・ペアの退避と復元）と Linux の SVC に対応します。hello_arm64.elf の fib を実行できます。条件フラグは nzcv として表示します。
 
 [x64.rs](src/x64.rs) は x86-64 の整数命令の一部（8・16・32・64 ビットの転送と符号・ゼロ拡張と加減算（ADC・SBB を含む）・論理演算・比較、シフト・二重シフト・回転、乗除算、分岐、スタック操作、SYSCALL）を実行します。hello_x64.elf の fib のように、関数から実行するときはスタックに戻り先を置きます。ゼロ除算や商のオーバーフローは Divide で命令の直前に停止します。未対応の命令は Illegal で止まります。
 
-ARM64 は単精度・倍精度の四則演算（スカラーと NEON）、ベクトル整数の加減算・論理演算、ZIP・UZP・TRN・EXT、スカラーの FCMP・FCMPE・FCVT・SCVTF・UCVTF・FCVTZS・FCVTZU、汎用レジスタとの FMOV、即値オフセットのロードとストアを扱います。128 ビットのレジスタは v0_lo と v0_hi のように下位・上位の順に表示します。逆実行で両方を復元します。
+ARM64 は単精度・倍精度の四則演算（スカラーと NEON）、ベクトル整数の加減算・論理演算、ZIP・UZP・TRN・EXT、TBL・TBX、スカラーの FCMP・FCMPE・FCVT・SCVTF・UCVTF・FCVTZS・FCVTZU、汎用レジスタとの FMOV、即値オフセットのロードとストアを扱います。128 ビットのレジスタは v0_lo と v0_hi のように下位・上位の順に表示します。逆実行で両方を復元します。
 
 x86-64 は SSE / SSE2 の単精度・倍精度の四則演算（スカラーとパック形式）、MOVSS / MOVSD / MOVUPS / MOVUPD / MOVAPS / MOVAPD、浮動小数点のビット論理演算に対応します。スカラーの整数・精度変換、COMIS・UCOMIS と LDMXCSR・STMXCSR も扱います。MXCSR の丸め指定は CVTSS2SI と CVTSD2SI に適用し、比較・整数変換で一部の例外フラグを更新します。XMM は xmm0_lo と xmm0_hi のように表示します。
 
