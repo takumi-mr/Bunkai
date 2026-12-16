@@ -34,6 +34,8 @@ RV64 では hello_rv64.elf の fib のように外部シンボルに依存しな
 
 ARM64 は単精度・倍精度の四則演算（スカラーと NEON）、ベクトル整数の加減算・論理演算、汎用レジスタとの FMOV、即値オフセットのロードとストアを扱います。128 ビットのレジスタは v0_lo と v0_hi のように下位・上位の順に表示します。逆実行で両方を復元します。
 
+x86-64 は SSE / SSE2 の単精度・倍精度の四則演算（スカラーとパック形式）、MOVSS / MOVSD / MOVUPS / MOVUPD / MOVAPS / MOVAPD、浮動小数点のビット論理演算に対応します。XMM は xmm0_lo と xmm0_hi のように表示します。
+
 ## まだできないこと
 
 - 浮動小数点の丸めモード変更、例外フラグ、NaN のペイロードの厳密な再現（[ADR-0054](../../docs/adr/0054-expose-vector-registers-as-pairs-of-words.md)）。

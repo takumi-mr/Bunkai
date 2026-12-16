@@ -144,3 +144,59 @@ fn rotate_through_carry_shift_mask_and_imul() {
     assert_eq!(m.run(1), Stop::Limit);
     assert_eq!(m.cpu().reg(0), (-0xc000i64) as u64);
 }
+
+#[test]
+fn scalar_sse_preserves_upper_bits_except_memory_load() {
+    // addss xmm0,xmm1; movss xmm0,[rax]; mulsd xmm0,xmm1
+    let mut m = machine(&[
+        0xf3, 15, 0x58, 0xc1, 0xf3, 15, 0x10, 0, 0xf2, 15, 0x59, 0xc1,
+    ]);
+    m.cpu_mut().set_reg(0, 128);
+    m.mem.poke(128, &1f32.to_le_bytes()).unwrap();
+    m.cpu_mut().set_reg(17, 0xffff_ffff_3f80_0000);
+    m.cpu_mut().set_reg(18, 123);
+    m.cpu_mut().set_reg(19, 2f32.to_bits() as u64);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(
+        (m.cpu().reg(17), m.cpu().reg(18)),
+        (0xffff_ffff_4040_0000, 123)
+    );
+    m.run(1);
+    assert_eq!((m.cpu().reg(17), m.cpu().reg(18)), (0x3f80_0000, 0));
+    m.cpu_mut().set_reg(17, 2f64.to_bits());
+    m.cpu_mut().set_reg(19, 3f64.to_bits());
+    m.run(1);
+    assert_eq!(m.cpu().reg(17), 6f64.to_bits());
+}
+
+#[test]
+fn packed_double_extended_registers_and_undo() {
+    // divpd xmm15,xmm8; movupd [rax],xmm15; xorps xmm15,xmm15
+    let mut m = machine(&[
+        0x66, 0x45, 15, 0x5e, 0xf8, 0x66, 0x44, 15, 0x11, 0x38, 0x45, 15, 0x57, 0xff,
+    ]);
+    m.cpu_mut().set_reg(0, 129);
+    for (i, v) in [(47, 9f64), (48, -8.), (33, 3.), (34, 4.)] {
+        m.cpu_mut().set_reg(i, v.to_bits());
+    }
+    m.set_history(4);
+    assert_eq!(m.run(3), Stop::Limit);
+    assert_eq!(m.mem.peek(129, 8), 3f64.to_le_bytes());
+    assert_eq!(m.mem.peek(137, 8), (-2f64).to_le_bytes());
+    assert_eq!(m.cpu().reg(48), 0);
+    m.back(3);
+    assert_eq!(m.cpu().reg(48), (-8f64).to_bits());
+    assert_eq!(m.mem.peek(129, 16), [0; 16]);
+}
+
+#[test]
+fn aligned_and_cross_page_stores_fault_before_writing() {
+    for (op, stop) in [(0x29, Stop::Misaligned), (0x11, Stop::Fault)] {
+        let mut m = machine(&[15, op, 0]);
+        m.cpu_mut().set_reg(0, 4088);
+        m.cpu_mut().set_reg(17, 123);
+        assert_eq!(m.run(1), stop);
+        assert_eq!(m.cpu().pc(), 0);
+        assert_eq!(m.mem.peek(4088, 8), [0; 8]);
+    }
+}

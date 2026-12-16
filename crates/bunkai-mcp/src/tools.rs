@@ -337,7 +337,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "emu_start",
         title: "Start emulator",
-        desc: "Load the open program into a sandboxed emulator (no device, process, file or network is touched) and stop at its entry. Addresses are file addresses. RISC-V RV32IMAC / RV64IMAC and subsets of ARM64 (integer, SIMD, FP) and x86-64 (integer); programs without an OS (limited Linux syscalls: exit / write / read, also exit_group on 64-bit).",
+        desc: "Load the open program into a sandboxed emulator (no device, process, file or network is touched) and stop at its entry. Addresses are file addresses. RISC-V RV32IMAC / RV64IMAC and subsets of ARM64 (integer, SIMD, FP) and x86-64 (integer, SSE/SSE2); programs without an OS (limited Linux syscalls: exit / write / read, also exit_group on 64-bit).",
         params: &[
             (
                 "entry",
