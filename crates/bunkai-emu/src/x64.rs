@@ -213,6 +213,34 @@ impl X64 {
         };
         Ok(())
     }
+    fn double_shift(&mut self, a: u64, b: u64, size: usize, count: u8, right: bool) -> u64 {
+        if count == 0 {
+            return a;
+        }
+        let bits = 8 * size;
+        let b = b & mask(size);
+        // Shift the concatenated pair. This also gives a deterministic result
+        // for the architecturally undefined 16-bit counts above 16.
+        let pair = if right {
+            (b as u128) << bits | a as u128
+        } else {
+            (a as u128) << bits | b as u128
+        };
+        let (result, carry) = if right {
+            ((pair >> count) as u64, (pair >> (count - 1)) & 1)
+        } else {
+            (
+                ((pair << count) >> bits) as u64,
+                (pair >> (2 * bits - count as usize)) & 1,
+            )
+        };
+        let v = self.alu(4, result, result, size);
+        self.r[FLAGS] |= carry as u64;
+        if count == 1 && (v ^ a) >> (bits - 1) != 0 {
+            self.r[FLAGS] |= OF;
+        }
+        v
+    }
     fn shift(&mut self, kind: u8, mut v: u64, size: usize, count: u8) -> u64 {
         let count = count & if size == 8 { 63 } else { 31 };
         let mask = mask(size);
@@ -361,11 +389,16 @@ impl X64 {
         let mask = mask(size);
         let sign = mask ^ (mask >> 1);
         let (a, b) = (a & mask, b & mask);
+        let carry = if matches!(kind, 2 | 3) {
+            self.r[FLAGS] & CF
+        } else {
+            0
+        };
         let v = match kind {
-            0 => a.wrapping_add(b),
+            0 | 2 => a.wrapping_add(b).wrapping_add(carry),
             1 => a | b,
             4 => a & b,
-            5 | 7 => a.wrapping_sub(b),
+            3 | 5 | 7 => a.wrapping_sub(b).wrapping_sub(carry),
             6 => a ^ b,
             _ => unreachable!(),
         } & mask;
@@ -379,9 +412,14 @@ impl X64 {
         if (v as u8).count_ones() & 1 == 0 {
             f |= PF
         }
-        if matches!(kind, 0 | 5 | 7) {
-            let sub = kind != 0;
-            if if sub { a < b } else { v < a } {
+        if matches!(kind, 0 | 2 | 3 | 5 | 7) {
+            let sub = matches!(kind, 3 | 5 | 7);
+            let out = if sub {
+                a < b || (a == b && carry == 1)
+            } else {
+                v < a || (v == a && carry == 1)
+            };
+            if out {
                 f |= CF
             }
             if (a ^ b ^ v) & 16 != 0 {
@@ -478,6 +516,9 @@ impl Cpu for X64 {
         match op {
             0x90 if d.rex & 1 == 0 => {}
             _ if matches!(d.prefix, 0xf2 | 0xf3) && op != 0x0f => return Err(bad),
+            0xf8 => self.r[FLAGS] &= !CF,
+            0xf9 => self.r[FLAGS] |= CF,
+            0xf5 => self.r[FLAGS] ^= CF,
             0xcc => {
                 self.pc = d.next;
                 return Err(Trap::Break);
@@ -493,6 +534,17 @@ impl Cpu for X64 {
                     self.r[1] = d.next;
                     self.r[11] = self.r[FLAGS];
                     return Err(Trap::Syscall);
+                }
+                code @ (0xa4 | 0xa5 | 0xac | 0xad) => {
+                    let mr = d.byte(mem)?;
+                    let src = (mr >> 3 & 7 | (d.rex & 4) << 1) as usize;
+                    let imm = code & 1 == 0;
+                    let dst = d.operand(mem, &self.r, mr, imm as u64)?;
+                    let count = if imm { d.byte(mem)? } else { self.r[1] as u8 }
+                        & if size == 8 { 63 } else { 31 };
+                    let a = self.read(mem, &dst, size)?;
+                    let v = self.double_shift(a, self.r[src], size, count, code & 8 != 0);
+                    self.write(mem, dst, size, v)?;
                 }
                 code @ (0xb6 | 0xb7 | 0xbe | 0xbf) => {
                     let mr = d.byte(mem)?;
@@ -602,8 +654,8 @@ impl Cpu for X64 {
                 };
                 self.write(mem, d.register(reg, size), size, v)?;
             }
-            4 | 5 | 12 | 13 | 0x24 | 0x25 | 0x2c | 0x2d | 0x34 | 0x35 | 0x3c | 0x3d | 0xa8
-            | 0xa9 => {
+            4 | 5 | 12 | 13 | 0x14 | 0x15 | 0x1c | 0x1d | 0x24 | 0x25 | 0x2c | 0x2d | 0x34
+            | 0x35 | 0x3c | 0x3d | 0xa8 | 0xa9 => {
                 let size = if op & 1 == 0 { 1 } else { size };
                 let b = d.immediate(mem, size)?;
                 let kind = if op >= 0xa8 { 4 } else { op >> 3 };
@@ -622,6 +674,8 @@ impl Cpu for X64 {
             | 0x83..=0x85
             | 0..=3
             | 8..=11
+            | 0x10..=0x13
+            | 0x18..=0x1b
             | 0x20..=0x23
             | 0x28..=0x2b
             | 0x30..=0x33
@@ -670,9 +724,6 @@ impl Cpu for X64 {
                             0x84 | 0x85 => 4,
                             _ => op >> 3,
                         };
-                        if matches!(kind, 2 | 3) {
-                            return Err(bad);
-                        }
                         let (dst, b) = match op {
                             0x80 | 0x81 => (rm, d.immediate(mem, size)?),
                             0x83 => (rm, d.byte(mem)? as i8 as u64),

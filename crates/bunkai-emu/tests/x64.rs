@@ -200,3 +200,44 @@ fn aligned_and_cross_page_stores_fault_before_writing() {
         assert_eq!(m.mem.peek(4088, 8), [0; 8]);
     }
 }
+
+#[test]
+fn carry_and_borrow_boundaries() {
+    for (op, a, b, result, flags) in [
+        (0x14, 0xff, 0, 0, 0x41),
+        (0x14, 0x7f, 0, 0x80, 0x880),
+        (0x1c, 0, 0, 255, 0x81),
+        (0x1c, 128, 0, 127, 0x800),
+    ] {
+        let mut m = machine(&[0xf9, op, b]);
+        m.cpu_mut().set_reg(0, a);
+        assert_eq!(m.run(2), Stop::Limit);
+        assert_eq!(m.cpu().reg(0), result);
+        assert_eq!(m.cpu().reg(16) & 0x8c1, flags);
+    }
+    let mut m = machine(&[0xf9, 0x48, 0x11, 0xc8, 0x48, 0x83, 0xd8, 0xff]);
+    m.cpu_mut().set_reg(1, u64::MAX);
+    m.run(2);
+    assert_eq!((m.cpu().reg(0), m.cpu().reg(16) & 1), (0, 1));
+    m.run(1);
+    assert_eq!((m.cpu().reg(0), m.cpu().reg(16) & 1), (0, 1));
+}
+
+#[test]
+fn double_shifts_mask_counts_and_restore_flags() {
+    let mut m = machine(&[
+        0x48, 15, 0xa4, 0xd0, 1, 0x48, 15, 0xad, 0xd0, 0x66, 15, 0xac, 0xd0, 16,
+    ]);
+    m.set_history(3);
+    m.cpu_mut().set_reg(0, 1 << 63);
+    m.cpu_mut().set_reg(2, (1 << 63) | 7);
+    m.cpu_mut().set_reg(1, 64);
+    assert_eq!(m.run(2), Stop::Limit);
+    assert_eq!(m.cpu().reg(0), 1);
+    assert_eq!(m.cpu().reg(16) & 0x801, 0x801);
+    m.run(1);
+    assert_eq!(m.cpu().reg(0), 7);
+    m.back(3);
+    assert_eq!(m.cpu().reg(0), 1 << 63);
+    assert_eq!(m.cpu().reg(16), 2);
+}
