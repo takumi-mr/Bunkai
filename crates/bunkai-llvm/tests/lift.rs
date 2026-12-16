@@ -1414,3 +1414,40 @@ fn x86_constant_results_after_optimization() {
         }
     }
 }
+
+#[test]
+fn x86_floating_point_arguments_are_inputs_and_calls_change_them() {
+    // comisd xmm0, xmm1; seta al; movzx eax, al; ret
+    let p = raw(&[
+        0x66, 0x0f, 0x2f, 0xc1, 0x0f, 0x97, 0xc0, 0x0f, 0xb6, 0xc0, 0xc3,
+    ]);
+    let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+    assert!(l.ir.contains("call i128 @__bunkai_reg_xmm0()"), "{}", l.ir);
+    assert!(l.ir.contains("call i128 @__bunkai_reg_xmm1()"), "{}", l.ir);
+    if llvm() {
+        // two unknown arguments: nothing to fold the comparison to
+        let o = bunkai_llvm::optimize(&l.ir).unwrap();
+        assert!(o.contains("fcmp"), "{o}");
+    }
+
+    // xorpd xmm0, xmm0; call 0x1010; movq rax, xmm0; ret; int3; callee at 0x1010
+    let caller = [
+        0x66, 0x0f, 0x57, 0xc0, 0xe8, 0x07, 0x00, 0x00, 0x00, 0x66, 0x48, 0x0f, 0x7e, 0xc0, 0xc3,
+        0xcc,
+    ];
+    for (callee, changes) in [
+        // addsd xmm0, xmm0; ret
+        (&[0xf2, 0x0f, 0x58, 0xc0, 0xc3][..], true),
+        // ret: GCC's -fipa-ra keeps values in registers a local callee leaves alone
+        (&[0xc3][..], false),
+    ] {
+        let p = raw(&[&caller[..], callee].concat());
+        let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+        assert_eq!(
+            l.ir.contains("store i128 undef, ptr %xmm0"),
+            changes,
+            "{}",
+            l.ir
+        );
+    }
+}

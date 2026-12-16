@@ -1762,7 +1762,12 @@ impl Lifter<'_> {
         let survives =
             |reg: usize| kept.is_some_and(|k| (reg as u32) < 128 && k & (1u128 << reg) != 0);
         for reg in self.abi.clobbered.clone() {
-            if !survives(reg) {
+            if survives(reg) {
+                continue;
+            }
+            if self.registers.is_none() && reg >= XMM {
+                self.emit(format!("store i128 undef, ptr %xmm{}", reg - XMM));
+            } else {
                 let rt = self.reg_slot_ty(reg);
                 self.emit(format!("store {rt} undef, ptr %{}", self.names()[reg]));
             }
@@ -2602,6 +2607,17 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
     }
     for k in 0..16 {
         let _ = writeln!(head, "  %xmm{k} = alloca i128");
+        // an argument register holds what the caller passed, not nothing: a comparison of
+        // two of them must not be folded away
+        if lf.abi.live_in.contains(&(XMM + k)) {
+            lf.decls
+                .entry(format!("__bunkai_reg_xmm{k}"))
+                .or_insert_with(|| {
+                    format!("declare i128 @__bunkai_reg_xmm{k}() memory(none) nounwind willreturn")
+                });
+            let _ = writeln!(head, "  %init_xmm{k} = call i128 @__bunkai_reg_xmm{k}()");
+            let _ = writeln!(head, "  store i128 %init_xmm{k}, ptr %xmm{k}");
+        }
     }
     for fl in ["zf", "sf", "cf", "of", "pf"] {
         let _ = writeln!(head, "  %{fl} = alloca i1");
@@ -2615,7 +2631,7 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
             format!("%arg_{r}")
         } else if r == lf.swift_error() && lf.swift_call(&f.name).throws {
             "0".into()
-        } else if lf.abi.live_in.iter().any(|a| GPRS[*a] == r) {
+        } else if lf.abi.live_in.iter().any(|&a| GPRS.get(a) == Some(&r)) {
             lf.decls
                 .entry(format!("__bunkai_reg_{r}"))
                 .or_insert_with(|| {

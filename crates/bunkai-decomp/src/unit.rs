@@ -48,7 +48,15 @@ fn intrinsic(name: &str) -> Option<String> {
     let two = |t: &str, body: &str| format!("static inline {t} {name}({t} a, {t} b) {{ {body} }}");
     let one = |body: String| format!("static inline {u} {name}({u} a) {{ {body} }}");
     let low = bits - 1;
+    let float = if bits == 64 { "double" } else { "float" };
+    let n = bits / 8;
     Some(match op {
+        "bits_to_f64" | "bits_to_f32" => format!(
+            "static inline {float} {name}({u} a) {{ {float} r; __builtin_memcpy(&r, &a, {n}); return r; }}"
+        ),
+        "f64_to_bits" | "f32_to_bits" => format!(
+            "static inline {u} {name}({float} a) {{ {u} r; __builtin_memcpy(&r, &a, {n}); return r; }}"
+        ),
         "smin" => two(&s, "return a < b ? a : b;"),
         "smax" => two(&s, "return a > b ? a : b;"),
         "umin" => two(&u, "return a < b ? a : b;"),
