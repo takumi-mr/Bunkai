@@ -30,11 +30,11 @@ RV64 では hello_rv64.elf の fib のように外部シンボルに依存しな
 
 [arm64.rs](src/arm64.rs) は ARM64 の整数命令の一部（シフト付き加減算・論理演算（即値を含む）・条件選択・条件付き比較（CCMP・CCMN）・ビットフィールド・乗加算・分岐・ロードとストア・ペアの退避と復元）と Linux の SVC に対応します。hello_arm64.elf の fib を実行できます。条件フラグは nzcv として表示します。
 
-[x64.rs](src/x64.rs) は x86-64 の整数命令の一部（8・16・32・64 ビットの転送と符号・ゼロ拡張と加減算（ADC・SBB を含む）・論理演算・比較、シフト・二重シフト・回転、BT・BTS・BTR・BTC、CMOVcc・SETcc、乗除算、分岐、スタック操作、SYSCALL）を実行します。hello_x64.elf の fib のように、関数から実行するときはスタックに戻り先を置きます。ゼロ除算や商のオーバーフローは Divide で命令の直前に停止します。未対応の命令は Illegal で止まります。
+[x64.rs](src/x64.rs) は x86-64 の整数命令の一部（8・16・32・64 ビットの転送と符号・ゼロ拡張と加減算（ADC・SBB を含む）・論理演算・比較、シフト・二重シフト・回転、BT・BTS・BTR・BTC、CMOVcc・SETcc、乗除算、TEST・NOT・NEG・INC・DEC、MOVSXD、XCHG・CMPXCHG・XADD・BSWAP、BSF・BSR・TZCNT・LZCNT・POPCNT、文字列命令と REP、分岐、スタック操作、SYSCALL）を実行します。文字列命令の REP は、1 回の実行で 1 要素を処理して同じ命令にとどまります（命令数の上限が効きます）。`fs:` / `gs:` のアクセスは、レジスタ fs_base / gs_base（または `arch_prctl`）の値を基準にします。hello_x64.elf の fib のように、関数から実行するときはスタックに戻り先を置きます。ゼロ除算や商のオーバーフローは Divide で命令の直前に停止します。未対応の命令は Illegal で止まります。
 
 ARM64 は単精度・倍精度の四則演算（スカラーと NEON）、ベクトル整数の加減算・論理演算、ZIP・UZP・TRN・EXT、TBL・TBX、単精度・倍精度のベクトル比較（FCMEQ・FCMGE・FCMGT・FACGE・FACGT とゼロ比較）、スカラーの FCMP・FCMPE・FCVT・SCVTF・UCVTF・FCVTZS・FCVTZU、汎用レジスタとの FMOV、即値オフセットのロードとストアを扱います。128 ビットのレジスタは v0_lo と v0_hi のように下位・上位の順に表示します。逆実行で両方を復元します。
 
-x86-64 は SSE / SSE2 の単精度・倍精度の四則演算（スカラーとパック形式）、MOVSS / MOVSD / MOVUPS / MOVUPD / MOVAPS / MOVAPD、浮動小数点のビット論理演算に対応します。パック形式・スカラーの整数変換と単精度・倍精度間の変換、CMPPS・CMPPD・CMPSS・CMPSD、COMIS・UCOMIS と LDMXCSR・STMXCSR も扱います。MXCSR の丸め指定は CVTSS2SI・CVTSD2SI・CVTPS2DQ・CVTPD2DQ に適用し、比較・整数変換で一部の例外フラグを更新します。XMM は xmm0_lo と xmm0_hi のように表示します。
+x86-64 は SSE / SSE2 の単精度・倍精度の四則演算（スカラーとパック形式）、MOVSS / MOVSD / MOVUPS / MOVUPD / MOVAPS / MOVAPD、浮動小数点のビット論理演算に対応します。整数の SIMD（移動、加減算・乗算・比較・最小最大・シフト・論理演算）、シャッフル・UNPCK・PACK、パック形式・スカラーの整数変換と単精度・倍精度間の変換、CMPPS・CMPPD・CMPSS・CMPSD、COMIS・UCOMIS と LDMXCSR・STMXCSR も扱います。MXCSR の丸め指定は CVTSS2SI・CVTSD2SI・CVTPS2DQ・CVTPD2DQ に適用し、比較・整数変換で一部の例外フラグを更新します。XMM は xmm0_lo と xmm0_hi のように表示します。
 
 AVX は VEX 形式の単精度・倍精度の四則演算、転送、ビット論理演算、パック形式の整数・精度変換、VSHUFPS・VSHUFPD、VZEROUPPER と VZEROALL に対応します。AVX2 の整数加減算・下位積・論理演算・等値比較・符号付き大小比較、VPSHUFD・VPSHUFB も扱います。YMM の下位 128 ビットは XMM と共有し、上位 128 ビットは ymm0_upper_lo と ymm0_upper_hi のように表示します。
 
@@ -51,6 +51,7 @@ x87 は FLD・FST・FSTP（32/64 ビット実数）、FLD1・FLDZ、FXCH、四�
 ## 作り方
 
 ```sh
+task emu:coverage -- <binary>...   # バイナリの命令と関数のうち、実行できる割合を調べる
 task emu:wasm   # app/src/emu/bunkai_emu.wasm を作る（wasm32-unknown-unknown が必要）
 cargo test -p bunkai-emu
 ```

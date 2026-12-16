@@ -17,7 +17,7 @@ fn shuffle(a: u128, b: u128, imm: u8, double: bool) -> u128 {
     }
 }
 
-fn integer_lane(op: u16, a: u128, b: u128) -> u128 {
+pub(super) fn integer_lane(op: u16, a: u128, b: u128) -> u128 {
     match op {
         0x200 => {
             let table = a.to_le_bytes();
