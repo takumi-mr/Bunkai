@@ -48,3 +48,6 @@ jar --create --file java/hello.jar --main-class Hello -C java Hello.class
 gcc -O1 -nostdlib -static -s -fstack-protector-all -fstack-clash-protection -Wl,-e,main -o protect_x64.elf protect.c
 gcc -O1 -nostdlib -static -s -fno-stack-protector -fno-stack-clash-protection -Wl,-e,main -o protect_x64_plain.elf protect.c
 aarch64-linux-gnu-gcc -O1 -nostdlib -static -s -mbranch-protection=standard -fstack-clash-protection -Wl,-e,main,-z,force-bti -o protect_arm64.elf protect.c
+# Aggregate results through a hidden first argument, described by DWARF (needs rustc)
+rustc --edition 2024 -C opt-level=2 -g -C panic=abort -C relocation-model=static \
+  -C link-arg=-nostartfiles -C link-arg=-static -o rust_sret.elf rust_sret.rs

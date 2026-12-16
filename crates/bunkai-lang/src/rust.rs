@@ -1,7 +1,10 @@
 use crate::{Evidence, Lang};
+use bunkai_core::debuginfo::{self, DebugType};
 use bunkai_core::{Arch, Format, Program};
-use bunkai_decomp::ast::{BinOp, Expr, Function, Stmt, Ty};
+use bunkai_decomp::ast::{BinOp, Expr, Field, Function, Stmt, Ty};
+use bunkai_decomp::sret::Aggregate;
 use bunkai_llvm::Abi;
+use std::collections::BTreeMap;
 
 /// Rust: legacy (`_ZN…17h<hash>E`) and v0 (`_R…`) symbol mangling, SysV/Win64 calls.
 pub struct Rust;
@@ -52,6 +55,13 @@ impl Lang for Rust {
             ..crate::default_abi(p)
         }
     }
+    fn aggregate_result(&self, p: &Program, addr: u64) -> Option<Aggregate> {
+        if p.bin.info.arch != Arch::X86_64 {
+            return None;
+        }
+        let f = p.bin.debug.functions.get(&addr)?;
+        aggregate(&p.bin.debug.type_tables, f.type_table?, f.return_type?)
+    }
     fn rewrite(&self, p: &Program, f: &mut Function) {
         if p.bin.info.arch == Arch::X86_64 {
             let (register, direct_limit) = if p.bin.info.format == Format::Pe {
@@ -66,6 +76,90 @@ impl Lang for Rust {
         for stmt in &mut f.body {
             stmt.each_expr_mut(&mut |e| e.walk_mut(&mut fold_runtime_call));
         }
+    }
+}
+
+/// Results up to this many bytes can come back in registers; larger ones are always written
+/// through a hidden first argument.
+const REGISTER_RESULT_LIMIT: u64 = 16;
+
+/// The structure type `id` of `table`, when it is too large for registers.
+fn aggregate(tables: &[BTreeMap<usize, DebugType>], table: usize, id: usize) -> Option<Aggregate> {
+    let types = tables.get(table)?;
+    let ty = types.get(&id)?;
+    let size = ty.byte_size?;
+    if ty.tag != debuginfo::DW_TAG_structure_type || size <= REGISTER_RESULT_LIMIT {
+        return None;
+    }
+    let mut fields = vec![];
+    members(types, ty, 0, "", 0, &mut fields);
+    fields.sort_by_key(|f| f.offset);
+    Some(Aggregate {
+        name: bunkai_decomp::structure::ast_name(ty.name.as_deref()?),
+        size,
+        fields,
+    })
+}
+
+/// The scalar members of a structure, those of nested ones named after the path to them.
+/// A structure around a single member (`Unique`, `NonNull`) adds nothing to the name.
+fn members(
+    types: &BTreeMap<usize, DebugType>,
+    ty: &DebugType,
+    start: u64,
+    prefix: &str,
+    depth: u32,
+    out: &mut Vec<Field>,
+) {
+    if depth > 16 {
+        return;
+    }
+    let sized: Vec<_> = ty
+        .fields
+        .iter()
+        .filter_map(|m| {
+            let t = types.get(&m.ty?)?;
+            (t.byte_size != Some(0)).then_some((m, t))
+        })
+        .collect();
+    for (m, t) in &sized {
+        let (Some(name), Some(offset)) = (&m.name, m.byte_offset) else {
+            continue;
+        };
+        let name = bunkai_decomp::structure::ast_name(name);
+        let path = match prefix {
+            "" => name,
+            _ if sized.len() == 1 => prefix.to_string(),
+            _ => format!("{prefix}_{name}"),
+        };
+        let offset = start + offset;
+        if t.tag == debuginfo::DW_TAG_structure_type {
+            members(types, t, offset, &path, depth + 1, out);
+            continue;
+        }
+        // rustc gives pointer types no size (only x86-64 is looked at)
+        let size = t
+            .byte_size
+            .or_else(|| (t.tag == debuginfo::DW_TAG_pointer_type).then_some(8));
+        let Some(bytes @ (1 | 2 | 4 | 8)) = size else {
+            continue;
+        };
+        let bits = bytes as u32 * 8;
+        let scalar = match (t.tag, t.name.as_deref().unwrap_or_default()) {
+            (debuginfo::DW_TAG_pointer_type, _) => Ty::Ptr,
+            (debuginfo::DW_TAG_base_type, "bool") => Ty::Bool,
+            (debuginfo::DW_TAG_base_type, "f32") => Ty::Other("float".into()),
+            (debuginfo::DW_TAG_base_type, "f64") => Ty::Other("double".into()),
+            (debuginfo::DW_TAG_base_type, n) if n.starts_with('u') => Ty::UInt(bits),
+            (debuginfo::DW_TAG_base_type | debuginfo::DW_TAG_enumeration_type, _) => Ty::Int(bits),
+            _ => continue,
+        };
+        out.push(Field {
+            offset,
+            bits,
+            name: path,
+            ty: scalar,
+        });
     }
 }
 
