@@ -119,6 +119,43 @@ fn permute(w: u32, a: u128, b: u128) -> Result<u128, Trap> {
 }
 
 impl Arm64 {
+    fn compare_lanes(&mut self, w: u32, n: usize, m: usize) -> Result<u128, Trap> {
+        let double = w >> 22 & 1 != 0;
+        let width = if w >> 30 & 1 != 0 { 128 } else { 64 };
+        if double && width == 64 {
+            return Err(Trap::Illegal(w));
+        }
+        let bits = if double { 64 } else { 32 };
+        let key = w & 0xbfa0_fc00;
+        let zero = w & 0x400 == 0;
+        let rhs = if zero { 0 } else { self.v[m] };
+        let mut result = 0;
+        for at in (0..width).step_by(bits) {
+            let (a, b) = ((self.v[n] >> at) as u64, (rhs >> at) as u64);
+            let (x, y) = (vector::scalar(a, double), vector::scalar(b, double));
+            let yes = match key {
+                0x0e20_e400 | 0x0ea0_d800 => x == y,
+                0x2e20_e400 | 0x2ea0_c800 => x >= y,
+                0x2ea0_e400 | 0x0ea0_c800 => x > y,
+                0x2ea0_d800 => x <= y,
+                0x0ea0_e800 => x < y,
+                0x2e20_ec00 => x.abs() >= y.abs(),
+                0x2ea0_ec00 => x.abs() > y.abs(),
+                _ => return Err(Trap::Illegal(w)),
+            };
+            let quiet = matches!(key, 0x0e20_e400 | 0x0ea0_d800);
+            if (x.is_nan() || y.is_nan())
+                && (!quiet || vector::signaling_nan(a, double) || vector::signaling_nan(b, double))
+            {
+                self.fpsr |= 1
+            }
+            if yes {
+                result |= vector::low(bits) << at;
+            }
+        }
+        Ok(result)
+    }
+
     fn x(&self, i: usize) -> u64 {
         if i == 31 { 0 } else { self.r[i] }
     }
@@ -423,6 +460,16 @@ impl Cpu for Arm64 {
                     _ => Op::Sub,
                 };
                 self.v[d] = vector::float(self.v[n], self.v[m], bits, bits, op);
+            }
+            _ if matches!(
+                w & 0xbfa0_fc00,
+                0x0e20_e400 | 0x2e20_e400 | 0x2ea0_e400 | 0x2e20_ec00 | 0x2ea0_ec00
+            ) || matches!(
+                w & 0xbfbf_fc00,
+                0x0ea0_d800 | 0x2ea0_d800 | 0x0ea0_e800 | 0x2ea0_c800 | 0x0ea0_c800
+            ) =>
+            {
+                self.v[d] = self.compare_lanes(w, n, m)?;
             }
             _ if w & 0x9f20_0400 == 0x0e20_0400 => {
                 let width = if w >> 30 & 1 != 0 { 128 } else { 64 };

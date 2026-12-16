@@ -32,7 +32,7 @@ RV64 では hello_rv64.elf の fib のように外部シンボルに依存しな
 
 [x64.rs](src/x64.rs) は x86-64 の整数命令の一部（8・16・32・64 ビットの転送と符号・ゼロ拡張と加減算（ADC・SBB を含む）・論理演算・比較、シフト・二重シフト・回転、BT・BTS・BTR・BTC、CMOVcc・SETcc、乗除算、分岐、スタック操作、SYSCALL）を実行します。hello_x64.elf の fib のように、関数から実行するときはスタックに戻り先を置きます。ゼロ除算や商のオーバーフローは Divide で命令の直前に停止します。未対応の命令は Illegal で止まります。
 
-ARM64 は単精度・倍精度の四則演算（スカラーと NEON）、ベクトル整数の加減算・論理演算、ZIP・UZP・TRN・EXT、TBL・TBX、スカラーの FCMP・FCMPE・FCVT・SCVTF・UCVTF・FCVTZS・FCVTZU、汎用レジスタとの FMOV、即値オフセットのロードとストアを扱います。128 ビットのレジスタは v0_lo と v0_hi のように下位・上位の順に表示します。逆実行で両方を復元します。
+ARM64 は単精度・倍精度の四則演算（スカラーと NEON）、ベクトル整数の加減算・論理演算、ZIP・UZP・TRN・EXT、TBL・TBX、単精度・倍精度のベクトル比較（FCMEQ・FCMGE・FCMGT・FACGE・FACGT とゼロ比較）、スカラーの FCMP・FCMPE・FCVT・SCVTF・UCVTF・FCVTZS・FCVTZU、汎用レジスタとの FMOV、即値オフセットのロードとストアを扱います。128 ビットのレジスタは v0_lo と v0_hi のように下位・上位の順に表示します。逆実行で両方を復元します。
 
 x86-64 は SSE / SSE2 の単精度・倍精度の四則演算（スカラーとパック形式）、MOVSS / MOVSD / MOVUPS / MOVUPD / MOVAPS / MOVAPD、浮動小数点のビット論理演算に対応します。スカラーの整数・精度変換、COMIS・UCOMIS と LDMXCSR・STMXCSR も扱います。MXCSR の丸め指定は CVTSS2SI と CVTSD2SI に適用し、比較・整数変換で一部の例外フラグを更新します。XMM は xmm0_lo と xmm0_hi のように表示します。
 
