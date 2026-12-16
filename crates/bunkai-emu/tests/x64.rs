@@ -335,3 +335,42 @@ fn vex_cross_page_store_is_atomic_on_fault() {
     assert_eq!(m.mem.peek(4080, 16), [0; 16]);
     assert_eq!(m.cpu().pc(), 0);
 }
+
+#[test]
+fn x87_pop_arithmetic_and_rewind() {
+    // fld qword [rbx]; fld1; fsubp; fsqrt; fstp dword [rbx]
+    let mut m = machine(&[0xdd, 3, 0xd9, 0xe8, 0xde, 0xe9, 0xd9, 0xfa, 0xd9, 0x1b]);
+    m.mem.poke(128, &10f64.to_le_bytes()).unwrap();
+    m.cpu_mut().set_reg(3, 128);
+    m.set_history(5);
+    assert_eq!(m.run(5), Stop::Limit);
+    assert_eq!(m.mem.peek(128, 4), 3f32.to_le_bytes());
+    assert_eq!(m.cpu().reg(90), 0);
+    m.back(3);
+    assert_eq!(m.cpu().reg(90), 2);
+    assert_eq!(m.cpu().reg(82), 1f64.to_bits());
+    assert_eq!(m.cpu().reg(83), 10f64.to_bits());
+    assert_eq!(m.mem.peek(128, 8), 10f64.to_le_bytes());
+}
+
+#[test]
+fn x87_store_fault_keeps_top_and_stack_boundaries_are_checked() {
+    let mut m = machine(&[0xd9, 0xe8, 0xdd, 0x1b]);
+    m.cpu_mut().set_reg(3, 4092);
+    assert_eq!(m.run(2), Stop::Fault);
+    assert_eq!((m.cpu().pc(), m.cpu().reg(90)), (2, 1));
+    assert_eq!(m.cpu().reg(82), 1f64.to_bits());
+    let mut m = machine(&[0xd9, 0xee].repeat(9));
+    assert_eq!(m.run(9), Stop::Illegal);
+    assert_eq!((m.cpu().pc(), m.cpu().reg(90)), (16, 8));
+    assert_eq!(machine(&[0xde, 0xc1]).run(1), Stop::Illegal);
+}
+
+#[test]
+fn x87_stack_alias_and_reset() {
+    let mut m = machine(&[0xd9, 0xe8, 0xd9, 0xc0, 0xde, 0xc1, 0xd9, 0xe0, 0xdb, 0xe3]);
+    assert_eq!(m.run(4), Stop::Limit);
+    assert_eq!(m.cpu().reg(82), (-2f64).to_bits());
+    m.run(1);
+    assert_eq!(m.cpu().reg(90), 0);
+}

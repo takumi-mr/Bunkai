@@ -74,3 +74,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0052](0052-explore-hybrid-static-and-dynamic-analysis-of-functions.md) | Explore hybrid static and dynamic analysis of functions | Proposed |
 | [0053](0053-report-emulator-divide-errors.md) | Report divide errors as a distinct emulator stop | Accepted |
 | [0054](0054-expose-vector-registers-as-pairs-of-words.md) | Expose vector registers as pairs of 64-bit words | Accepted |
+| [0055](0055-represent-the-basic-x87-stack-with-binary64.md) | Represent the basic x87 stack with binary64 | Accepted |
