@@ -428,7 +428,7 @@ struct Lifter<'a> {
     /// see [`call_cleanup`]
     cleanup: HashMap<u64, i64>,
     /// [`clobber::float_sig`] of the functions of the binary asked about so far
-    float_sigs: HashMap<u64, clobber::FloatSig>,
+    float_sigs: HashMap<u64, crate::abi::FloatSig>,
 }
 
 /// Imports that never return. The analysis only sees this for direct calls.
@@ -636,7 +636,7 @@ impl Lifter<'_> {
 
     /// The floating-point parameters and result of a function of the binary (none for imports,
     /// unknown targets and the other architectures).
-    fn float_sig(&mut self, a: u64) -> clobber::FloatSig {
+    fn float_sig(&mut self, a: u64) -> crate::abi::FloatSig {
         if self.registers.is_some() || self.go_stack.is_some() {
             return Default::default();
         }
@@ -648,6 +648,41 @@ impl Lifter<'_> {
             .entry(a)
             .or_insert_with(|| clobber::float_sig(prog, g, abi))
             .clone()
+    }
+
+    /// The floating-point parameters and result of an imported function, from the catalog.
+    fn import_float_sig(&self, name: &str) -> crate::abi::FloatSig {
+        if self.registers.is_some() || self.go_stack.is_some() || self.abi.float_args.is_empty() {
+            return Default::default();
+        }
+        (self.abi.import_floats)(name).unwrap_or_default()
+    }
+
+    /// How many vector registers the variadic call at the current instruction passes: what it
+    /// sets `al` to right before (`mov eax, 1`, `xor eax, eax`).
+    fn vector_count(&self) -> Option<usize> {
+        let at = self.cur?;
+        let b = self
+            .f
+            .blocks
+            .iter()
+            .find(|b| b.insns.iter().any(|i| i.addr == at))?;
+        for i in b.insns.iter().rev().skip_while(|i| i.addr != at).skip(1) {
+            if i.flow != Flow::Seq {
+                return None;
+            }
+            let ops = split(&i.op_str);
+            let rax = |o: Option<&&str>| matches!(o.and_then(|o| parse(o)), Some(Operand::Reg(r)) if r.id == 0);
+            if !rax(ops.first()) || matches!(i.mnemonic.as_str(), "cmp" | "test" | "push") {
+                continue;
+            }
+            return match (i.mnemonic.as_str(), ops.get(1).and_then(|o| parse(o))) {
+                ("mov", Some(Operand::Imm(n))) => usize::try_from(n).ok().filter(|&n| n <= 8),
+                ("xor", _) if rax(ops.get(1)) => Some(0),
+                _ => None,
+            };
+        }
+        None
     }
 
     /// The value of xmm`k` as a `double` or `float` (`t`).
@@ -709,8 +744,14 @@ impl Lifter<'_> {
         } else {
             let word = self.word();
             let count = self.abi.args.len() + usize::from(self.swift_call(name).context);
-            let params = vec![word.as_str(); count].join(", ");
-            (word, params)
+            let float = self.import_float_sig(name);
+            let params = vec![word.as_str(); count]
+                .into_iter()
+                .chain(float.params.iter().copied())
+                .chain(float.variadic.then_some("..."))
+                .collect::<Vec<_>>()
+                .join(", ");
+            (float.result.map_or(word, str::to_owned), params)
         };
         self.decls
             .entry(name.to_string())
@@ -747,6 +788,7 @@ impl Lifter<'_> {
                 let params = vec![word.as_str(); count]
                     .into_iter()
                     .chain(float.params.iter().copied())
+                    .chain(float.variadic.then_some("..."))
                     .collect::<Vec<_>>()
                     .join(", ");
                 (float.result.map_or(word, str::to_owned), params)
@@ -824,9 +866,13 @@ impl Lifter<'_> {
             return None;
         }
         let bytes = self.prog.bin.read(a, (bits / 8) as usize)?;
+        // as a signed constant of the width (the mask of `andps xmm0, [rip+...]` is 128 bits)
         Some(match bits {
+            8 => i8::from_le_bytes(bytes.try_into().ok()?).to_string(),
+            16 => i16::from_le_bytes(bytes.try_into().ok()?).to_string(),
             32 => i32::from_le_bytes(bytes.try_into().ok()?).to_string(),
             64 => i64::from_le_bytes(bytes.try_into().ok()?).to_string(),
+            128 => i128::from_le_bytes(bytes.try_into().ok()?).to_string(),
             _ => return None,
         })
     }
@@ -1792,7 +1838,9 @@ impl Lifter<'_> {
             .collect()
     }
 
-    fn call(&mut self, callee: String, target: Option<u64>, tail: bool) {
+    /// A call of `callee`: a function of the binary at `target`, the imported function `import`,
+    /// or neither (a pointer).
+    fn call(&mut self, callee: String, target: Option<u64>, import: Option<&str>, tail: bool) {
         if self.go_stack.is_some() {
             self.go_call(callee, target, tail);
             return;
@@ -1814,7 +1862,16 @@ impl Lifter<'_> {
         for v in self.stack_arguments(target, tail) {
             args.push(format!("{word} {v}"));
         }
-        let float = target.map(|tg| self.float_sig(tg)).unwrap_or_default();
+        let fixed = args.len();
+        let mut float = match (target, import) {
+            (Some(tg), _) => self.float_sig(tg),
+            (None, Some(name)) => self.import_float_sig(name),
+            _ => Default::default(),
+        };
+        if float.variadic {
+            // varargs travel as `double`
+            float.params = vec!["double"; self.vector_count().unwrap_or(0)];
+        }
         for (k, t) in float.params.iter().enumerate() {
             let v = self.float_reg(k, t);
             args.push(format!("{t} {v}"));
@@ -1823,7 +1880,14 @@ impl Lifter<'_> {
         self.pushed.clear();
         let custom = target.and_then(|tg| (self.abi.custom_clobbers)(&self.callee_name(tg)));
         let rt = float.result.map_or(word.clone(), str::to_owned);
-        let r = self.calc(format!("call {rt} {callee}({})", args.join(", ")));
+        // a variadic callee is called with its type
+        let ty = if float.variadic {
+            let fixed = vec![word.as_str(); fixed].join(", ");
+            format!("{rt} ({fixed}, ...)")
+        } else {
+            rt
+        };
+        let r = self.calc(format!("call {ty} {callee}({})", args.join(", ")));
         if let Some(only) = custom {
             if let Some(&first) = only.first() {
                 self.emit(format!("store {word} {r}, ptr %{}", self.names()[first]));
@@ -1897,7 +1961,7 @@ impl Lifter<'_> {
         let (out, flags) = (std::mem::take(&mut self.out), self.flags.take());
         let c = self.func_ref(tg);
         let (outgoing, pushed) = (self.outgoing.clone(), self.pushed.clone());
-        self.call(c, Some(tg), true);
+        self.call(c, Some(tg), None, true);
         (self.outgoing, self.pushed) = (outgoing, pushed);
         self.finish_tail_call(tg);
         let body = std::mem::replace(&mut self.out, out);
@@ -2197,7 +2261,7 @@ impl Lifter<'_> {
                         self.calc(format!("inttoptr i64 {v} to ptr"))
                     }
                 };
-                self.call(callee, target, false);
+                self.call(callee, target, import.as_deref(), false);
                 if noreturn || never {
                     // noreturn call (exit, abort, __stack_chk_fail)
                     self.emit("unreachable");
@@ -2216,7 +2280,7 @@ impl Lifter<'_> {
                 Some(tg) => {
                     // tail call
                     let c = self.func_ref(tg);
-                    self.call(c, Some(tg), true);
+                    self.call(c, Some(tg), None, true);
                     self.finish_tail_call(tg);
                     return Some(true);
                 }
@@ -2224,7 +2288,7 @@ impl Lifter<'_> {
                     // tail call through the import table
                     let name = self.imported(&ops[0], i)?;
                     let c = self.import_ref(&name);
-                    self.call(c, None, true);
+                    self.call(c, None, Some(&name), true);
                     if noreturn || import_never_returns(&name) {
                         self.emit("unreachable");
                     } else {

@@ -118,7 +118,21 @@ pub trait Lang: Sync {
 
 /// The convention of the platform: Microsoft x64 on Windows, System V elsewhere.
 pub fn default_abi(p: &Program) -> Abi {
-    Abi::of(p.bin.info.format)
+    Abi {
+        import_floats,
+        ..Abi::of(p.bin.info.format)
+    }
+}
+
+/// The floating-point parameters and result of a library function, from the decompiler's catalog
+/// of prototypes (see [`Abi::import_floats`]).
+pub fn import_floats(name: &str) -> Option<bunkai_llvm::FloatSig> {
+    let t = bunkai_decomp::proto::float_types(name)?;
+    Some(bunkai_llvm::FloatSig {
+        params: t.params,
+        result: t.result,
+        variadic: t.variadic,
+    })
 }
 
 static LANGS: [&dyn Lang; 6] = [

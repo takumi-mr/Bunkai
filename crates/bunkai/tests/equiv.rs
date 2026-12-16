@@ -241,6 +241,24 @@ const X86_FLOAT_CASES: &[(&str, &str)] = &[
            double lhs = fp_calls(v), rhs = ((double (*)(double))d_fp_calls)(v);
            CHECK(name, memcmp(&lhs, &rhs, sizeof lhs), 0);"#,
     ),
+    (
+        "fp_root",
+        r#"double x = fp_input(it), y = fp_input(it + 1);
+           double lhs = fp_root(x, y), rhs = ((double (*)(double, double))d_fp_root)(x, y);
+           CHECK(name, memcmp(&lhs, &rhs, sizeof lhs), 0);"#,
+    ),
+    (
+        "fp_rootf",
+        r#"float x = fp_input(it);
+           float lhs = fp_rootf(x), rhs = ((float (*)(float))d_fp_rootf)(x);
+           CHECK(name, memcmp(&lhs, &rhs, sizeof lhs), 0);"#,
+    ),
+    (
+        "fp_format",
+        r#"double x = fp_input(it); long n = rnd();
+           CHECK(name, fp_format(s1, x, n), ((long (*)(char *, long, double))d_fp_format)(s2, n, x));
+           CHECK(name, strcmp(s1, s2), 0);"#,
+    ),
 ];
 
 /// gcc settings, and what plain `char` is for clang: the output must not depend on
@@ -316,7 +334,7 @@ fn recompiled_functions_behave_like_the_originals() {
             .args(["-fno-inline", "-ffp-contract=off", "-fno-pie", "-no-pie"])
             // CET landing pads are x86 only
             .args(native.then_some("-fcf-protection=full"))
-            .args(["orig.c", "-o", "orig"])
+            .args(["orig.c", "-o", "orig", "-lm"])
             .current_dir(&dir));
 
         let mut tests = String::new();
@@ -373,7 +391,7 @@ fn recompiled_functions_behave_like_the_originals() {
                 "driver.c",
             ])
             .args(&objects)
-            .args(["-o", "driver"])
+            .args(["-o", "driver", "-lm"])
             .current_dir(&dir));
         let out = run(&mut Command::new(dir.join("driver")));
         eprintln!(

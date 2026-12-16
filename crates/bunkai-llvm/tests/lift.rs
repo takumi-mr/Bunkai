@@ -1546,3 +1546,77 @@ fn x86_a_function_nobody_calls_returns_what_it_computes_last() {
         assert!(define.starts_with(&format!("define {ret} ")), "{define}");
     }
 }
+
+fn float_imports(name: &str) -> Option<bunkai_llvm::FloatSig> {
+    match name {
+        "sqrt" => Some(bunkai_llvm::FloatSig {
+            params: vec!["double"],
+            result: Some("double"),
+            variadic: false,
+        }),
+        "printf" => Some(bunkai_llvm::FloatSig {
+            variadic: true,
+            ..Default::default()
+        }),
+        _ => None,
+    }
+}
+
+/// `code` with the function at 0x1010 made the PLT stub of the import `name`.
+fn with_import(code: &[u8], name: &str) -> Program {
+    let mut code = code.to_vec();
+    code.resize(0x10, 0xcc);
+    code.push(0xc3);
+    let mut p = raw(&code);
+    p.functions.get_mut(&0x1010).unwrap().thunk_of = Some(name.into());
+    p.labels.insert(0x1010, name.into());
+    p
+}
+
+#[test]
+fn x86_imports_take_and_return_floating_point_values_by_their_prototypes() {
+    let abi = bunkai_llvm::Abi {
+        import_floats: float_imports,
+        ..bunkai_llvm::Abi::sysv()
+    };
+    // call sqrt; cvttsd2si eax, xmm0; ret
+    let p = with_import(
+        &[0xe8, 0x0b, 0x00, 0x00, 0x00, 0xf2, 0x0f, 0x2c, 0xc0, 0xc3],
+        "sqrt",
+    );
+    let l = bunkai_llvm::lift_abi(&p, &p.functions[&0x1000], false, &abi).unwrap();
+    assert!(l.ir.contains("call double @\"sqrt\"("), "{}", l.ir);
+    assert!(l.ir.contains("declare double @\"sqrt\"(i64, i64, i64, i64, i64, i64, double)"));
+    // the caller hands its own argument on
+    assert!(l.ir.contains("double %arg_xmm0) {"), "{}", l.ir);
+    if llvm() {
+        bunkai_llvm::optimize(&l.ir).unwrap();
+    }
+
+    // jmp [rip+0xa] through the import table slot of sqrt: returns what sqrt does
+    let mut code = vec![0xff, 0x25, 0x0a, 0x00, 0x00, 0x00];
+    code.resize(0x18, 0);
+    let mut p = raw(&code);
+    p.labels.insert(0x1010, "__imp_sqrt".into());
+    let l = bunkai_llvm::lift_abi(&p, &p.functions[&0x1000], false, &abi).unwrap();
+    let define = l.ir.lines().find(|l| l.starts_with("define")).unwrap();
+    assert!(define.starts_with("define double "), "{define}");
+
+    // mov eax, 1; call printf; ret: one double among the varargs
+    let p = with_import(
+        &[
+            0xb8, 0x01, 0x00, 0x00, 0x00, 0xe8, 0x06, 0x00, 0x00, 0x00, 0xc3,
+        ],
+        "printf",
+    );
+    let l = bunkai_llvm::lift_abi(&p, &p.functions[&0x1000], false, &abi).unwrap();
+    let call = l.ir.lines().find(|l| l.contains("call i64 (")).unwrap();
+    assert!(
+        call.contains("call i64 (i64, i64, i64, i64, i64, i64, ...) @\"printf\"("),
+        "{call}"
+    );
+    assert_eq!(call.matches("double ").count(), 1, "{call}");
+    if llvm() {
+        bunkai_llvm::optimize(&l.ir).unwrap();
+    }
+}

@@ -1426,26 +1426,35 @@ fn known_arity(n: &str) -> Option<usize> {
     })
 }
 
-fn count_conversions(fmt: &str) -> usize {
+/// The arguments the conversions of a `printf` format take, in order: `true` for a floating-point
+/// one (`%f`, `%g`, ...), `false` for the others (`%d`, `%s`, and the `*` of a width).
+fn conversions(fmt: &str) -> Vec<bool> {
     let b = fmt.as_bytes();
-    let (mut n, mut i) = (0, 0);
+    let (mut out, mut i) = (vec![], 0);
     while i < b.len() {
         if b[i] == b'%' {
             if b.get(i + 1) == Some(&b'%') {
                 i += 2;
                 continue;
             }
-            n += 1;
-            // `*` widths take an argument of their own
             let mut j = i + 1;
+            // flags, width and precision, with a `*` taking an argument of its own
             while j < b.len() && !b[j].is_ascii_alphabetic() {
-                n += (b[j] == b'*') as usize;
+                if b[j] == b'*' {
+                    out.push(false);
+                }
                 j += 1;
             }
+            // length modifiers
+            while j < b.len() && b"hlLqjzt".contains(&b[j]) {
+                j += 1;
+            }
+            out.push(b.get(j).is_some_and(|c| b"fFeEgGaA".contains(c)));
+            i = j;
         }
         i += 1;
     }
-    n
+    out
 }
 
 fn intrinsic(n: &str, args: &mut Vec<Expr>) -> String {
@@ -1617,27 +1626,35 @@ impl<'a> S<'a> {
             name = format!("__{r}");
         } else if name.starts_with("llvm.") {
             name = intrinsic(&name, &mut a);
-        } else if let Some(&(_, fmt, drop, plain)) = PRINTF.iter().find(|p| p.0 == name) {
-            if let Some(Expr::Str(s)) = a.get(fmt) {
-                let n = fmt + 1 + count_conversions(s);
-                a.truncate(n);
-            } else {
-                while a.last() == Some(&Expr::Undef) {
-                    a.pop();
-                }
-            }
-            for &d in drop.iter().rev() {
-                if d < a.len() {
-                    a.remove(d);
-                }
-            }
-            name = plain.to_string();
         } else {
             // the floating-point arguments come last, as many as the callee takes
             let floats = args.iter().rev().take_while(|v| self.is_float(v)).count();
             let floats = a.split_off(a.len() - floats);
-            self.trim_call(&name, &mut a);
-            a.extend(floats);
+            if let Some(&(_, fmt, drop, plain)) = PRINTF.iter().find(|p| p.0 == name) {
+                if let Some(Expr::Str(s)) = a.get(fmt) {
+                    // each conversion takes the next argument of its class
+                    let kinds = conversions(s);
+                    let mut ints = a.split_off(fmt + 1).into_iter();
+                    let mut floats = floats.into_iter();
+                    for float in kinds {
+                        let next = if float { floats.next() } else { ints.next() };
+                        a.push(next.unwrap_or(Expr::Undef));
+                    }
+                } else {
+                    while a.last() == Some(&Expr::Undef) {
+                        a.pop();
+                    }
+                    a.extend(floats);
+                }
+                for &d in drop.iter().rev() {
+                    if d < a.len() {
+                        a.remove(d);
+                    }
+                }
+                name = plain.to_string();
+            } else {
+                self.trim_call(&name, &mut a, floats);
+            }
         }
         Expr::Call {
             callee: Box::new(Expr::Global(ast_name(&name))),
@@ -1657,29 +1674,40 @@ impl<'a> S<'a> {
         }
     }
 
-    /// Drop the arguments (other than the floating-point ones) the callee `name` does not take.
-    fn trim_call(&self, name: &str, a: &mut Vec<Expr>) {
+    /// Drop the integer arguments the callee `name` does not take, and add the floating-point
+    /// ones (`floats`): where its prototype puts them (`ldexp(x, n)`), or else last.
+    fn trim_call(&self, name: &str, a: &mut Vec<Expr>, floats: Vec<Expr>) {
         if name == self.f.name {
             a.truncate(self.self_arity);
         } else if let Some(p) = proto::lookup(name, &self.model) {
+            let fixed = p.params.len();
+            let mut ints = std::mem::take(a).into_iter();
+            let mut floats = floats.into_iter();
+            for t in &p.params {
+                let next = if is_float(t) {
+                    floats.next()
+                } else {
+                    ints.next()
+                };
+                a.push(next.unwrap_or(Expr::Undef));
+            }
             if p.variadic {
+                a.extend(ints);
                 // what the register held on entry beyond the fixed arguments is no argument
-                while a.len() > p.params.len() && matches!(a.last(), Some(Expr::Undef))
-                    || matches!(a.last(), Some(Expr::Var(v)) if a.len() > p.params.len() && self.params.values().any(|x| x == v))
+                while a.len() > fixed && matches!(a.last(), Some(Expr::Undef))
+                    || matches!(a.last(), Some(Expr::Var(v)) if a.len() > fixed && self.params.values().any(|x| x == v))
                 {
                     a.pop();
                 }
-                if a.len() < p.params.len() {
-                    a.resize(p.params.len(), Expr::Undef);
-                }
-            } else {
-                a.truncate(p.params.len());
+                a.extend(floats);
             }
+            return;
         } else if let Some(n) = known_arity(name).or_else(|| self.o.arity.get(name).copied()) {
             a.truncate(n);
         } else {
             self.trim_args(a);
         }
+        a.extend(floats);
     }
 
     fn build(&mut self, i: &Inst) -> Expr {

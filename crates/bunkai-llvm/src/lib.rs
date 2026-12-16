@@ -18,7 +18,7 @@ use bunkai_core::disasm::{Flow, Insn};
 use bunkai_core::{AnalysisPass, PluginInfo, PluginKind, PluginRegistry, Program};
 use std::collections::BTreeMap;
 
-pub use abi::Abi;
+pub use abi::{Abi, FloatSig};
 pub use lift::{Lifted, ident, lift, lift_abi, lift_with};
 pub use opt::optimize;
 

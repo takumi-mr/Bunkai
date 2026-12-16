@@ -897,7 +897,7 @@ impl Arities<'_> {
             .and_then(|addr| self.p.functions.get(addr))
         else {
             // not part of the binary: a library function we know the prototype of
-            return bunkai_decomp::proto::lookup(name, &self.model).map(|p| p.params.len());
+            return bunkai_decomp::proto::lookup(name, &self.model).map(|p| p.int_params());
         };
         if depth == 0 {
             // too deep to look at: what the binary says, if anything (an upper bound, better
