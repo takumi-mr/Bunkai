@@ -40,6 +40,10 @@ pub struct Entry {
     /// for debug files: the id of the file they describe
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub of: Option<String>,
+    /// A file inside the archive that `path` names (a native library of an APK, as
+    /// `lib/arm64-v8a/libfoo.so`); the entry is that file, not the archive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<String>,
     /// load options of a headerless file
     #[serde(default, skip_serializing_if = "RawOptions::is_default")]
     pub raw: RawOptions,
@@ -275,29 +279,24 @@ impl Project {
         }
         raw.to_load_options()?;
         let path = stored_path(&self.dir, file)?;
-        if self.manifest.files.iter().any(|e| e.path == path) {
+        if self
+            .manifest
+            .files
+            .iter()
+            .any(|e| e.path == path && e.member.is_none())
+        {
             return Err(Error::bad(format!("{path} is already in the project")));
         }
         let name = file
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .ok_or_else(|| Error::bad("not a file name"))?;
-        // compared without case: ids are file names, also on Windows and macOS
-        let taken = |id: &str| {
-            self.manifest
-                .files
-                .iter()
-                .any(|e| e.id.eq_ignore_ascii_case(id))
-        };
-        let id = std::iter::once(name.clone())
-            .chain((2..).map(|n| format!("{name}-{n}")))
-            .find(|id| !taken(id))
-            .expect("endless candidates");
         let entry = Entry {
-            id,
+            id: self.free_id(&name),
             path,
             role,
             of: of.map(String::from),
+            member: None,
             raw,
         };
 
@@ -309,9 +308,96 @@ impl Project {
             std::fs::copy(&sidecar, &annotations).map_err(|e| io(&sidecar, e))?;
         }
 
+        // the native libraries of an APK are files of the project, like the APK itself
+        let members = if role == Role::Binary {
+            self.native_members(file, &entry)
+        } else {
+            vec![]
+        };
+        let first = self.manifest.files.len();
         self.manifest.files.push(entry);
+        for member in members {
+            let e = Entry {
+                id: self.free_id(&member.id),
+                ..member
+            };
+            std::fs::create_dir_all(self.dir.join("files").join(&e.id))
+                .map_err(|err| io(&self.dir, err))?;
+            self.manifest.files.push(e);
+        }
         self.save()?;
-        Ok(self.manifest.files.last().expect("just pushed"))
+        Ok(&self.manifest.files[first])
+    }
+
+    /// An id not used yet, built from a file name. Compared without case: ids are file
+    /// names, also on Windows and macOS.
+    fn free_id(&self, name: &str) -> String {
+        let taken = |id: &str| {
+            self.manifest
+                .files
+                .iter()
+                .any(|e| e.id.eq_ignore_ascii_case(id))
+        };
+        std::iter::once(name.to_string())
+            .chain((2..).map(|n| format!("{name}-{n}")))
+            .find(|id| !taken(id))
+            .expect("endless candidates")
+    }
+
+    /// The entries (with provisional ids) for the native libraries of `file` if it is an APK.
+    fn native_members(&self, file: &Path, apk: &Entry) -> Vec<Entry> {
+        use std::io::Read;
+        let mut head = [0u8; 4];
+        let is_zip = std::fs::File::open(file)
+            .and_then(|mut f| f.read_exact(&mut head))
+            .is_ok()
+            && &head == b"PK\x03\x04";
+        if !is_zip {
+            return vec![];
+        }
+        let Ok(data) = std::fs::read(file) else {
+            return vec![];
+        };
+        if !bunkai_core::android::is_apk(&data) {
+            return vec![];
+        }
+        let Ok(report) = bunkai_core::android::inspect(&data) else {
+            return vec![];
+        };
+        report
+            .entries
+            .into_iter()
+            .filter(|e| e.kind == bunkai_core::android::EntryKind::NativeLib)
+            .map(|e| Entry {
+                // `/` and `:` cannot be in an id
+                id: format!("{}!{}", apk.id, e.name.replace(['/', '\\'], "_")),
+                path: apk.path.clone(),
+                role: Role::Binary,
+                of: None,
+                member: Some(e.name),
+                raw: RawOptions::default(),
+            })
+            .collect()
+    }
+
+    /// The bytes of an entry: the file, or the archive member it stands for.
+    fn read_entry(&self, e: &Entry) -> Result<Vec<u8>> {
+        let path = self.file_path(e);
+        let data = std::fs::read(&path).map_err(|err| io(&path, err))?;
+        match &e.member {
+            None => Ok(data),
+            Some(member) => bunkai_core::android::extract(&data, member)
+                .map_err(|err| Error::bad(format!("{}: {err}", path.display()))),
+        }
+    }
+
+    /// The name a file is analysed under: for an archive member, `app.apk!/lib/x/libfoo.so`.
+    pub fn display_path(&self, e: &Entry) -> String {
+        let path = self.file_path(e).to_string_lossy().into_owned();
+        match &e.member {
+            None => path,
+            Some(m) => format!("{path}{}{m}", bunkai_core::android::ENTRY_SEP),
+        }
     }
 
     /// Put a file into the project's directory (a copy, unless it is there
@@ -365,7 +451,14 @@ impl Project {
             .manifest
             .files
             .iter()
-            .filter(|e| e.id == id || e.of.as_deref() == Some(id))
+            .filter(|e| {
+                e.id == id
+                    || e.of.as_deref() == Some(id)
+                    // the libraries of an APK go with it
+                    || self
+                        .entry(id)
+                        .is_ok_and(|a| a.member.is_none() && e.member.is_some() && e.path == a.path)
+            })
             .cloned()
             .collect();
         // the manifest goes first: a half-removed file is a stray file, not a broken project
@@ -383,7 +476,8 @@ impl Project {
                         .join(format!("{}.analysis.msgpack", e.id)),
                 );
             }
-            if self.owns(e) {
+            let used = self.manifest.files.iter().any(|o| o.path == e.path);
+            if self.owns(e) && !used {
                 let _ = std::fs::remove_file(self.file_path(e));
             }
         }
@@ -395,6 +489,12 @@ impl Project {
     /// file's hash changed. Only a copy the project holds can be replaced.
     pub fn replace(&self, id: &str, file: &Path) -> Result<&Entry> {
         let e = self.entry(id)?.clone();
+        if e.member.is_some() {
+            return Err(Error::bad(format!(
+                "{id} is part of {}: replace the archive",
+                e.path
+            )));
+        }
         if !self.owns(&e) {
             return Err(Error::bad(format!(
                 "{} is outside the project: remove it and add the new file",
@@ -421,7 +521,7 @@ impl Project {
     /// The cached results of a file, if they still describe it.
     pub fn cached(&self, e: &Entry) -> Option<Cached> {
         let cached = self.read_summary(e)?;
-        let data = std::fs::read(self.file_path(e)).ok()?;
+        let data = self.read_entry(e).ok()?;
         (cached.analyzer == env!("CARGO_PKG_VERSION")
             && cached.raw == e.raw
             && cached.sha256 == sha256(&data)
@@ -459,10 +559,7 @@ impl Project {
             .files
             .iter()
             .filter(|entry| entry.role == Role::Debug && entry.of.as_deref() == Some(e.id.as_str()))
-            .map(|entry| {
-                let path = self.file_path(entry);
-                std::fs::read(&path).map_err(|err| io(&path, err))
-            })
+            .map(|entry| self.read_entry(entry))
             .collect()
     }
 
@@ -475,12 +572,12 @@ impl Project {
                 "debug files are analysed with their target binary",
             ));
         }
-        let path = self.file_path(e);
-        let data = std::fs::read(&path).map_err(|err| io(&path, err))?;
+        let path = self.display_path(e);
+        let data = self.read_entry(e)?;
         let debug_files = self.debug_files(e)?;
         let debug_sha256 = debug_files.iter().map(|bytes| sha256(bytes)).collect();
         let key = analysis_cache::Key::new(sha256(&data), debug_sha256, &e.raw);
-        let mut bin = load_binary(&path.to_string_lossy(), data, &e.raw.to_load_options()?)?;
+        let mut bin = load_binary(&path, data, &e.raw.to_load_options()?)?;
         for bytes in &debug_files {
             bin.attach_debug_file(bytes)
                 .map_err(|err| Error::bad(err.to_string()))?;

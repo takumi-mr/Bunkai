@@ -54,7 +54,7 @@ GUI と MCP は `Service` のメソッドを使い、CLI の一部は同じク�
 
 ### プロジェクト
 
-- プロジェクトはディレクトリで、`bunkai-project.json`（ファイル一覧と `version`）、`files/<id>/annotations.json`、解析の要約 `cache/<id>.json`、解析スナップショット `cache/<id>.analysis.msgpack` を持ちます。
+- プロジェクトはディレクトリで、`bunkai-project.json`（ファイル一覧と `version`）、`files/<id>/annotations.json`、解析の要約 `cache/<id>.json`、解析スナップショット `cache/<id>.analysis.msgpack` を持ちます。APK を追加すると、APK 自体と、その中のネイティブライブラリ（`member`）が別々のファイルとして並びます（[ADR-0048](../../docs/adr/0048-keep-apk-native-libraries-as-project-files.md)）。
 - ファイルのパスは、プロジェクトの中や隣にあるものは相対パス、それ以外は絶対パスで保存します。
 - `id` はディレクトリ名に使うため、読み込み時に区切り文字や `..` を拒否します（他人が作った一覧を開くことがあるため）。
 - 解析スナップショットには関数・CFG・xref・ラベルを保存します。再オープン時はバイナリの SHA-256、読み込みオプション、解析器とキャッシュ形式のバージョンを照合し、スナップショットのチェックサムを確認します。キャッシュが古い場合や壊れている場合は再解析します。[ADR-0023](../../docs/adr/0023-cache-project-analysis-snapshots.md)

@@ -708,6 +708,7 @@ impl Service {
                     id: e.id.clone(),
                     path: p.file_path(e).to_string_lossy().into_owned(),
                     role: format!("{:?}", e.role).to_lowercase(),
+                    member: e.member.clone(),
                 })
                 .collect(),
         }
@@ -798,6 +799,12 @@ impl Service {
         let prog = p.open_program(e)?;
         let opened = self.set_linked(prog, Some(p.annotations_path(e)), Some(&p.libraries()));
         *self.current.write().unwrap() = Some(e.id.clone());
+        // an APK, or a library of one, keeps its package open next to it
+        let mut package = package::Package::detect_path(&p.file_path(e).to_string_lossy());
+        if let Some(pk) = &mut package {
+            pk.select(e.member.as_deref());
+        }
+        self.set_package(package);
         Ok(opened)
     }
 

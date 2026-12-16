@@ -41,6 +41,11 @@ impl Package {
         Package::detect(path, &std::fs::read(path).ok()?)
     }
 
+    /// Mark the entry that is analysed.
+    pub(crate) fn select(&mut self, entry: Option<&str>) {
+        self.current = entry.map(str::to_string);
+    }
+
     fn info(&self) -> PackageInfo {
         let kind = |k: &EntryKind| match k {
             EntryKind::Dex => "dex",
@@ -163,6 +168,18 @@ impl Service {
                 },
             )
         };
+        // a project that holds the package has its own record of each part: the annotations
+        // and the cached results are kept there
+        if let Ok(p) = self.workspace_project()
+            && let Some(e) = p
+                .files()
+                .iter()
+                .find(|e| e.member.as_deref() == entry && p.file_path(e).to_string_lossy() == name)
+                .cloned()
+            && e.role != crate::project::Role::Debug
+        {
+            return self.open_entry(&p, &e);
+        }
         let (path, bytes) = match entry {
             None => (name, data.to_vec()),
             Some(e) => {

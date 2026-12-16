@@ -235,6 +235,9 @@ pub struct WorkspaceFile {
     pub path: String,
     /// `binary`, `library` or `debug`
     pub role: String,
+    /// the file inside the archive at `path` that this entry is (a native library of an APK)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member: Option<String>,
 }
 
 /// The open workspace: a directory that holds the analysed files.

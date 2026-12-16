@@ -3854,6 +3854,13 @@
           "id": {
             "type": "string"
           },
+          "member": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "the file inside the archive at `path` that this entry is (a native library of an APK)"
+          },
           "path": {
             "type": "string"
           },

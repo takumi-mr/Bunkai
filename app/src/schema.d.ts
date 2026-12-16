@@ -1343,6 +1343,8 @@ export interface components {
         /** @description A file of the open workspace. */
         WorkspaceFile: {
             id: string;
+            /** @description the file inside the archive at `path` that this entry is (a native library of an APK) */
+            member?: string | null;
             path: string;
             /** @description `binary`, `library` or `debug` */
             role: string;
