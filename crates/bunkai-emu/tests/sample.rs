@@ -125,3 +125,33 @@ fn x64_fib() {
     assert_eq!(m.cpu().reg(4), STACK);
     assert_eq!(m.cpu().pc(), 0x8000);
 }
+
+#[test]
+fn arm64_switch_tables() {
+    let (bin, mut m) = image("switch_arm64", "arm64");
+    for (name, base) in [("dispatch", 0), ("dispatch_at", 20)] {
+        let pc = bin.symbols.iter().find(|s| s.name == name).unwrap().addr;
+        for k in 0..=12 {
+            m.reset(pc, STACK);
+            m.cpu_mut().set_reg(0, k + base);
+            m.cpu_mut().set_reg(1, 7);
+            m.cpu_mut().set_reg(30, 0x8000);
+            m.set_goal(bunkai_emu::Goal::Out);
+            assert_eq!(
+                m.run(100),
+                Stop::Reached,
+                "{name} {k}: {:x} at {:x}",
+                m.info(),
+                m.cpu().pc()
+            );
+            assert_eq!(
+                m.cpu().reg(0),
+                if k == 12 {
+                    u32::MAX as u64
+                } else {
+                    7 * (k + 2) + k + base
+                }
+            );
+        }
+    }
+}
