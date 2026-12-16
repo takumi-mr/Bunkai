@@ -514,3 +514,50 @@ fn vex_conversions_and_byte_add_are_lane_local() {
     m.back(3);
     assert_eq!(m.cpu().reg(54), u64::MAX);
 }
+
+#[test]
+fn x87_round_control_store_and_history() {
+    // fldcw [rax]; fnstcw [rbx]; fld qword [rcx]; fistp dword [rdx]; fnstsw ax
+    let mut m = machine(&[0xd9, 0x28, 0xd9, 0x3b, 0xdd, 1, 0xdb, 0x1a, 0xdf, 0xe0]);
+    for (i, v) in [128, 144, 152, 160].into_iter().enumerate() {
+        m.cpu_mut().set_reg(i, v);
+    }
+    m.mem.poke(128, &0x077fu16.to_le_bytes()).unwrap();
+    m.mem.poke(144, &(-1.25f64).to_le_bytes()).unwrap();
+    m.set_history(5);
+    assert_eq!(m.run(5), Stop::Limit);
+    assert_eq!(m.cpu().reg(0), 32);
+    assert_eq!(m.mem.peek(160, 2), 0x077fu16.to_le_bytes());
+    assert_eq!(m.mem.peek(152, 4), (-2i32).to_le_bytes());
+    m.back(5);
+    assert_eq!((m.cpu().reg(91), m.cpu().reg(92)), (0x37f, 0));
+    assert_eq!(m.mem.peek(152, 4), [0; 4]);
+}
+#[test]
+fn x87_truncate_indefinite_and_fault() {
+    for (v, result, status) in [(-1.9f64, -1i32, 32), (f64::NAN, i32::MIN, 1)] {
+        let mut m = machine(&[0xdb, 0x0b]);
+        m.cpu_mut().set_reg(3, 4094);
+        m.cpu_mut().set_reg(82, v.to_bits());
+        m.cpu_mut().set_reg(90, 1);
+        m.cpu_mut().set_reg(91, 0x77f);
+        assert_eq!(m.run(1), Stop::Fault);
+        assert_eq!(m.cpu().reg(92), 7 << 11);
+        m.cpu_mut().set_reg(3, 128);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!(m.mem.peek(128, 4), result.to_le_bytes());
+        assert_eq!(m.cpu().reg(92), status);
+    }
+}
+#[test]
+fn x87_sincos_stack_and_range_flag() {
+    let mut m = machine(&[0xd9, 0xee, 0xd9, 0xfb, 0xd9, 0xfe]);
+    assert_eq!(m.run(2), Stop::Limit);
+    assert_eq!((m.cpu().reg(82), m.cpu().reg(83)), (1f64.to_bits(), 0));
+    assert_eq!(m.cpu().reg(90), 2);
+    let huge = ((1u64 << 63) as f64).to_bits();
+    m.cpu_mut().set_reg(82, huge);
+    m.run(1);
+    assert_eq!(m.cpu().reg(82), huge);
+    assert_ne!(m.cpu().reg(92) & 1024, 0);
+}

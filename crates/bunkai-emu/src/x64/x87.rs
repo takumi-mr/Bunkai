@@ -1,13 +1,46 @@
 //! Contiguous logical x87 stack with binary64 precision (ADR-0055).
 use super::*;
 
-#[derive(Default)]
 pub(super) struct Stack {
     pub(super) st: [u64; 8],
     pub(super) depth: usize,
+    pub(super) control: u16,
+    pub(super) status: u16,
 }
 
+impl Default for Stack {
+    fn default() -> Self {
+        Self {
+            st: [0; 8],
+            depth: 0,
+            control: 0x037f,
+            status: 0,
+        }
+    }
+}
 impl Stack {
+    pub(super) fn status_word(&self) -> u16 {
+        self.status | (((8 - self.depth) & 7) as u16) << 11
+    }
+    fn round(&self, v: f64) -> f64 {
+        match self.control >> 10 & 3 {
+            0 => v.round_ties_even(),
+            1 => v.floor(),
+            2 => v.ceil(),
+            _ => v.trunc(),
+        }
+    }
+    fn integer(&self, size: usize, truncate: bool) -> (u64, u16) {
+        let v = f64::from_bits(self.st[0]);
+        let rounded = if truncate { v.trunc() } else { self.round(v) };
+        let indefinite = 1u64 << (size * 8 - 1);
+        let bound = indefinite as f64;
+        if !(-bound..bound).contains(&rounded) {
+            return (indefinite, 1);
+        }
+        (rounded as i64 as u64, if rounded != v { 32 } else { 0 })
+    }
+
     fn push(&mut self, bits: u64) {
         self.st.rotate_right(1);
         self.st[0] = bits;
@@ -46,6 +79,40 @@ impl X64 {
             let rm = d.operand(mem, &self.r, mr, 0)?;
             let size = if d.op & 4 == 0 { 4 } else { 8 };
             match (d.op, kind) {
+                (0xd9, 5) => self.fpu.control = self.read(mem, &rm, 2)? as u16,
+                (0xd9, 7) => self.write(mem, rm, 2, self.fpu.control as u64)?,
+                (0xdd, 7) => self.write(mem, rm, 2, self.fpu.status_word() as u64)?,
+                (0xdb | 0xdf, 0) | (0xdf, 5) if depth < 8 => {
+                    let len = if d.op == 0xdb {
+                        4
+                    } else if kind == 5 {
+                        8
+                    } else {
+                        2
+                    };
+                    let v = signed(self.read(mem, &rm, len)?, len);
+                    self.fpu.push((v as f64).to_bits());
+                }
+                (0xdb | 0xdf, 1..=3) | (0xdd, 1) | (0xdf, 7) if depth != 0 => {
+                    let len = if d.op == 0xdb {
+                        4
+                    } else if d.op == 0xdd || kind == 7 {
+                        8
+                    } else {
+                        2
+                    };
+                    let (bits, flags) = self.fpu.integer(len, kind == 1);
+                    if flags & !self.fpu.control != 0 {
+                        return Err(bad);
+                    }
+                    // A fault must leave both the sticky flags and the stack intact.
+                    self.write(mem, rm, len, bits)?;
+                    self.fpu.status |= flags;
+                    if kind != 2 {
+                        self.fpu.pop()
+                    }
+                }
+
                 (0xd9 | 0xdd, 0) if depth < 8 => {
                     let bits = self.read(mem, &rm, size)?;
                     self.fpu.push(vector::scalar(bits, size == 8).to_bits());
@@ -70,6 +137,37 @@ impl X64 {
             return Ok(());
         }
         match (d.op, mr) {
+            (0xdf, 0xe0) => self.write(mem, Operand::Reg(0), 2, self.fpu.status_word() as u64)?,
+            (0xdb, 0xe2) => self.fpu.status &= !0x80ff,
+            (0xd9, 0xfc) if depth != 0 => {
+                let value = f64::from_bits(st[0]);
+                let rounded = self.fpu.round(value);
+                if value.is_finite() && value != rounded {
+                    if self.fpu.control & 32 == 0 {
+                        return Err(bad);
+                    }
+                    self.fpu.status |= 32;
+                }
+                self.fpu.st[0] = rounded.to_bits();
+            }
+            (0xd9, 0xfb | 0xfe | 0xff) if depth != 0 => {
+                let value = f64::from_bits(st[0]);
+                if !value.is_finite() {
+                    return Err(bad);
+                }
+                if value.abs() >= (1u64 << 63) as f64 {
+                    self.fpu.status |= 1 << 10;
+                } else {
+                    if mr == 0xfb && depth == 8 {
+                        return Err(bad);
+                    }
+                    self.fpu.status &= !(1 << 10);
+                    self.fpu.st[0] = if mr == 0xff { value.cos() } else { value.sin() }.to_bits();
+                    if mr == 0xfb {
+                        self.fpu.push(value.cos().to_bits());
+                    }
+                }
+            }
             (0xdb, 0xe3) => self.fpu = Stack::default(),
             (0xd9, 0xe8 | 0xee) if depth < 8 => {
                 self.fpu.push(if mr == 0xe8 { 1f64.to_bits() } else { 0 })

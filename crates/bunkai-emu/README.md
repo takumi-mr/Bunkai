@@ -38,7 +38,7 @@ x86-64 は SSE / SSE2 の単精度・倍精度の四則演算（スカラーと�
 
 AVX は VEX 形式の単精度・倍精度の四則演算、転送、ビット論理演算、パック形式の整数・精度変換、VSHUFPS・VSHUFPD、VZEROUPPER と VZEROALL に対応します。AVX2 の整数加減算・下位積・論理演算・等値比較・符号付き大小比較、VPSHUFD・VPSHUFB も扱います。YMM の下位 128 ビットは XMM と共有し、上位 128 ビットは ymm0_upper_lo と ymm0_upper_hi のように表示します。
 
-x87 は FLD・FST・FSTP（32/64 ビット実数）、FLD1・FLDZ、FXCH、四則演算、FCHS・FABS・FSQRT、FNINIT に対応します。st0〜st7 と x87_depth を表示し、逆実行で復元します。内部計算は倍精度で近似するため、実機の 80 ビット精度や指数範囲を必要とする計算では結果が異なります。空スタックや満杯への追加は Illegal で止まります（[ADR-0055](../../docs/adr/0055-represent-the-basic-x87-stack-with-binary64.md)）。
+x87 は FLD・FST・FSTP（32/64 ビット実数）、FLD1・FLDZ、FXCH、四則演算、FCHS・FABS・FSQRT、FSIN・FCOS・FSINCOS、FNINIT・FNCLEX、FLDCW・FNSTCW・FNSTSW、FILD・FIST・FISTP・FISTTP・FRNDINT に対応します。st0〜st7 と x87_depth を表示し、逆実行で復元します。x87_control の丸め指定は FRNDINT・FIST・FISTP で使います。x87_status は TOP と一部の例外・範囲フラグを扱います（[ADR-0056](../../docs/adr/0056-track-x87-control-and-status-in-the-register-journal.md)）。内部計算は倍精度で近似するため、実機の 80 ビット精度や指数範囲を必要とする計算では結果が異なります。空スタックや満杯への追加は Illegal で止まります（[ADR-0055](../../docs/adr/0055-represent-the-basic-x87-stack-with-binary64.md)）。
 
 ## まだできないこと
 
