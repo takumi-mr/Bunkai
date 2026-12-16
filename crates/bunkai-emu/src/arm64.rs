@@ -1,10 +1,12 @@
-//! Little-endian A64 integer subset.
+//! Little-endian A64 integer and SIMD subset.
+use crate::vector::{self, Op};
 use crate::{Cpu, Fault, Flow, Memory, Trap};
 
 #[derive(Default)]
 pub(crate) struct Arm64 {
     // x0..x30, sp, nzcv. Keeping flags visible also makes reverse steps precise.
     r: [u64; 32],
+    v: [u128; 32],
     flags: u64,
     pc: u64,
 }
@@ -107,12 +109,22 @@ impl Cpu for Arm64 {
         &[
             "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13",
             "x14", "x15", "x16", "x17", "x18", "x19", "x20", "x21", "x22", "x23", "x24", "x25",
-            "x26", "x27", "x28", "x29", "x30", "sp", "nzcv",
+            "x26", "x27", "x28", "x29", "x30", "sp", "nzcv", "v0_lo", "v0_hi", "v1_lo", "v1_hi",
+            "v2_lo", "v2_hi", "v3_lo", "v3_hi", "v4_lo", "v4_hi", "v5_lo", "v5_hi", "v6_lo",
+            "v6_hi", "v7_lo", "v7_hi", "v8_lo", "v8_hi", "v9_lo", "v9_hi", "v10_lo", "v10_hi",
+            "v11_lo", "v11_hi", "v12_lo", "v12_hi", "v13_lo", "v13_hi", "v14_lo", "v14_hi",
+            "v15_lo", "v15_hi", "v16_lo", "v16_hi", "v17_lo", "v17_hi", "v18_lo", "v18_hi",
+            "v19_lo", "v19_hi", "v20_lo", "v20_hi", "v21_lo", "v21_hi", "v22_lo", "v22_hi",
+            "v23_lo", "v23_hi", "v24_lo", "v24_hi", "v25_lo", "v25_hi", "v26_lo", "v26_hi",
+            "v27_lo", "v27_hi", "v28_lo", "v28_hi", "v29_lo", "v29_hi", "v30_lo", "v30_hi",
+            "v31_lo", "v31_hi",
         ]
     }
     fn reg(&self, i: usize) -> u64 {
         if i == 32 {
             self.flags
+        } else if i > 32 {
+            vector::half(&self.v, i - 33)
         } else {
             self.r.get(i).copied().unwrap_or(0)
         }
@@ -122,6 +134,8 @@ impl Cpu for Arm64 {
             self.flags = v & 0xf0000000
         } else if i < 32 {
             self.r[i] = v
+        } else {
+            vector::set_half(&mut self.v, i - 33, v)
         }
     }
     fn pc(&self) -> u64 {
@@ -169,6 +183,79 @@ impl Cpu for Arm64 {
                 shift(self.x(n), w >> 10 & 3, self.x(m) as u32 & (width - 1), wide),
             ),
             0xd503201f => {}
+            // FP/SIMD register transfers with unsigned scaled offsets.
+            _ if w & 0x3f000000 == 0x3d000000 => {
+                let scale = (w >> 30) | ((w >> 21) & 4);
+                if scale > 4 {
+                    return Err(illegal);
+                }
+                let len = 1usize << scale;
+                let addr = self.r[n].wrapping_add(((w >> 10 & 4095) as u64) << scale);
+                let mut buf = [0; 16];
+                if w >> 22 & 1 != 0 {
+                    mem.read(addr, &mut buf[..len])?;
+                    self.v[d] = u128::from_le_bytes(buf);
+                } else {
+                    mem.fetch(addr, &mut buf[..len])?;
+                    mem.write(addr, &self.v[d].to_le_bytes()[..len])?;
+                }
+            }
+            _ if matches!(w & 0xfffe_fc00, 0x1e26_0000 | 0x9e66_0000) => {
+                if w >> 16 & 1 == 0 {
+                    self.put(d, self.v[n] as u64 & mask)
+                } else {
+                    self.v[d] = (self.x(n) & mask) as u128
+                }
+            }
+            _ if w & 0xffa0_cc00 == 0x1e20_0800 => {
+                let bits = if w >> 22 & 1 != 0 { 64 } else { 32 };
+                let op = match w >> 12 & 3 {
+                    0 => Op::Mul,
+                    1 => Op::Div,
+                    2 => Op::Add,
+                    _ => Op::Sub,
+                };
+                self.v[d] = vector::float(self.v[n], self.v[m], bits, bits, op);
+            }
+            _ if w & 0x9f20_0400 == 0x0e20_0400 => {
+                let width = if w >> 30 & 1 != 0 { 128 } else { 64 };
+                let (a, b) = (self.v[n], self.v[m]);
+                let key = w & 0xbfe0_fc00;
+                let bits = if w >> 22 & 1 != 0 { 64 } else { 32 };
+                self.v[d] = match key {
+                    0x0e20_1c00 => a & b,
+                    0x0ea0_1c00 => a | b,
+                    0x2e20_1c00 => a ^ b,
+                    _ if key & 0x9f3f_ffff == 0x0e20_8400 => {
+                        let size = 8 << (w >> 22 & 3);
+                        if size == 64 && width == 64 {
+                            return Err(illegal);
+                        }
+                        vector::lanes(
+                            a,
+                            b,
+                            size,
+                            width,
+                            if w >> 29 & 1 == 0 {
+                                u128::wrapping_add
+                            } else {
+                                u128::wrapping_sub
+                            },
+                        )
+                    }
+                    _ if bits == 64 && width == 64 => return Err(illegal),
+                    _ => {
+                        let op = match key & !0x0040_0000 {
+                            0x0e20_d400 => Op::Add,
+                            0x0ea0_d400 => Op::Sub,
+                            0x2e20_dc00 => Op::Mul,
+                            0x2e20_fc00 => Op::Div,
+                            _ => return Err(illegal),
+                        };
+                        vector::float(a, b, bits, width, op)
+                    }
+                } & vector::low(width);
+            }
             0xd4000001 => {
                 self.pc = next;
                 return Err(Trap::Syscall);

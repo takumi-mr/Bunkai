@@ -64,3 +64,40 @@ fn bitfield_boundaries_and_shifted_registers() {
         assert_eq!(m.cpu().reg(0), expected, "{word:x}");
     }
 }
+
+#[test]
+fn neon_load_add_store_and_rewind_last_register() {
+    // ldr q31,[x0,#16]; fadd v31.4s,v31.4s,v31.4s; str q31,[x0,#32]
+    let mut m = machine(&[0x3dc0041f, 0x4e3fd7ff, 0x3d80081f]);
+    m.set_history(8);
+    m.cpu_mut().set_reg(0, 128);
+    let bytes = |vs: [f32; 4]| {
+        vs.into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect::<Vec<_>>()
+    };
+    m.mem.poke(144, &bytes([1., 2., 3., 4.])).unwrap();
+    assert_eq!(m.run(3), Stop::Limit);
+    assert_eq!(m.mem.peek(160, 16), bytes([2., 4., 6., 8.]));
+    assert_eq!(m.cpu().reg_names()[96], "v31_hi");
+    m.back(2);
+    assert_eq!(m.cpu().reg(96), 0x40800000_40400000);
+    assert_eq!(m.mem.peek(160, 16), [0; 16]);
+    m.back(1);
+    assert_eq!((m.cpu().reg(95), m.cpu().reg(96)), (0, 0));
+}
+
+#[test]
+fn scalar_double_and_integer_lanes() {
+    let mut m = machine(&[0x9e670021, 0x9e670042, 0x1e621820, 0x9e660000, 0x4ea28420]);
+    m.cpu_mut().set_reg(1, 9f64.to_bits());
+    m.cpu_mut().set_reg(2, 2f64.to_bits());
+    m.cpu_mut().set_reg(34, u64::MAX);
+    assert_eq!(m.run(4), Stop::Limit);
+    assert_eq!(m.cpu().reg(0), 4.5f64.to_bits());
+    assert_eq!(m.cpu().reg(34), 0);
+    m.cpu_mut().set_reg(35, u64::MAX);
+    m.cpu_mut().set_reg(37, 1);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.cpu().reg(33), 0xffff_ffff_0000_0000);
+}
