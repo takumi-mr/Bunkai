@@ -155,6 +155,9 @@ fn build(path: &str, format: Format, files: Vec<(String, Dex)>) -> Result<Binary
                     flags: m.access,
                     registers: m.registers,
                     ins: m.ins,
+                    code_off: m.code_off.unwrap_or(0),
+                    source: c.source_file.as_deref().map(Arc::from),
+                    annotations: m.annotations.clone(),
                 });
             }
             starts.push(row);
@@ -176,6 +179,14 @@ fn build(path: &str, format: Format, files: Vec<(String, Dex)>) -> Result<Binary
                 refs.extend(dex::scan_refs(&d.code(m)));
             }
         }
+        // a lambda's body is reached through its call site
+        let bodies: Vec<_> = refs
+            .iter()
+            .filter(|&&(k, _)| k == RefKind::CallSite)
+            .filter_map(|&(_, i)| d.call_site(i)?.implementation()?.method)
+            .map(|m| (RefKind::Method, m))
+            .collect();
+        refs.extend(bodies);
         refs.sort_unstable_by_key(|&(k, i)| (k as u8, i));
         refs.dedup();
         for &(kind, idx) in &refs {
@@ -251,8 +262,18 @@ fn build(path: &str, format: Format, files: Vec<(String, Dex)>) -> Result<Binary
                         }
                     }
                 }),
+                RefKind::CallSite => None,
             };
             if let Some(a) = addr {
+                addrs.insert((kind, idx), a);
+            }
+        }
+        // an `invoke-custom` stands for the method it was made to run
+        for &(kind, idx) in &per_file_refs[k] {
+            if kind == RefKind::CallSite
+                && let Some(m) = d.call_site(idx).and_then(|c| c.implementation()?.method)
+                && let Some(&a) = addrs.get(&(RefKind::Method, m))
+            {
                 addrs.insert((kind, idx), a);
             }
         }
@@ -260,7 +281,12 @@ fn build(path: &str, format: Format, files: Vec<(String, Dex)>) -> Result<Binary
         for c in &d.classes {
             for f in &c.fields {
                 let full = format!("{}.{}", dotted(&dex::java_type(&c.name)), f.name);
-                fields.get(&full.clone(), || full);
+                let slot = fields.get(&full.clone(), || full);
+                let mut note: Vec<String> = f.value.iter().map(|v| format!("= {v}")).collect();
+                note.extend(f.annotations.iter().cloned());
+                if !note.is_empty() {
+                    dex_image.notes.insert(slot, note.join(" "));
+                }
             }
         }
         addrs_all.push(addrs);

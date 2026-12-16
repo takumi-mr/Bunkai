@@ -29,6 +29,7 @@
   - Java と同じ作りです。[loaders/dex.rs](src/loaders/dex.rs) が全メソッドの Dalvik バイトコードを `.text`（1 ユニット 2 バイト）に並べ、文字列（`.strings`）と、参照されるフィールド・型・外部のメンバのスロットを置きます。APK は `classes*.dex` をまとめて 1 つのプログラムにします。
   - 命令の添字（文字列・型・フィールド・メソッド）は、DEX ごとの表なので `Binary::dex`（`arch/dalvik.rs` の `DexImage`）が DEX ごとにアドレスへ対応づけます。デコーダは [dex.rs](src/dex.rs) の `decode_one` を使い、分岐先と switch の case（payload から読む。どれにも当たらない場合として次の命令も含む）を命令に載せます。
   - `try/catch` 表は `Binary::handlers` に入れるので、CFG には例外の辺が出ます。
+  - DEX が持つ情報のうち、行番号とローカル変数名（debug info）、アノテーション、静的フィールドの初期値、`invoke-custom` の呼び出し先（ラムダの本体）と `invoke-polymorphic` のプロトタイプは [dex/extra.rs](src/dex/extra.rs) が読みます。リスティングでは、行番号（`Demo.java:7`）、ローカル変数（`v3 = count: int`）、メソッドのアノテーション、フィールドの初期値を自動コメントに出し、ラムダの本体は `invoke-custom` からのデータ参照になります。debug info は読んだときに全メソッド分を作らず、表示するときにメソッド単位で読みます。
   - 逆アセンブルと一覧だけなら [android.rs](src/android.rs)（APK の中身とマニフェスト）と `dex.rs` が単独で使えます。LLVM へのリフトとデコンパイルは未対応です。
 - **WebAssembly（.wasm）**
   - [loaders/wasm.rs](src/loaders/wasm.rs) がコアモジュールを検証して、型、関数、テーブル、メモリ、グローバル、データの情報を保持します。関数名は `name` カスタムセクション、エクスポート名、`func_N` の順に採用します。

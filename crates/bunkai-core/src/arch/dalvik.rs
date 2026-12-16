@@ -10,6 +10,7 @@ use crate::disasm::{Flow, Insn};
 use crate::loader::{Arch, Binary};
 use crate::plugin::{ArchPlugin, CodeDecoder, PluginInfo, PluginKind};
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 /// A DEX file and the addresses its indices have in the image.
 #[derive(Debug)]
@@ -34,6 +35,11 @@ pub struct DexMethod {
     pub flags: u32,
     pub registers: u16,
     pub ins: u16,
+    /// the offset of the code item in its DEX file
+    pub code_off: u32,
+    /// the source file the class names (`Main.java`)
+    pub source: Option<Arc<str>>,
+    pub annotations: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -41,6 +47,10 @@ pub struct DexImage {
     pub files: Vec<DexFile>,
     /// sorted by address
     pub methods: Vec<DexMethod>,
+    /// what the file says about a field slot: its initial value and annotations
+    pub notes: HashMap<u64, String>,
+    /// the debug information of the methods that were asked for
+    debug: Mutex<HashMap<u64, Option<Arc<dex::DebugInfo>>>>,
 }
 
 impl DexImage {
@@ -48,6 +58,58 @@ impl DexImage {
     pub fn method_at(&self, addr: u64) -> Option<&DexMethod> {
         let i = self.methods.partition_point(|m| m.start <= addr);
         self.methods[..i].last().filter(|m| addr < m.end)
+    }
+
+    /// The line numbers and local variable names of a method (by its first address).
+    fn debug_info(&self, m: &DexMethod) -> Option<Arc<dex::DebugInfo>> {
+        let mut cache = self.debug.lock().ok()?;
+        cache
+            .entry(m.start)
+            .or_insert_with(|| {
+                let dex = &self.files.get(m.file)?.dex;
+                dex.debug_info(dex::MethodShape {
+                    class: &m.class,
+                    proto: &m.proto,
+                    is_static: m.flags & 0x8 != 0,
+                    code_off: m.code_off,
+                    registers: m.registers,
+                    ins: m.ins,
+                    size: ((m.end - m.start) / 2) as u32,
+                })
+                .map(Arc::new)
+            })
+            .clone()
+    }
+
+    /// What the debug information and annotations say about the instruction at `addr`: the
+    /// annotations of the method, its source line, and the local variables that start here.
+    pub fn notes_at(&self, addr: u64) -> Vec<String> {
+        let Some(m) = self.method_at(addr) else {
+            return vec![];
+        };
+        let at = ((addr - m.start) / 2) as u32;
+        let mut out = vec![];
+        if addr == m.start {
+            out.extend(m.annotations.iter().cloned());
+        }
+        let Some(info) = m.code_off.ne(&0).then(|| self.debug_info(m)).flatten() else {
+            return out;
+        };
+        if let Some(&(_, line)) = info.lines.iter().find(|&&(p, _)| p == at) {
+            let file = info.file.as_deref().or(m.source.as_deref());
+            out.push(match file {
+                Some(f) => format!("{f}:{line}"),
+                None => format!("line {line}"),
+            });
+        }
+        for l in info.locals.iter().filter(|l| l.start == at) {
+            let ty = l.ty.as_deref().map(dex::java_type);
+            out.push(match ty {
+                Some(t) => format!("v{} = {}: {t}", l.reg, l.name),
+                None => format!("v{} = {}", l.reg, l.name),
+            });
+        }
+        out
     }
 }
 
@@ -100,6 +162,7 @@ fn decode(image: &DexImage, method: &DexMethod, bytes: &[u8], addr: u64) -> Opti
             0x1a | 0x1b => RefKind::String,
             0x1c | 0x1f | 0x20 | 0x22 | 0x23 | 0x24 | 0x25 => RefKind::Type,
             0x52..=0x6d => RefKind::Field,
+            0xfc | 0xfd => RefKind::CallSite,
             _ => RefKind::Method,
         };
         file.addrs.get(&(kind, i)).copied()

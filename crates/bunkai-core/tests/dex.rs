@@ -131,6 +131,27 @@ mod program {
     }
 
     #[test]
+    fn the_listing_shows_source_lines_and_field_values() {
+        let p = load(DEX_PATH);
+        let run = function(&p, "com.example.Demo.run");
+        let comments: Vec<String> = run.insns().filter_map(|i| p.auto_comment(i)).collect();
+        // the first statement is on line 7 of Demo.java, the `try` on line 12
+        assert!(
+            comments.iter().any(|c| c.contains("Demo.java:7")),
+            "{comments:?}"
+        );
+        assert!(comments.iter().any(|c| c.contains("Demo.java:12")));
+        let first = p.auto_comment(run.insns().next().unwrap()).unwrap();
+        assert!(first.starts_with("Demo.java:7"), "{first}");
+        // the field initialiser in the constructor is on line 5
+        let init = function(&p, "com.example.Demo.<init>");
+        assert!(
+            init.insns()
+                .any(|i| p.auto_comment(i).is_some_and(|c| c.contains("Demo.java:5")))
+        );
+    }
+
+    #[test]
     fn dex_and_apk_have_the_same_functions() {
         let (dex, apk) = (load(DEX_PATH), load(APK_PATH));
         assert_eq!(dex.bin.info.format, Format::Dex);
@@ -219,4 +240,28 @@ mod program {
             }
         }
     }
+}
+
+#[test]
+fn reads_line_numbers_and_static_values_of_the_sample() {
+    let d = Dex::parse(DEX).unwrap();
+    let c = &d.classes[0];
+    assert_eq!(c.fields[0].value.as_deref(), Some("\"demo\\n\\\"x\\\"\""));
+    assert_eq!(c.fields[1].value, None);
+    let run = c.methods.iter().find(|m| m.name == "run").unwrap();
+    let info = d
+        .debug_info(dex::MethodShape {
+            class: &c.name,
+            proto: &run.proto,
+            is_static: false,
+            code_off: run.code_off.unwrap(),
+            registers: run.registers,
+            ins: run.ins,
+            size: run.size,
+        })
+        .unwrap();
+    // the first statement of `run` is on line 7 of Demo.java, the `try` on line 12
+    assert_eq!(info.lines[0], (0, 7));
+    assert!(info.lines.iter().any(|&(_, l)| l == 12));
+    assert_eq!(info.locals[0].name, "this");
 }

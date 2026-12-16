@@ -3,6 +3,10 @@
 //! [`Dex::parse`] reads the identifier tables and class definitions. Code is not decoded
 //! until [`Dex::disassemble`] is asked for a method, so a large file stays cheap to list.
 
+mod extra;
+
+pub use extra::{Annotation, CallSite, DebugInfo, Handle, Local, MethodShape, Value};
+
 use serde::Serialize;
 use std::sync::OnceLock;
 
@@ -24,6 +28,12 @@ pub struct Field {
     /// type descriptor (`I`, `Ljava/lang/String;`)
     pub ty: String,
     pub access: u32,
+    /// the value a static field starts with (`"abc"`, `42`)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// `@Lcom/example/Foo;(name = value)`
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub annotations: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -42,6 +52,8 @@ pub struct Method {
     pub outs: u16,
     /// size of the bytecode in 16-bit units
     pub size: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub annotations: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -54,6 +66,8 @@ pub struct Class {
     pub source_file: Option<String>,
     pub fields: Vec<Field>,
     pub methods: Vec<Method>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub annotations: Vec<String>,
 }
 
 impl Class {
@@ -84,6 +98,12 @@ pub struct Dex {
     fields: Vec<(u16, u16, u32)>,
     /// (class, proto, name)
     methods: Vec<(u16, u16, u32)>,
+    /// offset and number of the method handle items
+    handles: usize,
+    handle_count: u32,
+    /// offset and number of the call site ids
+    call_sites: usize,
+    call_site_count: u32,
     pub classes: Vec<Class>,
 }
 
@@ -236,14 +256,55 @@ impl Dex {
             protos,
             fields,
             methods,
+            handles: 0,
+            handle_count: 0,
+            call_sites: 0,
+            call_site_count: 0,
             classes: vec![],
         };
+        dex.read_map();
         let mut classes = Vec::with_capacity(defs.len());
         for o in defs {
             classes.push(dex.read_class(o).ok_or_else(bad)?);
         }
         dex.classes = classes;
         Ok(dex)
+    }
+
+    /// The offsets of the call site ids and the method handles, which only the map lists.
+    fn read_map(&mut self) {
+        let Some(map) = u32_at(&self.data, 0x34)
+            .map(|o| o as usize)
+            .filter(|&o| o != 0)
+        else {
+            return;
+        };
+        let n = u32_at(&self.data, map).unwrap_or(0) as usize;
+        for i in 0..n.min(MAX_ITEMS) {
+            let at = map + 4 + i * 12;
+            let (Some(ty), Some(count), Some(off)) = (
+                u16_at(&self.data, at),
+                u32_at(&self.data, at + 4),
+                u32_at(&self.data, at + 8),
+            ) else {
+                return;
+            };
+            let (count, off) = (count, off as usize);
+            let width = if ty == 0x0007 { 4 } else { 8 };
+            if !matches!(ty, 0x0007 | 0x0008)
+                || (count as usize)
+                    .checked_mul(width)
+                    .and_then(|n| n.checked_add(off))
+                    .is_none_or(|e| e > self.data.len())
+            {
+                continue;
+            }
+            if ty == 0x0007 {
+                (self.call_sites, self.call_site_count) = (off, count);
+            } else {
+                (self.handles, self.handle_count) = (off, count);
+            }
+        }
     }
 
     pub fn string(&self, idx: u32) -> Option<String> {
@@ -316,7 +377,31 @@ impl Dex {
             source_file: opt(u32_at(d, def + 16)?).and_then(|i| self.string(i)),
             fields: vec![],
             methods: vec![],
+            annotations: vec![],
         };
+        // annotations: the class's own, then those of the fields and methods by id
+        let mut field_notes = std::collections::HashMap::new();
+        let mut method_notes = std::collections::HashMap::new();
+        let dir = u32_at(d, def + 20)? as usize;
+        if dir != 0 {
+            class.annotations = self.annotation_set(u32_at(d, dir)?);
+            let counts = [4, 8, 12].map(|k| u32_at(d, dir + k));
+            let [Some(nf), Some(nm), Some(_)] = counts else {
+                return None;
+            };
+            let (nf, nm) = (nf as usize, nm as usize);
+            if nf.max(nm) > MAX_ITEMS {
+                return None;
+            }
+            for i in 0..nf {
+                let at = dir + 16 + i * 8;
+                field_notes.insert(u32_at(d, at)?, u32_at(d, at + 4)?);
+            }
+            for i in 0..nm {
+                let at = dir + 16 + nf * 8 + i * 8;
+                method_notes.insert(u32_at(d, at)?, u32_at(d, at + 4)?);
+            }
+        }
         if class_data == 0 {
             return Some(class);
         }
@@ -335,6 +420,11 @@ impl Dex {
                     name: self.string(name)?,
                     ty: self.type_name(ty.into())?,
                     access,
+                    value: None,
+                    annotations: field_notes
+                        .get(&idx)
+                        .map(|&o| self.annotation_set(o))
+                        .unwrap_or_default(),
                 });
             }
         }
@@ -355,6 +445,10 @@ impl Dex {
                     ins: 0,
                     outs: 0,
                     size: 0,
+                    annotations: method_notes
+                        .get(&idx)
+                        .map(|&o| self.annotation_set(o))
+                        .unwrap_or_default(),
                 };
                 if code != 0 {
                     let c = code as usize;
@@ -368,6 +462,17 @@ impl Dex {
                     }
                 }
                 class.methods.push(m);
+            }
+        }
+        // the static fields come first, and their values in the same order
+        let values = u32_at(d, def + 28)?;
+        if values != 0 {
+            let statics = (counts[0] as usize).min(class.fields.len());
+            for (f, v) in class.fields[..statics]
+                .iter_mut()
+                .zip(self.encoded_array(values).unwrap_or_default())
+            {
+                f.value = Some(v.to_string());
             }
         }
         Some(class)
@@ -534,6 +639,7 @@ enum Ref {
     Type,
     Field,
     Method,
+    CallSite,
 }
 
 type Table = Vec<Option<(String, F)>>;
@@ -694,6 +800,7 @@ fn ref_kind(op: u8) -> Ref {
         0x1c | 0x1f | 0x20 | 0x22 | 0x23 | 0x24 | 0x25 => Ref::Type,
         0x52..=0x6d => Ref::Field,
         0x6e..=0x72 | 0x74..=0x78 | 0xfa | 0xfb => Ref::Method,
+        0xfc | 0xfd => Ref::CallSite,
         _ => Ref::None,
     }
 }
@@ -773,6 +880,8 @@ pub enum RefKind {
     Type,
     Field,
     Method,
+    /// the call site of an `invoke-custom`
+    CallSite,
 }
 
 /// The indices of strings, types, fields and methods that the code refers to, without
@@ -789,6 +898,7 @@ pub fn scan_refs(u: &[u16]) -> Vec<(RefKind, u32)> {
             Ref::Type => Some(RefKind::Type),
             Ref::Field => Some(RefKind::Field),
             Ref::Method => Some(RefKind::Method),
+            Ref::CallSite => Some(RefKind::CallSite),
         };
         let valid = !(op == 0 && matches!(u[pos] >> 8, 1..=3));
         if let (Some(k), true, Some(&lo)) = (kind, valid && pos + len <= u.len(), u.get(pos + 1)) {
@@ -939,9 +1049,23 @@ pub fn decode_one(dex: &Dex, u: &[u16], pos: usize, label: Label) -> Insn {
             Ref::Type => dex.type_name(idx),
             Ref::Field => dex.field_ref(idx),
             Ref::Method => dex.method_ref(idx).inspect(|m| ins.call = Some(m.clone())),
+            Ref::CallSite => dex.call_site(idx).map(|c| {
+                let mut s = format!(
+                    "call_site@{idx} {}{} via {}",
+                    c.name, c.proto, c.bootstrap.target
+                );
+                if let Some(h) = c.implementation() {
+                    s += &format!(" -> {}", h.target);
+                }
+                s
+            }),
             Ref::None => None,
         };
         text.unwrap_or_else(|| format!("#{idx}"))
+    };
+    let proto_text = |idx: u16| {
+        dex.proto(u32::from(idx))
+            .unwrap_or_else(|| format!("proto@{idx}"))
     };
     let range = |first: usize, n: usize| match n {
         0 => "{}".to_string(),
@@ -1033,7 +1157,7 @@ pub fn decode_one(dex: &Dex, u: &[u16], pos: usize, label: Label) -> Insn {
                 ref_text(u32::from(w(1)), &mut ins)
             );
             if f == F::Cc45 {
-                s += &format!(", proto@{}", w(3));
+                s += &format!(", {}", proto_text(w(3)));
             }
             s
         }
@@ -1044,7 +1168,7 @@ pub fn decode_one(dex: &Dex, u: &[u16], pos: usize, label: Label) -> Insn {
                 ref_text(u32::from(w(1)), &mut ins)
             );
             if f == F::Rc4 {
-                s += &format!(", proto@{}", w(3));
+                s += &format!(", {}", proto_text(w(3)));
             }
             s
         }
