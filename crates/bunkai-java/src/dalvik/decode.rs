@@ -219,3 +219,31 @@ pub(super) fn defines(o: &Op) -> Option<(u16, bool)> {
         _ => return None,
     })
 }
+
+/// The registers an instruction reads (the first of a pair); a call's arguments as listed.
+pub(super) fn reads(o: &Op) -> Vec<u16> {
+    match o.op {
+        0x01..=0x09 => vec![o.b],
+        0x0f..=0x11 | 0x1d | 0x1e | 0x1f | 0x26 | 0x27 | 0x2b | 0x2c | 0x38..=0x3d => vec![o.a],
+        0x20 | 0x21 | 0x23 => vec![o.b],
+        0x24 | 0x25 | 0x6e..=0x78 | 0xfa..=0xfd => o.regs.clone(),
+        0x2d..=0x31 | 0x44..=0x4a => vec![o.b, o.c],
+        0x32..=0x37 => vec![o.a, o.b],
+        0x4b..=0x51 => vec![o.a, o.b, o.c],
+        0x52..=0x58 => vec![o.b],
+        0x59..=0x5f => vec![o.a, o.b],
+        0x67..=0x6d => vec![o.a],
+        0x7b..=0x8f => vec![o.b],
+        0x90..=0xaf => vec![o.b, o.c],
+        0xb0..=0xcf => vec![o.a, o.b],
+        0xd0..=0xe2 => vec![o.b],
+        _ => vec![],
+    }
+}
+
+/// The instruction at the start of `i`'s bytes.
+pub(super) fn of_insn(i: &bunkai_core::Insn) -> Option<Op> {
+    let (pairs, _) = i.bytes.as_chunks::<2>();
+    let units: Vec<u16> = pairs.iter().map(|c| u16::from_le_bytes(*c)).collect();
+    decode(&units, i.addr)
+}

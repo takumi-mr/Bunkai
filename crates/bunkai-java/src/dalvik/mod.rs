@@ -30,13 +30,19 @@ pub(crate) fn decompile(
         .iter()
         .take_while(|h| h.start < end)
         .collect();
-    if !handlers.is_empty()
-        && let Some(plan) = tries::analyze(f, &handlers)
-        && let Ok(sim) = lift::run(p, f, renamed, Some(&plan))
-    {
-        let decisions = crate::reach::decide(f, &sim);
-        if let Ok(Some(method)) = crate::finish(sim, &decisions) {
-            return Ok(method);
+    // with `finally` and `synchronized` written, then as plain `catch` clauses, then not at all
+    for finally in [true, false] {
+        if handlers.is_empty() {
+            break;
+        }
+        if let Some(plan) = tries::analyze(f, &handlers, finally)
+            && let Ok(sim) = lift::run(p, f, renamed, Some(&plan))
+        {
+            // prove on the code as it is in the file, where each copy of a `finally` runs
+            let decisions = crate::reach::decide(f, &lift::run(p, f, renamed, None)?);
+            if let Ok(Some(method)) = crate::finish(sim, &decisions) {
+                return Ok(method);
+            }
         }
     }
     let sim = lift::run(p, f, renamed, None)?;

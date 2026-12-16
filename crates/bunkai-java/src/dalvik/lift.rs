@@ -211,6 +211,8 @@ struct Lift<'a> {
     pending: Option<(Expr, String)>,
     /// constructor call -> the `new-instance` that it finishes
     inits: HashMap<usize, usize>,
+    /// `monitor-enter` of a `synchronized` block -> what it locks, once run
+    locks: HashMap<u64, Option<Expr>>,
     pc: u64,
 }
 
@@ -463,6 +465,10 @@ impl Lift<'_> {
             0x1c => {
                 let t = self.dex.type_name(o.idx).ok_or_else(|| bad("type"))?;
                 self.assign(i, Expr::Name(format!("{}.class", types::name(&t))))?;
+            }
+            0x1d if self.locks.contains_key(&o.addr) => {
+                let (e, _) = self.rd(i, o.a)?;
+                self.locks.insert(o.addr, Some(e));
             }
             0x1d | 0x1e => {
                 let (e, _) = self.rd(i, o.a)?;
@@ -856,26 +862,11 @@ fn signature(dex: &Dex, o: &Op) -> Result<Option<Sig>, String> {
     })
 }
 
-/// The registers an instruction reads.
+/// The registers an instruction reads; those of a call as its signature has them.
 fn reads(o: &Op, sig: Option<&Sig>) -> Vec<u16> {
-    match o.op {
-        0x01..=0x09 => vec![o.b],
-        0x0f..=0x11 | 0x1d | 0x1e | 0x1f | 0x26 | 0x27 | 0x2b | 0x2c | 0x38..=0x3d => vec![o.a],
-        0x20 | 0x21 | 0x23 => vec![o.b],
-        0x24 | 0x25 | 0x6e..=0x78 | 0xfa..=0xfd => sig
-            .map(|s| s.args.iter().map(|a| a.0).collect())
-            .unwrap_or_default(),
-        0x2d..=0x31 | 0x44..=0x4a => vec![o.b, o.c],
-        0x32..=0x37 => vec![o.a, o.b],
-        0x4b..=0x51 => vec![o.a, o.b, o.c],
-        0x52..=0x58 => vec![o.b],
-        0x59..=0x5f => vec![o.a, o.b],
-        0x67..=0x6d => vec![o.a],
-        0x7b..=0x8f => vec![o.b],
-        0x90..=0xaf => vec![o.b, o.c],
-        0xb0..=0xcf => vec![o.a, o.b],
-        0xd0..=0xe2 => vec![o.b],
-        _ => vec![],
+    match sig {
+        Some(s) => s.args.iter().map(|a| a.0).collect(),
+        None => decode::reads(o),
     }
 }
 
@@ -921,12 +912,31 @@ pub(super) fn run(
         .iter()
         .map(|o| signature(dex, o))
         .collect::<Result<Vec<_>, _>>()?;
+    let no_plan = Plan::default();
+    let pl = plan.unwrap_or(&no_plan);
+    // instructions that are not written: copies of a `finally`, what ends it
+    let skipped = |addr: u64| pl.skip.contains_key(&addr) || pl.leave.contains(&addr);
     let read_regs: Vec<Vec<u16>> = ops
         .iter()
         .zip(&sigs)
-        .map(|(o, s)| reads(o, s.as_ref()))
+        .map(|(o, s)| {
+            if skipped(o.addr) {
+                vec![]
+            } else {
+                reads(o, s.as_ref())
+            }
+        })
         .collect();
-    let write_regs: Vec<Option<(u16, bool)>> = ops.iter().map(decode::defines).collect();
+    let write_regs: Vec<Option<(u16, bool)>> = ops
+        .iter()
+        .map(|o| {
+            if skipped(o.addr) {
+                None
+            } else {
+                decode::defines(o)
+            }
+        })
+        .collect();
     let index: HashMap<u64, usize> = f
         .blocks
         .iter()
@@ -1088,6 +1098,14 @@ pub(super) fn run(
         stmts: vec![],
         pending: None,
         inits: HashMap::new(),
+        locks: pl
+            .tries
+            .iter()
+            .filter_map(|t| match t.kind {
+                Kind::Synchronized(at) => Some((at, None)),
+                _ => None,
+            })
+            .collect(),
         pc: 0,
     };
     // which `new-instance` a constructor call finishes (both in one block)
@@ -1120,10 +1138,28 @@ pub(super) fn run(
         lift.stmts = vec![];
         lift.pending = None;
         let last = r.end - 1;
-        for i in r.start..last {
-            lift.step(i)?;
+        let last_at = lift.ops[last].addr;
+        let leave = pl.leave.contains(&last_at);
+        let resume = pl.skip.get(&last_at).copied();
+        let stop = if leave || resume.is_some() {
+            r.end
+        } else {
+            last
+        };
+        for i in r.start..stop {
+            if !skipped(lift.ops[i].addr) {
+                lift.step(i)?;
+            }
         }
-        let exit = lift.exit(last, &ret)?;
+        let exit = if leave {
+            lift.flush();
+            Exit::Leave
+        } else if let Some(to) = resume {
+            lift.flush();
+            Exit::Jump(*index.get(&to).ok_or_else(|| bad("end of a copy"))?)
+        } else {
+            lift.exit(last, &ret)?
+        };
         blocks.push(Block {
             addr: f.blocks[b].start,
             stmts: std::mem::take(&mut lift.stmts),
@@ -1134,6 +1170,13 @@ pub(super) fn run(
     let protected: HashSet<String> = {
         let mut s: HashSet<String> = debug_named.iter().map(|&w| lift.names[w].clone()).collect();
         s.extend(params.iter().map(|p| p.0.clone()));
+        for e in lift.locks.values().flatten() {
+            e.walk(&mut |x| {
+                if let Expr::Var(n) = x {
+                    s.insert(n.clone());
+                }
+            });
+        }
         s
     };
     let gone = inline::run(&mut blocks, &protected);
@@ -1141,9 +1184,9 @@ pub(super) fn run(
     let gone_webs: HashSet<usize> = (0..lift.webs.count)
         .filter(|&w| gone.contains(&lift.names[w]))
         .collect();
+    let mut renames: HashMap<String, String> = HashMap::new();
     {
         let mut taken: HashSet<String> = protected.clone();
-        let mut renames: HashMap<String, String> = HashMap::new();
         for w in 0..lift.webs.count {
             let old = lift.names[w].clone();
             if Some(w) == lift.this_web || gone_webs.contains(&w) || protected.contains(&old) {
@@ -1166,7 +1209,11 @@ pub(super) fn run(
     let throwing: Vec<bool> = f
         .blocks
         .iter()
-        .map(|b| b.insns.iter().any(super::tries::may_throw))
+        .map(|b| {
+            b.insns
+                .iter()
+                .any(|i| !skipped(i.addr) && super::tries::may_throw(i))
+        })
         .collect();
     let at = |a: u64| index.get(&a).copied().ok_or_else(|| bad("handler"));
     let mut tries = vec![];
@@ -1195,13 +1242,64 @@ pub(super) fn run(
                     }
                     TryKind::Catch(list)
                 }
-                _ => return Err(bad("try")),
+                Kind::Finally(target) => TryKind::Finally(at(*target)?),
+                Kind::Synchronized(enter) => match lift.locks.get(enter) {
+                    Some(Some(lock)) => {
+                        let mut lock = lock.clone();
+                        lock.walk_mut(&mut |x| {
+                            if let Expr::Var(n) = x
+                                && let Some(new) = renames.get(n.as_str())
+                            {
+                                *n = new.clone();
+                            }
+                        });
+                        TryKind::Synchronized(lock)
+                    }
+                    _ => return Err(bad("monitor")),
+                },
             };
             tries.push(Try {
                 kind,
                 entry,
                 covered,
             });
+        }
+    }
+
+    // blocks that nothing leads to (the handler of a `synchronized`) are left empty
+    {
+        let mut roots = vec![entry];
+        match plan {
+            Some(plan) => {
+                for t in &plan.tries {
+                    match &t.kind {
+                        Kind::Catch(clauses) => {
+                            for (target, _) in clauses {
+                                roots.push(at(*target)?);
+                            }
+                        }
+                        Kind::Finally(target) => roots.push(at(*target)?),
+                        Kind::Synchronized(_) => {}
+                    }
+                }
+            }
+            None => roots.extend(table.iter().filter_map(|h| index.get(&h.target).copied())),
+        }
+        let mut seen = vec![false; blocks.len()];
+        while let Some(b) = roots.pop() {
+            if !std::mem::replace(&mut seen[b], true) {
+                roots.extend(blocks[b].succs());
+            }
+        }
+        for (b, block) in blocks.iter_mut().enumerate() {
+            if !seen[b] {
+                *block = Block {
+                    addr: block.addr,
+                    stmts: vec![],
+                    exit: Exit::End(Stmt::Unreachable),
+                    loc: None,
+                };
+            }
         }
     }
 
@@ -1268,7 +1366,19 @@ pub(super) fn run(
             .map(|(b, text)| (b, text.join(", ")))
             .collect(),
         tries,
-        shared: vec![false; f.blocks.len()],
+        shared: f
+            .blocks
+            .iter()
+            .map(|b| {
+                pl.tries.iter().any(|t| match t.kind {
+                    Kind::Finally(at) => {
+                        let end = pl.leave.iter().copied().filter(|&l| l >= at).min();
+                        b.start >= at && end.is_some_and(|end| b.start <= end)
+                    }
+                    _ => false,
+                })
+            })
+            .collect(),
         throwing,
     })
 }

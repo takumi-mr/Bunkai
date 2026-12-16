@@ -217,7 +217,7 @@
   - [ ] GUI の Listing での見え方を目で確認する（自動コメントに出る）
 - [ ] 🟢 APK の GUI の仕上げ：目で確認できていない（型検査と API の確認のみ）。コンポーネントからクラスへの移動は `funcs` の名前の前方一致で、Java の `native` メソッドと `.so` の関数の相互参照はない
 - [ ] 🟡 DEX のデコンパイルの続き（メソッド単位の Java 風出力と `try/catch` までは済み。`bunkai-java` の `dalvik/`）
-  - [ ] `finally` と `synchronized`（`monitor-enter` / `monitor-exit` は今はコメント）の復元。今は `finally` の本体が各 `catch` と末尾に複製され、`synchronized` は `catch any exception` のコメントつきの非構造化出力になる
+  - [ ] `finally` / `synchronized` の復元は、ループや分岐を含まない本体の `finally`（コピーが同じ命令列で、レジスタだけ違うもの）に限る。本体が分岐する `finally` と、`try` の範囲が d8 の最適化で大きく崩れたものは、今まで通り `catch` だけの出力になる
   - [ ] ラムダ（`invoke-custom`）は `bind(Class::method, captured…)` 風の呼び出しで、`StringConcatFactory` は未展開。クラス単位の出力（フィールド・メソッドをまとめた Java ファイル）、`vuln` の DEX 対応（今は `Dalvik` の脆弱性スキャンは通らない）
   - [ ] ブロックをまたぐ一時変数のインライン（`try` の直前の定数など）。大きい APK（実機の `classes.dex`）での `decompile --all` の失敗数・`goto` の割合の確認
 - [ ] 🟢 `resources.arsc` の復号（文字列・リソース参照の解決）。マニフェストは済み。`@0x7f...` の参照（ラベル、`networkSecurityConfig` など）は未解決のまま出る
