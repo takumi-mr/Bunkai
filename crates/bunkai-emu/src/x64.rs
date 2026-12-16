@@ -1,5 +1,6 @@
 //! Long-mode integer and SSE subset. Decode only bytes needed by the current instruction.
 mod avx;
+mod x87;
 use crate::vector::{self, Op};
 use crate::{Cpu, Fault, Flow, Memory, Trap};
 
@@ -8,6 +9,7 @@ pub(crate) struct X64 {
     r: [u64; 17],
     xmm: [u128; 16],
     mxcsr: u64,
+    fpu: x87::Stack,
     upper: [u128; 16],
     pc: u64,
 }
@@ -600,10 +602,23 @@ impl Cpu for X64 {
             "ymm14_upper_hi",
             "ymm15_upper_lo",
             "ymm15_upper_hi",
+            "st0",
+            "st1",
+            "st2",
+            "st3",
+            "st4",
+            "st5",
+            "st6",
+            "st7",
+            "x87_depth",
         ]
     }
     fn reg(&self, i: usize) -> u64 {
-        if i >= 50 {
+        if i == 90 {
+            self.fpu.depth as u64
+        } else if (82..90).contains(&i) {
+            self.fpu.st[i - 82]
+        } else if i >= 50 {
             vector::half(&self.upper, i - 50)
         } else if i == 49 {
             self.mxcsr
@@ -614,7 +629,11 @@ impl Cpu for X64 {
         }
     }
     fn set_reg(&mut self, i: usize, v: u64) {
-        if i >= 50 {
+        if i == 90 {
+            self.fpu.depth = v.min(8) as usize
+        } else if (82..90).contains(&i) {
+            self.fpu.st[i - 82] = v
+        } else if i >= 50 {
             vector::set_half(&mut self.upper, i - 50, v)
         } else if i == 49 {
             self.mxcsr = v & 0xffff
@@ -636,6 +655,7 @@ impl Cpu for X64 {
         self.xmm = [0; 16];
         self.mxcsr = 0x1f80;
         self.upper.fill(0);
+        self.fpu = x87::Stack::default();
         self.r[SP] = sp;
         self.r[FLAGS] = 2;
     }
@@ -679,6 +699,7 @@ impl Cpu for X64 {
             return Err(bad);
         }
         match op {
+            0xd8..=0xdf if d.prefix == 0 => self.x87(mem, &mut d)?,
             0xc4 | 0xc5 if d.prefix == 0 && d.rex == 0 => self.avx(mem, &mut d)?,
             0x90 if d.rex & 1 == 0 => {}
             _ if matches!(d.prefix, 0xf2 | 0xf3) && op != 0x0f => return Err(bad),

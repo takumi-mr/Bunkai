@@ -38,6 +38,8 @@ x86-64 は SSE / SSE2 の単精度・倍精度の四則演算（スカラーと�
 
 AVX は VEX 形式の単精度・倍精度の四則演算、転送、ビット論理演算、VZEROUPPER と VZEROALL に対応します。YMM の下位 128 ビットは XMM と共有し、上位 128 ビットは ymm0_upper_lo と ymm0_upper_hi のように表示します。
 
+x87 は FLD・FST・FSTP（32/64 ビット実数）、FLD1・FLDZ、FXCH、四則演算、FCHS・FABS・FSQRT、FNINIT に対応します。st0〜st7 と x87_depth を表示し、逆実行で復元します。内部計算は倍精度で近似するため、実機の 80 ビット精度や指数範囲を必要とする計算では結果が異なります。空スタックや満杯への追加は Illegal で止まります（[ADR-0055](../../docs/adr/0055-represent-the-basic-x87-stack-with-binary64.md)）。
+
 ## まだできないこと
 
 - FPCR は丸め指定の読み書きのみ、FPSR は読み書きと比較・整数変換の一部の例外フラグに対応します。算術の丸めモード変更、全例外フラグ、NaN のペイロードの厳密な再現（[ADR-0054](../../docs/adr/0054-expose-vector-registers-as-pairs-of-words.md)）。
