@@ -1403,7 +1403,7 @@ impl Service {
                 .functions
                 .iter()
                 .flat_map(|d| &d.structs)
-                .find(|st| st.name == structure)
+                .find(|st| st.name == structure && st.id != bunkai_decomp::ast::Struct::FIXED)
                 .ok_or_else(|| Error::not_found(format!("no struct {structure} at {at}")))?;
 
             // the edits that speak of this structure become one

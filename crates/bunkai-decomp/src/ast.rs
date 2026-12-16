@@ -577,6 +577,12 @@ pub struct Struct {
     pub fields: Vec<Field>,
 }
 
+impl Struct {
+    /// The `id` of a structure that is not one of the table: the debug information says
+    /// what it is, so it cannot be edited.
+    pub const FIXED: usize = usize::MAX;
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Field {
     pub offset: u64,

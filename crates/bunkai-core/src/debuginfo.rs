@@ -12,6 +12,11 @@ use std::collections::BTreeMap;
 mod zig;
 pub use zig::ZigSignature;
 
+/// The tags that [`DebugType::tag`] is compared with.
+pub use gimli::{
+    DW_TAG_base_type, DW_TAG_enumeration_type, DW_TAG_pointer_type, DW_TAG_structure_type,
+};
+
 /// How a parameter is passed: in an integer register, or otherwise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParamClass {

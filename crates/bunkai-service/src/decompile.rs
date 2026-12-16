@@ -3,7 +3,7 @@
 use crate::profile::{self, Stage};
 use bunkai_core::{Arch, Format, Function, Program};
 use bunkai_decomp::{
-    DataModel, Layouts, Options, TypeStyle, ast, ir, legalize, proto, structs, unit,
+    DataModel, Layouts, Options, TypeStyle, ast, ir, legalize, proto, sret, structs, unit,
 };
 use bunkai_lang::Lang;
 use rayon::prelude::*;
@@ -147,6 +147,10 @@ pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
             } else {
                 f.integer_names()
             };
+            // the address of the result takes the first register
+            if lang.aggregate_result(p, *addr).is_some() {
+                o.param_names.insert(0, "sret".into());
+            }
         }
     }
     for callee in module.iter().flat_map(|m| m.callees()) {
@@ -226,6 +230,7 @@ fn structure(
         if whole.as_ref().is_some_and(|w| w.valued.contains(&f.addr)) {
             d.ret = ast::Ty::Int(64);
         }
+        restore_results(p, f.addr, lang, d);
         table.apply(d, f.addr, edits, &model);
     }
     // the output of the other profiles is only like their language, not C
@@ -246,6 +251,19 @@ fn structure(
         });
     }
     Ok((fs, table))
+}
+
+/// The aggregates that `d` and the functions it calls return through a hidden argument.
+fn restore_results(p: &Program, addr: u64, lang: &dyn Lang, d: &mut ast::Function) {
+    if p.bin.debug.functions.is_empty() {
+        return;
+    }
+    let analysis = analysis(p, lang);
+    let targets = analysis.targets.get_or_init(|| call_targets(p, lang));
+    let own = lang.aggregate_result(p, addr);
+    sret::restore(d, own.as_ref(), &|name| {
+        lang.aggregate_result(p, targets.get(name).copied().flatten()?)
+    });
 }
 
 /// The types of the function a call names: its own, or a library's.

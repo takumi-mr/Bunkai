@@ -21,6 +21,7 @@ pub use catalog::{CompilerMetadata, Version, VersionEvidence};
 
 use bunkai_core::Program;
 use bunkai_decomp::ast;
+use bunkai_decomp::sret::Aggregate;
 use bunkai_llvm::Abi;
 
 /// What detection looks at (kept apart from `Program` so that it can be tested on its own).
@@ -101,6 +102,11 @@ pub trait Lang: Sync {
     /// (Go's runtime table records the size of every function's arguments).
     fn max_params(&self, _p: &Program) -> std::collections::HashMap<u64, usize> {
         Default::default()
+    }
+    /// The aggregate that the function at `addr` returns through a hidden first argument,
+    /// when the debug information says so (see [`bunkai_decomp::sret`]).
+    fn aggregate_result(&self, _p: &Program, _addr: u64) -> Option<Aggregate> {
+        None
     }
     /// Rewrite a decompiled function toward this language's idioms.
     fn rewrite(&self, _p: &Program, _f: &mut ast::Function) {}
