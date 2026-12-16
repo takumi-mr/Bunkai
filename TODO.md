@@ -197,9 +197,9 @@
 
 ## エミュレータ（サンドボックス内の実行）
 
-方式は [ADR-0013](docs/adr/0013-emulator-in-webassembly-inside-the-ui.md) を参照してください。RISC-V RV32IMAC / RV64IMAC と ARM64 の整数命令の一部を実行できます。
+方式は [ADR-0013](docs/adr/0013-emulator-in-webassembly-inside-the-ui.md) を参照してください。RISC-V RV32IMAC / RV64IMAC と ARM64・x86-64 の整数命令の一部を実行できます。
 
-- [ ] 🟡 命令セットの追加：x86-64
+- [ ] 🟡 x86-64 の未対応命令（8・16 ビット演算、シフト、乗除算、SIMD・浮動小数点など）
 - [ ] 🟡 ARM64 の未対応命令（シフト付き演算、ビットフィールド、SIMD・浮動小数点など）
 - [ ] 🟢 Linux のユーザーランド向けの初期状態（`argv` / 環境変数 / auxv をスタックに積む）と、静的リンクの ELF を動かすためのシステムコール（`brk` / `mmap` / `writev` など）
 - [ ] 🟢 動的リンクされたプログラムの実行（読み込んだライブラリをメモリに置き、PLT / GOT を解決する）。ライブラリ関数をホスト側の実装に差し替える仕組み

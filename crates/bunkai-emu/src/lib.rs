@@ -13,6 +13,7 @@ pub mod ffi;
 mod machine;
 mod memory;
 pub mod riscv;
+mod x64;
 
 pub use cpu::{ARCHS, Cpu, Flow, Trap, create};
 pub use machine::{Goal, Machine, Stop};
