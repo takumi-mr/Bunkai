@@ -155,3 +155,22 @@ fn arm64_switch_tables() {
         }
     }
 }
+
+#[test]
+fn x64_main_byte_loop() {
+    let (bin, mut m) = image("hello_x64", "x86_64");
+    let pc = bin.symbols.iter().find(|s| s.name == "main").unwrap().addr;
+    m.reset(pc, STACK - 8);
+    m.mem.load(0x8008, &0x8100u64.to_le_bytes()).unwrap();
+    m.mem.load(0x8100, b"AB\0").unwrap();
+    m.cpu_mut().set_reg(7, 2);
+    m.cpu_mut().set_reg(6, 0x8000);
+    for _ in 0..80 {
+        if m.cpu().flow(&m.mem) == bunkai_emu::Flow::Call {
+            assert_eq!(m.cpu().reg(1), 65 + 2 * 66);
+            return;
+        }
+        assert_eq!(m.run(1), Stop::Limit, "{:x}", m.cpu().pc());
+    }
+    panic!("external call not reached");
+}

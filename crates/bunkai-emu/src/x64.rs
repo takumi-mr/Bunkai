@@ -140,6 +140,101 @@ impl Decoder {
     }
 }
 impl X64 {
+    fn shift(&mut self, kind: u8, mut v: u64, size: usize, count: u8) -> u64 {
+        let count = count & if size == 8 { 63 } else { 31 };
+        let mask = mask(size);
+        let top = mask ^ (mask >> 1);
+        let mut carry = self.r[FLAGS] & CF;
+        let original = v;
+        // At most 63 iterations, including through-carry rotates.
+        for _ in 0..count {
+            let high = u64::from(v & top != 0);
+            let low = v & 1;
+            (v, carry) = match kind {
+                0 => ((v << 1 & mask) | high, high),
+                1 => ((v >> 1) | (low * top), low),
+                2 => ((v << 1 & mask) | carry, high),
+                3 => ((v >> 1) | (carry * top), low),
+                4 | 6 => (v << 1 & mask, high),
+                5 => (v >> 1, low),
+                _ => (v >> 1 | v & top, low),
+            }
+        }
+        if count != 0 {
+            if kind >= 4 {
+                self.alu(4, v, v, size);
+            }
+            self.r[FLAGS] = self.r[FLAGS] & !CF | carry;
+            if count == 1 {
+                let overflow = match kind {
+                    1 | 3 => (v ^ (v << 1)) & top != 0,
+                    5 => original & top != 0,
+                    7 => false,
+                    _ => (v & top != 0) != (carry != 0),
+                };
+                self.r[FLAGS] = self.r[FLAGS] & !OF | (u64::from(overflow) * OF);
+            }
+        }
+        v
+    }
+    fn product(&mut self, a: u64, b: u64, size: usize, is_signed: bool) -> u128 {
+        let (value, overflow) = if is_signed {
+            let v = signed(a, size) as i128 * signed(b, size) as i128;
+            (v as u128, v != signed(v as u64, size) as i128)
+        } else {
+            let v = (a & mask(size)) as u128 * (b & mask(size)) as u128;
+            (v, v > mask(size) as u128)
+        };
+        self.r[FLAGS] = self.r[FLAGS] & !(CF | OF) | if overflow { CF | OF } else { 0 };
+        value
+    }
+    // The byte form uses AH:AL. Wider forms use the low halves of RDX:RAX.
+    fn implicit_pair(
+        &mut self,
+        mem: &mut Memory,
+        kind: u8,
+        size: usize,
+        b: u64,
+    ) -> Result<(), Trap> {
+        let bits = size * 8;
+        let (lo, hi) = if kind < 6 {
+            let v = self.product(self.r[0], b, size, kind == 5);
+            (v as u64, (v >> bits) as u64)
+        } else {
+            let high = if size == 1 { self.r[0] >> 8 } else { self.r[2] };
+            let a = ((high & mask(size)) as u128) << bits | (self.r[0] & mask(size)) as u128;
+            if b == 0 {
+                return Err(Trap::Divide);
+            }
+            if kind == 6 {
+                let q = a / b as u128;
+                if q > mask(size) as u128 {
+                    return Err(Trap::Divide);
+                }
+                (q as u64, (a % b as u128) as u64)
+            } else {
+                let sh = 128 - 2 * bits;
+                let a = (a << sh) as i128 >> sh;
+                let b = signed(b, size) as i128;
+                let q = a.checked_div(b).ok_or(Trap::Divide)?;
+                if signed(q as u64, size) as i128 != q {
+                    return Err(Trap::Divide);
+                }
+                (q as u64, (a % b) as u64)
+            }
+        };
+        self.write(mem, Operand::Reg(0), size, lo)?;
+        self.write(
+            mem,
+            if size == 1 {
+                Operand::High(0)
+            } else {
+                Operand::Reg(2)
+            },
+            size,
+            hi,
+        )
+    }
     fn cond(&self, c: u8) -> bool {
         let f = self.r[FLAGS];
         let [o, s, z, p, b] = [OF, SF, ZF, PF, CF].map(|bit| f & bit != 0);
@@ -327,6 +422,14 @@ impl Cpu for X64 {
                         },
                     )?;
                 }
+                0xaf => {
+                    let mr = d.byte(mem)?;
+                    let dst = (mr >> 3 & 7 | (d.rex & 4) << 1) as usize;
+                    let src = d.operand(mem, &self.r, mr, 0)?;
+                    let b = self.read(mem, &src, size)?;
+                    let v = self.product(self.r[dst], b, size, true);
+                    self.write(mem, Operand::Reg(dst), size, v as u64)?;
+                }
                 c @ 0x80..=0x8f => {
                     let off = d.disp(mem)?;
                     if self.cond(c) {
@@ -358,6 +461,48 @@ impl Cpu for X64 {
                 if op >= 0xe8 || self.cond(op) {
                     d.next = d.next.wrapping_add(off);
                 }
+            }
+            0x98 | 0x99 => {
+                let (dest, v) = if op == 0x98 {
+                    (0, signed(self.r[0], size / 2) as u64)
+                } else {
+                    (2, (signed(self.r[0], size) >> 63) as u64)
+                };
+                self.write(mem, Operand::Reg(dest), size, v)?;
+            }
+            0x69 | 0x6b => {
+                let mr = d.byte(mem)?;
+                let dst = (mr >> 3 & 7 | (d.rex & 4) << 1) as usize;
+                let len = if op == 0x6b { 1 } else { size.min(4) };
+                let src = d.operand(mem, &self.r, mr, len as u64)?;
+                let imm = signed(d.immediate(mem, len)?, len) as u64;
+                let a = self.read(mem, &src, size)?;
+                let v = self.product(a, imm, size, true);
+                self.write(mem, Operand::Reg(dst), size, v as u64)?;
+            }
+            0xf6 | 0xf7 => {
+                let mr = d.byte(mem)?;
+                let kind = mr >> 3 & 7;
+                if kind < 4 {
+                    return Err(bad);
+                }
+                let size = if op == 0xf6 { 1 } else { size };
+                let src = d.sized_operand(mem, &self.r, mr, 0, size)?;
+                let b = self.read(mem, &src, size)?;
+                self.implicit_pair(mem, kind, size, b)?;
+            }
+            0xc0 | 0xc1 | 0xd0..=0xd3 => {
+                let mr = d.byte(mem)?;
+                let size = if op & 1 == 0 { 1 } else { size };
+                let dst = d.sized_operand(mem, &self.r, mr, u64::from(op < 0xd0), size)?;
+                let count = match op {
+                    0xc0 | 0xc1 => d.byte(mem)?,
+                    0xd0 | 0xd1 => 1,
+                    _ => self.r[1] as u8,
+                };
+                let a = self.read(mem, &dst, size)?;
+                let v = self.shift(mr >> 3 & 7, a, size, count);
+                self.write(mem, dst, size, v)?;
             }
             0xb0..=0xbf => {
                 let size = if op < 0xb8 { 1 } else { size };

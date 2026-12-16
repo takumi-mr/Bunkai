@@ -14,6 +14,8 @@ pub enum Trap {
     /// a misaligned instruction or atomic access
     Misaligned(u64),
     Fault(Fault),
+    /// Division by zero or quotient overflow.
+    Divide,
 }
 
 impl From<Fault> for Trap {

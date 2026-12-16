@@ -91,3 +91,56 @@ fn word_rip_relative_and_byte_memory_rewind() {
     m.back(1);
     assert_eq!(m.mem.peek(128, 3), [255, 127, 0]);
 }
+
+#[test]
+fn division_faults_restart_without_retiring() {
+    for (code, lo, hi, divisor) in [
+        (0xf1, 12, 0, 0),
+        (0xf1, 0, 1, 1),
+        (0xf9, 1 << 63, u64::MAX, u64::MAX),
+        (0xf9, 0, 1 << 63, u64::MAX),
+    ] {
+        let mut m = machine(&[0x48, 0xf7, code]);
+        m.set_history(2);
+        for (i, v) in [lo, divisor, hi].into_iter().enumerate() {
+            m.cpu_mut().set_reg(i, v);
+        }
+        assert_eq!(m.run(1), Stop::Divide);
+        assert_eq!((m.cpu().pc(), m.steps(), m.history_len()), (0, 0, 0));
+        assert_eq!((m.cpu().reg(0), m.cpu().reg(2)), (lo, hi));
+    }
+}
+#[test]
+fn implicit_products_quotients_and_remainders() {
+    let mut m = machine(&[0xf6, 0xe1, 0xf6, 0xf1, 0x48, 0x99, 0x48, 0xf7, 0xf9]);
+    m.cpu_mut().set_reg(0, 200);
+    m.cpu_mut().set_reg(1, 3);
+    m.run(1);
+    assert_eq!(m.cpu().reg(0), 600);
+    assert_eq!(m.cpu().reg(16) & 0x801, 0x801);
+    m.run(1);
+    assert_eq!(m.cpu().reg(0), 200);
+    m.cpu_mut().set_reg(0, (-17i64) as u64);
+    assert_eq!(m.run(2), Stop::Limit);
+    assert_eq!(m.cpu().reg(0), (-5i64) as u64);
+    assert_eq!(m.cpu().reg(2), (-2i64) as u64);
+}
+#[test]
+fn rotate_through_carry_shift_mask_and_imul() {
+    let mut m = machine(&[
+        0xd0, 0xd0, 0x66, 0xc1, 0xf8, 1, 0x48, 0xd3, 0xe0, 0x48, 0x6b, 0xc0, 0xff,
+    ]);
+    m.cpu_mut().set_reg(0, 0x8080);
+    m.cpu_mut().set_reg(1, 64);
+    m.cpu_mut().set_reg(16, 3);
+    m.run(1);
+    assert_eq!(m.cpu().reg(0), 0x8001);
+    assert_eq!(m.cpu().reg(16) & 1, 1);
+    m.run(1);
+    assert_eq!(m.cpu().reg(0), 0xc000);
+    let flags = m.cpu().reg(16);
+    m.run(1);
+    assert_eq!(m.cpu().reg(16), flags);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.cpu().reg(0), (-0xc000i64) as u64);
+}
