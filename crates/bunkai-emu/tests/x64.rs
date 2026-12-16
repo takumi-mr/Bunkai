@@ -457,3 +457,60 @@ fn packed_conversions_use_exact_source_width_and_clear_unused_lanes() {
     assert_eq!(m.cpu().reg(49), 0x1f80);
     assert_eq!(m.cpu().reg(20), u64::MAX);
 }
+
+#[test]
+fn vex_shuffle_selectors_and_upper_halves() {
+    let mut m = machine(&[0xc5, 0xf5, 0xc6, 0xc2, 6, 0xc5, 0xfd, 0x70, 0xc1, 27]);
+    for (i, v) in [
+        (19, 1),
+        (20, 2),
+        (21, 3),
+        (22, 4),
+        (52, 5),
+        (53, 6),
+        (54, 7),
+        (55, 8),
+    ] {
+        m.cpu_mut().set_reg(i, v);
+    }
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!([17, 18, 50, 51].map(|i| m.cpu().reg(i)), [1, 4, 6, 7]);
+    m.run(1);
+    assert_eq!(
+        [17, 18, 50, 51].map(|i| m.cpu().reg(i)),
+        [2 << 32, 1 << 32, 6 << 32, 5 << 32]
+    );
+}
+
+#[test]
+fn avx2_shuffle_bytes_and_signed_compare() {
+    let mut m = machine(&[0xc4, 0xe2, 0x75, 0, 0xc2, 0xc4, 0xe2, 0x75, 0x37, 0xc2]);
+    m.cpu_mut().set_reg(19, 0x1234);
+    m.cpu_mut().set_reg(21, 0x8001);
+    m.cpu_mut().set_reg(52, u64::MAX);
+    m.cpu_mut().set_reg(54, 0x8000);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.cpu().reg(17) & 65535, 0x12);
+    assert_eq!(m.cpu().reg(50) & 65535, 255);
+    m.run(1);
+    assert_eq!(m.cpu().reg(50), 0);
+}
+#[test]
+fn vex_conversions_and_byte_add_are_lane_local() {
+    let mut m = machine(&[
+        0xc5, 0xfe, 0xe6, 0xc1, 0xc5, 0xfd, 0xe6, 0xd0, 0xc5, 0xf5, 0xfc, 0xc2,
+    ]);
+    m.cpu_mut().set_reg(19, 0x00000002_ffffffff);
+    m.cpu_mut().set_reg(20, 0x00000004_00000003);
+    m.cpu_mut().set_reg(54, u64::MAX);
+    m.set_history(3);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.cpu().reg(51), 4f64.to_bits());
+    m.run(1);
+    assert_eq!(m.cpu().reg(21), m.cpu().reg(19));
+    assert_eq!(m.cpu().reg(54), 0);
+    m.run(1);
+    assert_eq!(m.cpu().reg(17), 0x00000004_fefefefe);
+    m.back(3);
+    assert_eq!(m.cpu().reg(54), u64::MAX);
+}

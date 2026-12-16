@@ -1,15 +1,79 @@
-//! VEX.0F floating-point subset. The low 128 bits alias the legacy XMM registers.
+//! VEX.0F and VEX.0F38 floating-point and integer subset. The low 128 bits alias the legacy XMM registers.
 use super::*;
+
+// Shuffle selectors are relative to each 128-bit lane. VSHUFPD consumes
+// separate immediate bits for the upper and lower lanes.
+fn shuffle(a: u128, b: u128, imm: u8, double: bool) -> u128 {
+    if double {
+        (a >> ((imm & 1) * 64) & vector::low(64)) | ((b >> ((imm >> 1 & 1) * 64)) << 64)
+    } else {
+        let mut out = 0;
+        for i in 0..4 {
+            let source = if i < 2 { a } else { b };
+            let select = (imm >> (2 * i)) & 3;
+            out |= ((source >> (32 * select)) & vector::low(32)) << (32 * i);
+        }
+        out
+    }
+}
+
+fn integer_lane(op: u16, a: u128, b: u128) -> u128 {
+    match op {
+        0x200 => {
+            let table = a.to_le_bytes();
+            u128::from_le_bytes(b.to_le_bytes().map(|i| {
+                if i & 128 != 0 {
+                    0
+                } else {
+                    table[(i & 15) as usize]
+                }
+            }))
+        }
+        0x1db => a & b,
+        0x1df => !a & b,
+        0x1eb => a | b,
+        0x1ef => a ^ b,
+        0x1fc..=0x1fe | 0x1d4 => {
+            let bits = if op == 0x1d4 { 64 } else { 8 << (op - 0x1fc) };
+            vector::lanes(a, b, bits, 128, u128::wrapping_add)
+        }
+        0x1f8..=0x1fb => vector::lanes(a, b, 8 << (op - 0x1f8), 128, u128::wrapping_sub),
+        0x1d5 | 0x240 => vector::lanes(
+            a,
+            b,
+            if op == 0x1d5 { 16 } else { 32 },
+            128,
+            u128::wrapping_mul,
+        ),
+        0x174..=0x176 | 0x229 => {
+            let bits = if op == 0x229 { 64 } else { 8 << (op - 0x174) };
+            vector::lanes(a, b, bits, 128, |x, y| if x == y { u128::MAX } else { 0 })
+        }
+        0x164..=0x166 | 0x237 => {
+            let bits = if op == 0x237 { 64 } else { 8 << (op - 0x164) };
+            let sign = 1 << (bits - 1);
+            vector::lanes(a, b, bits, 128, |x, y| {
+                if (x ^ sign) > (y ^ sign) {
+                    u128::MAX
+                } else {
+                    0
+                }
+            })
+        }
+        _ => unreachable!(),
+    }
+}
 
 impl X64 {
     pub(super) fn avx(&mut self, mem: &mut Memory, d: &mut Decoder) -> Result<(), Trap> {
         let bad = Trap::Illegal(d.op as u32);
         let first = d.byte(mem)?;
+        let map = if d.op == 0xc5 { 1 } else { first & 31 };
         let control = if d.op == 0xc5 {
             d.rex = (!first >> 5) & 4;
             first
         } else {
-            if first & 31 != 1 {
+            if !matches!(map, 1 | 2) {
                 return Err(bad);
             }
             d.rex = !first >> 5;
@@ -21,6 +85,46 @@ impl X64 {
         let scalar = pp >= 2;
         let bits = if pp & 1 != 0 { 64 } else { 32 };
         let op = d.byte(mem)?;
+        if map == 1 && matches!(op, 0x5a | 0x5b | 0xe6) {
+            if lhs != 0 {
+                return Err(bad);
+            }
+            return self.packed_convert(mem, d, op, pp, Some(wide));
+        }
+        let key = (map as u16) << 8 | op as u16;
+        let shuffle_fp = key == 0x1c6 && pp <= 1;
+        let shuffle_dwords = key == 0x170 && pp == 1 && lhs == 0;
+        let integer = pp == 1
+            && matches!(key,0x200|0x1db|0x1df|0x1eb|0x1ef|0x1fc..=0x1fe|0x1d4|0x1f8..=0x1fb|0x1d5|0x240|0x174..=0x176|0x229|0x164..=0x166|0x237);
+        if shuffle_fp || shuffle_dwords || integer {
+            let mr = d.byte(mem)?;
+            let dest = (mr >> 3 & 7 | (d.rex & 4) << 1) as usize;
+            let rm = d.operand(mem, &self.r, mr, u64::from(!integer))?;
+            let imm = if integer { 0 } else { d.byte(mem)? };
+            let buf = self.vector_source(mem, rm, if wide { 32 } else { 16 })?;
+            let lane = |a, bytes: &[u8], high: bool| {
+                let b = u128::from_le_bytes(bytes.try_into().unwrap());
+                if integer {
+                    integer_lane(key, a, b)
+                } else if shuffle_dwords {
+                    shuffle(b, b, imm, false)
+                } else {
+                    shuffle(a, b, if high && pp == 1 { imm >> 2 } else { imm }, pp == 1)
+                }
+            };
+            let lo = lane(self.xmm[lhs], &buf[..16], false);
+            let hi = if wide {
+                lane(self.upper[lhs], &buf[16..], true)
+            } else {
+                0
+            };
+            self.xmm[dest] = lo;
+            self.upper[dest] = hi;
+            return Ok(());
+        }
+        if map != 1 {
+            return Err(bad);
+        }
         if op == 0x77 && lhs == 0 && pp == 0 {
             self.upper.fill(0);
             if wide {
