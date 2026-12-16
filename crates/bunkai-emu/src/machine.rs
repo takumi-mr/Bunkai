@@ -21,7 +21,7 @@ pub enum Stop {
     Illegal,
     /// a breakpoint instruction ran
     Trap,
-    /// a jump to an address that cannot be fetched from (`info` is the address)
+    /// a misaligned instruction or atomic access (`info` is the address)
     Misaligned,
     /// the goal of [`Machine::set_goal`] was reached
     Reached,
@@ -54,6 +54,7 @@ const HISTORY_REGS: usize = 64;
 /// What one executed instruction changed, to undo it: the pc it started at; the registers
 /// and the memory it replaced are in [`History::regs`] and [`History::mems`].
 struct Entry {
+    reservation: Option<(u64, u8)>,
     pc: u64,
     regs: u8,
     mems: u8,
@@ -129,6 +130,7 @@ impl Machine {
     /// cleared. The memory stays as it is (the caller loads the image again).
     pub fn reset(&mut self, pc: u64, sp: u64) {
         self.cpu.reset(pc, sp);
+        self.mem.reservation = None;
         self.output.clear();
         self.steps = 0;
         self.info = 0;
@@ -177,6 +179,7 @@ impl Machine {
                     self.cpu.set_reg(i as usize, v);
                 }
             }
+            self.mem.reservation = e.reservation;
             self.cpu.set_pc(e.pc);
             self.steps = self.steps.saturating_sub(1);
             self.exited = false;
@@ -191,7 +194,7 @@ impl Machine {
     }
 
     /// Notes what the instruction that just ran changed, given the state before it.
-    fn record(&mut self, pc: u64, before: &[u64]) {
+    fn record(&mut self, pc: u64, reservation: Option<(u64, u8)>, before: &[u64]) {
         let mut regs = 0;
         let mut after = [0; HISTORY_REGS];
         self.cpu.regs(&mut after);
@@ -204,7 +207,12 @@ impl Machine {
         let first = self.history.mems.len();
         self.history.mems.extend(self.mem.drain_journal());
         let mems = (self.history.mems.len() - first) as u8;
-        self.history.entries.push_back(Entry { pc, regs, mems });
+        self.history.entries.push_back(Entry {
+            reservation,
+            pc,
+            regs,
+            mems,
+        });
         self.history.trim();
     }
 
@@ -276,6 +284,7 @@ impl Machine {
             };
             // the state before the instruction, for the history
             let mut before = [0; HISTORY_REGS];
+            let reservation = self.mem.reservation;
             let (before_pc, n) = if self.history.limit > 0 {
                 let n = self.cpu.regs(&mut before);
                 self.mem.drain_journal().for_each(drop);
@@ -287,14 +296,14 @@ impl Machine {
             done += 1;
             self.steps += 1;
             if n > 0 && matches!(r, Ok(()) | Err(Trap::Break)) {
-                self.record(before_pc, &before[..n]);
+                self.record(before_pc, reservation, &before[..n]);
             }
             match r {
                 Ok(()) => {}
                 Err(Trap::Syscall) => {
                     let served = self.cpu.syscall(&mut self.mem, &mut self.output);
                     if n > 0 {
-                        self.record(before_pc, &before[..n]);
+                        self.record(before_pc, reservation, &before[..n]);
                     }
                     match served {
                         Ok(None) => {}

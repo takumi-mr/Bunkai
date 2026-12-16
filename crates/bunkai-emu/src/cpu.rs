@@ -11,7 +11,7 @@ pub enum Trap {
     Break,
     /// the bytes at the pc are not an instruction this emulator knows
     Illegal(u32),
-    /// a jump to an address the instruction set cannot fetch from
+    /// a misaligned instruction or atomic access
     Misaligned(u64),
     Fault(Fault),
 }
