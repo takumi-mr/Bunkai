@@ -60,3 +60,16 @@ pub(crate) fn float(a: u128, b: u128, bits: usize, width: usize, op: Op) -> u128
         }
     })
 }
+
+pub(crate) fn scalar(raw: u64, double: bool) -> f64 {
+    if double {
+        f64::from_bits(raw)
+    } else {
+        f32::from_bits(raw as u32) as f64
+    }
+}
+
+pub(crate) fn signaling_nan(raw: u64, double: bool) -> bool {
+    let quiet = if double { 51 } else { 22 };
+    scalar(raw, double).is_nan() && raw & (1 << quiet) == 0
+}
