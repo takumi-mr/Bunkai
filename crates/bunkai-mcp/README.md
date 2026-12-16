@@ -8,7 +8,7 @@ MCP クライアント向けに静的解析や注釈操作を公開する stdio 
 ## 実装をたどる
 
 - [lib.rs](src/lib.rs) が JSON-RPC と操作ログを扱います。[tools.rs](src/tools.rs) の `TOOLS` 表がツールの引数と実行先を定義します。
-- [emu.rs](src/emu.rs) がエミュレータのツール（`emu_*`）で、[bunkai-emu](../bunkai-emu/README.md) の `Machine` をセッションごとに持ちます。
+- [emu.rs](src/emu.rs) がエミュレータのツール（`emu_*`）で、[bunkai-emu](../bunkai-emu/README.md) の `Machine` をセッションごとに持ちます。`emu_call` だけはセッションを持たず、プログラムを読み直して 1 つの関数を呼びます。
 - [policy.rs](src/policy.rs) が `--deny` の規則です。ツールの実行前に `tools.rs` の `run` が照合します。
 - `naming_context` で推測材料を取得し、`suggest_name` でクライアントから受け取った候補を保存します。
 

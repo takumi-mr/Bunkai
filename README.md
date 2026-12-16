@@ -140,7 +140,7 @@ claude mcp add bunkai -- /path/to/bunkai mcp --allow-hw --deny debug_write_memor
 | `rename` `comment` | 解析結果の記録（GUI と共有） |
 | `naming_queue` `naming_context` `suggest_name` `suggestions` | 仮の名前付け。名前のない関数を呼ばれる側から順に並べ、推測に使う材料を渡し、確信度つきの仮の名前として記録する |
 | `debug_launch` `debug_connect` | gdbserver でローカル実行 / GDB スタブに接続（PIE のロードバイアスは自動検出） |
-| `emu_start` `emu_status` `emu_run` `emu_step` `emu_back` `emu_breakpoint` `emu_watchpoint` `emu_read_memory` `emu_write` `emu_close` | 開いているプログラムを、サンドボックスのエミュレータ（今は RISC-V RV32IMAC / RV64IMAC、ARM64・x86-64 の整数・SIMD・浮動小数点命令の一部）で実行する。ファイル上のアドレスのまま、ブレークポイント・ウォッチポイント・ステップオーバー / アウト・逆方向の実行で仮説を確かめられる |
+| `emu_call` `emu_start` `emu_status` `emu_run` `emu_step` `emu_back` `emu_breakpoint` `emu_watchpoint` `emu_read_memory` `emu_write` `emu_close` | 開いているプログラムを、サンドボックスのエミュレータ（今は RISC-V RV32IMAC / RV64IMAC、ARM64・x86-64 の整数・SIMD・浮動小数点命令の一部）で実行する。ファイル上のアドレスのまま、ブレークポイント・ウォッチポイント・ステップオーバー / アウト・逆方向の実行で仮説を確かめられる。`emu_call` は関数を 1 つ呼んで、戻り値と間接分岐の行き先を返す（ライブラリ関数の呼び出しは未対応） |
 | `debug_status` `debug_registers` `debug_read_memory` `debug_breakpoint` `debug_watchpoint` `debug_threads` `debug_continue` `debug_step` | 停止位置をシンボルと逆アセンブルに対応づけて表示。`continue` はタイムアウトで割り込み。ハードウェアブレークポイント（フラッシュ上のコード）、ウォッチポイント（書き込み・読み取り・アクセス）、スレッドの一覧と切り替え |
 | `debug_write_memory` `debug_monitor` | 書き込みやリセットを伴う操作（破壊的な操作として MCP の注釈を付けている） |
 | `serial_ports` `uart_open` `uart_read` `uart_expect` `uart_write` | UART コンソール（ブートログ、U-Boot、シェル）。`uart_expect` で正規表現のプロンプトを待つ |

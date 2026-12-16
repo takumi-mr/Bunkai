@@ -711,6 +711,12 @@ impl Cpu for X64 {
             _ => Flow::Other,
         }
     }
+    fn indirect(&self, mem: &Memory) -> bool {
+        let Ok(mut d) = Decoder::new(self.pc, mem) else {
+            return false;
+        };
+        d.op == 0xff && d.byte(mem).is_ok_and(|m| matches!(m >> 3 & 7, 2 | 4))
+    }
     fn syscall(&mut self, mem: &mut Memory, out: &mut Vec<u8>) -> Result<Option<i64>, Fault> {
         // arch_prctl(ARCH_SET_GS / ARCH_SET_FS): where thread-local storage is
         if self.r[0] == 158 && matches!(self.r[7], 0x1001 | 0x1002) {
