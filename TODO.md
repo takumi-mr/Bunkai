@@ -216,7 +216,10 @@
   - [ ] 実物の DEX での確認：サンプル（`samples/android/classes.dex`）はローカル変数名・アノテーション・`invoke-custom` を持たないため、これらは合成したバイト列の単体テストだけ。`d8 --debug` 付きの DEX と、ラムダを含む DEX を用意して確認する。大きい APK で、読み込みの時間とメモリが悪化していないことも確認する（アノテーションは全クラス分を読み込み時に文字列にしている）
   - [ ] GUI の Listing での見え方を目で確認する（自動コメントに出る）
 - [ ] 🟢 APK の GUI の仕上げ：目で確認できていない（型検査と API の確認のみ）。コンポーネントからクラスへの移動は `funcs` の名前の前方一致で、Java の `native` メソッドと `.so` の関数の相互参照はない
-- [ ] 🟡 DEX の Java 風コードへのデコンパイル（`structurize.rs` と AST、`try` の復元、`reach.rs` は `bunkai-java` と共有する）
+- [ ] 🟡 DEX のデコンパイルの続き（メソッド単位の Java 風出力と `try/catch` までは済み。`bunkai-java` の `dalvik/`）
+  - [ ] `finally` と `synchronized`（`monitor-enter` / `monitor-exit` は今はコメント）の復元。今は `finally` の本体が各 `catch` と末尾に複製され、`synchronized` は `catch any exception` のコメントつきの非構造化出力になる
+  - [ ] ラムダ（`invoke-custom`）は `bind(Class::method, captured…)` 風の呼び出しで、`StringConcatFactory` は未展開。クラス単位の出力（フィールド・メソッドをまとめた Java ファイル）、`vuln` の DEX 対応（今は `Dalvik` の脆弱性スキャンは通らない）
+  - [ ] ブロックをまたぐ一時変数のインライン（`try` の直前の定数など）。大きい APK（実機の `classes.dex`）での `decompile --all` の失敗数・`goto` の割合の確認
 - [ ] 🟢 `resources.arsc` の復号（文字列・リソース参照の解決）。マニフェストは済み。`@0x7f...` の参照（ラベル、`networkSecurityConfig` など）は未解決のまま出る
 - [ ] 🟢 JNI：`Java_<パッケージ>_<クラス>_<メソッド>` と `RegisterNatives` から、Java の `native` メソッドと `.so` の関数を相互に参照する
 - [ ] 🟢 R8 / ProGuard の `mapping.txt` を読み込んで名前を戻す

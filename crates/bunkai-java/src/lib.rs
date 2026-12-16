@@ -10,6 +10,7 @@
 //! each with a comment that tells what it covers.
 
 mod cleanup;
+mod dalvik;
 mod exceptions;
 mod print;
 mod reach;
@@ -134,6 +135,9 @@ pub fn decompile(
     f: &Function,
     renamed: &dyn Fn(u64) -> Option<String>,
 ) -> Result<Method, String> {
+    if p.bin.dex.is_some() {
+        return dalvik::decompile(p, f, renamed);
+    }
     let first = p.bin.handlers.partition_point(|h| h.start < f.addr);
     let end = f.blocks.iter().map(|b| b.end).max().unwrap_or(f.addr);
     let handlers: Vec<_> = p.bin.handlers[first..]
@@ -156,13 +160,21 @@ fn build(
     renamed: &dyn Fn(u64) -> Option<String>,
     plan: Option<&exceptions::Plan>,
 ) -> Result<Option<Method>, String> {
-    let mut sim = simulate::run(p, f, renamed, plan)?;
+    let sim = simulate::run(p, f, renamed, plan)?;
     // prove on the code as it is in the file, where each copy of a `finally` runs
     let decisions = match plan {
         Some(_) => reach::decide(f, &simulate::run(p, f, renamed, None)?),
         None => reach::decide(f, &sim),
     };
-    let pruned = reach::apply(&mut sim, &decisions);
+    finish(sim, &decisions)
+}
+
+/// Structure the blocks of a simulated method and print them as a method.
+fn finish(
+    mut sim: simulate::Simulated,
+    decisions: &[Option<bunkai_decomp::reach::Decision>],
+) -> Result<Option<Method>, String> {
+    let pruned = reach::apply(&mut sim, decisions);
     let to = cleanup::thread_jumps(&mut sim.blocks);
     for t in &mut sim.tries {
         if t.covered[to[t.entry]] {

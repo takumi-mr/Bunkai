@@ -625,7 +625,10 @@ pub struct Rendered {
 
 /// Is this a program of JVM bytecode, which has its own decompiler?
 pub fn is_java(p: &Program) -> bool {
-    p.bin.info.arch == bunkai_core::Arch::Jvm
+    matches!(
+        p.bin.info.arch,
+        bunkai_core::Arch::Jvm | bunkai_core::Arch::Dalvik
+    )
 }
 
 /// Decompile and print: pseudo-C in `style`, or Java for bytecode. `renamed` gives

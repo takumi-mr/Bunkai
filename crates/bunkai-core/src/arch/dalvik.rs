@@ -151,7 +151,8 @@ fn decode(image: &DexImage, method: &DexMethod, bytes: &[u8], addr: u64) -> Opti
     let label = |t: i64| format!("0x{:x}", addr.wrapping_add_signed(t * 2));
     let d = dex::decode_one(&file.dex, &u, 0, &label);
     let size = d.units * 2;
-    let to_addr = |t: u32| addr + u64::from(t) * 2;
+    // a backward branch has a negative position
+    let to_addr = |t: u32| addr.wrapping_add_signed(i64::from(t as i32) * 2);
     let (mnemonic, op_str) = match d.text.split_once(' ') {
         Some((m, rest)) => (m.to_string(), rest.to_string()),
         None => (d.text.clone(), String::new()),

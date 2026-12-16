@@ -101,7 +101,7 @@ AI の名前候補と実行中の対象へのデバッグ接続は、必要に�
 | [bunkai-flow](../crates/bunkai-flow/README.md) | 言語に依存しない解析 IR、CFG、データフロー（脆弱性解析の土台） |
 | [bunkai-py](../crates/bunkai-py/README.md) | Python のソースの構文解析と、解析 IR への変換 |
 | [bunkai-lang](../crates/bunkai-lang/README.md) | ネイティブの言語検出、ABI、名前と AST の調整 |
-| [bunkai-java](../crates/bunkai-java/README.md) | JVM のスタック・例外の解析と Java 風の出力 |
+| [bunkai-java](../crates/bunkai-java/README.md) | JVM のスタック・例外と DEX のレジスタの解析、Java 風の出力 |
 | [bunkai-vuln](../crates/bunkai-vuln/README.md) | リフトした IR からの脆弱性の検出（CWE・根拠・確信度）と SARIF 出力 |
 | [bunkai-emu](../crates/bunkai-emu/README.md) | サンドボックスでの 1 命令ずつの実行（WebAssembly でも動く）、ブレークポイント |
 | [bunkai-service](../crates/bunkai-service/README.md) | 解析の呼び出し、セッション、注釈、プロジェクト |
