@@ -1,5 +1,6 @@
 //! Long-mode integer and SSE subset. Decode only bytes needed by the current instruction.
 mod avx;
+mod packed;
 mod x87;
 use crate::vector::{self, Op};
 use crate::{Cpu, Fault, Flow, Memory, Trap};
@@ -202,23 +203,7 @@ impl X64 {
                 };
             }
             0x2c | 0x2d => {
-                let mode = if op == 0x2c { 3 } else { self.mxcsr >> 13 & 3 };
-                let rounded = match mode {
-                    0 => value.round_ties_even(),
-                    1 => value.floor(),
-                    2 => value.ceil(),
-                    _ => value.trunc(),
-                };
-                let limit = (1u64 << (int_size * 8 - 1)) as f64;
-                let result = if !(-limit..limit).contains(&rounded) {
-                    self.mxcsr |= 1;
-                    1u64 << (int_size * 8 - 1)
-                } else {
-                    if rounded != value {
-                        self.mxcsr |= 32
-                    }
-                    rounded as i64 as u64
-                };
+                let result = self.fp_integer(value, int_size, op == 0x2c);
                 self.write(mem, Operand::Reg(dst), int_size, result)?;
             }
             _ => {
@@ -711,6 +696,16 @@ impl Cpu for X64 {
                 return Err(Trap::Break);
             }
             0x0f => match d.byte(mem)? {
+                0xc2 => self.sse_compare(mem, &mut d)?,
+                code @ (0x5a | 0x5b | 0xe6) if code != 0x5a || matches!(d.prefix, 0 | 0x66) => {
+                    let pp = match d.prefix {
+                        0 => 0,
+                        0x66 => 1,
+                        0xf3 => 2,
+                        _ => 3,
+                    };
+                    self.packed_convert(mem, &mut d, code, pp, None)?;
+                }
                 code @ (0x2a | 0x2c | 0x2d | 0x5a) if matches!(d.prefix, 0xf2 | 0xf3) => {
                     self.scalar_sse(mem, &mut d, code)?
                 }

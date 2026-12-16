@@ -1,0 +1,127 @@
+//! Shared SSE and VEX conversions, including operations that change vector length.
+use super::*;
+
+impl X64 {
+    pub(super) fn fp_integer(&mut self, value: f64, int_size: usize, truncate: bool) -> u64 {
+        let mode = if truncate { 3 } else { self.mxcsr >> 13 & 3 };
+        let rounded = match mode {
+            0 => value.round_ties_even(),
+            1 => value.floor(),
+            2 => value.ceil(),
+            _ => value.trunc(),
+        };
+        let limit = (1u64 << (int_size * 8 - 1)) as f64;
+        if !(-limit..limit).contains(&rounded) {
+            self.mxcsr |= 1;
+            1u64 << (int_size * 8 - 1)
+        } else {
+            if rounded != value {
+                self.mxcsr |= 32
+            }
+            rounded as i64 as u64
+        }
+    }
+    pub(super) fn vector_source(
+        &self,
+        mem: &mut Memory,
+        src: Operand,
+        bytes: usize,
+    ) -> Result<[u8; 32], Trap> {
+        let mut buf = [0; 32];
+        match src {
+            Operand::Reg(i) => {
+                buf[..16].copy_from_slice(&self.xmm[i].to_le_bytes());
+                buf[16..].copy_from_slice(&self.upper[i].to_le_bytes());
+            }
+            Operand::Addr(addr) => mem.read(addr, &mut buf[..bytes])?,
+            _ => unreachable!(),
+        }
+        Ok(buf)
+    }
+
+    // None selects legacy SSE. VEX.L controls the larger of the two operands.
+    pub(super) fn packed_convert(
+        &mut self,
+        mem: &mut Memory,
+        d: &mut Decoder,
+        op: u8,
+        pp: u8,
+        vex: Option<bool>,
+    ) -> Result<(), Trap> {
+        let (input, output) = match (op, pp) {
+            (0x5a, 0) | (0xe6, 2) => (4, 8),
+            (0x5a, 1) | (0xe6, 1 | 3) => (8, 4),
+            (0x5b, 0..=2) => (4, 4),
+            _ => return Err(Trap::Illegal(op as u32)),
+        };
+        let mr = d.byte(mem)?;
+        let reg = (mr >> 3 & 7 | (d.rex & 4) << 1) as usize;
+        let rm = d.operand(mem, &self.r, mr, 0)?;
+        let count = if vex == Some(true) { 32 } else { 16 } / input.max(output);
+        let buf = self.vector_source(mem, rm, input * count)?;
+        let mut out = [0u8; 32];
+        for i in 0..count {
+            let mut raw = [0; 8];
+            raw[..input].copy_from_slice(&buf[i * input..][..input]);
+            let v = u64::from_le_bytes(raw);
+            let value = match (op, pp) {
+                (0x5a, 0) => (f32::from_bits(v as u32) as f64).to_bits(),
+                (0x5a, 1) => (f64::from_bits(v) as f32).to_bits() as u64,
+                (0x5b, 0) => (v as i32 as f32).to_bits() as u64,
+                (0xe6, 2) => (v as i32 as f64).to_bits(),
+                _ => self.fp_integer(
+                    vector::scalar(v, input == 8),
+                    4,
+                    matches!((op, pp), (0x5b, 2) | (0xe6, 1)),
+                ),
+            };
+            out[i * output..][..output].copy_from_slice(&value.to_le_bytes()[..output]);
+        }
+        self.xmm[reg] = u128::from_le_bytes(out[..16].try_into().unwrap());
+        if vex.is_some() {
+            self.upper[reg] = u128::from_le_bytes(out[16..].try_into().unwrap());
+        }
+        Ok(())
+    }
+
+    pub(super) fn sse_compare(&mut self, mem: &mut Memory, d: &mut Decoder) -> Result<(), Trap> {
+        let mr = d.byte(mem)?;
+        let reg = (mr >> 3 & 7 | (d.rex & 4) << 1) as usize;
+        let rm = d.operand(mem, &self.r, mr, 1)?;
+        let predicate = d.byte(mem)? & 7;
+        let double = matches!(d.prefix, 0x66 | 0xf2);
+        let bits = if double { 64 } else { 32 };
+        let width = if matches!(d.prefix, 0xf2 | 0xf3) {
+            bits
+        } else {
+            128
+        };
+        let src = self.vector_source(mem, rm, width / 8)?;
+        let b = u128::from_le_bytes(src[..16].try_into().unwrap());
+        let a = self.xmm[reg];
+        let mut out = a & !vector::low(width);
+        for shift in (0..width).step_by(bits) {
+            let (x, y) = ((a >> shift) as u64, (b >> shift) as u64);
+            let cmp = vector::scalar(x, double).partial_cmp(&vector::scalar(y, double));
+            if cmp.is_none()
+                && (matches!(predicate, 1 | 2 | 5 | 6)
+                    || vector::signaling_nan(x, double)
+                    || vector::signaling_nan(y, double))
+            {
+                self.mxcsr |= 1
+            }
+            use std::cmp::Ordering::*;
+            let yes = match predicate & 3 {
+                0 => cmp == Some(Equal),
+                1 => cmp == Some(Less),
+                2 => matches!(cmp, Some(Less | Equal)),
+                _ => cmp.is_none(),
+            };
+            if yes ^ (predicate >= 4) {
+                out |= vector::low(bits) << shift;
+            }
+        }
+        self.xmm[reg] = out;
+        Ok(())
+    }
+}
