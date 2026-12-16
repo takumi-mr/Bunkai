@@ -4,6 +4,7 @@
 //! makes the function return to an address that is never executed, and records the
 //! instructions that ran and where the indirect jumps and calls went.
 
+use crate::host::{ImportCall, argument_registers};
 use crate::{Fault, Goal, Machine, Stop};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,6 +20,8 @@ pub struct Trace {
     pub executed: BTreeSet<u64>,
     /// where each indirect jump or call went
     pub indirect: BTreeMap<u64, BTreeSet<u64>>,
+    /// the calls to imports that were modeled, in order
+    pub imports: Vec<ImportCall>,
 }
 
 /// How a [`Machine::call`] ended.
@@ -55,12 +58,8 @@ impl Machine {
         } else {
             0x7fff_f000_0000
         };
-        let registers: &[&str] = match self.arch() {
-            "x86_64" if windows => &["rcx", "rdx", "r8", "r9"],
-            "x86_64" => &["rdi", "rsi", "rdx", "rcx", "r8", "r9"],
-            "arm64" => &["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"],
-            _ => &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"],
-        };
+        self.set_windows(windows);
+        let registers = argument_registers(self.arch(), windows);
         let width = u64::from(self.cpu().bits() / 8);
         let stacked = args.get(registers.len()..).unwrap_or_default();
         // Microsoft x64 keeps room for the four register arguments above the return address.

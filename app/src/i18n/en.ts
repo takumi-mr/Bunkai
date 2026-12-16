@@ -96,6 +96,7 @@ export const en = {
       illegal: "instruction {{word}} cannot be emulated",
       trap: "breakpoint instruction",
       divide: "division by zero or quotient overflow",
+      import: "a library function that is not modeled was called",
       misaligned: "misaligned address {{addr}}",
     },
   },

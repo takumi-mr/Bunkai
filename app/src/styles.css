@@ -145,7 +145,7 @@ header button.on { border-color: var(--acc); color: var(--acc); }
 .emu-bar .mono, .emu .mono { font-family: var(--mono); font-size: 12px; }
 .emu-next { color: var(--mn); overflow: hidden; text-overflow: ellipsis; }
 .emu-stop { color: var(--yellow); overflow: hidden; text-overflow: ellipsis; }
-.emu-stop.fault, .emu-stop.illegal, .emu-stop.misaligned, .emu-stop.divide { color: var(--red); }
+.emu-stop.fault, .emu-stop.illegal, .emu-stop.misaligned, .emu-stop.divide, .emu-stop.import { color: var(--red); }
 .emu-error { padding: 12px; color: var(--red); }
 .emu-body { flex: 1; display: grid; grid-template-columns: 330px minmax(0, 1fr) minmax(0, 1fr); min-height: 0; }
 .emu-col { overflow: auto; padding: 4px 8px; border-right: 1px solid var(--line); min-width: 0; }

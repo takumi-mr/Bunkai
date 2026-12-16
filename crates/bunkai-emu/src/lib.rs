@@ -11,6 +11,7 @@ mod arm64;
 mod call;
 mod cpu;
 pub mod ffi;
+mod host;
 mod machine;
 mod memory;
 pub mod riscv;
@@ -19,5 +20,6 @@ mod x64;
 
 pub use call::{Call, Trace};
 pub use cpu::{ARCHS, Cpu, Flow, Trap, create};
+pub use host::ImportCall;
 pub use machine::{Goal, Machine, Stop};
 pub use memory::{Fault, Hit, LIMIT, Memory, Overwritten, PAGE, Watch};

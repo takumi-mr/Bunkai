@@ -337,7 +337,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "emu_call",
         title: "Call a function in the emulator",
-        desc: "Run one function on given arguments in the sandbox, on a fresh copy of the program: returns the result, why it stopped, where indirect jumps and calls went, and the argument buffers afterwards. Imported functions are not available yet.",
+        desc: "Run one function on given arguments in the sandbox, on a fresh copy of the program: returns the result, why it stopped, where indirect jumps and calls went, and the argument buffers afterwards. Calls to library functions (strlen, memcpy, malloc, printf, ...) run models on the host; a function without a model stops the run.",
         params: &[
             ("function", "string", "address or symbol", true),
             (

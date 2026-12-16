@@ -2,8 +2,9 @@
 
 use crate::Trace;
 use crate::cpu::{ARCHS, Cpu, Flow, Trap, create};
+use crate::host::{self, Heap};
 use crate::memory::{Fault, Memory, Overwritten, Watch};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Why [`Machine::run`] returned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,8 +29,11 @@ pub enum Stop {
     Reached,
     /// [`Machine::back`] went as far back as the history goes
     History,
-    /// Division by zero or quotient overflow. Keep this last for Wasm compatibility.
+    /// Division by zero or quotient overflow.
     Divide,
+    /// a call to an import that has no model, or a model that found an error in the
+    /// program (see [`Machine::import_note`]); the pc is at the import
+    Import,
 }
 
 /// Where a run is headed, besides the next stop of the usual kinds.
@@ -95,9 +99,14 @@ pub struct Machine {
     cpu: Box<dyn Cpu>,
     arch: &'static str,
     trace: Option<Trace>,
+    /// bound imports, by the address a call to them arrives at
+    pub(crate) imports: BTreeMap<u64, String>,
+    pub(crate) heap: Heap,
+    pub(crate) windows: bool,
+    pub(crate) note: String,
     pub mem: Memory,
     breakpoints: BTreeSet<u64>,
-    output: Vec<u8>,
+    pub(crate) output: Vec<u8>,
     steps: u64,
     info: u64,
     exited: bool,
@@ -113,6 +122,10 @@ impl Machine {
             cpu: create(arch)?,
             arch: ARCHS.iter().find(|a| **a == arch)?,
             trace: None,
+            imports: BTreeMap::new(),
+            heap: Heap::default(),
+            windows: false,
+            note: String::new(),
             mem: Memory::default(),
             breakpoints: BTreeSet::new(),
             output: Vec::new(),
@@ -300,7 +313,14 @@ impl Machine {
             {
                 break Stop::Reached;
             }
+            let import = if self.imports.is_empty() {
+                None
+            } else {
+                self.imports.get(&self.cpu.pc()).cloned()
+            };
             let flow = match self.goal {
+                // a modeled import returns at once
+                Goal::Over | Goal::Out if import.is_some() => Flow::Return,
                 Goal::Over | Goal::Out => self.cpu.flow(&self.mem),
                 _ => Flow::Other,
             };
@@ -318,8 +338,24 @@ impl Machine {
                 .trace
                 .is_some()
                 .then(|| (self.cpu.pc(), self.cpu.indirect(&self.mem)));
-            let r = self.cpu.step(&mut self.mem);
+            let r = match &import {
+                Some(name) => match self.import(name) {
+                    Ok(None) => Ok(()),
+                    Ok(Some(code)) => {
+                        self.exited = true;
+                        self.info = code as u64;
+                        break Stop::Exited;
+                    }
+                    Err(note) => {
+                        self.note = note;
+                        self.info = self.cpu.pc();
+                        break Stop::Import;
+                    }
+                },
+                None => self.cpu.step(&mut self.mem),
+            };
             if let (Some(t), Some((pc, indirect))) = (&mut self.trace, traced)
+                && import.is_none()
                 && matches!(r, Ok(()) | Err(Trap::Syscall | Trap::Break))
             {
                 t.executed.insert(pc);
@@ -388,6 +424,27 @@ impl Machine {
         // a hit that came with another stop is not reported again at the next run
         self.mem.take_hit();
         stop
+    }
+
+    /// Runs the model of an import and returns to its caller. `Some(code)`: the program exited.
+    fn import(&mut self, name: &str) -> Result<Option<i64>, String> {
+        let args = self.host_args();
+        match self.host_call(name)? {
+            host::Done::Exit(code) => Ok(Some(code)),
+            host::Done::Return(value) => {
+                self.host_return(value);
+                if let Some(t) = &mut self.trace
+                    && t.imports.len() < host::CALLS
+                {
+                    t.imports.push(host::ImportCall {
+                        name: name.to_string(),
+                        args,
+                        result: value,
+                    });
+                }
+                Ok(None)
+            }
+        }
     }
 
     fn fault(&mut self, f: Fault) -> Stop {
