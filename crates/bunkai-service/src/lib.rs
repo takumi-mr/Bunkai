@@ -1133,6 +1133,19 @@ impl Service {
         })
     }
 
+    /// The pointers the program calls its imports through, for an emulator that
+    /// replaces them: `(name, slot, stub)`, as in the binary's own imports.
+    pub fn import_slots(&self) -> Result<Vec<(String, u64, Option<u64>)>> {
+        self.read(|s| {
+            Ok(s.prog
+                .bin
+                .imports
+                .iter()
+                .map(|i| (i.name.clone(), i.slot, i.stub))
+                .collect())
+        })
+    }
+
     pub fn resolve(&self, q: &str) -> Result<Resolved> {
         let t = q.trim();
         self.read(|s| {

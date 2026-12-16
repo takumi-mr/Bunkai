@@ -50,6 +50,7 @@ export const STOPS = [
   "reached",
   "history",
   "divide",
+  "import",
 ] as const;
 export type StopKind = (typeof STOPS)[number];
 

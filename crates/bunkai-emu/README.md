@@ -13,6 +13,7 @@ GUI では WebAssembly にビルドして使います。Rust からは通常の�
 3. [riscv.rs](src/riscv.rs) と [rv64.rs](src/riscv/rv64.rs) が RV32IMAC / RV64IMAC（整数・乗除算・アトミック命令・16 ビットの圧縮命令）です。圧縮命令は、同じ動作をする 32 ビットの命令に展開してから実行します。
 4. [machine.rs](src/machine.rs) が `Cpu` とメモリをまとめ、`run(最大命令数)` でブレークポイント・ウォッチポイント・終了・例外のどれかまで進めます。`set_goal` で、ステップオーバー（呼び出しは戻るまで）・ステップアウト（いまの関数から戻るまで）・指定アドレスまで、という目標を足せます。呼び出しと戻りの判定は `Cpu::flow` が答えます。`set_history(上限)` を有効にすると、実行した命令ごとに変わったレジスタと上書きされたメモリの元の値を覚え、`back(最大命令数)` で戻れます（実行は 2 倍ほど遅くなります）。外から値を書き換える（レジスタ・メモリ・pc）と履歴は捨てます。
    関数を 1 つだけ呼ぶときは [call.rs](src/call.rs) の `Machine::call` を使います。呼び出し規約（System V / Microsoft x64、AAPCS64、RISC-V）に沿って整数・ポインタの引数を置き、どこにもない戻り番地へ戻るまで実行して、戻り値・止まった理由・実行した命令・間接ジャンプと間接呼び出しの行き先を返します（[ADR-0052](../../docs/adr/0052-explore-hybrid-static-and-dynamic-analysis-of-functions.md)）。行き先は、その入力で観測したものだけです。
+   ライブラリ関数の呼び出しは [host.rs](src/host.rs) です。`bind_import` が import のスロットにどこにもないアドレスを書き、そこに来たら関数名のモデル（`strlen`・`memcpy`・`malloc`・`printf` など）を実行して呼び出し元に戻ります。モデルのない関数と、プログラムの誤り（二重の `free`・`abort`・`__stack_chk_fail`）は `Stop::Import` で止まります（[ADR-0057](../../docs/adr/0057-run-models-of-library-functions-at-the-import-slots.md)）。
 5. [ffi.rs](src/ffi.rs) が WebAssembly の C インターフェースです。機械はハンドル（数）で、数に収まらないデータは 1 つのスクラッチバッファを通します。`wasm-bindgen` は使いません。
 6. MCP のエミュレータのツール（`emu_*`）は [bunkai-mcp](../bunkai-mcp/README.md) の `emu.rs` です。エージェントは `--allow-hw` なしで使えます（[ADR-0025](../../docs/adr/0025-emulator-tools-for-agents-and-a-deny-policy.md)）。
 7. GUI 側は [app/src/emu/](../../app/src/emu/) です。`worker.ts` が Web Worker の中で WebAssembly を動かし、20 万命令ずつ実行の合間にメッセージ（一時停止・ブレークポイントの変更）を受け付けます。ページ側は `remote.ts` の非同期な窓口を通して使うので、長く動くプログラムでも画面は固まりません。
@@ -46,7 +47,7 @@ x87 は FLD・FST・FSTP（32/64 ビット実数）、FLD1・FLDZ、FXCH、四�
 - FPCR は丸め指定の読み書きのみ、FPSR は読み書きと比較・整数変換の一部の例外フラグに対応します。算術の丸めモード変更、全例外フラグ、NaN のペイロードの厳密な再現（[ADR-0054](../../docs/adr/0054-expose-vector-registers-as-pairs-of-words.md)）。
 
 - RISC-V の CSR、浮動小数点（圧縮形の浮動小数点ロード・ストアを含む）。出会うと `Illegal` で止まります。
-- 動的リンクされたプログラム、ライブラリ関数、OS の初期状態（`argv`、スタックの auxv）。今は、OS なしで始まるプログラム（`_start` から、スタックポインタだけが設定済み）を想定しています。
+- ライブラリそのものの読み込み（呼び出しはモデルで置き換える。浮動小数点を使うモデルはない）、OS の初期状態（`argv`、スタックの auxv）。今は、OS なしで始まるプログラム（`_start` から、スタックポインタだけが設定済み）を想定しています。
 - 逆方向の実行で、プログラムが出力した文字は取り消せません（レジスタとメモリは戻ります）。
 
 ## 作り方

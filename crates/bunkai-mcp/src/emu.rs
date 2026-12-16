@@ -82,7 +82,7 @@ fn unhex(s: &str) -> Result<Vec<u8>, String> {
         .collect()
 }
 
-fn stop_text(stop: Stop, info: u64) -> String {
+fn stop_text(stop: Stop, info: u64, note: &str) -> String {
     match stop {
         Stop::Limit => "stopped: instruction limit reached (still runnable)".into(),
         Stop::Breakpoint => "stopped: breakpoint".into(),
@@ -93,6 +93,7 @@ fn stop_text(stop: Stop, info: u64) -> String {
             format!("stopped: instruction 0x{info:x} is not emulated (or not an instruction)")
         }
         Stop::Divide => "stopped: division by zero or quotient overflow".into(),
+        Stop::Import => format!("stopped at 0x{info:x}: {note}"),
         Stop::Trap => "stopped: breakpoint instruction".into(),
         Stop::Misaligned => format!("stopped: misaligned address 0x{info:x}"),
         Stop::Reached => "stopped where asked".into(),
@@ -131,7 +132,7 @@ fn status(s: &mut Server, id: &str) -> Result<String, String> {
         .ok_or_else(|| format!("no emulator `{id}`"))?;
     e.collect_output();
     let mut o = match e.last {
-        Some(stop) => stop_text(stop, e.machine.info()),
+        Some(stop) => stop_text(stop, e.machine.info(), e.machine.import_note()),
         None => "ready at the entry point".into(),
     };
     let _ = writeln!(o, " after {} instructions", e.machine.steps());
@@ -178,9 +179,18 @@ fn status(s: &mut Server, id: &str) -> Result<String, String> {
     Ok(o)
 }
 
+/// Whether the open program is a PE file, so that x86-64 code follows the Microsoft convention.
+fn is_windows(s: &Server) -> bool {
+    s.service
+        .info()
+        .ok()
+        .and_then(|i| serde_json::to_value(i).ok())
+        .is_some_and(|v| v["format"] == "pe")
+}
+
 /// A machine with the sections of the open program loaded, and the image's entry point
 /// and section count.
-fn load_program(s: &Server) -> Result<(Machine, u64, usize), String> {
+fn load_program(s: &Server, windows: bool) -> Result<(Machine, u64, usize), String> {
     let image = s.service.image().map_err(|e| e.message)?;
     let arch = serde_json::to_value(image.arch)
         .ok()
@@ -198,12 +208,17 @@ fn load_program(s: &Server) -> Result<(Machine, u64, usize), String> {
             .poke(addr, &unhex(&seg.bytes)?)
             .map_err(|_| format!("cannot load {}", seg.name))?;
     }
+    // calls to the libraries run models of their functions
+    m.set_windows(windows);
+    for (name, slot, stub) in s.service.import_slots().map_err(|e| e.message)? {
+        m.bind_import(&name, Some(slot), stub);
+    }
     let entry = bunkai_service::parse_addr(&image.entry).unwrap_or(0);
     Ok((m, entry, image.segments.len()))
 }
 
 pub(crate) fn emu_start(s: &mut Server, a: &Args) -> Result<String, String> {
-    let (mut m, image_entry, segments) = load_program(s)?;
+    let (mut m, image_entry, segments) = load_program(s, is_windows(s))?;
     let top = match a.opt("stack") {
         Some(t) => bunkai_service::parse_addr(t).ok_or("bad `stack` address")?,
         None => stack_top(m.cpu().bits()),
@@ -479,6 +494,22 @@ fn number(t: &str) -> Option<u64> {
     Some(if negative { n.wrapping_neg() } else { n })
 }
 
+/// An argument as a number, or as a string when it points at one.
+fn show_arg(m: &Machine, v: u64) -> String {
+    let bytes = m.mem.peek(v, 48);
+    let text: Vec<u8> = bytes.iter().copied().take_while(|&b| b != 0).collect();
+    let terminated = text.len() < bytes.len();
+    if v > 0xff && text.len() >= 2 && text.iter().all(|b| (0x20..0x7f).contains(b) || *b == b'\n') {
+        let t = String::from_utf8_lossy(&text);
+        return format!(
+            "\"{}{}\"",
+            t.escape_debug(),
+            if terminated { "" } else { "..." }
+        );
+    }
+    format!("0x{v:x}")
+}
+
 /// `0x1234 (name+0x4)`
 fn place(s: &Server, addr: u64) -> String {
     match s.symbolize(addr) {
@@ -493,12 +524,9 @@ pub(crate) fn emu_call(s: &mut Server, a: &Args) -> Result<String, String> {
         Some("sysv") => false,
         Some("windows") => true,
         Some(other) => return Err(format!("unknown abi `{other}` (sysv, windows)")),
-        None => {
-            let info = s.service.info().map_err(|e| e.message)?;
-            serde_json::to_value(info).is_ok_and(|v| v["format"] == "pe")
-        }
+        None => is_windows(s),
     };
-    let (mut m, _, _) = load_program(s)?;
+    let (mut m, _, _) = load_program(s, windows)?;
     let base = if m.cpu().bits() <= 32 {
         BUFFERS_32
     } else {
@@ -529,7 +557,11 @@ pub(crate) fn emu_call(s: &mut Server, a: &Args) -> Result<String, String> {
     let mut o = if call.stop == Stop::Reached {
         format!("returned 0x{:x} ({})", call.value, call.value as i64)
     } else {
-        format!("{} at pc {}", stop_text(call.stop, m.info()), place(s, pc))
+        format!(
+            "{} at pc {}",
+            stop_text(call.stop, m.info(), m.import_note()),
+            place(s, pc)
+        )
     };
     let _ = writeln!(
         o,
@@ -540,8 +572,24 @@ pub(crate) fn emu_call(s: &mut Server, a: &Args) -> Result<String, String> {
     if !call.trace.indirect.is_empty() {
         o.push_str("indirect jumps and calls seen in this run (other inputs may go elsewhere):\n");
         for (from, to) in &call.trace.indirect {
-            let to: Vec<String> = to.iter().map(|&t| place(s, t)).collect();
+            let to: Vec<String> = to
+                .iter()
+                .map(|&t| match m.import_at(t) {
+                    Some(name) => format!("{name} (library)"),
+                    None => place(s, t),
+                })
+                .collect();
             let _ = writeln!(o, "  {} -> {}", place(s, *from), to.join(", "));
+        }
+    }
+    if !call.trace.imports.is_empty() {
+        o.push_str("library functions called (run as models):\n");
+        for c in call.trace.imports.iter().take(30) {
+            let args: Vec<String> = c.args.iter().map(|&v| show_arg(&m, v)).collect();
+            let _ = writeln!(o, "  {}({}) = 0x{:x}", c.name, args.join(", "), c.result);
+        }
+        if call.trace.imports.len() > 30 {
+            let _ = writeln!(o, "  ... {} calls in all", call.trace.imports.len());
         }
     }
     for (i, at, len) in buffers {

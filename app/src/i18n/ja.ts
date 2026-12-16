@@ -97,6 +97,7 @@ export const ja: typeof en = {
       illegal: "命令 {{word}} はエミュレートできません",
       trap: "ブレークポイント命令",
       divide: "ゼロ除算または商のオーバーフロー",
+      import: "モデルのないライブラリ関数が呼ばれました",
       misaligned: "整列していないアドレス {{addr}}",
     },
   },

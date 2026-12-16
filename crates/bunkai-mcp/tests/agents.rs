@@ -350,3 +350,25 @@ fn a_function_can_be_called_on_given_arguments() {
     );
     assert!(err && t.contains("bad argument"), "{t}");
 }
+
+#[test]
+fn library_calls_are_run_as_models_and_listed() {
+    for file in ["hello_x64.elf", "hello_arm64.elf", "hello_rv64.elf"] {
+        let mut s = server(file, Options::default());
+        let t = ok(
+            &mut s,
+            "emu_call",
+            json!({"function":"main","args":["1","0"]}),
+        );
+        assert!(t.contains("returned 0x1 (1)"), "{file}: {t}");
+        assert!(
+            t.contains("puts(\"usage: hello <password>\""),
+            "{file}: {t}"
+        );
+        assert!(t.contains("usage: hello <password>"), "{file}: {t}");
+    }
+    // one argument is a pointer to a string that the program reads with strlen and prints
+    let mut s = server("hello_x64.elf", Options::default());
+    let t = ok(&mut s, "emu_call", json!({"function":"fib","args":["6"]}));
+    assert!(!t.contains("library functions"), "{t}");
+}
