@@ -50,8 +50,12 @@ pub struct Options {
     /// (`*(int *)&g` rather than `g`; see `bunkai_lang::Lang::typed_globals`)
     pub untyped_globals: bool,
     /// the variadic `double` arguments travel in the integer registers, as their bits (RISC-V,
-    /// Windows on Arm): a `printf` conversion `%f` takes the next integer argument
+    /// Windows): a `printf` conversion `%f` takes the next integer argument
     pub float_varargs_in_ints: bool,
+    /// each argument has a position, which a register of either class carries (Microsoft x64:
+    /// rcx or xmm0, rdx or xmm1, ...): the floating-point parameters and arguments stand at their
+    /// positions instead of after the integer ones (see `bunkai_llvm::Abi::positional`)
+    pub positional_floats: bool,
 }
 
 /// What `arity_in` needs to know about the world around a function.
@@ -128,9 +132,16 @@ pub fn arity_in(f: &ir::Func, env: &ArityEnv) -> usize {
             _ => {}
         }
     }
-    f.params[..int_params(f)]
+    last_used(f, |n| used.contains(n))
+}
+
+/// One past the last integer parameter `used` says is used: the parameters before it are kept
+/// (an unused one keeps the place of the ones after it), and so are the floating-point ones,
+/// wherever they are.
+fn last_used(f: &ir::Func, used: impl Fn(&str) -> bool) -> usize {
+    f.params
         .iter()
-        .rposition(|(n, _)| used.contains(n.as_str()))
+        .rposition(|(n, t)| !is_float(t) && used(n))
         .map_or(0, |i| i + 1)
 }
 
@@ -154,13 +165,6 @@ fn alloca_bytes(t: &str) -> Option<String> {
 
 fn is_float(t: &Ty) -> bool {
     matches!(t, Ty::Other(s) if matches!(s.as_str(), "double" | "float"))
-}
-
-/// How many parameters come before the floating-point ones. The lifter gives a function its
-/// `double` / `float` parameters after the others, and only as many as it takes, so they are
-/// kept as they are; only the ones before are narrowed down to those used.
-fn int_params(f: &ir::Func) -> usize {
-    f.params.iter().take_while(|(_, t)| !is_float(t)).count()
 }
 
 struct Phi {
@@ -407,7 +411,7 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
         if let Some(named) = o
             .param_names
             .get(k)
-            .filter(|n| is_identifier(n) && k < int_params(f))
+            .filter(|n| is_identifier(n) && !is_float(&f.params[k].1))
         {
             c = named.clone();
         }
@@ -430,6 +434,11 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
             && unsigned.contains(n)
         {
             hints.entry(n.clone()).or_insert(Ty::UInt(bits));
+        }
+        // a `float` is exactly that: the `double` of a library function it is extended to
+        // (`fabs((double)x)`) says nothing about it
+        if is_float(t) && hints.get(n).is_some_and(|h| h != t) {
+            hints.remove(n);
         }
     }
     let mut s = S {
@@ -493,21 +502,25 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
             });
         });
     }
-    let ints = int_params(f);
-    let nparams = f.params[..ints]
-        .iter()
-        .rposition(|(n, _)| used.contains(&s.params[n]))
-        .map_or(0, |i| i + 1);
+    // the lifter gives a function only the `double` / `float` parameters it takes, so they are
+    // kept as they are; only the others are narrowed down to those used
+    let nparams = last_used(f, |n| used.contains(&s.params[n]));
     // parameters that were kept in a slot (`mov [rbp-0x14], edi`)
     let mut slots = std::mem::take(&mut s.slots);
-    for (n, _) in &f.params[..nparams] {
+    let kept: Vec<&(String, Ty)> = f
+        .params
+        .iter()
+        .enumerate()
+        .filter(|(k, (_, t))| *k < nparams || is_float(t))
+        .map(|(_, p)| p)
+        .collect();
+    for (n, _) in kept.iter().filter(|(_, t)| !is_float(t)) {
         if let Some(k) = s.slot_of.get(n) {
             slots.push((s.params[n].clone(), k.clone()));
         }
     }
-    let params: Vec<(String, Ty)> = f.params[..nparams]
+    let params: Vec<(String, Ty)> = kept
         .iter()
-        .chain(&f.params[ints..])
         .map(|(n, t)| (s.params[n].clone(), s.hints.get(n).unwrap_or(t).clone()))
         .collect();
     let mut ret = if s.void_ret { Ty::Void } else { f.ret.clone() };
@@ -1651,9 +1664,16 @@ impl<'a> S<'a> {
         } else if name.starts_with("llvm.") {
             name = intrinsic(&name, &mut a);
         } else {
-            // the floating-point arguments come last, as many as the callee takes
-            let floats = args.iter().rev().take_while(|v| self.is_float(v)).count();
-            let floats = a.split_off(a.len() - floats);
+            // the floating-point arguments come last, as many as the callee takes (or stand at
+            // their positions)
+            let positional = self.o.positional_floats;
+            let floats = match positional {
+                true => vec![],
+                false => {
+                    let n = args.iter().rev().take_while(|v| self.is_float(v)).count();
+                    a.split_off(a.len() - n)
+                }
+            };
             if let Some(&(_, fmt, drop, plain)) = PRINTF.iter().find(|p| p.0 == name) {
                 if let Some(Expr::Str(s)) = a.get(fmt) {
                     // each conversion takes the next argument of its class
@@ -1682,6 +1702,8 @@ impl<'a> S<'a> {
                     }
                 }
                 name = plain.to_string();
+            } else if positional {
+                self.trim_positional(&name, &mut a, args);
             } else {
                 self.trim_call(&name, &mut a, floats);
             }
@@ -1700,6 +1722,53 @@ impl<'a> S<'a> {
                 .get(n)
                 .or_else(|| self.f.params.iter().find(|p| p.0 == *n).map(|p| &p.1))
                 .is_some_and(is_float),
+            _ => false,
+        }
+    }
+
+    /// [`Self::trim_call`] where each argument has a position (Microsoft x64): the arguments are in
+    /// the order of the prototype already, and the floating-point ones stay where they are.
+    fn trim_positional(&self, name: &str, a: &mut Vec<Expr>, args: &[Value]) {
+        let float_at: Vec<bool> = args.iter().map(|v| self.is_float(v)).collect();
+        let keep = |a: &mut Vec<Expr>, n: usize| {
+            let mut k = 0;
+            a.retain(|_| {
+                let keep = k < n || float_at.get(k) == Some(&true);
+                k += 1;
+                keep
+            });
+        };
+        if name == self.f.name {
+            keep(a, self.self_arity);
+        } else if let Some(p) = proto::lookup(name, &self.model) {
+            let fixed = p.params.len();
+            let rest = a.split_off(fixed.min(a.len()));
+            a.resize(fixed, Expr::Undef);
+            if p.variadic {
+                a.extend(rest);
+                while a.len() > fixed && a.last().is_some_and(|e| self.no_argument(e)) {
+                    a.pop();
+                }
+            }
+        } else if let Some(n) = known_arity(name).or_else(|| self.o.arity.get(name).copied()) {
+            keep(a, n);
+        } else {
+            while a
+                .len()
+                .checked_sub(1)
+                .is_some_and(|k| float_at.get(k) != Some(&true) && self.no_argument(&a[k]))
+            {
+                a.pop();
+            }
+        }
+    }
+
+    /// What a register holds that is no argument: nothing set it, or (for ABIs with many argument
+    /// registers) it is a parameter passed straight on.
+    fn no_argument(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Undef => true,
+            Expr::Var(v) => self.o.ignore_indirect_args && self.params.values().any(|x| x == v),
             _ => false,
         }
     }

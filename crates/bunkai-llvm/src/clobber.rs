@@ -98,6 +98,8 @@ struct Convention {
     floats: Set,
     /// see [`Abi::import_floats`]
     imports: fn(&str) -> Option<FloatSig>,
+    /// see [`Abi::positional`]
+    positional: bool,
 }
 
 impl Convention {
@@ -110,19 +112,17 @@ impl Convention {
             result: bit(result),
             floats,
             imports: abi.import_floats,
+            positional: abi.positional(),
         }
     }
 
-    /// The first `n` floating-point argument registers.
-    fn first_floats(&self, n: usize) -> Set {
-        let mut set = 0;
+    /// The `k`th floating-point argument register.
+    fn float_reg(&self, k: usize) -> Set {
         let mut rest = self.floats;
-        for _ in 0..n {
-            let low = rest.isolate_lowest_one();
-            set |= low;
-            rest &= !low;
+        for _ in 0..k {
+            rest &= !rest.isolate_lowest_one();
         }
-        set
+        rest.isolate_lowest_one()
     }
 
     /// The register a floating-point result comes back in.
@@ -710,10 +710,11 @@ fn import_summaries(prog: &Program, c: Convention) -> Vec<(u64, Summary, bool)> 
         .chain(slots)
         .filter_map(|(a, name)| {
             let sig = (c.imports)(name.split('@').next().unwrap_or(name))?;
+            let sig = crate::abi::by_register(sig, c.positional, c.floats.count_ones() as usize);
             let inputs = if sig.variadic {
                 0
             } else {
-                c.first_floats(sig.params.len())
+                sig.floats().fold(0, |s, (k, _)| s | c.float_reg(k))
             };
             let returns = sig.result.is_some();
             let summary = Summary {
@@ -1145,7 +1146,8 @@ fn shared(prog: &Program, abi: &Abi, c: Convention) -> Arc<Summaries> {
 
 /// The floating-point signature of `f`: it takes a parameter in each floating-point argument
 /// register up to the last one it reads on entry (itself or by passing it on), and returns a value
-/// when [`float_results`] says so. The types come from the instructions that read the parameters
+/// when [`float_results`] says so. Where each argument has a position (Microsoft x64), it takes
+/// one in each of those registers it reads, and none in the others. The types come from the instructions that read the parameters
 /// and write the result (`addsd`: `double`, `addss`: `float`; on AArch64 and RISC-V the width the
 /// register is used at, `d0` / `s0`; `double` when they do not tell).
 pub(crate) fn float_sig(prog: &Program, f: &Function, abi: &Abi) -> FloatSig {
@@ -1158,26 +1160,43 @@ fn float_sig_within(prog: &Program, f: &Function, abi: &Abi, depth: u32) -> Floa
         return FloatSig::default();
     }
     if let Some(name) = &f.thunk_of {
-        return (abi.import_floats)(name.split('@').next().unwrap_or(name)).unwrap_or_default();
+        return abi
+            .import_sig(name.split('@').next().unwrap_or(name))
+            .unwrap_or_default();
     }
     let summaries = shared(prog, abi, Convention::new(abi, result_register(prog)));
     let Some(s) = summaries.of.get(&f.addr) else {
         return FloatSig::default();
     };
+    let read = |r: usize| s.inputs & bit(r) != 0;
     let count = abi
         .float_args
         .iter()
-        .rposition(|&r| s.inputs & bit(r) != 0)
+        .rposition(|&r| read(r))
         .map_or(0, |k| k + 1);
-    let regs = &abi.float_args[..count];
+    // the registers that carry a parameter
+    let taken: Vec<bool> = abi.float_args[..count]
+        .iter()
+        .map(|&r| !abi.positional() || read(r))
+        .collect();
+    let regs: Vec<usize> = abi.float_args[..count]
+        .iter()
+        .zip(&taken)
+        .filter_map(|(&r, &t)| t.then_some(r))
+        .collect();
     let returns = summaries.float_results.contains(&f.addr);
     let (types, result) = if prog.bin.info.arch == Arch::X86_64 {
-        x86_float_types(prog, f, abi, regs, returns, depth)
+        x86_float_types(prog, f, abi, &regs, returns, depth)
     } else {
-        effect_float_types(prog, f, abi, regs, returns, depth)
+        effect_float_types(prog, f, abi, &regs, returns, depth)
     };
+    let mut types = types.into_iter();
+    let params = taken
+        .iter()
+        .map(|&t| t.then(|| types.next().flatten().unwrap_or("double")))
+        .collect();
     FloatSig {
-        params: types.into_iter().map(|t| t.unwrap_or("double")).collect(),
+        params,
         result,
         variadic: false,
     }
@@ -1198,8 +1217,11 @@ fn passed_on(
     if depth == 0 {
         return;
     }
-    let theirs = float_sig_within(prog, g, abi, depth - 1).params;
-    for (&r, t) in abi.float_args.iter().zip(theirs) {
+    let theirs = float_sig_within(prog, g, abi, depth - 1);
+    for (k, t) in theirs.floats() {
+        let Some(&r) = abi.float_args.get(k) else {
+            continue;
+        };
         for (k, h) in held.iter().enumerate() {
             if *h & bit(r) != 0 && types[k].is_none() {
                 types[k] = Some(t);

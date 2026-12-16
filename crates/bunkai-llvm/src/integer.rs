@@ -1847,7 +1847,7 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
     let float = lf.float_sig(f.addr);
     let float_param = |r: usize| {
         let k = eff_abi.float_args.iter().position(|&a| a == r)?;
-        float.params.get(k).copied()
+        float.params.get(k).copied().flatten()
     };
     let params = entry_args
         .iter()
@@ -1859,7 +1859,7 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
                 .float_args
                 .iter()
                 .zip(&float.params)
-                .map(|(&r, t)| format!("{t} %arg_{}", regs.names[r])),
+                .filter_map(|(&r, t)| Some(format!("{} %arg_{}", (*t)?, regs.names[r]))),
         )
         .collect::<Vec<_>>()
         .join(", ");

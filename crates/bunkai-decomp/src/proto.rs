@@ -88,11 +88,13 @@ pub fn lookup(name: &str, m: &DataModel) -> Option<Proto> {
     })
 }
 
-/// The floating-point parameters of a function (only those, in order) and its floating-point
-/// result, as `double` / `float`.
+/// The floating-point parameters of a function and its floating-point result, as `double` /
+/// `float`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FloatTypes {
-    pub params: Vec<&'static str>,
+    /// by the position of the argument, `None` for one that is not floating-point (`ldexp`:
+    /// `[Some("double"), None]`)
+    pub params: Vec<Option<&'static str>>,
     pub result: Option<&'static str>,
     /// takes more arguments than listed, which may be floating-point ones (`printf`)
     pub variadic: bool,
@@ -112,9 +114,9 @@ pub fn float_types(name: &str) -> Option<FloatTypes> {
     if d.ret.contains("long double") || d.params.iter().any(|p| p.contains("long double")) {
         return None;
     }
-    let params: Vec<&'static str> = d.params.iter().filter_map(|p| class(p)).collect();
+    let params: Vec<Option<&'static str>> = d.params.iter().map(|p| class(p)).collect();
     let result = class(d.ret);
-    (!params.is_empty() || result.is_some() || d.variadic).then_some(FloatTypes {
+    (params.iter().any(Option::is_some) || result.is_some() || d.variadic).then_some(FloatTypes {
         params,
         result,
         variadic: d.variadic,
@@ -235,9 +237,15 @@ mod tests {
     #[test]
     fn floating_point_types() {
         let sqrt = float_types("sqrt").unwrap();
-        assert_eq!((sqrt.params, sqrt.result), (vec!["double"], Some("double")));
+        assert_eq!(
+            (sqrt.params, sqrt.result),
+            (vec![Some("double")], Some("double"))
+        );
         let ldexp = float_types("ldexpf").unwrap();
-        assert_eq!((ldexp.params, ldexp.result), (vec!["float"], Some("float")));
+        assert_eq!(
+            (ldexp.params, ldexp.result),
+            (vec![Some("float"), None], Some("float"))
+        );
         // variadic: the fortified versions too, which -O1 and up call in place of `printf`
         for name in ["printf", "__printf_chk", "__snprintf_chk"] {
             assert!(float_types(name).unwrap().variadic, "{name}");

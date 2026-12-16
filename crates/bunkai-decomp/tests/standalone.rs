@@ -107,3 +107,22 @@ define i64 @raw() {
     assert!(out.contains("extern char bytes;"), "{out}");
     assert!(out.contains("*(int32_t *)&bytes"), "{out}");
 }
+
+#[test]
+fn a_float_extended_for_a_library_function_stays_a_float() {
+    let out = standalone(
+        r#"
+declare double @fabs(double)
+define float @g(float %arg_xmm0) {
+entry:
+  %t8 = fpext float %arg_xmm0 to double
+  %t20 = call double @fabs(double %t8)
+  %t27 = fptrunc double %t20 to float
+  ret float %t27
+}
+"#,
+    );
+    // `fabs` takes a `double`, but the parameter is the `float` it is made from
+    assert!(out.contains("float g(float xmm0)"), "{out}");
+    assert!(out.contains("fabs((double)xmm0)"), "{out}");
+}
