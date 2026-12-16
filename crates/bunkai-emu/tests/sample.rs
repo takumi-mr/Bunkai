@@ -96,3 +96,12 @@ fn check_usage(name: &str, arch: &str, arg: usize) {
 fn rv64_main() {
     check_usage("hello_rv64", "riscv64", 10)
 }
+
+#[test]
+fn arm64_fib() {
+    check_fib("hello_arm64", "arm64", 0, 30)
+}
+#[test]
+fn arm64_main() {
+    check_usage("hello_arm64", "arm64", 0)
+}

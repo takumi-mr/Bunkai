@@ -184,10 +184,25 @@ fn the_emulator_watches_memory_and_takes_edits() {
 }
 
 #[test]
+fn the_emulator_runs_64_bit_elf_functions() {
+    for (file, arg) in [("hello_arm64.elf", "x0"), ("hello_rv64.elf", "a0")] {
+        let mut s = server(file, Options::default());
+        ok(&mut s, "emu_start", json!({"entry":"fib"}));
+        ok(
+            &mut s,
+            "emu_write",
+            json!({"id":"emu1","register":arg,"value":"0xa"}),
+        );
+        let t = ok(&mut s, "emu_run", json!({"id":"emu1","until":"0"}));
+        assert!(t.contains(&format!("{arg}=0x37")), "{file}: {t}");
+    }
+}
+
+#[test]
 fn the_emulator_refuses_other_architectures() {
-    let mut s = server("hello_arm64.elf", Options::default());
+    let mut s = server("hello_mips.elf", Options::default());
     let (t, err) = call(&mut s, "emu_start", json!({}));
-    assert!(err && t.contains("does not run arm64"), "{t}");
+    assert!(err && t.contains("does not run mips"), "{t}");
 }
 
 #[test]
