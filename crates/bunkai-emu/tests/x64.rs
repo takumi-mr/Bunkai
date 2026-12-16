@@ -561,3 +561,62 @@ fn x87_sincos_stack_and_range_flag() {
     assert_eq!(m.cpu().reg(82), huge);
     assert_ne!(m.cpu().reg(92) & 1024, 0);
 }
+
+#[test]
+fn group_instructions_and_sign_extension() {
+    // movsxd rax,ebx; neg rax; inc rax; not rax; test eax,1; push -2; pop rcx
+    let mut m = machine(&[
+        0x48, 0x63, 0xc3, 0x48, 0xf7, 0xd8, 0x48, 0xff, 0xc0, 0x48, 0xf7, 0xd0, 0xf7, 0xc0, 1, 0,
+        0, 0, 0x6a, 0xfe, 0x59,
+    ]);
+    m.cpu_mut().set_reg(3, 0xffff_fffb);
+    assert_eq!(m.run(7), Stop::Limit);
+    assert_eq!(m.cpu().reg(0), !6u64);
+    assert_eq!(m.cpu().reg(1), -2i64 as u64);
+}
+
+#[test]
+fn a_thread_local_read_uses_the_fs_base() {
+    // mov rax, fs:[0x28]; lea rcx, fs:[0x28]
+    let mut m = machine(&[
+        0x64, 0x48, 0x8b, 0x04, 0x25, 0x28, 0, 0, 0, 0x64, 0x48, 0x8d, 0x0c, 0x25, 0x28, 0, 0, 0,
+    ]);
+    m.mem.load(0x200 + 0x28, &7u64.to_le_bytes()).unwrap();
+    m.cpu_mut().set_reg(93, 0x200);
+    assert_eq!(m.run(2), Stop::Limit);
+    assert_eq!(m.cpu().reg(0), 7);
+    // LEA computes the offset, not the linear address
+    assert_eq!(m.cpu().reg(1), 0x28);
+}
+
+#[test]
+fn rep_runs_one_element_per_step_and_rewinds() {
+    // rep stosb; int3
+    let mut m = machine(&[0xf3, 0xaa, 0xcc]);
+    m.set_history(10);
+    m.cpu_mut().set_reg(0, 0x41);
+    m.cpu_mut().set_reg(1, 3);
+    m.cpu_mut().set_reg(7, 0x100);
+    assert_eq!(m.run(2), Stop::Limit);
+    assert_eq!((m.cpu().pc(), m.cpu().reg(1)), (0, 1));
+    assert_eq!(m.run(10), Stop::Trap);
+    assert_eq!(m.mem.peek(0x100, 4), b"AAA\0");
+    m.back(10);
+    assert_eq!(m.mem.peek(0x100, 4), [0; 4]);
+    assert_eq!(m.cpu().reg(1), 3);
+}
+
+#[test]
+fn integer_simd_moves_unpacks_and_masks() {
+    // movd xmm0,eax; punpcklbw xmm0,xmm0; pshufd xmm0,xmm0,0; pmovmskb ecx,xmm0; rep ret
+    let mut m = machine(&[
+        0x66, 0x0f, 0x6e, 0xc0, 0x66, 0x0f, 0x60, 0xc0, 0x66, 0x0f, 0x70, 0xc0, 0, 0x66, 0x0f,
+        0xd7, 0xc8, 0xf3, 0xc3,
+    ]);
+    m.mem.load(4096 - 8, &0x800u64.to_le_bytes()).unwrap();
+    m.cpu_mut().set_reg(4, 4096 - 8);
+    m.cpu_mut().set_reg(0, 0x0180);
+    assert_eq!(m.run(5), Stop::Limit);
+    assert_eq!(m.cpu().pc(), 0x800);
+    assert_eq!(m.cpu().reg(1), 0x3333);
+}

@@ -1,6 +1,8 @@
 //! Long-mode integer and SSE subset. Decode only bytes needed by the current instruction.
 mod avx;
+mod general;
 mod packed;
+mod simd;
 mod x87;
 use crate::vector::{self, Op};
 use crate::{Cpu, Fault, Flow, Memory, Trap};
@@ -12,6 +14,9 @@ pub(crate) struct X64 {
     mxcsr: u64,
     fpu: x87::Stack,
     upper: [u128; 16],
+    /// bases of the FS and GS segments (thread-local storage)
+    fs: u64,
+    gs: u64,
     pc: u64,
 }
 const SP: usize = 4;
@@ -28,6 +33,11 @@ struct Decoder {
     prefix: u8,
     rex: u8,
     op: u8,
+    /// 66 before the opcode: 16-bit operands, also when F2 / F3 is the mandatory prefix
+    word: bool,
+    /// the segment override (0x64 or 0x65) and, once known, its base
+    segment_prefix: u8,
+    segment: u64,
 }
 fn mask(size: usize) -> u64 {
     u64::MAX >> (64 - size * 8)
@@ -50,11 +60,25 @@ impl Decoder {
             prefix: 0,
             rex: 0,
             op: 0,
+            word: false,
+            segment_prefix: 0,
+            segment: 0,
         };
         let mut b = d.byte(mem)?;
-        if matches!(b, 0x66 | 0xf2 | 0xf3) {
-            d.prefix = b;
+        // An instruction is at most 15 bytes long. LOCK changes nothing on one hart,
+        // and the other segment overrides have a base of zero in long mode.
+        for _ in 0..14 {
+            match b {
+                0x66 => d.word = true,
+                0xf2 | 0xf3 => d.prefix = b,
+                0x64 | 0x65 => d.segment_prefix = b,
+                0x26 | 0x2e | 0x36 | 0x3e | 0xf0 => {}
+                _ => break,
+            }
             b = d.byte(mem)?;
+        }
+        if d.prefix == 0 && d.word {
+            d.prefix = 0x66;
         }
         d.op = if (0x40..=0x4f).contains(&b) {
             d.rex = b;
@@ -69,6 +93,11 @@ impl Decoder {
         mem.fetch(self.next, &mut b)?;
         self.next = self.next.wrapping_add(N as u64);
         Ok(b)
+    }
+    fn peek(&self, mem: &Memory) -> Result<u8, Trap> {
+        let mut b = [0];
+        mem.fetch(self.next, &mut b)?;
+        Ok(b[0])
     }
     fn byte(&mut self, mem: &Memory) -> Result<u8, Trap> {
         Ok(self.bytes::<1>(mem)?[0])
@@ -123,7 +152,10 @@ impl Decoder {
         if mode == 0 && rm == 5 {
             let off = self.disp(mem)?;
             return Ok(Operand::Addr(
-                self.next.wrapping_add(tail).wrapping_add(off),
+                self.next
+                    .wrapping_add(tail)
+                    .wrapping_add(off)
+                    .wrapping_add(self.segment),
             ));
         }
         let base = if rm == 4 {
@@ -144,7 +176,9 @@ impl Decoder {
             2 => self.disp(mem)?,
             _ => 0,
         };
-        Ok(Operand::Addr(base.wrapping_add(off)))
+        Ok(Operand::Addr(
+            base.wrapping_add(off).wrapping_add(self.segment),
+        ))
     }
 }
 fn binary(op: u8, a: u128, b: u128, bits: usize, width: usize) -> u128 {
@@ -598,10 +632,16 @@ impl Cpu for X64 {
             "x87_depth",
             "x87_control",
             "x87_status",
+            "fs_base",
+            "gs_base",
         ]
     }
     fn reg(&self, i: usize) -> u64 {
-        if i == 91 {
+        if i == 93 {
+            self.fs
+        } else if i == 94 {
+            self.gs
+        } else if i == 91 {
             self.fpu.control as u64
         } else if i == 92 {
             self.fpu.status_word() as u64
@@ -620,7 +660,11 @@ impl Cpu for X64 {
         }
     }
     fn set_reg(&mut self, i: usize, v: u64) {
-        if i == 91 {
+        if i == 93 {
+            self.fs = v
+        } else if i == 94 {
+            self.gs = v
+        } else if i == 91 {
             self.fpu.control = v as u16
         } else if i == 92 {
             self.fpu.status = v as u16 & !0x3800
@@ -650,6 +694,7 @@ impl Cpu for X64 {
         self.xmm = [0; 16];
         self.mxcsr = 0x1f80;
         self.upper.fill(0);
+        (self.fs, self.gs) = (0, 0);
         self.fpu = x87::Stack::default();
         self.r[SP] = sp;
         self.r[FLAGS] = 2;
@@ -662,11 +707,21 @@ impl Cpu for X64 {
         match opcode {
             0xe8 => Flow::Call,
             0xff if d.byte(mem).is_ok_and(|m| m & 56 == 16) => Flow::Call,
-            0xc3 => Flow::Return,
+            0xc2 | 0xc3 => Flow::Return,
             _ => Flow::Other,
         }
     }
     fn syscall(&mut self, mem: &mut Memory, out: &mut Vec<u8>) -> Result<Option<i64>, Fault> {
+        // arch_prctl(ARCH_SET_GS / ARCH_SET_FS): where thread-local storage is
+        if self.r[0] == 158 && matches!(self.r[7], 0x1001 | 0x1002) {
+            if self.r[7] == 0x1001 {
+                self.gs = self.r[6];
+            } else {
+                self.fs = self.r[6];
+            }
+            self.r[0] = 0;
+            return Ok(None);
+        }
         let n = match self.r[0] {
             0 => 63,
             1 => 64,
@@ -680,9 +735,14 @@ impl Cpu for X64 {
     }
     fn step(&mut self, mem: &mut Memory) -> Result<(), Trap> {
         let mut d = Decoder::new(self.pc, mem)?;
+        d.segment = match d.segment_prefix {
+            0x64 => self.fs,
+            0x65 => self.gs,
+            _ => 0,
+        };
         let size = if d.rex & 8 != 0 {
             8
-        } else if d.prefix == 0x66 {
+        } else if d.word {
             2
         } else {
             4
@@ -697,7 +757,58 @@ impl Cpu for X64 {
             0xd8..=0xdf if d.prefix == 0 => self.x87(mem, &mut d)?,
             0xc4 | 0xc5 if d.prefix == 0 && d.rex == 0 => self.avx(mem, &mut d)?,
             0x90 if d.rex & 1 == 0 => {}
-            _ if matches!(d.prefix, 0xf2 | 0xf3) && op != 0x0f => return Err(bad),
+            0xa4..=0xa7 | 0xaa..=0xaf => self.string(mem, &mut d, size)?,
+            // `rep ret` and the MPX `bnd` forms of branches do what the plain ones do
+            _ if matches!(d.prefix, 0xf2 | 0xf3)
+                && !matches!(op, 0x0f | 0xc2 | 0xc3 | 0xe8 | 0xe9 | 0xff) =>
+            {
+                return Err(bad);
+            }
+            0x90..=0x97 => {
+                let (a, b) = (self.r[0], self.r[reg]);
+                self.write(mem, Operand::Reg(0), size, b)?;
+                self.write(mem, Operand::Reg(reg), size, a)?;
+            }
+            0x86 | 0x87 => self.exchange(mem, &mut d, op, size)?,
+            0x63 => {
+                let mr = d.byte(mem)?;
+                let dst = (mr >> 3 & 7 | (d.rex & 4) << 1) as usize;
+                let len = size.min(4);
+                let src = d.sized_operand(mem, &self.r, mr, 0, len)?;
+                let v = self.read(mem, &src, len)?;
+                self.write(mem, Operand::Reg(dst), size, signed(v, len) as u64)?;
+            }
+            0x68 | 0x6a if !d.word => {
+                let len = if op == 0x6a { 1 } else { 4 };
+                let v = d.immediate(mem, len)?;
+                self.push(mem, signed(v, len) as u64)?;
+            }
+            0x8f if !d.word => {
+                let mr = d.byte(mem)?;
+                if mr & 0x38 != 0 {
+                    return Err(bad);
+                }
+                let v = self.read(mem, &Operand::Addr(self.r[SP]), 8)?;
+                // an address based on rsp is computed after the increment
+                self.r[SP] = self.r[SP].wrapping_add(8);
+                let dst = d.operand(mem, &self.r, mr, 0)?;
+                self.write(mem, dst, 8, v)?;
+            }
+            0x9c if !d.word => self.push(mem, self.r[FLAGS])?,
+            0x9d if !d.word => {
+                let v = self.read(mem, &Operand::Addr(self.r[SP]), 8)?;
+                self.r[SP] = self.r[SP].wrapping_add(8);
+                let kept = CF | PF | AF | ZF | SF | OF | general::DF;
+                self.r[FLAGS] = v & kept | 2;
+            }
+            0xfc => self.r[FLAGS] &= !general::DF,
+            0xfd => self.r[FLAGS] |= general::DF,
+            0xc2 => {
+                let extra = u16::from_le_bytes(d.bytes(mem)?);
+                let v = self.read(mem, &Operand::Addr(self.r[SP]), 8)?;
+                self.r[SP] = self.r[SP].wrapping_add(8 + u64::from(extra));
+                d.next = v;
+            }
             0xf8 => self.r[FLAGS] &= !CF,
             0xf9 => self.r[FLAGS] |= CF,
             0xf5 => self.r[FLAGS] ^= CF,
@@ -707,6 +818,31 @@ impl Cpu for X64 {
             }
             0x0f => match d.byte(mem)? {
                 0xc2 => self.sse_compare(mem, &mut d)?,
+                code if Self::is_simd(code, d.prefix) => self.simd(mem, &mut d, code)?,
+                // prefetches, hint NOPs and the multi-byte NOP: only the length matters
+                0x0d | 0x18..=0x1f => {
+                    let mr = d.byte(mem)?;
+                    d.operand(mem, &self.r, mr, 0)?;
+                }
+                // LFENCE, MFENCE, SFENCE order nothing on one hart
+                0xae if d.prefix == 0 && d.peek(mem)? >= 0xe8 => {
+                    d.byte(mem)?;
+                }
+                code @ (0xbc | 0xbd) if d.prefix != 0xf2 => {
+                    self.bit_scan(mem, &mut d, code, size)?
+                }
+                0xb8 if d.prefix == 0xf3 => self.bit_scan(mem, &mut d, 0xb8, size)?,
+                code @ (0xb0 | 0xb1 | 0xc0 | 0xc1) if !matches!(d.prefix, 0xf2 | 0xf3) => {
+                    self.exchange(mem, &mut d, code, size)?
+                }
+                code @ 0xc8..=0xcf if !d.word => {
+                    let i = d.base(code);
+                    self.r[i] = if size == 8 {
+                        self.r[i].swap_bytes()
+                    } else {
+                        (self.r[i] as u32).swap_bytes().into()
+                    };
+                }
                 code @ (0x5a | 0x5b | 0xe6) if code != 0x5a || matches!(d.prefix, 0 | 0x66) => {
                     let pp = match d.prefix {
                         0 => 0,
@@ -739,7 +875,6 @@ impl Cpu for X64 {
                         _ => return Err(bad),
                     }
                 }
-                0x1e if d.prefix == 0xf3 && d.rex == 0 && d.byte(mem)? == 0xfa => {}
                 code @ (0x10 | 0x11 | 0x28 | 0x29 | 0x54..=0x59 | 0x5c | 0x5e) => {
                     self.sse(mem, &mut d, code)?
                 }
@@ -891,17 +1026,8 @@ impl Cpu for X64 {
                 let v = self.product(a, imm, size, true);
                 self.write(mem, Operand::Reg(dst), size, v as u64)?;
             }
-            0xf6 | 0xf7 => {
-                let mr = d.byte(mem)?;
-                let kind = mr >> 3 & 7;
-                if kind < 4 {
-                    return Err(bad);
-                }
-                let size = if op == 0xf6 { 1 } else { size };
-                let src = d.sized_operand(mem, &self.r, mr, 0, size)?;
-                let b = self.read(mem, &src, size)?;
-                self.implicit_pair(mem, kind, size, b)?;
-            }
+            0xf6 | 0xf7 => self.group3(mem, &mut d, size)?,
+            0xfe | 0xff => self.group5(mem, &mut d, size)?,
             0xc0 | 0xc1 | 0xd0..=0xd3 => {
                 let mr = d.byte(mem)?;
                 let size = if op & 1 == 0 { 1 } else { size };
@@ -938,7 +1064,6 @@ impl Cpu for X64 {
             | 0x8d
             | 0xc6
             | 0xc7
-            | 0xff
             | 0x80
             | 0x81
             | 0x83..=0x85
@@ -966,7 +1091,7 @@ impl Cpu for X64 {
                         let Operand::Addr(a) = rm else {
                             return Err(bad);
                         };
-                        self.write(mem, Operand::Reg(i), size, a)?
+                        self.write(mem, Operand::Reg(i), size, a.wrapping_sub(d.segment))?
                     }
                     0x88 | 0x89 => {
                         let v = self.read(mem, &other, size)?;
@@ -980,14 +1105,7 @@ impl Cpu for X64 {
                         let v = d.immediate(mem, size)?;
                         self.write(mem, rm, size, v)?
                     }
-                    0xff if matches!(ext, 2 | 4) => {
-                        let target = self.read(mem, &rm, 8)?;
-                        if ext == 2 {
-                            self.push(mem, d.next)?;
-                        }
-                        d.next = target;
-                    }
-                    0xc6 | 0xc7 | 0xff => return Err(bad),
+                    0xc6 | 0xc7 => return Err(bad),
                     _ => {
                         let kind = match op {
                             0x80 | 0x81 | 0x83 => ext,
