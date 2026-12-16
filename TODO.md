@@ -212,7 +212,7 @@
 - [ ] 🟢 デコンパイル表示への反映（実行時のレジスタ値を変数の横に出す）
 - [ ] 🟡 関数単位の動的解析（[ADR-0052](docs/adr/0052-explore-hybrid-static-and-dynamic-analysis-of-functions.md)）の続き。`Machine::call` と MCP の `emu_call` で 1 関数を呼び、間接分岐の行き先を観測できる
   - [ ] 外部呼び出しの続き（[ADR-0057](docs/adr/0057-run-models-of-library-functions-at-the-import-slots.md)）：浮動小数点のモデル（`sqrt`、`printf` の `%f`）、`qsort` などの関数、ファイルの隣のライブラリ（`libgreet.so` など）を読み込んで実コードを動かすこと。ヒープの境界検査（`malloc` の隣のブロックへのはみ出し）。GUI のエミュレータへの import の束縛（API の `Image` に import を足す）
-  - [ ] 観測した分岐先を CFG にヒントとして足す（保存形式と表示を決める）。CLI / GUI の入口
+  - [ ] 観測した分岐先（[ADR-0058](docs/adr/0058-keep-observed-jump-targets-as-hints-in-the-project.md)）の続き：デコンパイル結果への反映（解決できない間接ジャンプへの注記）、GUI と CLI からの記録、行き先ごとの回数
   - [ ] リフト済みの IR のインタプリタ（CPU モデルのないアーキテクチャと、リフトの不具合の切り分け）
   - [ ] エミュレータをリフタの検証の正解側に使う前に、実機との差分テストを用意する
   - 申し送り：`emu_call` の引数は整数とポインタだけ（浮動小数点と構造体の値渡しはない）。ARM64 の TLS（`tpidr_el0`）と PAC / BTI の命令は未対応

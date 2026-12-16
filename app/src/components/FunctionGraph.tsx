@@ -2,13 +2,13 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { edgeKey, edgePath, layoutGraph } from "../graph/layout";
 import { usePanZoom } from "../graph/usePanZoom";
-import { displayComment, operandText } from "../insn";
+import { displayComment, observedText, operandText } from "../insn";
 import { useStore } from "../store";
 import type { Block } from "../types";
 import { textWidth } from "../util";
 
 const FONT = '11.5px ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace';
-const COLORS = { t: "var(--green)", f: "var(--red)", u: "var(--blue)", x: "var(--yellow)" } as const;
+const COLORS = { t: "var(--green)", f: "var(--red)", u: "var(--blue)", x: "var(--yellow)", o: "var(--ucm)" } as const;
 
 export function FunctionGraph() {
   const { t } = useTranslation();
@@ -19,7 +19,8 @@ export function FunctionGraph() {
     const nodes = func.blocks.map((b: Block) => {
       const head = (b.start === func.addr ? func.name : b.insns[0].lbl || "loc_" + b.start.slice(2)) + ":";
       const lines = b.insns.map(i => {
-        const c = i.c ? "  ; " + i.c : displayComment(i, func) ? "  ; " + displayComment(i, func) : "";
+        const note = [displayComment(i, func), observedText(i, t)].filter(Boolean).join("  ");
+        const c = i.c ? "  ; " + i.c : note ? "  ; " + note : "";
         return `${i.a.slice(2)}  ${i.m.padEnd(7)} ${operandText(i, func)}${c}`;
       });
       const w = Math.min(textWidth([head, ...lines], FONT) + 20, 900);
@@ -29,7 +30,7 @@ export function FunctionGraph() {
       [...b.succs, ...b.handlers].map(s => [b.start, s] as [string, string]),
     );
     return { nodes, edges, layout: layoutGraph(nodes, edges, func.addr) };
-  }, [func]);
+  }, [func, t]);
 
   const pz = usePanZoom(() => {
     const el = document.querySelector(".graphwrap");
@@ -64,29 +65,51 @@ export function FunctionGraph() {
           </defs>
           {func.blocks.flatMap(b => {
             const a = byId.get(b.start)!;
-            return [...b.succs, ...b.handlers].map((s, idx) => {
+            const seen = b.observed.map(s => {
               const t = byId.get(s);
-              const caught = idx >= b.succs.length;
               if (!t) return null;
-              const cond = !caught && b.succs.length === 2;
-              const kind = caught ? "x" : cond ? (idx === 0 ? "t" : "f") : "u";
-              const x1 = X.get(a.id)! + a.w / 2 + (cond ? (idx === 0 ? -10 : 10) : 0),
+              const x1 = X.get(a.id)! + a.w / 2,
                 y1 = Y.get(a.id)! + a.h;
               const x2 = X.get(t.id)! + t.w / 2,
                 y2 = Y.get(t.id)!;
-              const isBack = back.has(edgeKey(a.id, t.id)) || y2 <= y1;
               return (
                 <path
-                  key={a.id + s + idx}
-                  d={edgePath(x1, y1, x2, y2, isBack)}
+                  key={"o" + a.id + s}
+                  d={edgePath(x1, y1, x2, y2, y2 <= y1)}
                   fill="none"
-                  stroke={COLORS[kind]}
+                  stroke={COLORS.o}
                   strokeWidth={1.5}
-                  strokeDasharray={caught ? "5 4" : undefined}
-                  markerEnd={`url(#ar-${kind})`}
+                  strokeDasharray="2 4"
+                  markerEnd="url(#ar-o)"
                 />
               );
             });
+            return [
+              ...seen,
+              ...[...b.succs, ...b.handlers].map((s, idx) => {
+                const t = byId.get(s);
+                const caught = idx >= b.succs.length;
+                if (!t) return null;
+                const cond = !caught && b.succs.length === 2;
+                const kind = caught ? "x" : cond ? (idx === 0 ? "t" : "f") : "u";
+                const x1 = X.get(a.id)! + a.w / 2 + (cond ? (idx === 0 ? -10 : 10) : 0),
+                  y1 = Y.get(a.id)! + a.h;
+                const x2 = X.get(t.id)! + t.w / 2,
+                  y2 = Y.get(t.id)!;
+                const isBack = back.has(edgeKey(a.id, t.id)) || y2 <= y1;
+                return (
+                  <path
+                    key={a.id + s + idx}
+                    d={edgePath(x1, y1, x2, y2, isBack)}
+                    fill="none"
+                    stroke={COLORS[kind]}
+                    strokeWidth={1.5}
+                    strokeDasharray={caught ? "5 4" : undefined}
+                    markerEnd={`url(#ar-${kind})`}
+                  />
+                );
+              }),
+            ];
           })}
         </svg>
         {g.nodes.map(n => (

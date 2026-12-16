@@ -518,6 +518,30 @@ fn place(s: &Server, addr: u64) -> String {
     }
 }
 
+/// The observed targets of indirect jumps and calls that runs of the emulator left in the project, or
+/// forget them.
+pub(crate) fn observed_targets(s: &mut Server, a: &Args) -> Result<String, String> {
+    let at = match a.opt("function") {
+        Some(q) => Some(format!("0x{:x}", s.resolve(q)?)),
+        None => None,
+    };
+    let at = at.as_deref();
+    if a.flag("clear", false) {
+        let n = s.service.clear_observed(at).map_err(|e| e.message)?;
+        return Ok(format!("forgot the observed targets of {n} instructions"));
+    }
+    let all = s.service.observed(at).map_err(|e| e.message)?;
+    if all.is_empty() {
+        return Ok("no observed targets".into());
+    }
+    let mut o = String::from("observed in runs of the emulator (hints, not proof):\n");
+    for (site, to) in all {
+        let to: Vec<String> = to.iter().map(|&t| place(s, t)).collect();
+        let _ = writeln!(o, "  {} -> {}", place(s, site), to.join(", "));
+    }
+    Ok(o)
+}
+
 pub(crate) fn emu_call(s: &mut Server, a: &Args) -> Result<String, String> {
     let function = s.resolve(a.str("function")?)?;
     let windows = match a.opt("abi") {
@@ -581,6 +605,22 @@ pub(crate) fn emu_call(s: &mut Server, a: &Args) -> Result<String, String> {
                 .collect();
             let _ = writeln!(o, "  {} -> {}", place(s, *from), to.join(", "));
         }
+    }
+    if a.flag("record", false) {
+        // targets that are models of library functions are the import, not a hint
+        let edges: Vec<(u64, u64)> = call
+            .trace
+            .indirect
+            .iter()
+            .flat_map(|(from, to)| to.iter().map(move |t| (*from, *t)))
+            .filter(|(_, t)| m.import_at(*t).is_none())
+            .collect();
+        let r = s.service.record_observed(&edges).map_err(|e| e.message)?;
+        let _ = writeln!(
+            o,
+            "recorded {} observed targets as hints ({} ignored: not in code, or not an indirect jump of a function)",
+            r.added, r.ignored
+        );
     }
     if !call.trace.imports.is_empty() {
         o.push_str("library functions called (run as models):\n");

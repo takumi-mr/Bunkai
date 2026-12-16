@@ -726,6 +726,11 @@ export interface components {
             /** @description where an exception raised in the block continues */
             handlers: string[];
             insns: components["schemas"]["Insn"][];
+            /**
+             * @description Blocks of the function that an indirect jump in this block went to in a run of the
+             *     emulator, and that are not in `succs`. A hint, not a proof.
+             */
+            observed: string[];
             start: string;
             succs: string[];
         };
@@ -929,6 +934,8 @@ export interface components {
             m: string;
             /** @description operands */
             o: string;
+            /** @description where this indirect jump or call went in runs of the emulator (a hint, not a proof) */
+            ob: components["schemas"]["NamedAddr"][];
             /** @description branch / call target */
             t: string | null;
             /** @description name of the target */

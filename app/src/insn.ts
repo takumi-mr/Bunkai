@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next";
 import type { Func, Insn } from "./types";
 
 /** Name shown for a branch/call target: symbol, user label, or loc_xxx inside the function. */
@@ -23,6 +24,12 @@ export function operandText(ins: Insn, f: Func | null): string {
   const tn = targetName(ins, f);
   if (!ins.t || !tn) return ins.o;
   return ins.o.replace(new RegExp("#?" + ins.t, "i"), tn);
+}
+
+/** Where this indirect jump or call went in runs of the emulator (a hint, not a proof). */
+export function observedText(ins: Insn, t: TFunction): string {
+  if (!ins.ob.length) return "";
+  return t("insn.observed", { targets: ins.ob.map(n => n.name ?? n.addr).join(", ") });
 }
 
 export function findInsn(f: Func | null, addr: string | null): Insn | null {

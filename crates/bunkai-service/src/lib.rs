@@ -2,7 +2,7 @@
 //! mode) and the Tauri desktop app. Every call returns JSON so both transports
 //! hand the same payloads to the React UI.
 
-use bunkai_core::{Arch, Binary, Function, LoadOptions, Program};
+use bunkai_core::{Arch, Binary, Flow, Function, LoadOptions, Program};
 use bunkai_decomp::structs;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -349,6 +349,10 @@ pub struct Annotations {
     /// the edits were made; made again when the file is opened
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub function_edits: Vec<(u64, bool)>,
+    /// where indirect jumps and calls went in runs of the emulator: instruction -> targets.
+    /// Hints that the CFG and the listing show as observed, never as proof (ADR-0052).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub observed: BTreeMap<u64, BTreeSet<u64>>,
 }
 
 pub struct Session {
@@ -925,6 +929,19 @@ impl Service {
                     start: h(b.start),
                     end: h(b.end),
                     succs: b.succs.iter().map(|x| h(*x)).collect(),
+                    // where an indirect jump of the block went in a run, to blocks of this
+                    // function that the analysis does not list as successors
+                    observed: b
+                        .insns
+                        .iter()
+                        .filter(|i| i.flow == Flow::IndirectJump)
+                        .filter_map(|i| s.ann.observed.get(&i.addr))
+                        .flatten()
+                        .filter(|t| {
+                            f.blocks.iter().any(|x| x.start == **t) && !b.succs.contains(*t)
+                        })
+                        .map(|t| h(*t))
+                        .collect(),
                     handlers: b.handlers.iter().map(|x| h(*x)).collect(),
                     insns: b
                         .insns
@@ -945,6 +962,12 @@ impl Service {
                                 None
                             },
                             ac: s.prog.auto_comment_with(i, &name_of),
+                            ob: s
+                                .ann
+                                .observed
+                                .get(&i.addr)
+                                .map(|to| to.iter().map(|t| named(*t)).collect())
+                                .unwrap_or_default(),
                             c: s.ann.comments.get(&i.addr).cloned(),
                             x: s.prog.xrefs_to.get(&i.addr).map(|v| v.len()).unwrap_or(0),
                         })
@@ -1143,6 +1166,79 @@ impl Service {
                 .iter()
                 .map(|i| (i.name.clone(), i.slot, i.stub))
                 .collect())
+        })
+    }
+
+    /// Keeps where indirect jumps and calls went in a run of the emulator, as `(instruction,
+    /// target)`. An instruction that is not an indirect jump or call of a function, and a
+    /// target that is not in executable memory, are ignored: they are no use as a hint.
+    pub fn record_observed(&self, edges: &[(u64, u64)]) -> Result<ObservedSummary> {
+        /// Targets kept for one instruction, so that a run in a loop cannot fill the project.
+        const PER_SITE: usize = 256;
+        self.write(|s| {
+            let (mut added, mut ignored) = (0, 0);
+            for &(site, target) in edges {
+                let indirect = s.prog.function_containing(site).is_some_and(|f| {
+                    f.blocks.iter().flat_map(|b| &b.insns).any(|i| {
+                        i.addr == site && matches!(i.flow, Flow::IndirectJump | Flow::IndirectCall)
+                    })
+                });
+                let executable =
+                    s.prog.bin.sections.iter().any(|x| {
+                        x.exec && (x.addr..x.addr.saturating_add(x.size)).contains(&target)
+                    });
+                let known = s.ann.observed.entry(site).or_default();
+                if indirect && executable && (known.contains(&target) || known.len() < PER_SITE) {
+                    added += usize::from(known.insert(target));
+                } else {
+                    ignored += 1;
+                }
+            }
+            s.ann.observed.retain(|_, t| !t.is_empty());
+            s.save()?;
+            Ok(ObservedSummary { added, ignored })
+        })
+    }
+
+    /// The observed targets, of the function that contains `at` or of all.
+    pub fn observed(&self, at: Option<&str>) -> Result<Vec<(u64, Vec<u64>)>> {
+        let within = at.map(addr).transpose()?;
+        self.read(|s| {
+            let range = match within {
+                Some(a) => {
+                    let f = s
+                        .prog
+                        .function_containing(a)
+                        .ok_or_else(|| Error::not_found(format!("no function at 0x{a:x}")))?;
+                    Some(f.addr..f.addr.saturating_add(f.size.max(1)))
+                }
+                None => None,
+            };
+            Ok(s.ann
+                .observed
+                .iter()
+                .filter(|(site, _)| {
+                    range.as_ref().is_none_or(|r| {
+                        s.prog
+                            .function_containing(**site)
+                            .is_some_and(|f| r.contains(&f.addr))
+                    })
+                })
+                .map(|(site, to)| (*site, to.iter().copied().collect()))
+                .collect())
+        })
+    }
+
+    /// Forgets the observed targets of the function that contains `at`, or of all. Returns how many
+    /// instructions had some.
+    pub fn clear_observed(&self, at: Option<&str>) -> Result<usize> {
+        let sites: Vec<u64> = self.observed(at)?.into_iter().map(|(a, _)| a).collect();
+        self.write(|s| {
+            for site in &sites {
+                s.ann.observed.remove(site);
+            }
+            s.save()?;
+            Ok(sites.len())
         })
     }
 

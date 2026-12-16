@@ -2,7 +2,7 @@
 
 use crate::emu::{
     emu_back, emu_breakpoint, emu_call, emu_close, emu_read_memory, emu_run, emu_start, emu_status,
-    emu_step, emu_watchpoint, emu_write,
+    emu_step, emu_watchpoint, emu_write, observed_targets,
 };
 use crate::policy::ToolInfo;
 use crate::{DebugSession, Options, Server};
@@ -337,7 +337,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "emu_call",
         title: "Call a function in the emulator",
-        desc: "Run one function on given arguments in the sandbox, on a fresh copy of the program: returns the result, why it stopped, where indirect jumps and calls went, and the argument buffers afterwards. Calls to library functions (strlen, memcpy, malloc, printf, ...) run models on the host; a function without a model stops the run.",
+        desc: "Run one function on given arguments in the sandbox, on a fresh copy of the program (`record` keeps where indirect jumps went as hints in the project): returns the result, why it stopped, where indirect jumps and calls went, and the argument buffers afterwards. Calls to library functions (strlen, memcpy, malloc, printf, ...) run models on the host; a function without a model stops the run.",
         params: &[
             ("function", "string", "address or symbol", true),
             (
@@ -358,11 +358,35 @@ const TOOLS: &[Tool] = &[
                 "instructions (default 1000000, max 50000000)",
                 false,
             ),
+            (
+                "record",
+                "boolean",
+                "keep where the indirect jumps and calls went in the project, as hints on the CFG and the listing (default false)",
+                false,
+            ),
         ],
         hw: false,
-        read_only: true,
+        read_only: false,
         destructive: false,
         run: emu_call,
+    },
+    Tool {
+        name: "observed_targets",
+        title: "Observed jump targets",
+        desc: "List where indirect jumps and calls went in recorded emulator runs (hints, not proof), or forget them.",
+        params: &[
+            (
+                "function",
+                "string",
+                "only this function (address or symbol)",
+                false,
+            ),
+            ("clear", "boolean", "forget them instead of listing", false),
+        ],
+        hw: false,
+        read_only: false,
+        destructive: true,
+        run: observed_targets,
     },
     Tool {
         name: "emu_start",
