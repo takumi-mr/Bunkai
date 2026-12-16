@@ -374,3 +374,45 @@ fn x87_stack_alias_and_reset() {
     m.run(1);
     assert_eq!(m.cpu().reg(90), 0);
 }
+
+#[test]
+fn bit_string_negative_offsets_and_undo() {
+    // bts [rax],rcx; btr [rax],rcx; btc [rax],rcx; bt [rax],rcx
+    let mut m = machine(&[
+        0x48, 15, 0xab, 8, 0x48, 15, 0xb3, 8, 0x48, 15, 0xbb, 8, 0x48, 15, 0xa3, 8,
+    ]);
+    m.cpu_mut().set_reg(0, 136);
+    m.cpu_mut().set_reg(1, u64::MAX);
+    m.set_history(4);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.mem.peek(135, 2), [128, 0]);
+    m.run(1);
+    assert_eq!(m.mem.peek(135, 1), [0]);
+    assert_eq!(m.cpu().reg(16) & 1, 1);
+    m.run(2);
+    assert_eq!(m.cpu().reg(16) & 1, 1);
+    m.back(4);
+    assert_eq!(m.mem.peek(135, 1), [0]);
+    assert_eq!(m.cpu().reg(16), 2);
+}
+#[test]
+fn bit_immediate_and_condition_destinations() {
+    // bt eax,33; setc ah; cmovc edx,eax; cmovnc esi,eax
+    let mut m = machine(&[
+        15, 0xba, 0xe0, 33, 15, 0x92, 0xc4, 15, 0x42, 0xd0, 15, 0x43, 0xf0,
+    ]);
+    m.cpu_mut().set_reg(0, 2);
+    m.cpu_mut().set_reg(6, u64::MAX);
+    assert_eq!(m.run(4), Stop::Limit);
+    assert_eq!(m.cpu().reg(2), 258);
+    assert_eq!(m.cpu().reg(6), 0xffff_ffff);
+}
+#[test]
+fn false_cmov_reads_memory_before_writeback() {
+    let mut m = machine(&[15, 0x44, 8]);
+    m.cpu_mut().set_reg(0, 4096);
+    m.cpu_mut().set_reg(1, u64::MAX);
+    assert_eq!(m.run(1), Stop::Fault);
+    assert_eq!(m.cpu().reg(1), u64::MAX);
+    assert_eq!(m.cpu().pc(), 0);
+}
