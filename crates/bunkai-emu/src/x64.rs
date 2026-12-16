@@ -596,10 +596,16 @@ impl Cpu for X64 {
             "st6",
             "st7",
             "x87_depth",
+            "x87_control",
+            "x87_status",
         ]
     }
     fn reg(&self, i: usize) -> u64 {
-        if i == 90 {
+        if i == 91 {
+            self.fpu.control as u64
+        } else if i == 92 {
+            self.fpu.status_word() as u64
+        } else if i == 90 {
             self.fpu.depth as u64
         } else if (82..90).contains(&i) {
             self.fpu.st[i - 82]
@@ -614,7 +620,11 @@ impl Cpu for X64 {
         }
     }
     fn set_reg(&mut self, i: usize, v: u64) {
-        if i == 90 {
+        if i == 91 {
+            self.fpu.control = v as u16
+        } else if i == 92 {
+            self.fpu.status = v as u16 & !0x3800
+        } else if i == 90 {
             self.fpu.depth = v.min(8) as usize
         } else if (82..90).contains(&i) {
             self.fpu.st[i - 82] = v
