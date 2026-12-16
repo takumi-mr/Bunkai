@@ -1,6 +1,7 @@
 //! A processor with its memory, and what a debugger does with it.
 
-use crate::cpu::{Cpu, Flow, Trap, create};
+use crate::Trace;
+use crate::cpu::{ARCHS, Cpu, Flow, Trap, create};
 use crate::memory::{Fault, Memory, Overwritten, Watch};
 use std::collections::{BTreeSet, VecDeque};
 
@@ -92,6 +93,8 @@ impl History {
 
 pub struct Machine {
     cpu: Box<dyn Cpu>,
+    arch: &'static str,
+    trace: Option<Trace>,
     pub mem: Memory,
     breakpoints: BTreeSet<u64>,
     output: Vec<u8>,
@@ -108,6 +111,8 @@ impl Machine {
     pub fn new(arch: &str) -> Option<Machine> {
         Some(Machine {
             cpu: create(arch)?,
+            arch: ARCHS.iter().find(|a| **a == arch)?,
+            trace: None,
             mem: Memory::default(),
             breakpoints: BTreeSet::new(),
             output: Vec::new(),
@@ -118,6 +123,21 @@ impl Machine {
             depth: 0,
             history: History::default(),
         })
+    }
+
+    /// the name the machine was created with
+    pub fn arch(&self) -> &'static str {
+        self.arch
+    }
+
+    /// Records from here on what runs and where indirect branches go (see [`Trace`]).
+    pub fn set_trace(&mut self, on: bool) {
+        self.trace = on.then(Trace::default);
+    }
+
+    /// What was recorded; recording stops.
+    pub fn take_trace(&mut self) -> Trace {
+        self.trace.take().unwrap_or_default()
     }
 
     pub fn cpu(&self) -> &dyn Cpu {
@@ -294,7 +314,19 @@ impl Machine {
             } else {
                 (0, 0)
             };
+            let traced = self
+                .trace
+                .is_some()
+                .then(|| (self.cpu.pc(), self.cpu.indirect(&self.mem)));
             let r = self.cpu.step(&mut self.mem);
+            if let (Some(t), Some((pc, indirect))) = (&mut self.trace, traced)
+                && matches!(r, Ok(()) | Err(Trap::Syscall | Trap::Break))
+            {
+                t.executed.insert(pc);
+                if indirect {
+                    t.indirect.entry(pc).or_default().insert(self.cpu.pc());
+                }
+            }
             done += 1;
             self.steps += 1;
             if n > 0 && matches!(r, Ok(()) | Err(Trap::Break)) {

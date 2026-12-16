@@ -464,6 +464,10 @@ impl Cpu for Rv32 {
         self.pc = pc as u32;
     }
 
+    fn indirect(&self, mem: &Memory) -> bool {
+        // `jalr`, other than the one that is a return
+        self.flow(mem) != Flow::Return && self.fetch(mem).is_ok_and(|(raw, _)| raw & 0x7f == 0x67)
+    }
     fn flow(&self, mem: &Memory) -> Flow {
         match self.fetch(mem) {
             // `jal` / `jalr` that link to ra (or the alternate link register t0)

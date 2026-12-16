@@ -57,6 +57,9 @@ pub trait Cpu {
     fn reset(&mut self, pc: u64, sp: u64);
     /// what the instruction at the pc is, for stepping over calls (does not execute it)
     fn flow(&self, mem: &Memory) -> Flow;
+    /// whether the instruction at the pc jumps or calls to an address it computes
+    /// (returns do not count)
+    fn indirect(&self, mem: &Memory) -> bool;
     /// executes the instruction at the pc
     fn step(&mut self, mem: &mut Memory) -> Result<(), Trap>;
     /// Serves the system call that [`Trap::Syscall`] reported. `out` collects what the

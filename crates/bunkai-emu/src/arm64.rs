@@ -252,6 +252,11 @@ impl Cpu for Arm64 {
         self.pc = pc;
         self.r[31] = sp;
     }
+    fn indirect(&self, mem: &Memory) -> bool {
+        // BR and BLR
+        self.fetch(mem)
+            .is_ok_and(|w| matches!(w & 0xfffffc1f, 0xd61f0000 | 0xd63f0000))
+    }
     fn flow(&self, mem: &Memory) -> Flow {
         match self.fetch(mem) {
             Ok(w) if w >> 26 == 0x25 || w & 0xfffffc1f == 0xd63f0000 => Flow::Call,

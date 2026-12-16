@@ -178,7 +178,9 @@ fn status(s: &mut Server, id: &str) -> Result<String, String> {
     Ok(o)
 }
 
-pub(crate) fn emu_start(s: &mut Server, a: &Args) -> Result<String, String> {
+/// A machine with the sections of the open program loaded, and the image's entry point
+/// and section count.
+fn load_program(s: &Server) -> Result<(Machine, u64, usize), String> {
     let image = s.service.image().map_err(|e| e.message)?;
     let arch = serde_json::to_value(image.arch)
         .ok()
@@ -196,6 +198,12 @@ pub(crate) fn emu_start(s: &mut Server, a: &Args) -> Result<String, String> {
             .poke(addr, &unhex(&seg.bytes)?)
             .map_err(|_| format!("cannot load {}", seg.name))?;
     }
+    let entry = bunkai_service::parse_addr(&image.entry).unwrap_or(0);
+    Ok((m, entry, image.segments.len()))
+}
+
+pub(crate) fn emu_start(s: &mut Server, a: &Args) -> Result<String, String> {
+    let (mut m, image_entry, segments) = load_program(s)?;
     let top = match a.opt("stack") {
         Some(t) => bunkai_service::parse_addr(t).ok_or("bad `stack` address")?,
         None => stack_top(m.cpu().bits()),
@@ -205,13 +213,14 @@ pub(crate) fn emu_start(s: &mut Server, a: &Args) -> Result<String, String> {
         .map_err(|_| format!("cannot map the stack below 0x{top:x}"))?;
     let entry = match a.opt("entry") {
         Some(q) => s.resolve(q)?,
-        None => bunkai_service::parse_addr(&image.entry).unwrap_or(0),
+        None => image_entry,
     };
     m.reset(entry, top);
     if a.flag("history", true) {
         m.set_history(HISTORY);
     }
     let id = s.new_id("emu");
+    let arch = m.arch();
     s.emulators.insert(
         id.clone(),
         EmuSession {
@@ -223,8 +232,7 @@ pub(crate) fn emu_start(s: &mut Server, a: &Args) -> Result<String, String> {
         },
     );
     let head = format!(
-        "emulator `{id}`: {arch}, {} segments, stack 0x{:x}-0x{top:x}\n",
-        image.segments.len(),
+        "emulator `{id}`: {arch}, {segments} segments, stack 0x{:x}-0x{top:x}\n",
         top - STACK_SIZE
     );
     Ok(head + &status(s, &id)?)
@@ -426,4 +434,126 @@ pub(crate) fn emu_close(s: &mut Server, a: &Args) -> Result<String, String> {
         .remove(id)
         .map(|_| format!("emulator `{id}` closed"))
         .ok_or_else(|| format!("no emulator `{id}`"))
+}
+
+/// Where the buffers passed to `emu_call` are placed, one every [`BUFFER_ROOM`] bytes.
+const BUFFERS: u64 = 0x6000_0000_0000;
+const BUFFERS_32: u64 = 0x6000_0000;
+const BUFFER_ROOM: u64 = 0x10000;
+
+/// One argument of `emu_call`: a number, or memory whose address is passed.
+enum Argument {
+    Value(u64),
+    Buffer(Vec<u8>),
+}
+
+fn argument(v: &serde_json::Value) -> Result<Argument, String> {
+    let bad = || format!("bad argument {v}: a number, \"str:TEXT\", \"hex:BYTES\" or \"buf:SIZE\"");
+    if let Some(n) = v.as_u64().or_else(|| v.as_i64().map(|n| n as u64)) {
+        return Ok(Argument::Value(n));
+    }
+    let t = v.as_str().ok_or_else(bad)?;
+    if let Some(text) = t.strip_prefix("str:") {
+        return Ok(Argument::Buffer([text.as_bytes(), &[0]].concat()));
+    }
+    if let Some(hex) = t.strip_prefix("hex:") {
+        return Ok(Argument::Buffer(unhex(hex)?));
+    }
+    if let Some(size) = t.strip_prefix("buf:") {
+        let size = number(size).filter(|&n| n <= BUFFER_ROOM).ok_or_else(bad)?;
+        return Ok(Argument::Buffer(vec![0; size as usize]));
+    }
+    number(t).map(Argument::Value).ok_or_else(bad)
+}
+
+/// Decimal, or hexadecimal with `0x`, unlike the addresses that the other tools take.
+fn number(t: &str) -> Option<u64> {
+    let (negative, digits) = match t.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, t),
+    };
+    let n = match digits.strip_prefix("0x") {
+        Some(hex) => u64::from_str_radix(hex, 16).ok()?,
+        None => digits.parse().ok()?,
+    };
+    Some(if negative { n.wrapping_neg() } else { n })
+}
+
+/// `0x1234 (name+0x4)`
+fn place(s: &Server, addr: u64) -> String {
+    match s.symbolize(addr) {
+        Some(n) => format!("0x{addr:x} ({n})"),
+        None => format!("0x{addr:x}"),
+    }
+}
+
+pub(crate) fn emu_call(s: &mut Server, a: &Args) -> Result<String, String> {
+    let function = s.resolve(a.str("function")?)?;
+    let windows = match a.opt("abi") {
+        Some("sysv") => false,
+        Some("windows") => true,
+        Some(other) => return Err(format!("unknown abi `{other}` (sysv, windows)")),
+        None => {
+            let info = s.service.info().map_err(|e| e.message)?;
+            serde_json::to_value(info).is_ok_and(|v| v["format"] == "pe")
+        }
+    };
+    let (mut m, _, _) = load_program(s)?;
+    let base = if m.cpu().bits() <= 32 {
+        BUFFERS_32
+    } else {
+        BUFFERS
+    };
+    let mut values = vec![];
+    let mut buffers = vec![];
+    let args = a.0.get("args").and_then(|v| v.as_array());
+    for (i, v) in args.into_iter().flatten().take(16).enumerate() {
+        match argument(v)? {
+            Argument::Value(n) => values.push(n),
+            Argument::Buffer(bytes) => {
+                let at = base + i as u64 * BUFFER_ROOM;
+                m.mem
+                    .map(at, BUFFER_ROOM)
+                    .and_then(|()| m.mem.poke(at, &bytes))
+                    .map_err(|_| "cannot map the argument buffers")?;
+                values.push(at);
+                buffers.push((i, at, bytes.len()));
+            }
+        }
+    }
+    let max = a.num("max", 1_000_000).clamp(1, MAX_RUN);
+    let call = m
+        .call(function, &values, windows, max)
+        .map_err(|f| format!("cannot set up the call at 0x{:x}", f.addr()))?;
+    let pc = m.cpu().pc();
+    let mut o = if call.stop == Stop::Reached {
+        format!("returned 0x{:x} ({})", call.value, call.value as i64)
+    } else {
+        format!("{} at pc {}", stop_text(call.stop, m.info()), place(s, pc))
+    };
+    let _ = writeln!(
+        o,
+        " after {} instructions ({} distinct)",
+        m.steps(),
+        call.trace.executed.len()
+    );
+    if !call.trace.indirect.is_empty() {
+        o.push_str("indirect jumps and calls seen in this run (other inputs may go elsewhere):\n");
+        for (from, to) in &call.trace.indirect {
+            let to: Vec<String> = to.iter().map(|&t| place(s, t)).collect();
+            let _ = writeln!(o, "  {} -> {}", place(s, *from), to.join(", "));
+        }
+    }
+    for (i, at, len) in buffers {
+        let _ = write!(
+            o,
+            "argument {i} at 0x{at:x} after the run:\n{}",
+            dump(at, &m.mem.peek(at, len.min(256)))
+        );
+    }
+    let out = m.take_output();
+    if !out.is_empty() {
+        let _ = write!(o, "program output:\n{}", String::from_utf8_lossy(&out));
+    }
+    Ok(o)
 }

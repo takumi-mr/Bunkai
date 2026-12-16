@@ -328,3 +328,25 @@ fn debugger_watchpoints_and_threads() {
     assert!(t.contains("exited with code 1"), "{t}");
     ok(&mut s, "debug_disconnect", json!({ "id": "dbg1" }));
 }
+
+#[test]
+fn a_function_can_be_called_on_given_arguments() {
+    for file in ["hello_x64.elf", "hello_arm64.elf", "hello_rv64.elf"] {
+        let mut s = server(file, Options::default());
+        let t = ok(&mut s, "emu_call", json!({"function":"fib","args":["10"]}));
+        assert!(t.contains("returned 0x37 (55)"), "{file}: {t}");
+    }
+    let mut s = server("switch_arm64.elf", Options::default());
+    let t = ok(
+        &mut s,
+        "emu_call",
+        json!({"function":"dispatch","args":["3","7"]}),
+    );
+    assert!(t.contains("indirect jumps and calls seen"), "{t}");
+    let (t, err) = call(
+        &mut s,
+        "emu_call",
+        json!({"function":"dispatch","args":["nonsense"]}),
+    );
+    assert!(err && t.contains("bad argument"), "{t}");
+}

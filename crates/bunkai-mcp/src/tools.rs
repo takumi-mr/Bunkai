@@ -1,8 +1,8 @@
 //! Tool definitions and handlers.
 
 use crate::emu::{
-    emu_back, emu_breakpoint, emu_close, emu_read_memory, emu_run, emu_start, emu_status, emu_step,
-    emu_watchpoint, emu_write,
+    emu_back, emu_breakpoint, emu_call, emu_close, emu_read_memory, emu_run, emu_start, emu_status,
+    emu_step, emu_watchpoint, emu_write,
 };
 use crate::policy::ToolInfo;
 use crate::{DebugSession, Options, Server};
@@ -334,6 +334,36 @@ const TOOLS: &[Tool] = &[
         run: journal,
     },
     // ---------------------------------------------------------------- emulator
+    Tool {
+        name: "emu_call",
+        title: "Call a function in the emulator",
+        desc: "Run one function on given arguments in the sandbox, on a fresh copy of the program: returns the result, why it stopped, where indirect jumps and calls went, and the argument buffers afterwards. Imported functions are not available yet.",
+        params: &[
+            ("function", "string", "address or symbol", true),
+            (
+                "args",
+                "array",
+                "integer arguments in order: \"10\", \"-1\", \"0x10\", or \"str:TEXT\", \"hex:BYTES\", \"buf:SIZE\" to pass a pointer to memory",
+                false,
+            ),
+            (
+                "abi",
+                "string",
+                "x86-64 calling convention: sysv or windows (default: by the file format)",
+                false,
+            ),
+            (
+                "max",
+                "integer",
+                "instructions (default 1000000, max 50000000)",
+                false,
+            ),
+        ],
+        hw: false,
+        read_only: true,
+        destructive: false,
+        run: emu_call,
+    },
     Tool {
         name: "emu_start",
         title: "Start emulator",
