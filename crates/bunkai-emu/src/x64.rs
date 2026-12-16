@@ -745,6 +745,61 @@ impl Cpu for X64 {
                     self.r[11] = self.r[FLAGS];
                     return Err(Trap::Syscall);
                 }
+                code @ 0x40..=0x4f => {
+                    let mr = d.byte(mem)?;
+                    let dst = (mr >> 3 & 7 | (d.rex & 4) << 1) as usize;
+                    let src = d.operand(mem, &self.r, mr, 0)?;
+                    // CMOV loads even when the condition is false. A 32-bit
+                    // destination still clears its high half.
+                    let v = self.read(mem, &src, size)?;
+                    self.write(
+                        mem,
+                        Operand::Reg(dst),
+                        size,
+                        if self.cond(code) { v } else { self.r[dst] },
+                    )?;
+                }
+                code @ 0x90..=0x9f => {
+                    let mr = d.byte(mem)?;
+                    let dst = d.sized_operand(mem, &self.r, mr, 0, 1)?;
+                    self.write(mem, dst, 1, u64::from(self.cond(code)))?;
+                }
+                code @ (0xa3 | 0xab | 0xb3 | 0xbb | 0xba) => {
+                    let mr = d.byte(mem)?;
+                    let immediate = code == 0xba;
+                    let kind = if immediate {
+                        mr >> 3 & 7
+                    } else {
+                        code >> 3 & 7
+                    };
+                    if kind < 4 {
+                        return Err(bad);
+                    }
+                    let mut dst = d.operand(mem, &self.r, mr, u64::from(immediate))?;
+                    let bits = (size * 8) as i64;
+                    let offset = if immediate {
+                        d.byte(mem)? as i64
+                    } else {
+                        let i = (mr >> 3 & 7 | (d.rex & 4) << 1) as usize;
+                        let v = signed(self.r[i], size);
+                        // A register offset addresses a signed bit string in memory.
+                        if let Operand::Addr(addr) = &mut dst {
+                            *addr = addr.wrapping_add_signed(v.div_euclid(bits) * size as i64);
+                        }
+                        v
+                    };
+                    let bit = 1u64 << offset.rem_euclid(bits);
+                    let value = self.read(mem, &dst, size)?;
+                    if kind != 4 {
+                        let new = match kind {
+                            5 => value | bit,
+                            6 => value & !bit,
+                            _ => value ^ bit,
+                        };
+                        self.write(mem, dst, size, new)?;
+                    }
+                    self.r[FLAGS] = self.r[FLAGS] & !CF | u64::from(value & bit != 0);
+                }
                 code @ (0xa4 | 0xa5 | 0xac | 0xad) => {
                     let mr = d.byte(mem)?;
                     let src = (mr >> 3 & 7 | (d.rex & 4) << 1) as usize;
