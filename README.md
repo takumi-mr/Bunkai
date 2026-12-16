@@ -140,7 +140,7 @@ claude mcp add bunkai -- /path/to/bunkai mcp --allow-hw --deny debug_write_memor
 | `rename` `comment` | 解析結果の記録（GUI と共有） |
 | `naming_queue` `naming_context` `suggest_name` `suggestions` | 仮の名前付け。名前のない関数を呼ばれる側から順に並べ、推測に使う材料を渡し、確信度つきの仮の名前として記録する |
 | `debug_launch` `debug_connect` | gdbserver でローカル実行 / GDB スタブに接続（PIE のロードバイアスは自動検出） |
-| `emu_start` `emu_status` `emu_run` `emu_step` `emu_back` `emu_breakpoint` `emu_watchpoint` `emu_read_memory` `emu_write` `emu_close` | 開いているプログラムを、サンドボックスのエミュレータ（今は RISC-V RV32IMAC）で実行する。ファイル上のアドレスのまま、ブレークポイント・ウォッチポイント・ステップオーバー / アウト・逆方向の実行で仮説を確かめられる |
+| `emu_start` `emu_status` `emu_run` `emu_step` `emu_back` `emu_breakpoint` `emu_watchpoint` `emu_read_memory` `emu_write` `emu_close` | 開いているプログラムを、サンドボックスのエミュレータ（今は RISC-V RV32IMAC / RV64IMAC）で実行する。ファイル上のアドレスのまま、ブレークポイント・ウォッチポイント・ステップオーバー / アウト・逆方向の実行で仮説を確かめられる |
 | `debug_status` `debug_registers` `debug_read_memory` `debug_breakpoint` `debug_watchpoint` `debug_threads` `debug_continue` `debug_step` | 停止位置をシンボルと逆アセンブルに対応づけて表示。`continue` はタイムアウトで割り込み。ハードウェアブレークポイント（フラッシュ上のコード）、ウォッチポイント（書き込み・読み取り・アクセス）、スレッドの一覧と切り替え |
 | `debug_write_memory` `debug_monitor` | 書き込みやリセットを伴う操作（破壊的な操作として MCP の注釈を付けている） |
 | `serial_ports` `uart_open` `uart_read` `uart_expect` `uart_write` | UART コンソール（ブートログ、U-Boot、シェル）。`uart_expect` で正規表現のプロンプトを待つ |
@@ -294,7 +294,7 @@ crates/
   bunkai-ai/           Claude API のクライアントと、仮の名前付け（bunkai label）
   bunkai-llvm/         LLVM IR へのリフト（x86-64 / AArch64 / RISC-V）と、LLVM による最適化
   bunkai-lang/         言語プロファイル：検出・呼び出し規約・デマングル・イディオム書き換え
-  bunkai-emu/          サンドボックス内で 1 命令ずつ実行するエミュレータ（RV32IMAC）。GUI へは WebAssembly で組み込む
+  bunkai-emu/          サンドボックス内で 1 命令ずつ実行するエミュレータ（RV32IMAC / RV64IMAC）。GUI へは WebAssembly で組み込む
   bunkai-vuln/         脆弱性解析（検出結果の型、SARIF 出力、リフトした IR の検出器、Python のソースの規則）
   bunkai-decomp/       最適化後の IR から AST（構造化）と疑似 C を作る（LLVM にも解析エンジンにも依存しない）
   bunkai-rewrite/      表示直前の AST を、命令アドレスとの対応を保ちながら読みやすくする
