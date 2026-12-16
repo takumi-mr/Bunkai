@@ -55,3 +55,39 @@ fn truncated_instruction_does_not_commit() {
     assert_eq!(m.cpu().pc(), 4095);
     assert_eq!(m.cpu().reg(4), 4096);
 }
+
+#[test]
+fn high_bytes_and_rex_low_bytes() {
+    let mut m = machine(&[
+        0xb4, 0x80, 0x40, 0xb4, 0x11, 0x88, 0xe3, 0x48, 0x0f, 0xbe, 0xcb, 0x0f, 0xb6, 0xd4,
+    ]);
+    m.cpu_mut().set_reg(0, 0xabcd_1234);
+    assert_eq!(m.run(5), Stop::Limit);
+    assert_eq!(m.cpu().reg(0), 0xabcd_8034);
+    assert_eq!(m.cpu().reg(4), 0x1011);
+    assert_eq!(m.cpu().reg(1), (-128i64) as u64);
+    assert_eq!(m.cpu().reg(2), 128);
+}
+#[test]
+fn word_writes_and_byte_flags() {
+    let mut m = machine(&[
+        0x66, 0xb8, 0xff, 0xff, 0x04, 1, 0x66, 0x83, 0xc0, 1, 0x66, 0x48, 0x0f, 0xbf, 0xc8,
+    ]);
+    m.cpu_mut().set_reg(0, 0x1234_0000);
+    m.run(2);
+    assert_eq!(m.cpu().reg(16) & 0x41, 0x41);
+    assert_eq!(m.run(2), Stop::Limit);
+    assert_eq!(m.cpu().reg(0), 0x1234_ff01);
+    assert_eq!(m.cpu().reg(1), (-255i64) as u64);
+}
+#[test]
+fn word_rip_relative_and_byte_memory_rewind() {
+    let mut m = machine(&[
+        0x66, 0xc7, 5, 119, 0, 0, 0, 0xff, 0x7f, 0x80, 5, 112, 0, 0, 0, 1,
+    ]);
+    m.set_history(4);
+    assert_eq!(m.run(2), Stop::Limit);
+    assert_eq!(m.mem.peek(128, 3), [0, 127, 0]);
+    m.back(1);
+    assert_eq!(m.mem.peek(128, 3), [255, 127, 0]);
+}
