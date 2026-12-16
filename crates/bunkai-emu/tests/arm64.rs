@@ -101,3 +101,36 @@ fn scalar_double_and_integer_lanes() {
     assert_eq!(m.run(1), Stop::Limit);
     assert_eq!(m.cpu().reg(33), 0xffff_ffff_0000_0000);
 }
+
+#[test]
+fn logical_immediates_and_stack_destination() {
+    let mut m = machine(&[0x92089c20, 0x320107ff, 0x7201003f]);
+    m.cpu_mut().set_reg(1, u64::MAX);
+    assert_eq!(m.run(3), Stop::Limit);
+    assert_eq!(m.cpu().reg(0), 0xff00_ff00_ff00_ff00);
+    assert_eq!(m.cpu().reg(31), 0x8000_0001);
+    assert_eq!(m.cpu().reg(32), 1 << 31);
+    for w in [0x9240fc20, 0x12400020, 0x1200f820] {
+        let mut m = machine(&[w]);
+        assert_eq!(m.run(1), Stop::Illegal);
+        assert_eq!(m.cpu().pc(), 0);
+    }
+}
+#[test]
+fn select_transforms_only_the_false_operand() {
+    for (word, z, expected) in [
+        (0x9a820020, true, 7),
+        (0x9a820020, false, 3),
+        (0xda820020, false, !3u64),
+        (0x1a820420, false, 4),
+        (0x5a821420, true, 0xffff_fffd),
+    ] {
+        let mut m = machine(&[word]);
+        m.cpu_mut().set_reg(1, 7);
+        m.cpu_mut().set_reg(2, 3);
+        m.cpu_mut().set_reg(32, u64::from(z) << 30);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!(m.cpu().reg(0), expected);
+        assert_eq!(m.cpu().reg(32), u64::from(z) << 30);
+    }
+}

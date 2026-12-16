@@ -69,6 +69,29 @@ fn bitfield(w: u32, src: u64, dst: u64) -> Result<u64, Trap> {
     })
 }
 
+// N:~imms selects the size of the repeating element. Rotate a nonempty,
+// non-full run of ones within each element.
+fn logical_mask(w: u32, width: u32) -> Result<u64, Trap> {
+    let s = w >> 10 & 63;
+    let code = (w >> 22 & 1) << 6 | (!s & 63);
+    if code < 2 {
+        return Err(Trap::Illegal(w));
+    }
+    let bits = 1 << code.ilog2();
+    let ones = (s & (bits - 1)) + 1;
+    if bits > width || ones == bits {
+        return Err(Trap::Illegal(w));
+    }
+    let rotation = (w >> 16) & (bits - 1);
+    let mut pattern = (1u64 << ones) - 1;
+    let mut filled = bits;
+    while filled < 64 {
+        pattern |= pattern << filled;
+        filled *= 2;
+    }
+    Ok(pattern.rotate_right(rotation))
+}
+
 impl Arm64 {
     fn x(&self, i: usize) -> u64 {
         if i == 31 { 0 } else { self.r[i] }
@@ -175,6 +198,16 @@ impl Cpu for Arm64 {
         let kind = w >> 22 & 3;
         let width = if wide { 64 } else { 32 };
         match w {
+            _ if w & 0x3fe00800 == 0x1a800000 => {
+                let result = if self.cond(w >> 12 & 15) {
+                    self.x(n)
+                } else {
+                    let b = self.x(m);
+                    let v = if w >> 30 & 1 != 0 { !b } else { b };
+                    v.wrapping_add((w >> 10 & 1) as u64)
+                };
+                self.put(d, result & mask);
+            }
             _ if w & 0x1f800000 == 0x13000000 => {
                 self.put(d, bitfield(w, self.x(n), self.x(d))? & mask)
             }
@@ -360,13 +393,18 @@ impl Cpu for Arm64 {
                     self.put(d, res)
                 }
             }
-            _ if w & 0x1f000000 == 0x0a000000 => {
-                if count >= width {
-                    return Err(illegal);
-                }
+            _ if w & 0x1f000000 == 0x0a000000 || w & 0x1f800000 == 0x12000000 => {
+                let immediate = w >> 24 & 31 == 0x12;
                 let a = self.x(n);
-                let shifted = shift(self.x(m), kind, count, wide);
-                let b = if w >> 21 & 1 != 0 { !shifted } else { shifted };
+                let b = if immediate {
+                    logical_mask(w, width)?
+                } else {
+                    if count >= width {
+                        return Err(illegal);
+                    }
+                    let shifted = shift(self.x(m), kind, count, wide);
+                    if w >> 21 & 1 != 0 { !shifted } else { shifted }
+                };
                 let result = match w >> 29 & 3 {
                     1 => a | b,
                     2 => a ^ b,
@@ -375,7 +413,11 @@ impl Cpu for Arm64 {
                 if w >> 29 & 3 == 3 {
                     self.flags = ((result >> (width - 1)) << 31) | (((result == 0) as u64) << 30);
                 }
-                self.put(d, result)
+                if immediate && w >> 29 & 3 != 3 {
+                    self.r[d] = result
+                } else {
+                    self.put(d, result)
+                }
             }
             _ if w & 0x7fe08000 == 0x1b000000 => self.put(
                 d,
