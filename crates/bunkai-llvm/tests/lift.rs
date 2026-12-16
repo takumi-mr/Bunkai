@@ -1416,14 +1416,19 @@ fn x86_constant_results_after_optimization() {
 }
 
 #[test]
-fn x86_floating_point_arguments_are_inputs_and_calls_change_them() {
+fn x86_floating_point_arguments_are_parameters_and_calls_change_them() {
     // comisd xmm0, xmm1; seta al; movzx eax, al; ret
     let p = raw(&[
         0x66, 0x0f, 0x2f, 0xc1, 0x0f, 0x97, 0xc0, 0x0f, 0xb6, 0xc0, 0xc3,
     ]);
     let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
-    assert!(l.ir.contains("call i128 @__bunkai_reg_xmm0()"), "{}", l.ir);
-    assert!(l.ir.contains("call i128 @__bunkai_reg_xmm1()"), "{}", l.ir);
+    assert!(
+        l.ir.contains("double %arg_xmm0, double %arg_xmm1)"),
+        "{}",
+        l.ir
+    );
+    // the ones it does not take are still unknown values, not undefined ones
+    assert!(l.ir.contains("call i128 @__bunkai_reg_xmm2()"), "{}", l.ir);
     if llvm() {
         // two unknown arguments: nothing to fold the comparison to
         let o = bunkai_llvm::optimize(&l.ir).unwrap();
@@ -1449,5 +1454,95 @@ fn x86_floating_point_arguments_are_inputs_and_calls_change_them() {
             "{}",
             l.ir
         );
+    }
+}
+
+#[test]
+fn x86_floating_point_parameters_and_results() {
+    for (mul, convert, ty) in [(0xf2, 0xf2, "double"), (0xf3, 0xf3, "float")] {
+        // call 0x1010; cvttsd2si eax, xmm0; ret; ...; 0x1010: mulsd xmm0, xmm1; ret
+        let mut code = vec![
+            0xe8, 0x0b, 0x00, 0x00, 0x00, convert, 0x0f, 0x2c, 0xc0, 0xc3,
+        ];
+        code.resize(0x10, 0xcc);
+        code.extend([mul, 0x0f, 0x59, 0xc1, 0xc3]);
+        let p = raw(&code);
+        let callee = bunkai_llvm::lift(&p, &p.functions[&0x1010]).unwrap();
+        let define = callee.ir.lines().find(|l| l.starts_with("define")).unwrap();
+        assert!(define.starts_with(&format!("define {ty} ")), "{define}");
+        assert!(
+            define.contains(&format!("i64 %arg_r9, {ty} %arg_xmm0, {ty} %arg_xmm1)")),
+            "{define}"
+        );
+        assert!(callee.ir.contains(&format!("ret {ty} ")), "{}", callee.ir);
+        // the caller hands its own xmm0 and xmm1 on, and reads the result
+        let caller = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+        assert!(
+            caller
+                .ir
+                .contains(&format!("{ty} %arg_xmm0, {ty} %arg_xmm1)")),
+            "{}",
+            caller.ir
+        );
+        assert!(
+            caller.ir.contains(&format!("call {ty} @\"sub_1010\"(")),
+            "{}",
+            caller.ir
+        );
+        if llvm() {
+            bunkai_llvm::optimize(&caller.ir).unwrap();
+            bunkai_llvm::optimize(&callee.ir).unwrap();
+        }
+    }
+}
+
+#[test]
+fn x86_a_value_left_in_xmm0_is_no_result() {
+    // call 0x1010; xor eax, eax; ret; ...; 0x1010: addsd xmm0, xmm0; movsd [rdi], xmm0; ret
+    let mut code = vec![0xe8, 0x0b, 0x00, 0x00, 0x00, 0x31, 0xc0, 0xc3];
+    code.resize(0x10, 0xcc);
+    code.extend([0xf2, 0x0f, 0x58, 0xc0, 0xf2, 0x0f, 0x11, 0x07, 0xc3]);
+    let p = raw(&code);
+    let l = bunkai_llvm::lift(&p, &p.functions[&0x1010]).unwrap();
+    let define = l.ir.lines().find(|l| l.starts_with("define")).unwrap();
+    assert!(define.starts_with("define i64 "), "{define}");
+    assert!(define.ends_with("double %arg_xmm0) {"), "{define}");
+}
+
+#[test]
+fn x86_a_copied_parameter_has_the_type_its_copy_is_used_as() {
+    // movaps xmm2, xmm0; pxor xmm0, xmm0; mulss xmm0, xmm2; movd eax, xmm0; ret
+    let p = raw(&[
+        0x0f, 0x28, 0xd0, 0x66, 0x0f, 0xef, 0xc0, 0xf3, 0x0f, 0x59, 0xc2, 0x66, 0x0f, 0x7e, 0xc0,
+        0xc3,
+    ]);
+    let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+    let define = l.ir.lines().find(|l| l.starts_with("define")).unwrap();
+    assert!(
+        define.ends_with("i64 %arg_r9, float %arg_xmm0) {"),
+        "{define}"
+    );
+}
+
+#[test]
+fn x86_a_function_nobody_calls_returns_what_it_computes_last() {
+    for (code, ret) in [
+        // mulsd xmm0, xmm1; ret
+        (&[0xf2, 0x0f, 0x59, 0xc1, 0xc3][..], "double"),
+        // addsd xmm0, xmm0; cvttsd2si eax, xmm0; ret: an integer result
+        (
+            &[0xf2, 0x0f, 0x58, 0xc0, 0xf2, 0x0f, 0x2c, 0xc0, 0xc3][..],
+            "i64",
+        ),
+        // addsd xmm0, xmm0; movsd [rdi], xmm0; ret: what it computed is stored
+        (
+            &[0xf2, 0x0f, 0x58, 0xc0, 0xf2, 0x0f, 0x11, 0x07, 0xc3][..],
+            "i64",
+        ),
+    ] {
+        let p = raw(code);
+        let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+        let define = l.ir.lines().find(|l| l.starts_with("define")).unwrap();
+        assert!(define.starts_with(&format!("define {ret} ")), "{define}");
     }
 }

@@ -125,10 +125,39 @@ pub fn arity_in(f: &ir::Func, env: &ArityEnv) -> usize {
             _ => {}
         }
     }
-    f.params
+    f.params[..int_params(f)]
         .iter()
         .rposition(|(n, _)| used.contains(n.as_str()))
         .map_or(0, |i| i + 1)
+}
+
+/// The size of what an `alloca` instruction reserves: `alloca [64 x i8]`, or a single value
+/// (`alloca double, align 16`).
+fn alloca_bytes(t: &str) -> Option<String> {
+    let ty = t.trim_start().strip_prefix("alloca ")?;
+    if let Some(array) = ty.strip_prefix('[') {
+        let n: String = array.chars().take_while(char::is_ascii_digit).collect();
+        return (!n.is_empty()).then_some(n);
+    }
+    let ty = ty.split(',').next()?.trim();
+    let bytes = match ty {
+        "float" => 4,
+        "double" | "ptr" => 8,
+        "x86_fp80" | "fp128" => 16,
+        t => t.strip_prefix('i')?.parse::<u32>().ok()?.div_ceil(8),
+    };
+    Some(bytes.to_string())
+}
+
+fn is_float(t: &Ty) -> bool {
+    matches!(t, Ty::Other(s) if matches!(s.as_str(), "double" | "float"))
+}
+
+/// How many parameters come before the floating-point ones. The lifter gives a function its
+/// `double` / `float` parameters after the others, and only as many as it takes, so they are
+/// kept as they are; only the ones before are narrowed down to those used.
+fn int_params(f: &ir::Func) -> usize {
+    f.params.iter().take_while(|(_, t)| !is_float(t)).count()
 }
 
 struct Phi {
@@ -372,7 +401,11 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
         if f.name == "main" && k < 3 {
             c = ["argc", "argv", "envp"][k].to_string();
         }
-        if let Some(named) = o.param_names.get(k).filter(|n| is_identifier(n)) {
+        if let Some(named) = o
+            .param_names
+            .get(k)
+            .filter(|n| is_identifier(n) && k < int_params(f))
+        {
             c = named.clone();
         }
         while !taken.insert(c.clone()) {
@@ -457,8 +490,8 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
             });
         });
     }
-    let nparams = f
-        .params
+    let ints = int_params(f);
+    let nparams = f.params[..ints]
         .iter()
         .rposition(|(n, _)| used.contains(&s.params[n]))
         .map_or(0, |i| i + 1);
@@ -471,6 +504,7 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
     }
     let params: Vec<(String, Ty)> = f.params[..nparams]
         .iter()
+        .chain(&f.params[ints..])
         .map(|(n, t)| (s.params[n].clone(), s.hints.get(n).unwrap_or(t).clone()))
         .collect();
     let mut ret = if s.void_ret { Ty::Void } else { f.ret.clone() };
@@ -1598,9 +1632,36 @@ impl<'a> S<'a> {
                 }
             }
             name = plain.to_string();
-        } else if name == self.f.name {
+        } else {
+            // the floating-point arguments come last, as many as the callee takes
+            let floats = args.iter().rev().take_while(|v| self.is_float(v)).count();
+            let floats = a.split_off(a.len() - floats);
+            self.trim_call(&name, &mut a);
+            a.extend(floats);
+        }
+        Expr::Call {
+            callee: Box::new(Expr::Global(ast_name(&name))),
+            args: a,
+        }
+    }
+
+    fn is_float(&self, v: &Value) -> bool {
+        match v {
+            Value::Float(_) => true,
+            Value::Local(n) => self
+                .local_ty
+                .get(n)
+                .or_else(|| self.f.params.iter().find(|p| p.0 == *n).map(|p| &p.1))
+                .is_some_and(is_float),
+            _ => false,
+        }
+    }
+
+    /// Drop the arguments (other than the floating-point ones) the callee `name` does not take.
+    fn trim_call(&self, name: &str, a: &mut Vec<Expr>) {
+        if name == self.f.name {
             a.truncate(self.self_arity);
-        } else if let Some(p) = proto::lookup(&name, &self.model) {
+        } else if let Some(p) = proto::lookup(name, &self.model) {
             if p.variadic {
                 // what the register held on entry beyond the fixed arguments is no argument
                 while a.len() > p.params.len() && matches!(a.last(), Some(Expr::Undef))
@@ -1614,14 +1675,10 @@ impl<'a> S<'a> {
             } else {
                 a.truncate(p.params.len());
             }
-        } else if let Some(n) = known_arity(&name).or_else(|| self.o.arity.get(&name).copied()) {
+        } else if let Some(n) = known_arity(name).or_else(|| self.o.arity.get(name).copied()) {
             a.truncate(n);
         } else {
-            self.trim_args(&mut a);
-        }
-        Expr::Call {
-            callee: Box::new(Expr::Global(ast_name(&name))),
-            args: a,
+            self.trim_args(a);
         }
     }
 
@@ -1723,13 +1780,12 @@ impl<'a> S<'a> {
             match &inst.op {
                 Op::Phi { .. } | Op::Dbg { .. } => {}
                 _ if inst.dest.as_ref().is_some_and(|d| self.folded.contains(d)) => {}
-                Op::Other(t) if t.trim_start().starts_with("alloca [") && inst.dest.is_some() => {
-                    // the stack frame: a local byte array
+                Op::Other(t)
+                    if let Some(n) = alloca_bytes(t)
+                        && inst.dest.is_some() =>
+                {
+                    // the stack frame, or a piece of it LLVM split off: a local byte array
                     let d = inst.dest.clone().unwrap();
-                    let n: String = t.trim_start()["alloca [".len()..]
-                        .chars()
-                        .take_while(char::is_ascii_digit)
-                        .collect();
                     let mut name = ast_name(&d);
                     while self.var_ty.iter().any(|v| v.0 == name)
                         || self.params.values().any(|p| *p == name)

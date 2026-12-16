@@ -15,6 +15,11 @@
 //! Calls follow an [`Abi`] (System V, Microsoft x64 or Go): its argument registers
 //! in, rax out, its caller-saved registers clobbered.
 //!
+//! Under System V a function also takes `double` / `float` parameters, after the others, in
+//! the xmm registers it reads on entry, and may return one in xmm0 instead of rax (see
+//! [`clobber::float_sig`]). A call to a function of the binary passes and returns them the
+//! same way; imports and indirect calls do not (yet).
+//!
 //! Where the ABI passes further arguments on the stack (Microsoft x64 above the
 //! shadow space, System V right above the return address), a function takes one
 //! more parameter per slot above its entry `rsp` that it accesses (`%arg_a5`,
@@ -422,6 +427,8 @@ struct Lifter<'a> {
     pushed: BTreeSet<i64>,
     /// see [`call_cleanup`]
     cleanup: HashMap<u64, i64>,
+    /// [`clobber::float_sig`] of the functions of the binary asked about so far
+    float_sigs: HashMap<u64, clobber::FloatSig>,
 }
 
 /// Imports that never return. The analysis only sees this for direct calls.
@@ -517,6 +524,11 @@ impl Lifter<'_> {
     fn ret(&mut self) {
         if let Some(layout) = self.go_stack.clone() {
             self.go_ret(&layout);
+            return;
+        }
+        if let Some(t) = self.float_sig(self.f.addr).result {
+            let v = self.float_reg(0, t);
+            self.emit(format!("ret {t} {v}"));
             return;
         }
         let word = self.word();
@@ -622,6 +634,30 @@ impl Lifter<'_> {
         (n >= 5).then(|| 2 * (n - 4))
     }
 
+    /// The floating-point parameters and result of a function of the binary (none for imports,
+    /// unknown targets and the other architectures).
+    fn float_sig(&mut self, a: u64) -> clobber::FloatSig {
+        if self.registers.is_some() || self.go_stack.is_some() {
+            return Default::default();
+        }
+        let Some(g) = self.prog.functions.get(&a) else {
+            return Default::default();
+        };
+        let (prog, abi) = (self.prog, &self.abi);
+        self.float_sigs
+            .entry(a)
+            .or_insert_with(|| clobber::float_sig(prog, g, abi))
+            .clone()
+    }
+
+    /// The value of xmm`k` as a `double` or `float` (`t`).
+    fn float_reg(&mut self, k: usize, t: &str) -> String {
+        let bits = if t == "float" { 32 } else { 64 };
+        let v = self.calc(format!("load i128, ptr %xmm{k}"));
+        let v = self.calc(format!("trunc i128 {v} to i{bits}"));
+        self.calc(format!("bitcast i{bits} {v} to {t}"))
+    }
+
     /// Stack arguments of a function of the binary; `None` for imports and unknown targets.
     fn callee_stack_params(&mut self, a: u64) -> Option<usize> {
         let g = self.prog.functions.get(&a)?;
@@ -707,8 +743,13 @@ impl Lifter<'_> {
                         .go_concat_stack_words(a)
                         .or_else(|| self.callee_stack_params(a))
                         .unwrap_or(0);
-                let params = vec![word.as_str(); count].join(", ");
-                (word, params)
+                let float = self.float_sig(a);
+                let params = vec![word.as_str(); count]
+                    .into_iter()
+                    .chain(float.params.iter().copied())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (float.result.map_or(word, str::to_owned), params)
             };
             if self.go_stack.is_some()
                 && self
@@ -761,9 +802,33 @@ impl Lifter<'_> {
         if matches!(op, Operand::Reg(r) if r.id >= XMM) {
             let x = self.read(op, 128, i)?;
             Some(self.calc(format!("trunc i128 {x} to i{bits}")))
+        } else if let Some(c) = self.constant(op, bits, i) {
+            Some(c)
         } else {
             self.read(op, bits, i)
         }
+    }
+
+    /// The value of a read-only memory operand (`movsd xmm0, [rip+0x2010]`: the `1.0` a
+    /// compiler keeps in `.rodata`), as an integer constant.
+    fn constant(&self, op: &Operand, bits: u32, i: &Insn) -> Option<String> {
+        let Operand::Mem(m) = op else {
+            return None;
+        };
+        if m.base.map(|b| b.id) != Some(RIP) || m.index.is_some() || m.seg.is_some() {
+            return None;
+        }
+        let a = i.mem_ref?;
+        let s = self.prog.bin.section_at(a)?;
+        if s.write || s.exec || !s.contains(a + u64::from(bits / 8) - 1) {
+            return None;
+        }
+        let bytes = self.prog.bin.read(a, (bits / 8) as usize)?;
+        Some(match bits {
+            32 => i32::from_le_bytes(bytes.try_into().ok()?).to_string(),
+            64 => i64::from_le_bytes(bytes.try_into().ok()?).to_string(),
+            _ => return None,
+        })
     }
 
     /// Writes `v` (`bits` wide) to the low bits of the xmm register `dst`, and the rest of
@@ -1458,6 +1523,15 @@ impl Lifter<'_> {
                 };
                 v.to_string()
             }
+            // an unnamed constant (`mov eax, [rip+0x2024]` loading a `float` at -O0)
+            Operand::Mem(_)
+                if let Some(c) = i
+                    .mem_ref
+                    .filter(|a| !self.prog.labels.contains_key(a))
+                    .and_then(|_| self.constant(op, bits, i)) =>
+            {
+                c
+            }
             Operand::Mem(m) => {
                 let p = self.address(m, i)?;
                 self.calc(format!("load {}, ptr {p}, align 1", ty(bits)))
@@ -1740,10 +1814,16 @@ impl Lifter<'_> {
         for v in self.stack_arguments(target, tail) {
             args.push(format!("{word} {v}"));
         }
+        let float = target.map(|tg| self.float_sig(tg)).unwrap_or_default();
+        for (k, t) in float.params.iter().enumerate() {
+            let v = self.float_reg(k, t);
+            args.push(format!("{t} {v}"));
+        }
         self.outgoing.clear();
         self.pushed.clear();
         let custom = target.and_then(|tg| (self.abi.custom_clobbers)(&self.callee_name(tg)));
-        let r = self.calc(format!("call {word} {callee}({})", args.join(", ")));
+        let rt = float.result.map_or(word.clone(), str::to_owned);
+        let r = self.calc(format!("call {rt} {callee}({})", args.join(", ")));
         if let Some(only) = custom {
             if let Some(&first) = only.first() {
                 self.emit(format!("store {word} {r}, ptr %{}", self.names()[first]));
@@ -1772,7 +1852,13 @@ impl Lifter<'_> {
                 self.emit(format!("store {rt} undef, ptr %{}", self.names()[reg]));
             }
         }
-        if !survives(self.return_index()) {
+        if let Some(t) = float.result {
+            // the result comes back in xmm0 (rax was clobbered above)
+            let bits = if t == "float" { 32 } else { 64 };
+            let v = self.calc(format!("bitcast {t} {r} to i{bits}"));
+            let v = self.calc(format!("zext i{bits} {v} to i128"));
+            self.emit(format!("store i128 {v}, ptr %xmm0"));
+        } else if !survives(self.return_index()) {
             // With further result registers, the first one is read through `__bunkai_ret0`
             // as well: an equality test on it then cannot replace the call result that
             // the `__bunkai_retN` reads name with a constant.
@@ -2227,6 +2313,11 @@ impl Lifter<'_> {
                 let v = if xmm(&ops[1]) {
                     let x = self.read(&ops[1], 128, i)?;
                     self.calc(format!("trunc i128 {x} to i{bits}"))
+                } else if let Some(c) = xmm(&ops[0])
+                    .then(|| self.constant(&ops[1], bits, i))
+                    .flatten()
+                {
+                    c
                 } else {
                     self.read(&ops[1], bits, i)?
                 };
@@ -2568,6 +2659,7 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         probes: stack_probes(f),
         pushed: BTreeSet::new(),
         cleanup: call_cleanup(f),
+        float_sigs: HashMap::new(),
     };
     let fname = lf.func_ref(f.addr);
     let entry_args = lf.entry_args();
@@ -2576,7 +2668,11 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
     let stack_names: Vec<String> = (0..nstack)
         .map(|k| format!("a{}", entry_args.len() + k + 1))
         .collect();
-    let ret = lf.go_stack.as_ref().map_or("i64", |layout| layout.ret_ty());
+    let float = lf.float_sig(f.addr);
+    let ret = lf
+        .go_stack
+        .as_ref()
+        .map_or(float.result.unwrap_or("i64"), |layout| layout.ret_ty());
     let _ = writeln!(
         head,
         "define {ret} {fname}({}){} {{",
@@ -2585,6 +2681,13 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
             .map(|r| GPRS[*r])
             .chain(stack_names.iter().map(String::as_str))
             .map(|n| format!("i64 %arg_{n}"))
+            .chain(
+                float
+                    .params
+                    .iter()
+                    .enumerate()
+                    .map(|(k, t)| format!("{t} %arg_xmm{k}")),
+            )
             .collect::<Vec<_>>()
             .join(", "),
         if locs { " !dbg !1" } else { "" }
@@ -2607,9 +2710,14 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
     }
     for k in 0..16 {
         let _ = writeln!(head, "  %xmm{k} = alloca i128");
-        // an argument register holds what the caller passed, not nothing: a comparison of
-        // two of them must not be folded away
-        if lf.abi.live_in.contains(&(XMM + k)) {
+        if let Some(t) = float.params.get(k) {
+            let bits = if *t == "float" { 32 } else { 64 };
+            let _ = writeln!(head, "  %bits_xmm{k} = bitcast {t} %arg_xmm{k} to i{bits}");
+            let _ = writeln!(head, "  %init_xmm{k} = zext i{bits} %bits_xmm{k} to i128");
+            let _ = writeln!(head, "  store i128 %init_xmm{k}, ptr %xmm{k}");
+        } else if lf.abi.live_in.contains(&(XMM + k)) {
+            // an argument register holds what the caller passed, not nothing: a comparison of
+            // two of them must not be folded away
             lf.decls
                 .entry(format!("__bunkai_reg_xmm{k}"))
                 .or_insert_with(|| {

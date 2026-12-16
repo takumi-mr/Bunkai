@@ -1720,6 +1720,7 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
         probes: Default::default(),
         pushed: Default::default(),
         cleanup: Default::default(),
+        float_sigs: Default::default(),
         out: String::new(),
         tmp: 0,
         decls: Default::default(),

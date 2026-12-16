@@ -85,3 +85,9 @@ F long last_scale(long *c, long a, long b) { relay(c); return scale(a, b); }
 F long signed_bytes(const signed char *s, long n) { long r = 0; for (long i = 0; i < (n & 15); i++) r = r * 3 + (s[i] < 0 ? -s[i] : s[i] / 2); return r; }
 F long unsigned_bytes(const unsigned char *s, long n) { long r = 0; for (long i = 0; i < (n & 15); i++) r = r * 3 + (s[i] > 127 ? s[i] - 128 : s[i] / 2); return r; }
 F long widen(int a, int b) { int d = (int)((unsigned)a - (unsigned)b); return d < 0 ? (long)(unsigned)d : (long)d * 2; }
+
+F double fp_scale(double x, double k) { return x * k + 1.0; }
+F float fp_mix(int n, float a, long m, float b) { return n * a + m * b; }
+F int fp_above(double x, double lim) { return x > lim; }
+F double fp_poly(double x, long n) { double r = 0; for (long i = 0; i < (n & 7); i++) r = r * x + (double)i; return r; }
+F double fp_calls(double v) { return fp_scale(v, 2.5) + fp_mix(2, 1.5f, 3, 0.5f) + fp_above(v, 1.0); }
