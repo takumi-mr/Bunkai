@@ -24,6 +24,9 @@ pub struct Abi {
     /// that class); the first also carries a floating-point result. Empty where functions get no
     /// floating-point parameters.
     pub float_args: Vec<usize>,
+    /// the floating-point parameters and result of an imported function, by name (`sqrt`: one
+    /// `double` in, one out), from a catalog of library prototypes
+    pub import_floats: fn(&str) -> Option<FloatSig>,
     /// runtime helpers that preserve general registers except the returned slice (index 0 receives
     /// the call return value; any remaining indices receive `undef`)
     pub custom_clobbers: fn(&str) -> Option<&'static [usize]>,
@@ -43,6 +46,21 @@ fn none(_: &str) -> bool {
 
 fn no_custom_clobbers(_: &str) -> Option<&'static [usize]> {
     None
+}
+
+fn no_import_floats(_: &str) -> Option<FloatSig> {
+    None
+}
+
+/// The floating-point parameters and result of a function, by type (`double` / `float`). The
+/// parameters are the ones of that class only, in order; the integer ones are not in here.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FloatSig {
+    pub params: Vec<&'static str>,
+    pub result: Option<&'static str>,
+    /// takes more arguments than `params` (`printf`): a call passes as many floating-point ones as
+    /// it says in `al`
+    pub variadic: bool,
 }
 
 pub(crate) fn strip_go_abi(n: &str) -> &str {
@@ -180,6 +198,7 @@ impl Abi {
             // the floating-point argument registers a function takes no parameter in
             live_in: (XMM..XMM + 8).collect(),
             float_args: (XMM..XMM + 8).collect(),
+            import_floats: no_import_floats,
             custom_clobbers: no_custom_clobbers,
             swift: None,
         }
@@ -201,6 +220,7 @@ impl Abi {
             stack_args: Some(0x20),
             live_in: (XMM..XMM + 4).collect(),
             float_args: vec![],
+            import_floats: no_import_floats,
             custom_clobbers: no_custom_clobbers,
             swift: None,
         }
@@ -219,6 +239,7 @@ impl Abi {
             stack_args: None,
             live_in: regs(&["rdx", "r14"]),
             float_args: vec![],
+            import_floats: no_import_floats,
             custom_clobbers: go_custom_clobbers,
             swift: None,
         }
@@ -237,6 +258,7 @@ impl Abi {
             stack_args: None,
             live_in: regs(&["rdx"]),
             float_args: vec![],
+            import_floats: no_import_floats,
             custom_clobbers: no_custom_clobbers,
             swift: None,
         }
@@ -257,6 +279,7 @@ impl Abi {
             stack_args: Some(0),
             live_in: (33..=40).collect(),
             float_args: vec![],
+            import_floats: no_import_floats,
             custom_clobbers: no_custom_clobbers,
             swift: None,
         }
@@ -280,6 +303,7 @@ impl Abi {
             stack_args: Some(0),
             live_in: (42..=49).collect(),
             float_args: vec![],
+            import_floats: no_import_floats,
             custom_clobbers: no_custom_clobbers,
             swift: None,
         }
@@ -296,6 +320,7 @@ impl Abi {
             stack_args: Some(8),
             live_in: [26, 28].into_iter().chain(33..=48).collect(),
             float_args: vec![],
+            import_floats: no_import_floats,
             custom_clobbers: go_arm64_custom_clobbers,
             swift: None,
         }
@@ -312,6 +337,7 @@ impl Abi {
             stack_args: Some(8),
             live_in: [26, 27].into_iter().chain(40..=49).chain(50..=55).collect(),
             float_args: vec![],
+            import_floats: no_import_floats,
             custom_clobbers: go_riscv64_custom_clobbers,
             swift: None,
         }

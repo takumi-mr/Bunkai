@@ -132,8 +132,9 @@ pub struct SigLibrary {
     pub sigs: Vec<Sig>,
 }
 
-const PROTOS: [&str; 3] = [
+const PROTOS: [&str; 4] = [
     include_str!("../catalog/protos/libc.txt"),
+    include_str!("../catalog/protos/libm.txt"),
     include_str!("../catalog/protos/msvcrt.txt"),
     include_str!("../catalog/protos/win32.txt"),
 ];

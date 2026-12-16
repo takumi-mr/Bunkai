@@ -1,6 +1,8 @@
 // Functions for tests/equiv.rs: compiled, decompiled and compiled again.
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #define F __attribute__((noinline))
 
 struct node { int id; unsigned flags; long weight; struct node *next; short small; unsigned char tag; };
@@ -91,3 +93,6 @@ F float fp_mix(int n, float a, long m, float b) { return n * a + m * b; }
 F int fp_above(double x, double lim) { return x > lim; }
 F double fp_poly(double x, long n) { double r = 0; for (long i = 0; i < (n & 7); i++) r = r * x + (double)i; return r; }
 F double fp_calls(double v) { return fp_scale(v, 2.5) + fp_mix(2, 1.5f, 3, 0.5f) + fp_above(v, 1.0); }
+F double fp_root(double x, double y) { return sqrt(x * x + y * y) + ldexp(x, 3); }
+F float fp_rootf(float x) { return sqrtf(fabsf(x)) * 2.0f; }
+F int fp_format(char *out, double x, long n) { return snprintf(out, 64, "%.3f|%ld|%g", x, n, x * 0.5); }

@@ -1607,7 +1607,7 @@ impl Lifter<'_> {
                     self.unlifted(i);
                     return false;
                 };
-                self.call(callee, target, false);
+                self.call(callee, target, None, false);
                 track_call(stack, &self.abi);
                 if self.prog.bin.info.arch == Arch::Arm64 {
                     self.unknown_nzcv(i.addr);

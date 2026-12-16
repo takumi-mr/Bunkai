@@ -9,7 +9,7 @@
 //!
 //! The same summaries give the floating-point signature of a function (see [`float_sig`]).
 
-use crate::abi::Abi;
+use crate::abi::{Abi, FloatSig};
 use crate::operand::{self, Operand};
 use bunkai_core::disasm::{Flow, Insn};
 use bunkai_core::lift::{Address, Condition, Effect, Registers, Semantics, Value};
@@ -96,6 +96,8 @@ struct Convention {
     result: Set,
     /// the floating-point argument registers; the first carries a floating-point result
     floats: Set,
+    /// see [`Abi::import_floats`]
+    imports: fn(&str) -> Option<FloatSig>,
 }
 
 impl Convention {
@@ -107,7 +109,20 @@ impl Convention {
             clobbered: set(&abi.clobbered),
             result: bit(result),
             floats,
+            imports: abi.import_floats,
         }
+    }
+
+    /// The first `n` floating-point argument registers.
+    fn first_floats(&self, n: usize) -> Set {
+        let mut set = 0;
+        let mut rest = self.floats;
+        for _ in 0..n {
+            let low = rest.isolate_lowest_one();
+            set |= low;
+            rest &= !low;
+        }
+        set
     }
 
     /// The register a floating-point result comes back in.
@@ -564,7 +579,20 @@ fn blocks_of(prog: &Program, f: &Function) -> Vec<Block> {
                 None => b
                     .insns
                     .iter()
-                    .map(|i| x86_step(i, crate::through_got(prog, i), &starts))
+                    .map(|i| {
+                        let mut s = x86_step(i, crate::through_got(prog, i), &starts);
+                        // a call or jump through the import table goes to its slot (see
+                        // `import_summaries`)
+                        if s.target.is_none()
+                            && let Some(slot) = import_slot(prog, i)
+                        {
+                            if i.flow == Flow::IndirectJump {
+                                s.transfer = Transfer::Tail;
+                            }
+                            s.target = Some(slot);
+                        }
+                        s
+                    })
                     .collect(),
             };
             // code that goes somewhere the analysis does not follow may do anything
@@ -580,6 +608,49 @@ fn blocks_of(prog: &Program, f: &Function) -> Vec<Block> {
                 succs: b.succs.clone(),
                 steps,
             }
+        })
+        .collect()
+}
+
+/// The import table slot a `call [rip+...]` / `jmp [rip+...]` goes through.
+fn import_slot(prog: &Program, i: &Insn) -> Option<u64> {
+    if !matches!(i.flow, Flow::IndirectCall | Flow::IndirectJump) {
+        return None;
+    }
+    let slot = i.mem_ref?;
+    prog.labels
+        .get(&slot)
+        .is_some_and(|l| l.starts_with("__imp_"))
+        .then_some(slot)
+}
+
+/// What a call to an imported function does, by the address it is called at (its PLT stub or its
+/// import table slot), for the ones whose floating-point signature the catalog knows (`sqrt`).
+fn import_summaries(prog: &Program, c: Convention) -> Vec<(u64, Summary, bool)> {
+    let thunks = prog
+        .functions
+        .iter()
+        .filter_map(|(&a, f)| Some((a, f.thunk_of.as_deref()?)));
+    let slots = prog
+        .labels
+        .iter()
+        .filter_map(|(&a, l)| Some((a, l.strip_prefix("__imp_")?)));
+    thunks
+        .chain(slots)
+        .filter_map(|(a, name)| {
+            let sig = (c.imports)(name.split('@').next().unwrap_or(name))?;
+            let inputs = if sig.variadic {
+                0
+            } else {
+                c.first_floats(sig.params.len())
+            };
+            let returns = sig.result.is_some();
+            let summary = Summary {
+                writes: c.clobbered,
+                inputs,
+                must: if returns { c.float_result() } else { 0 },
+            };
+            Some((a, summary, returns))
         })
         .collect()
 }
@@ -656,6 +727,14 @@ fn summarize(prog: &Program, c: Convention) -> Summaries {
         of: HashMap::new(),
         float_results: HashSet::new(),
     };
+    if c.floats != 0 {
+        for (a, summary, returns) in import_summaries(prog, c) {
+            summaries.of.insert(a, summary);
+            if returns {
+                summaries.float_results.insert(a);
+            }
+        }
+    }
     for (&addr, f) in &prog.functions {
         if f.thunk_of.is_some() || f.blocks.is_empty() {
             continue;
@@ -770,8 +849,9 @@ fn float_results(
         }
     }
     let result = c.float_result();
+    let imported = summaries.float_results.clone();
     loop {
-        let mut read = HashSet::new();
+        let mut read = imported.clone();
         for (&addr, blocks) in code {
             let exit = summaries.exit(addr, c);
             let entry = liveness(blocks, exit, summaries, c);
@@ -826,13 +906,24 @@ fn leaves_float(blocks: &[Block], summaries: &Summaries, c: Convention) -> bool 
             }
         }
     }
+    // a jump to a function that returns one (`jmp sqrt`) returns it too; a jump to another
+    // function is for `must_write` to judge
+    let tails = blocks.iter().filter_map(|b| match b.steps.last() {
+        Some(s) if s.transfer == Transfer::Tail => Some(
+            s.target
+                .is_some_and(|t| summaries.float_results.contains(&t)),
+        ),
+        _ => None,
+    });
+    let mut tails = tails.filter(|&returns| returns).peekable();
+    let tail_returns = tails.peek().is_some();
     let mut rets = blocks
         .iter()
         .enumerate()
         .filter(|(_, b)| b.steps.last().is_some_and(|s| s.transfer == Transfer::Ret))
         .peekable();
     if rets.peek().is_none() {
-        return false;
+        return tail_returns;
     }
     let mut seen = HashSet::new();
     rets.all(|(k, b)| {
@@ -947,13 +1038,6 @@ fn must_write(blocks: &[Block], entry: u64, summaries: &Summaries, c: Convention
     done.unwrap_or(0)
 }
 
-/// The floating-point parameters and result of a function, by type (`double` / `float`).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct FloatSig {
-    pub params: Vec<&'static str>,
-    pub result: Option<&'static str>,
-}
-
 fn shared(prog: &Program, abi: &Abi, c: Convention) -> Arc<Summaries> {
     prog.artifacts
         .get_or_init_shared(&format!("llvm.registers.{}", abi.name), || {
@@ -976,9 +1060,11 @@ fn float_sig_within(prog: &Program, f: &Function, abi: &Abi, depth: u32) -> Floa
         || abi.uses_go_stack()
         || !abi.results.is_empty()
         || prog.bin.info.arch != Arch::X86_64
-        || f.thunk_of.is_some()
     {
         return FloatSig::default();
+    }
+    if let Some(name) = &f.thunk_of {
+        return (abi.import_floats)(name.split('@').next().unwrap_or(name)).unwrap_or_default();
     }
     let summaries = shared(prog, abi, Convention::new(abi, 0));
     let Some(s) = summaries.of.get(&f.addr) else {
@@ -1080,6 +1166,7 @@ fn float_sig_within(prog: &Program, f: &Function, abi: &Abi, depth: u32) -> Floa
     FloatSig {
         params: types.into_iter().map(|t| t.unwrap_or("double")).collect(),
         result,
+        variadic: false,
     }
 }
 

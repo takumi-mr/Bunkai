@@ -789,3 +789,25 @@ entry:
     assert!(out.contains("uint8_t a[8];"), "{out}");
     assert!(!out.contains("alloca"), "{out}");
 }
+
+#[test]
+fn library_calls_take_floating_point_arguments_where_their_prototypes_put_them() {
+    let ir = r#"
+@fmt = external global i8
+declare double @ldexp(i64, i64, i64, i64, i64, i64, double)
+declare i64 @printf(i64, i64, i64, i64, i64, i64, ...)
+define double @f(i64 %arg_rdi, i64 %arg_rsi, double %arg_xmm0, double %arg_xmm1) {
+entry:
+  %s = call double @ldexp(i64 %arg_rdi, i64 undef, i64 undef, i64 undef, i64 undef, i64 undef, double %arg_xmm0)
+  %p = call i64 (i64, i64, i64, i64, i64, i64, ...) @printf(i64 ptrtoint (ptr @fmt to i64), i64 %arg_rsi, i64 undef, i64 undef, i64 undef, i64 undef, double %s, double %arg_xmm1)
+  ret double %s
+}
+"#;
+    let options = Options {
+        strings: std::collections::HashMap::from([("fmt".into(), "%.2f %ld %g\n".into())]).into(),
+        ..Default::default()
+    };
+    let out = decompile(ir, &options).unwrap()[0].to_c();
+    assert!(out.contains("ldexp(xmm0, rdi)"), "{out}");
+    assert!(out.contains("%g\\n\", v1, rsi, xmm1)"), "{out}");
+}

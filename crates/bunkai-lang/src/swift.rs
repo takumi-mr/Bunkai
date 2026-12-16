@@ -63,6 +63,7 @@ impl Lang for Swift {
             (Format::MachO, Arch::X86_64) => Abi {
                 name: "swift-x86-64",
                 swift: Some(classify_call),
+                import_floats: crate::import_floats,
                 ..Abi::sysv()
             },
             _ => crate::default_abi(p),

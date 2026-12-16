@@ -20,6 +20,17 @@ pub struct Proto {
     pub variadic: bool,
 }
 
+impl Proto {
+    /// How many of the parameters are not floating-point ones: the ones that travel in the
+    /// integer argument registers, which the decompiler counts a function's arity in.
+    pub fn int_params(&self) -> usize {
+        self.params
+            .iter()
+            .filter(|t| !matches!(t, Ty::Other(s) if s == "double" || s == "float"))
+            .count()
+    }
+}
+
 fn table() -> &'static HashMap<&'static str, &'static Decl> {
     static T: OnceLock<HashMap<&'static str, &'static Decl>> = OnceLock::new();
     T.get_or_init(|| {
@@ -73,6 +84,39 @@ pub fn lookup(name: &str, m: &DataModel) -> Option<Proto> {
     Some(Proto {
         ret: resolve(d.ret, m),
         params: d.params.iter().map(|p| resolve(p, m)).collect(),
+        variadic: d.variadic,
+    })
+}
+
+/// The floating-point parameters of a function (only those, in order) and its floating-point
+/// result, as `double` / `float`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FloatTypes {
+    pub params: Vec<&'static str>,
+    pub result: Option<&'static str>,
+    /// takes more arguments than listed, which may be floating-point ones (`printf`)
+    pub variadic: bool,
+}
+
+/// The floating-point parameters and result of a library function, for the lifter (see
+/// `bunkai_llvm::Abi::import_floats`): `sqrt` takes a `double` and returns one. `None` for a
+/// function with neither (unless it is variadic, and may get them as arguments), and for one with a
+/// `long double`, which travels on the x87 stack.
+pub fn float_types(name: &str) -> Option<FloatTypes> {
+    let d = declaration(name)?;
+    let class = |t: &str| match t.trim() {
+        "double" => Some("double"),
+        "float" => Some("float"),
+        _ => None,
+    };
+    if d.ret.contains("long double") || d.params.iter().any(|p| p.contains("long double")) {
+        return None;
+    }
+    let params: Vec<&'static str> = d.params.iter().filter_map(|p| class(p)).collect();
+    let result = class(d.ret);
+    (!params.is_empty() || result.is_some() || d.variadic).then_some(FloatTypes {
+        params,
+        result,
         variadic: d.variadic,
     })
 }
@@ -186,6 +230,19 @@ mod tests {
             pointee_size(&Ty::Other("const wchar_t *".into()), &m),
             Some(2)
         );
+    }
+
+    #[test]
+    fn floating_point_types() {
+        let sqrt = float_types("sqrt").unwrap();
+        assert_eq!((sqrt.params, sqrt.result), (vec!["double"], Some("double")));
+        let ldexp = float_types("ldexpf").unwrap();
+        assert_eq!((ldexp.params, ldexp.result), (vec!["float"], Some("float")));
+        // variadic: the fortified versions too, which -O1 and up call in place of `printf`
+        for name in ["printf", "__printf_chk", "__snprintf_chk"] {
+            assert!(float_types(name).unwrap().variadic, "{name}");
+        }
+        assert_eq!(float_types("strlen"), None);
     }
 
     #[test]
