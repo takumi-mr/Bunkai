@@ -51,7 +51,7 @@ impl Stop {
 }
 
 /// Most registers whose changes the history keeps track of.
-const HISTORY_REGS: usize = 64;
+const HISTORY_REGS: usize = 97;
 
 /// What one executed instruction changed, to undo it: the pc it started at; the registers
 /// and the memory it replaced are in [`History::regs`] and [`History::mems`].

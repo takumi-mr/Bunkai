@@ -55,7 +55,9 @@ impl EmuSession {
             .position(|n| *n == name)
             // `x10` for `a0` and so on
             .or_else(|| {
-                name.strip_prefix('x')
+                (names.first() == Some(&"zero"))
+                    .then_some(name)?
+                    .strip_prefix('x')
                     .and_then(|i| i.parse().ok())
                     .filter(|&i: &usize| i < names.len())
             })
