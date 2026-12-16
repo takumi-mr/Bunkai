@@ -36,7 +36,7 @@ ARM64 は単精度・倍精度の四則演算（スカラーと NEON）、ベク
 
 x86-64 は SSE / SSE2 の単精度・倍精度の四則演算（スカラーとパック形式）、MOVSS / MOVSD / MOVUPS / MOVUPD / MOVAPS / MOVAPD、浮動小数点のビット論理演算に対応します。パック形式・スカラーの整数変換と単精度・倍精度間の変換、CMPPS・CMPPD・CMPSS・CMPSD、COMIS・UCOMIS と LDMXCSR・STMXCSR も扱います。MXCSR の丸め指定は CVTSS2SI・CVTSD2SI・CVTPS2DQ・CVTPD2DQ に適用し、比較・整数変換で一部の例外フラグを更新します。XMM は xmm0_lo と xmm0_hi のように表示します。
 
-AVX は VEX 形式の単精度・倍精度の四則演算、転送、ビット論理演算、VZEROUPPER と VZEROALL に対応します。YMM の下位 128 ビットは XMM と共有し、上位 128 ビットは ymm0_upper_lo と ymm0_upper_hi のように表示します。
+AVX は VEX 形式の単精度・倍精度の四則演算、転送、ビット論理演算、パック形式の整数・精度変換、VSHUFPS・VSHUFPD、VZEROUPPER と VZEROALL に対応します。AVX2 の整数加減算・下位積・論理演算・等値比較・符号付き大小比較、VPSHUFD・VPSHUFB も扱います。YMM の下位 128 ビットは XMM と共有し、上位 128 ビットは ymm0_upper_lo と ymm0_upper_hi のように表示します。
 
 x87 は FLD・FST・FSTP（32/64 ビット実数）、FLD1・FLDZ、FXCH、四則演算、FCHS・FABS・FSQRT、FNINIT に対応します。st0〜st7 と x87_depth を表示し、逆実行で復元します。内部計算は倍精度で近似するため、実機の 80 ビット精度や指数範囲を必要とする計算では結果が異なります。空スタックや満杯への追加は Illegal で止まります（[ADR-0055](../../docs/adr/0055-represent-the-basic-x87-stack-with-binary64.md)）。
 
