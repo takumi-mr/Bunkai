@@ -25,7 +25,8 @@ pub struct Abi {
     /// floating-point parameters.
     pub float_args: Vec<usize>,
     /// the floating-point parameters and result of an imported function, by name (`sqrt`: one
-    /// `double` in, one out), from a catalog of library prototypes
+    /// `double` in, one out), from a catalog of library prototypes. Its `params` go by the
+    /// position of the argument (`ldexp`: `[Some("double"), None]`); see [`Abi::import_sig`]
     pub import_floats: fn(&str) -> Option<FloatSig>,
     /// runtime helpers that preserve general registers except the returned slice (index 0 receives
     /// the call return value; any remaining indices receive `undef`)
@@ -52,15 +53,41 @@ fn no_import_floats(_: &str) -> Option<FloatSig> {
     None
 }
 
-/// The floating-point parameters and result of a function, by type (`double` / `float`). The
-/// parameters are the ones of that class only, in order; the integer ones are not in here.
+/// The floating-point parameters and result of a function, by type (`double` / `float`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FloatSig {
-    pub params: Vec<&'static str>,
+    /// the type of the parameter each floating-point argument register (`Abi::float_args`)
+    /// carries, `None` for one that carries none (Microsoft x64 `f(int, double)`: `[None,
+    /// Some("double")]`)
+    pub params: Vec<Option<&'static str>>,
     pub result: Option<&'static str>,
     /// takes more arguments than `params` (`printf`): a call passes as many floating-point ones as
     /// it says in `al` (x86-64) or sets before it (AArch64)
     pub variadic: bool,
+}
+
+impl FloatSig {
+    /// The parameters, by the index of their register in `Abi::float_args`.
+    pub fn floats(&self) -> impl Iterator<Item = (usize, &'static str)> + '_ {
+        self.params
+            .iter()
+            .enumerate()
+            .filter_map(|(k, t)| Some((k, (*t)?)))
+    }
+}
+
+/// A signature by argument position turned into one by register: where each argument has a
+/// position (Microsoft x64) the first `registers` positions; elsewhere each floating-point
+/// argument takes the next register of its class.
+pub(crate) fn by_register(mut sig: FloatSig, positional: bool, registers: usize) -> FloatSig {
+    if !positional {
+        sig.params = sig.params.into_iter().flatten().map(Some).collect();
+    }
+    sig.params.truncate(registers);
+    while sig.params.last() == Some(&None) {
+        sig.params.pop();
+    }
+    sig
 }
 
 pub(crate) fn strip_go_abi(n: &str) -> &str {
@@ -219,11 +246,26 @@ impl Abi {
             never_returns: none,
             stack_args: Some(0x20),
             live_in: (XMM..XMM + 4).collect(),
-            float_args: vec![],
+            float_args: (XMM..XMM + 4).collect(),
             import_floats: no_import_floats,
             custom_clobbers: no_custom_clobbers,
             swift: None,
         }
+    }
+
+    /// Whether each argument has a position, which a register of either class carries (Microsoft
+    /// x64: the first in rcx or xmm0, the second in rdx or xmm1, ...). A function then lists its
+    /// parameters by position, `double %arg_xmm1` in place of `i64 %arg_rdx`, not the
+    /// floating-point ones last.
+    pub fn positional(&self) -> bool {
+        self.name == "win64"
+    }
+
+    /// The floating-point signature of an imported function, by register (see
+    /// [`Abi::import_floats`], which gives it by argument position).
+    pub fn import_sig(&self, name: &str) -> Option<FloatSig> {
+        let sig = (self.import_floats)(name)?;
+        Some(by_register(sig, self.positional(), self.float_args.len()))
     }
 
     /// Go's register ABI on amd64 (1.17+): rax rbx rcx rdi rsi r8 r9 r10 r11; nothing survives a call.

@@ -125,7 +125,7 @@ pub fn default_abi(p: &Program) -> Abi {
 }
 
 /// The floating-point parameters and result of a library function, from the decompiler's catalog
-/// of prototypes (see [`Abi::import_floats`]).
+/// of prototypes, by the position of the argument (see [`Abi::import_floats`]).
 pub fn import_floats(name: &str) -> Option<bunkai_llvm::FloatSig> {
     let t = bunkai_decomp::proto::float_types(name)?;
     Some(bunkai_llvm::FloatSig {

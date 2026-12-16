@@ -122,10 +122,13 @@ pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
     o.string_addrs = Arc::clone(addrs);
     o.ignore_indirect_args = lang.ignore_indirect_args();
     o.untyped_globals = !lang.typed_globals();
-    o.float_varargs_in_ints = matches!(
-        (p.bin.info.arch, p.bin.info.format),
-        (Arch::RiscV32 | Arch::RiscV64, _) | (Arch::Arm64, Format::Pe)
-    );
+    // Microsoft x64 passes them in both
+    o.positional_floats = lang.abi(p).positional();
+    o.float_varargs_in_ints = o.positional_floats
+        || matches!(
+            (p.bin.info.arch, p.bin.info.format),
+            (Arch::RiscV32 | Arch::RiscV64, _) | (Arch::Arm64, Format::Pe)
+        );
     let ar = Arities {
         p,
         lang,
@@ -900,8 +903,13 @@ impl Arities<'_> {
             .get(name)
             .and_then(|addr| self.p.functions.get(addr))
         else {
-            // not part of the binary: a library function we know the prototype of
-            return bunkai_decomp::proto::lookup(name, &self.model).map(|p| p.int_params());
+            // not part of the binary: a library function we know the prototype of (where each
+            // argument has a position, the floating-point ones take theirs)
+            let positional = self.lang.abi(self.p).positional();
+            return bunkai_decomp::proto::lookup(name, &self.model).map(|p| match positional {
+                true => p.params.len(),
+                false => p.int_params(),
+            });
         };
         if depth == 0 {
             // too deep to look at: what the binary says, if anything (an upper bound, better

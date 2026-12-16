@@ -1283,6 +1283,9 @@ fn scalar_sse_arithmetic_conversions_and_comparisons_are_lifted() {
         &[0xf3, 0x0f, 0x2c, 0xc0],       // cvttss2si eax, xmm0
         &[0xf3, 0x0f, 0x5a, 0xc1],       // cvtss2sd xmm0, xmm1
         &[0xf2, 0x0f, 0x5a, 0xc1],       // cvtsd2ss xmm0, xmm1
+        &[0x0f, 0x5b, 0xc1],             // cvtdq2ps xmm0, xmm1
+        &[0xf3, 0x0f, 0xe6, 0xc1],       // cvtdq2pd xmm0, xmm1
+        &[0xf3, 0x0f, 0xe6, 0x07],       // cvtdq2pd xmm0, [rdi]
         &[0x0f, 0x2f, 0xc1],             // comiss xmm0, xmm1
         &[0x7a, 0x01],                   // jp +1
         &[0x66, 0x0f, 0x2e, 0xc1],       // ucomisd xmm0, xmm1
@@ -1497,6 +1500,42 @@ fn x86_floating_point_parameters_and_results() {
 }
 
 #[test]
+fn win64_floating_point_parameters_keep_their_positions() {
+    // call 0x1010; ret; ...; 0x1010: cvtss2sd xmm2, xmm2; addsd xmm0, xmm2;
+    // cvtsi2sd xmm2, edx; addsd xmm0, xmm2; ret
+    let mut code = vec![0xe8, 0x0b, 0x00, 0x00, 0x00, 0xc3];
+    code.resize(0x10, 0xcc);
+    code.extend([
+        0xf3, 0x0f, 0x5a, 0xd2, 0xf2, 0x0f, 0x58, 0xc2, 0xf2, 0x0f, 0x2a, 0xd2, 0xf2, 0x0f, 0x58,
+        0xc2, 0xc3,
+    ]);
+    let p = raw(&code);
+    // the first argument is a double, the second an integer, the third a float: each in the
+    // register of its position, in place of the integer one
+    let params = "(double %arg_xmm0, i64 %arg_rdx, float %arg_xmm2, i64 %arg_r9)";
+    let callee = win64_ir(&p, 0x1010);
+    assert!(
+        callee.contains(&format!("define double @\"sub_1010\"{params}")),
+        "{callee}"
+    );
+    let caller = win64_ir(&p, 0x1000);
+    assert!(
+        caller.contains(&format!("define double @\"sub_1000\"{params}")),
+        "{caller}"
+    );
+    assert!(
+        caller.contains("call double @\"sub_1010\"(double "),
+        "{caller}"
+    );
+    if llvm() {
+        let opt = bunkai_llvm::optimize(&caller).unwrap();
+        // the caller hands its own arguments on in the same places
+        assert!(opt.contains(&format!("@sub_1010{params}")), "{opt}");
+        bunkai_llvm::optimize(&callee).unwrap();
+    }
+}
+
+#[test]
 fn x86_a_value_left_in_xmm0_is_no_result() {
     // call 0x1010; xor eax, eax; ret; ...; 0x1010: addsd xmm0, xmm0; movsd [rdi], xmm0; ret
     let mut code = vec![0xe8, 0x0b, 0x00, 0x00, 0x00, 0x31, 0xc0, 0xc3];
@@ -1550,7 +1589,7 @@ fn x86_a_function_nobody_calls_returns_what_it_computes_last() {
 fn float_imports(name: &str) -> Option<bunkai_llvm::FloatSig> {
     match name {
         "sqrt" => Some(bunkai_llvm::FloatSig {
-            params: vec!["double"],
+            params: vec![Some("double")],
             result: Some("double"),
             variadic: false,
         }),
