@@ -95,6 +95,7 @@ export const en = {
       fault: "no memory at {{addr}}",
       illegal: "instruction {{word}} cannot be emulated",
       trap: "breakpoint instruction",
+      divide: "division by zero or quotient overflow",
       misaligned: "jump to the misaligned address {{addr}}",
     },
   },

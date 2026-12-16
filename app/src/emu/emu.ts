@@ -49,6 +49,7 @@ export const STOPS = [
   "misaligned",
   "reached",
   "history",
+  "divide",
 ] as const;
 export type StopKind = (typeof STOPS)[number];
 

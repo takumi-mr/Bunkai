@@ -72,3 +72,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0050](0050-give-aarch64-and-riscv-functions-floating-point-parameters-and-results.md) | Give AArch64 and RISC-V functions floating-point parameters and results | Accepted |
 | [0051](0051-keep-microsoft-x64-floating-point-arguments-in-their-positions.md) | Keep Microsoft x64 floating-point arguments in their positions | Accepted |
 | [0052](0052-explore-hybrid-static-and-dynamic-analysis-of-functions.md) | Explore hybrid static and dynamic analysis of functions | Proposed |
+| [0053](0053-report-emulator-divide-errors.md) | Report divide errors as a distinct emulator stop | Accepted |

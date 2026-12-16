@@ -27,6 +27,8 @@ pub enum Stop {
     Reached,
     /// [`Machine::back`] went as far back as the history goes
     History,
+    /// Division by zero or quotient overflow. Keep this last for Wasm compatibility.
+    Divide,
 }
 
 /// Where a run is headed, besides the next stop of the usual kinds.
@@ -316,6 +318,10 @@ impl Machine {
                     }
                 }
                 Err(Trap::Break) => break Stop::Trap,
+                Err(Trap::Divide) => {
+                    self.steps -= 1;
+                    break Stop::Divide;
+                }
                 Err(Trap::Illegal(w)) => {
                     // the instruction did not run
                     self.steps -= 1;
