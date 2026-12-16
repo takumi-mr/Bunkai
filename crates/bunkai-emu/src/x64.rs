@@ -17,10 +17,21 @@ const OF: u64 = 2048;
 
 struct Decoder {
     next: u64,
+    word: bool,
     rex: u8,
     op: u8,
 }
+fn mask(size: usize) -> u64 {
+    u64::MAX >> (64 - size * 8)
+}
+
+fn signed(v: u64, size: usize) -> i64 {
+    let shift = 64 - size * 8;
+    (v << shift) as i64 >> shift
+}
+
 enum Operand {
+    High(usize),
     Reg(usize),
     Addr(u64),
 }
@@ -28,10 +39,15 @@ impl Decoder {
     fn new(pc: u64, mem: &Memory) -> Result<Self, Trap> {
         let mut d = Self {
             next: pc,
+            word: false,
             rex: 0,
             op: 0,
         };
-        let b = d.byte(mem)?;
+        let mut b = d.byte(mem)?;
+        if b == 0x66 {
+            d.word = true;
+            b = d.byte(mem)?;
+        }
         d.op = if (0x40..=0x4f).contains(&b) {
             d.rex = b;
             d.byte(mem)?
@@ -51,6 +67,34 @@ impl Decoder {
     }
     fn disp(&mut self, mem: &Memory) -> Result<u64, Trap> {
         Ok(i32::from_le_bytes(self.bytes(mem)?) as u64)
+    }
+    fn register(&self, i: usize, size: usize) -> Operand {
+        if self.rex == 0 && size == 1 && (4..8).contains(&i) {
+            Operand::High(i - 4)
+        } else {
+            Operand::Reg(i)
+        }
+    }
+    fn sized_operand(
+        &mut self,
+        mem: &Memory,
+        r: &[u64; 17],
+        mr: u8,
+        tail: u64,
+        size: usize,
+    ) -> Result<Operand, Trap> {
+        if mr >= 192 {
+            Ok(self.register(self.base(mr), size))
+        } else {
+            self.operand(mem, r, mr, tail)
+        }
+    }
+    fn immediate(&mut self, mem: &Memory, size: usize) -> Result<u64, Trap> {
+        match size {
+            1 => Ok(self.byte(mem)? as u64),
+            2 => Ok(u16::from_le_bytes(self.bytes(mem)?) as u64),
+            _ => self.disp(mem),
+        }
     }
     fn base(&self, v: u8) -> usize {
         (v & 7 | (self.rex & 1) << 3) as usize
@@ -113,7 +157,8 @@ impl X64 {
     }
     fn read(&self, mem: &mut Memory, op: &Operand, size: usize) -> Result<u64, Trap> {
         match *op {
-            Operand::Reg(i) => Ok(self.r[i]),
+            Operand::High(i) => Ok(self.r[i] >> 8 & 255),
+            Operand::Reg(i) => Ok(self.r[i] & mask(size)),
             Operand::Addr(a) => {
                 let mut b = [0; 8];
                 mem.read(a, &mut b[..size])?;
@@ -123,7 +168,14 @@ impl X64 {
     }
     fn write(&mut self, mem: &mut Memory, op: Operand, size: usize, v: u64) -> Result<(), Trap> {
         match op {
-            Operand::Reg(i) => self.r[i] = if size == 4 { v as u32 as u64 } else { v },
+            Operand::High(i) => self.r[i] = self.r[i] & !0xff00 | (v & 255) << 8,
+            Operand::Reg(i) => {
+                self.r[i] = if size < 4 {
+                    self.r[i] & !mask(size) | v & mask(size)
+                } else {
+                    v & mask(size)
+                }
+            }
             Operand::Addr(a) => {
                 mem.fetch(a, &mut [0; 8][..size])?;
                 mem.write(a, &v.to_le_bytes()[..size])?
@@ -138,7 +190,7 @@ impl X64 {
         Ok(())
     }
     fn alu(&mut self, kind: u8, a: u64, b: u64, size: usize) -> u64 {
-        let mask = if size == 8 { u64::MAX } else { u32::MAX as u64 };
+        let mask = mask(size);
         let sign = mask ^ (mask >> 1);
         let (a, b) = (a & mask, b & mask);
         let v = match kind {
@@ -231,10 +283,19 @@ impl Cpu for X64 {
     }
     fn step(&mut self, mem: &mut Memory) -> Result<(), Trap> {
         let mut d = Decoder::new(self.pc, mem)?;
-        let size = if d.rex & 8 != 0 { 8 } else { 4 };
+        let size = if d.rex & 8 != 0 {
+            8
+        } else if d.word {
+            2
+        } else {
+            4
+        };
         let op = d.op;
         let bad = Trap::Illegal(op as u32);
         let reg = d.base(op);
+        if d.word && matches!(op, 0x50..=0x5f | 0xc9) {
+            return Err(bad);
+        }
         match op {
             0x90 if d.rex & 1 == 0 => {}
             0xf3 if d.rex == 0 && d.bytes::<3>(mem)? == [15, 30, 250] => {}
@@ -248,6 +309,23 @@ impl Cpu for X64 {
                     self.r[1] = d.next;
                     self.r[11] = self.r[FLAGS];
                     return Err(Trap::Syscall);
+                }
+                code @ (0xb6 | 0xb7 | 0xbe | 0xbf) => {
+                    let mr = d.byte(mem)?;
+                    let dst = (mr >> 3 & 7 | (d.rex & 4) << 1) as usize;
+                    let from = 1 + (code & 1) as usize;
+                    let src = d.sized_operand(mem, &self.r, mr, 0, from)?;
+                    let v = self.read(mem, &src, from)?;
+                    self.write(
+                        mem,
+                        Operand::Reg(dst),
+                        size,
+                        if code & 8 != 0 {
+                            signed(v, from) as u64
+                        } else {
+                            v
+                        },
+                    )?;
                 }
                 c @ 0x80..=0x8f => {
                     let off = d.disp(mem)?;
@@ -281,24 +359,50 @@ impl Cpu for X64 {
                     d.next = d.next.wrapping_add(off);
                 }
             }
-            0xb8..=0xbf => {
-                self.r[reg] = if size == 8 {
+            0xb0..=0xbf => {
+                let size = if op < 0xb8 { 1 } else { size };
+                let v = if size == 8 {
                     u64::from_le_bytes(d.bytes(mem)?)
                 } else {
-                    d.disp(mem)? as u32 as u64
+                    d.immediate(mem, size)?
+                };
+                self.write(mem, d.register(reg, size), size, v)?;
+            }
+            4 | 5 | 12 | 13 | 0x24 | 0x25 | 0x2c | 0x2d | 0x34 | 0x35 | 0x3c | 0x3d | 0xa8
+            | 0xa9 => {
+                let size = if op & 1 == 0 { 1 } else { size };
+                let b = d.immediate(mem, size)?;
+                let kind = if op >= 0xa8 { 4 } else { op >> 3 };
+                let v = self.alu(kind, self.r[0], b, size);
+                if kind != 7 && op < 0xa8 {
+                    self.write(mem, Operand::Reg(0), size, v)?;
                 }
             }
-            0x89 | 0x8b | 0x8d | 0xc7 | 0xff | 0x81 | 0x83 | 0x85 | 1 | 3 | 9 | 11 | 0x21
-            | 0x23 | 0x29 | 0x2b | 0x31 | 0x33 | 0x39 | 0x3b => {
+            0x88..=0x8b
+            | 0x8d
+            | 0xc6
+            | 0xc7
+            | 0xff
+            | 0x80
+            | 0x81
+            | 0x83..=0x85
+            | 0..=3
+            | 8..=11
+            | 0x20..=0x23
+            | 0x28..=0x2b
+            | 0x30..=0x33
+            | 0x38..=0x3b => {
+                let size = if op & 1 == 0 { 1 } else { size };
                 let mr = d.byte(mem)?;
                 let ext = mr >> 3 & 7;
                 let i = (ext | (d.rex & 4) << 1) as usize;
                 let tail = match op {
-                    0xc7 | 0x81 => 4,
+                    0xc6 | 0xc7 | 0x80 | 0x81 => size.min(4) as u64,
                     0x83 => 1,
                     _ => 0,
                 };
-                let rm = d.operand(mem, &self.r, mr, tail)?;
+                let rm = d.sized_operand(mem, &self.r, mr, tail, size)?;
+                let other = d.register(i, size);
                 match op {
                     0x8d => {
                         let Operand::Addr(a) = rm else {
@@ -306,13 +410,16 @@ impl Cpu for X64 {
                         };
                         self.write(mem, Operand::Reg(i), size, a)?
                     }
-                    0x89 => self.write(mem, rm, size, self.r[i])?,
-                    0x8b => {
-                        let v = self.read(mem, &rm, size)?;
-                        self.write(mem, Operand::Reg(i), size, v)?
+                    0x88 | 0x89 => {
+                        let v = self.read(mem, &other, size)?;
+                        self.write(mem, rm, size, v)?
                     }
-                    0xc7 if ext == 0 => {
-                        let v = d.disp(mem)?;
+                    0x8a | 0x8b => {
+                        let v = self.read(mem, &rm, size)?;
+                        self.write(mem, other, size, v)?
+                    }
+                    0xc6 | 0xc7 if ext == 0 => {
+                        let v = d.immediate(mem, size)?;
                         self.write(mem, rm, size, v)?
                     }
                     0xff if matches!(ext, 2 | 4) => {
@@ -322,25 +429,25 @@ impl Cpu for X64 {
                         }
                         d.next = target;
                     }
-                    0xc7 | 0xff => return Err(bad),
+                    0xc6 | 0xc7 | 0xff => return Err(bad),
                     _ => {
                         let kind = match op {
-                            0x81 | 0x83 => ext,
-                            0x85 => 4,
+                            0x80 | 0x81 | 0x83 => ext,
+                            0x84 | 0x85 => 4,
                             _ => op >> 3,
                         };
                         if matches!(kind, 2 | 3) {
                             return Err(bad);
                         }
                         let (dst, b) = match op {
-                            0x81 => (rm, d.disp(mem)?),
+                            0x80 | 0x81 => (rm, d.immediate(mem, size)?),
                             0x83 => (rm, d.byte(mem)? as i8 as u64),
-                            _ if op & 2 != 0 => (Operand::Reg(i), self.read(mem, &rm, size)?),
-                            _ => (rm, self.r[i]),
+                            _ if op & 2 != 0 => (other, self.read(mem, &rm, size)?),
+                            _ => (rm, self.read(mem, &other, size)?),
                         };
                         let a = self.read(mem, &dst, size)?;
                         let v = self.alu(kind, a, b, size);
-                        if kind != 7 && op != 0x85 {
+                        if kind != 7 && !matches!(op, 0x84 | 0x85) {
                             self.write(mem, dst, size, v)?;
                         }
                     }
