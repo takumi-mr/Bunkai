@@ -7,6 +7,7 @@
 //! To emulate another instruction set, implement [`Cpu`] and add it to
 //! [`create`].
 
+mod arm64;
 mod cpu;
 pub mod ffi;
 mod machine;
