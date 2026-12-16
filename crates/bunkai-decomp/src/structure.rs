@@ -49,6 +49,9 @@ pub struct Options {
     /// show reads and writes of a global as a cast pointer even when its width is known
     /// (`*(int *)&g` rather than `g`; see `bunkai_lang::Lang::typed_globals`)
     pub untyped_globals: bool,
+    /// the variadic `double` arguments travel in the integer registers, as their bits (RISC-V,
+    /// Windows on Arm): a `printf` conversion `%f` takes the next integer argument
+    pub float_varargs_in_ints: bool,
 }
 
 /// What `arity_in` needs to know about the world around a function.
@@ -1268,6 +1271,21 @@ fn cast(op: &str, from: &Ty, to: &Ty, e: Expr) -> Expr {
     }
 }
 
+/// The `double` whose bits an integer argument carries: `x` for `f64_to_bits_i64(x)`.
+fn double_from_bits(e: Expr) -> Expr {
+    match e {
+        Expr::Call { callee, mut args }
+            if args.len() == 1 && matches!(&*callee, Expr::Global(g) if g == "f64_to_bits_i64") =>
+        {
+            args.remove(0)
+        }
+        e => Expr::Call {
+            callee: Box::new(Expr::Global("bits_to_f64_i64".into())),
+            args: vec![e],
+        },
+    }
+}
+
 /// The helper that reads the bits of an integer as a floating-point number or back
 /// (defined by [`crate::unit`]).
 fn reinterpret(from: &Ty, to: &Ty) -> Option<&'static str> {
@@ -1507,8 +1525,14 @@ impl<'a> S<'a> {
         if let Some(v) = self.params.get(n).or_else(|| self.vars.get(n)) {
             return v.clone();
         }
-        self.next_var += 1;
-        let v = format!("v{}", self.next_var);
+        // not the name of a parameter (`v1` is a register of AArch64)
+        let v = loop {
+            self.next_var += 1;
+            let v = format!("v{}", self.next_var);
+            if !self.params.values().any(|p| *p == v) {
+                break v;
+            }
+        };
         self.vars.insert(n.to_string(), v.clone());
         let ty = self
             .hints
@@ -1637,7 +1661,13 @@ impl<'a> S<'a> {
                     let mut ints = a.split_off(fmt + 1).into_iter();
                     let mut floats = floats.into_iter();
                     for float in kinds {
-                        let next = if float { floats.next() } else { ints.next() };
+                        let next = if !float {
+                            ints.next()
+                        } else if self.o.float_varargs_in_ints {
+                            ints.next().map(double_from_bits)
+                        } else {
+                            floats.next()
+                        };
                         a.push(next.unwrap_or(Expr::Undef));
                     }
                 } else {

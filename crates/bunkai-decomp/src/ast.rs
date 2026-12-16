@@ -287,9 +287,16 @@ impl Expr {
         let mut r = false;
         self.walk(&mut |e| {
             r |= matches!(e, Expr::Deref { .. } | Expr::ObjcMessage { .. })
-                || (matches!(e, Expr::Call { .. }) && !e.is_result_of())
+                || (matches!(e, Expr::Call { .. }) && !e.is_result_of() && !e.is_reinterpret())
         });
         r
+    }
+    /// `f64_to_bits_i64(x)` and the like: the same bits read as another type (no effect).
+    pub fn is_reinterpret(&self) -> bool {
+        matches!(self, Expr::Call { callee, .. } if matches!(&**callee, Expr::Global(g) if matches!(
+            g.as_str(),
+            "f64_to_bits_i64" | "bits_to_f64_i64" | "f32_to_bits_i32" | "bits_to_f32_i32"
+        )))
     }
     pub fn has_call(&self) -> bool {
         let mut r = false;

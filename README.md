@@ -190,7 +190,7 @@ claude mcp add bunkai -- /path/to/bunkai mcp --allow-hw --deny debug_write_memor
 
 ### デコンパイラ（LLVM IR へのリフト）
 
-x86-64、AArch64、RISC-V（RV32 / RV64）の関数を LLVM IR に変換し、LLVM の最適化で式にまとめます（制御構造の復元と疑似 C は `bunkai decompile`）。AArch64 と RISC-V は整数演算、基本的なロード・ストア、分岐、整数レジスタ経由の呼び出しに対応し、RISC-V の代表的な圧縮命令にも対応します。未対応の命令は、元のアドレスを引数に取る `__bunkai_unlifted` の呼び出しとして残ります。x86-64 の System V（Linux など）では、バイナリ内の関数の `double` / `float` の引数と戻り値も復元し、整数の引数の後に並べます。
+x86-64、AArch64、RISC-V（RV32 / RV64）の関数を LLVM IR に変換し、LLVM の最適化で式にまとめます（制御構造の復元と疑似 C は `bunkai decompile`）。AArch64 と RISC-V は整数演算、基本的なロード・ストア、分岐、整数レジスタ経由の呼び出しに対応し、RISC-V の代表的な圧縮命令にも対応します。未対応の命令は、元のアドレスを引数に取る `__bunkai_unlifted` の呼び出しとして残ります。x86-64 の System V（Linux など）、AArch64、RISC-V では、関数の `double` / `float` の引数と戻り値も復元し、整数の引数の後に並べます。
 
 ```sh
 bunkai lift samples/hello_x64.elf main            # 最適化した IR

@@ -59,7 +59,7 @@ pub struct FloatSig {
     pub params: Vec<&'static str>,
     pub result: Option<&'static str>,
     /// takes more arguments than `params` (`printf`): a call passes as many floating-point ones as
-    /// it says in `al`
+    /// it says in `al` (x86-64) or sets before it (AArch64)
     pub variadic: bool,
 }
 
@@ -269,6 +269,8 @@ impl Abi {
     }
 
     /// AAPCS64 (AArch64 standard C ABI): x0..x7, v0..v7, stack args starting at sp + 0.
+    /// Floating-point values go in v0..v7; a call may change v0..v7 and v16..v31 (and the upper
+    /// halves of v8..v15, which the lifter does not tell apart).
     pub fn aapcs64() -> Abi {
         Abi {
             name: "aapcs64",
@@ -278,7 +280,7 @@ impl Abi {
             never_returns: none,
             stack_args: Some(0),
             live_in: (33..=40).collect(),
-            float_args: vec![],
+            float_args: (33..=40).collect(),
             import_floats: no_import_floats,
             custom_clobbers: no_custom_clobbers,
             swift: None,
@@ -286,6 +288,8 @@ impl Abi {
     }
 
     /// RISC-V standard calling convention (ILP32 / LP64): a0..a7, fa0..fa7, stack args at sp + 0.
+    /// Floating-point values go in fa0..fa7 under the hard-float ABIs (LP64D), except the
+    /// variadic arguments, which travel in the integer registers.
     pub fn riscv() -> Abi {
         Abi {
             name: "riscv",
@@ -302,7 +306,7 @@ impl Abi {
             never_returns: none,
             stack_args: Some(0),
             live_in: (42..=49).collect(),
-            float_args: vec![],
+            float_args: (42..=49).collect(),
             import_floats: no_import_floats,
             custom_clobbers: no_custom_clobbers,
             swift: None,

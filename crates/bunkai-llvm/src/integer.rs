@@ -13,6 +13,64 @@ use std::fmt::Write;
 const NZCV: [&str; 4] = ["nf", "zf", "cf", "vf"];
 const MAX_FRAME_OFFSET: i64 = 1024 * 1024;
 type StackOffsets = [Option<i64>; 32];
+/// Registers holding a known address within a block: what `adrp` / `auipc` set, plus an offset.
+type Known = HashMap<u8, i128>;
+
+/// The value RISC-V keeps in `gp` for the whole program (`__global_pointer$`): the linker turns
+/// accesses to small data near it into `gp`-relative ones (`fld fa1, -0x7f8(gp)`). The startup
+/// code sets it (`auipc gp, 0x2; addi gp, gp, 0x7f8` in `load_gp`).
+fn global_pointer(prog: &Program) -> Option<u64> {
+    *prog
+        .artifacts
+        .get_or_init_shared("llvm.global_pointer", || {
+            let arch = prog.bin.info.arch;
+            let plugin = prog.arch_plugin();
+            let gp = plugin
+                .lift_registers(arch)?
+                .names
+                .iter()
+                .position(|n| *n == "gp")?;
+            let sets_gp =
+                |i: &Insn| i.mnemonic == "auipc" && i.op_str.trim_start().starts_with("gp");
+            prog.functions
+                .values()
+                .flat_map(|f| &f.blocks)
+                .filter(|b| b.insns.iter().any(sets_gp))
+                .find_map(|b| {
+                    let mut known = Known::new();
+                    for sem in plugin.lift_block(arch, &b.insns) {
+                        match sem {
+                            Some(s) => s
+                                .effects
+                                .into_iter()
+                                .for_each(|e| track_known(&mut known, e)),
+                            None => known.clear(),
+                        }
+                    }
+                    u64::try_from(*known.get(&(gp as u8))?).ok()
+                })
+        })
+}
+
+/// Follows the addresses `adrp x0, page; add x0, x0, #off` / `auipc a5, hi` put in registers.
+fn track_known(known: &mut Known, effect: Effect) {
+    let value = match effect {
+        Effect::Move(_, Value::Imm(n)) => Some(n),
+        Effect::Binary {
+            op: Binary::Add,
+            a: Value::Reg(r),
+            b: Value::Imm(k),
+            ..
+        } => known.get(&r.id).map(|n| n + k),
+        _ => None,
+    };
+    if let (_, Some(d)) = clobber::effect_regs(effect) {
+        match value {
+            Some(n) if d.bits == 64 || d.bits == 32 => known.insert(d.id, n),
+            _ => known.remove(&d.id),
+        };
+    }
+}
 
 fn effective_abi(arch: Arch, abi: &Abi) -> Abi {
     match (arch, abi.name) {
@@ -21,11 +79,13 @@ fn effective_abi(arch: Arch, abi: &Abi) -> Abi {
         (Arch::Arm64, "sysv" | "win64") => Abi {
             never_returns: abi.never_returns,
             custom_clobbers: abi.custom_clobbers,
+            import_floats: abi.import_floats,
             ..Abi::aapcs64()
         },
         (Arch::RiscV32 | Arch::RiscV64, "sysv" | "win64") => Abi {
             never_returns: abi.never_returns,
             custom_clobbers: abi.custom_clobbers,
+            import_floats: abi.import_floats,
             ..Abi::riscv()
         },
         _ => abi.clone(),
@@ -949,7 +1009,35 @@ impl Lifter<'_> {
         }
     }
 
-    fn effect(&mut self, effect: Effect, stack: &StackOffsets, regs: Registers) {
+    /// The value a load reads from read-only data: one of the constants a compiler keeps in
+    /// `.rodata` (`fld fa5, 0x7e0(a5)` reading `1.0`). A general register only gets one when
+    /// nothing names the address (a named one is a `const` variable).
+    fn read_only(&self, addr: Address, known: &Known, bits: u32, float: bool) -> Option<String> {
+        let a = match addr {
+            Address::Absolute(a) => i128::from(a),
+            Address::Base(r, off) => known.get(&r.id)? + i128::from(off),
+            _ => return None,
+        };
+        let a = u64::try_from(a).ok()?;
+        if self.prog.bin.info.endian != Endian::Little
+            || !matches!(bits, 8 | 16 | 32 | 64 | 128)
+            || !float && self.prog.labels.contains_key(&a)
+        {
+            return None;
+        }
+        let s = self.prog.bin.section_at(a)?;
+        if s.write || s.exec || !s.contains(a + u64::from(bits / 8) - 1) {
+            return None;
+        }
+        let bytes = self.prog.bin.read(a, (bits / 8) as usize)?;
+        let mut wide = [0u8; 16];
+        wide[..bytes.len()].copy_from_slice(bytes);
+        // as a signed constant of the width
+        let shift = 128 - bits;
+        Some(((i128::from_le_bytes(wide) << shift) >> shift).to_string())
+    }
+
+    fn effect(&mut self, effect: Effect, stack: &StackOffsets, known: &Known, regs: Registers) {
         match effect {
             Effect::Move(dst, v) => {
                 let v = self.int_value(v, dst.bits, regs);
@@ -1108,6 +1196,10 @@ impl Lifter<'_> {
                 }
             }
             Effect::Load(dst, addr, bits, signed) => {
+                if let Some(c) = self.read_only(addr, known, bits, dst.id >= regs.vec_base) {
+                    self.int_write(dst, c, bits, signed, regs);
+                    return;
+                }
                 let (ptr, _) = self.int_address(addr, stack, regs);
                 let value = self.calc(format!("load i{bits}, ptr {ptr}, align 1"));
                 self.int_write(dst, value, bits, signed, regs);
@@ -1539,6 +1631,7 @@ impl Lifter<'_> {
         self.calc(format!("inttoptr i{bits} {aligned} to ptr"))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn instruction(
         &mut self,
         i: &Insn,
@@ -1546,6 +1639,7 @@ impl Lifter<'_> {
         fall: Option<u64>,
         last_noreturn: bool,
         stack: &mut StackOffsets,
+        known: &mut Known,
         regs: Registers,
     ) -> bool {
         self.cur = Some(i.addr);
@@ -1569,8 +1663,9 @@ impl Lifter<'_> {
             return false;
         };
         for &effect in &sem.effects {
-            self.effect(effect, stack, regs);
+            self.effect(effect, stack, known, regs);
             track(stack, effect, regs);
+            track_known(known, effect);
         }
         match i.flow {
             Flow::Seq => false,
@@ -1609,6 +1704,8 @@ impl Lifter<'_> {
                 };
                 self.call(callee, target, None, false);
                 track_call(stack, &self.abi);
+                // `gp` stays
+                known.retain(|&r, _| regs.names[usize::from(r)] == "gp");
                 if self.prog.bin.info.arch == Arch::Arm64 {
                     self.unknown_nzcv(i.addr);
                 }
@@ -1706,6 +1803,8 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
         .map_or(64, |first| first + step * n_stack_params as i64);
     let (low, high) = frame_bounds(f, &lowered, &entries, &eff_abi, regs, min_high);
     let read_slots = infer_read_slots(f, &lowered, &entries, &eff_abi, regs);
+    let gp = matches!(arch, Arch::RiscV32 | Arch::RiscV64).then(|| global_pointer(prog));
+    let gp_reg = regs.names.iter().position(|n| *n == "gp");
     let mut lf = Lifter {
         prog,
         f,
@@ -1744,16 +1843,30 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
     let stack_names: Vec<String> = (0..n_stack_params)
         .map(|k| format!("a{}", entry_args.len() + 1 + k))
         .collect();
+    // `double` / `float` parameters come after the others (see `clobber::float_sig`)
+    let float = lf.float_sig(f.addr);
+    let float_param = |r: usize| {
+        let k = eff_abi.float_args.iter().position(|&a| a == r)?;
+        float.params.get(k).copied()
+    };
     let params = entry_args
         .iter()
         .map(|&r| regs.names[r])
         .chain(stack_names.iter().map(String::as_str))
         .map(|n| format!("{word} %arg_{n}"))
+        .chain(
+            eff_abi
+                .float_args
+                .iter()
+                .zip(&float.params)
+                .map(|(&r, t)| format!("{t} %arg_{}", regs.names[r])),
+        )
         .collect::<Vec<_>>()
         .join(", ");
     let name = lf.func_ref(f.addr);
     let dbg = if locs { " !dbg !1" } else { "" };
-    let mut head = format!("define {word} {name}({params}){dbg} {{\nentry:\n");
+    let ret = float.result.map_or(word.clone(), str::to_owned);
+    let mut head = format!("define {ret} {name}({params}){dbg} {{\nentry:\n");
     let _ = writeln!(head, "  %frame = alloca [{} x i8], align 16", lf.frame_size);
     let _ = writeln!(
         head,
@@ -1769,11 +1882,27 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
         let sb = slot_bits(id, regs);
         let st = ty(sb);
         let _ = writeln!(head, "  %{rname} = alloca {st}");
-        if entry_args.contains(&r) {
+        if let Some(t) = float_param(r) {
+            let bits = if t == "float" { 32 } else { 64 };
+            let _ = writeln!(
+                head,
+                "  %bits_{rname} = bitcast {t} %arg_{rname} to i{bits}"
+            );
+            if sb > bits {
+                let _ = writeln!(head, "  %init_{rname} = zext i{bits} %bits_{rname} to {st}");
+                let _ = writeln!(head, "  store {st} %init_{rname}, ptr %{rname}");
+            } else {
+                let _ = writeln!(head, "  store {st} %bits_{rname}, ptr %{rname}");
+            }
+        } else if entry_args.contains(&r) {
             let _ = writeln!(head, "  store {st} %arg_{rname}, ptr %{rname}");
         } else if *rname == lf.swift_error() && lf.swift_call(&f.name).throws {
             let _ = writeln!(head, "  store {st} 0, ptr %{rname}");
-        } else if eff_abi.live_in.contains(&r) {
+        } else if let (Some(Some(a)), "gp") = (gp, *rname) {
+            let _ = writeln!(head, "  store {st} {a}, ptr %{rname}");
+        } else if eff_abi.live_in.contains(&r) || gp.is_some() && *rname == "gp" {
+            // without `__global_pointer$`, what `gp` holds is still something: a load relative to
+            // it must not read from `undef`
             let rt = ty(regs.bits);
             lf.decls
                 .entry(format!("__bunkai_reg_{rname}"))
@@ -1820,6 +1949,10 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
         lf.flags = None;
         lf.cur = None;
         let mut stack = entries.get(&block.start).copied().unwrap_or_default();
+        let mut known = Known::new();
+        if let (Some(Some(a)), Some(r)) = (gp, gp_reg) {
+            known.insert(r as u8, i128::from(a));
+        }
         let fall = block
             .insns
             .last()
@@ -1828,7 +1961,8 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
         let mut ended = false;
         for (k, (i, sem)) in block.insns.iter().zip(&lowered).enumerate() {
             let last_noreturn = k + 1 == lowered.len() && block.succs.is_empty() && fall.is_none();
-            if lf.instruction(i, sem.as_ref(), fall, last_noreturn, &mut stack, regs) {
+            let (stack, known) = (&mut stack, &mut known);
+            if lf.instruction(i, sem.as_ref(), fall, last_noreturn, stack, known, regs) {
                 ended = true;
                 break;
             }

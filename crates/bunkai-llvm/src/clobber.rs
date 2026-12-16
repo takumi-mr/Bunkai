@@ -12,7 +12,7 @@
 use crate::abi::{Abi, FloatSig};
 use crate::operand::{self, Operand};
 use bunkai_core::disasm::{Flow, Insn};
-use bunkai_core::lift::{Address, Condition, Effect, Registers, Semantics, Value};
+use bunkai_core::lift::{Address, Condition, Effect, Reg, Registers, Semantics, Value};
 use bunkai_core::{Arch, Function, Program};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -441,28 +441,116 @@ fn vector(op: &str) -> Option<usize> {
 
 // ---- architectures lowered to effects
 
+fn value_reg(v: Value) -> Option<Reg> {
+    match v {
+        Value::Reg(r) | Value::Shift(r, ..) | Value::Extend(r, ..) => Some(r),
+        Value::Imm(_) => None,
+    }
+}
+
+fn address_regs(a: Address) -> [Option<Reg>; 2] {
+    match a {
+        Address::Absolute(_) => [None, None],
+        Address::Base(r, _) => [Some(r), None],
+        Address::Indexed(a, b, _) | Address::Extended(a, b, ..) => [Some(a), Some(b)],
+    }
+}
+
+fn condition_regs(c: Condition) -> [Option<Reg>; 2] {
+    match c {
+        Condition::Compare(_, _, a, b) => [value_reg(a), value_reg(b)],
+        Condition::Bit(r, ..) => [Some(r), None],
+        Condition::Nzcv(_) => [None, None],
+    }
+}
+
+/// The registers an effect reads, at the width it reads them, and the one it writes.
+pub(crate) fn effect_regs(effect: Effect) -> (Vec<Reg>, Option<Reg>) {
+    let v = value_reg;
+    let (reads, dst): (Vec<Option<Reg>>, Option<Reg>) = match effect {
+        Effect::Move(d, x) | Effect::Extend(d, x, ..) | Effect::Unary { dst: d, src: x, .. } => {
+            (vec![v(x)], Some(d))
+        }
+        Effect::Binary { dst, a, b, .. } => (vec![v(a), v(b)], dst),
+        Effect::AddWithCarry { dst, a, b, .. } => (vec![v(a), v(b)], Some(dst)),
+        Effect::MultiplyAdd(d, a, b, c, _) => (vec![v(a), v(b), v(c)], Some(d)),
+        Effect::Bitfield {
+            dst: d,
+            src,
+            keep_dst,
+            ..
+        } => (vec![v(src), keep_dst.then_some(d)], Some(d)),
+        Effect::Extract { dst: d, hi, lo, .. } => (vec![v(hi), v(lo)], Some(d)),
+        Effect::Insert(d, ..) => (vec![Some(d)], Some(d)),
+        Effect::Select(d, c, a, b) => {
+            let [x, y] = condition_regs(c);
+            (vec![x, y, v(a), v(b)], Some(d))
+        }
+        Effect::Load(d, a, ..)
+        | Effect::AtomicLoad {
+            dst: d, addr: a, ..
+        } => (address_regs(a).to_vec(), Some(d)),
+        Effect::Store(x, a, _) => {
+            let [p, q] = address_regs(a);
+            (vec![v(x), p, q], None)
+        }
+        Effect::FloatBinary { dst: d, a, b, .. } | Effect::FloatCompare { dst: d, a, b, .. } => {
+            (vec![v(a), v(b)], Some(d))
+        }
+        Effect::FloatUnary { dst: d, src, .. }
+        | Effect::FloatConvert { dst: d, src, .. }
+        | Effect::IntToFloat { dst: d, src, .. }
+        | Effect::FloatToInt { dst: d, src, .. }
+        | Effect::SimdDup { dst: d, src, .. } => (vec![v(src)], Some(d)),
+        Effect::FloatMulAdd {
+            dst: d,
+            a,
+            b,
+            addend,
+            ..
+        } => (vec![v(a), v(b), v(addend)], Some(d)),
+        Effect::FloatCmpFlags { a, b, .. } => (vec![v(a), v(b)], None),
+        Effect::SimdExtractLane { dst: d, src, .. }
+        | Effect::SimdCountBits { dst: d, src, .. }
+        | Effect::SimdAddAcross { dst: d, src, .. } => (vec![Some(src)], Some(d)),
+        Effect::SimdInsertLane { dst: d, src, .. } => (vec![Some(d), v(src)], Some(d)),
+        Effect::SimdBinary { dst: d, a, b, .. } => (vec![Some(a), v(b)], Some(d)),
+        Effect::SimdFloatBinary { dst: d, a, b, .. } => (vec![Some(a), Some(b)], Some(d)),
+        Effect::AtomicStore {
+            status, val, addr, ..
+        } => {
+            let [p, q] = address_regs(addr);
+            (vec![v(val), p, q], status)
+        }
+        Effect::AtomicRmw { dst, val, addr, .. } => {
+            let [p, q] = address_regs(addr);
+            (vec![v(val), p, q], dst)
+        }
+        Effect::AtomicCas {
+            expected_dst,
+            desired,
+            addr,
+            ..
+        } => {
+            let [p, q] = address_regs(addr);
+            (
+                vec![Some(expected_dst), v(desired), p, q],
+                Some(expected_dst),
+            )
+        }
+        Effect::Fence => (vec![], None),
+    };
+    (reads.into_iter().flatten().collect(), dst)
+}
+
 fn effect_step(i: &Insn, sem: Option<&Semantics>, regs: Registers, blocks: &BTreeSet<u64>) -> Step {
     let mut s = Step::new(i.addr);
-    let reg = |r: bunkai_core::lift::Reg| {
+    let reg = |r: Reg| {
         if r.id == regs.zero {
             0
         } else {
             bit(usize::from(r.id))
         }
-    };
-    let value = |v: Value| match v {
-        Value::Reg(r) | Value::Shift(r, ..) | Value::Extend(r, ..) => reg(r),
-        Value::Imm(_) => 0,
-    };
-    let address = |a: Address| match a {
-        Address::Absolute(_) => 0,
-        Address::Base(r, _) => reg(r),
-        Address::Indexed(a, b, _) | Address::Extended(a, b, ..) => reg(a) | reg(b),
-    };
-    let condition = |c: Condition| match c {
-        Condition::Compare(_, _, a, b) => value(a) | value(b),
-        Condition::Bit(r, ..) => reg(r),
-        Condition::Nzcv(_) => 0,
     };
     let leaves = i.target.filter(|t| !blocks.contains(t));
     match i.flow {
@@ -488,71 +576,54 @@ fn effect_step(i: &Insn, sem: Option<&Semantics>, regs: Registers, blocks: &BTre
     };
     // effects are in order: what an earlier one wrote is no input of the instruction
     for &effect in &sem.effects {
-        let (reads, dst) = match effect {
-            Effect::Move(d, v)
-            | Effect::Extend(d, v, ..)
-            | Effect::Unary { dst: d, src: v, .. } => (value(v), Some(d)),
-            Effect::Binary { dst, a, b, .. } => (value(a) | value(b), dst),
-            Effect::AddWithCarry { dst, a, b, .. } => (value(a) | value(b), Some(dst)),
-            Effect::MultiplyAdd(d, a, b, c, _) => (value(a) | value(b) | value(c), Some(d)),
-            Effect::Bitfield {
-                dst: d,
-                src,
-                keep_dst,
-                ..
-            } => (value(src) | if keep_dst { reg(d) } else { 0 }, Some(d)),
-            Effect::Extract { dst: d, hi, lo, .. } => (value(hi) | value(lo), Some(d)),
-            Effect::Insert(d, ..) => (reg(d), Some(d)),
-            Effect::Select(d, c, a, b) => (condition(c) | value(a) | value(b), Some(d)),
-            Effect::Load(d, a, ..)
-            | Effect::AtomicLoad {
-                dst: d, addr: a, ..
-            } => (address(a), Some(d)),
-            Effect::Store(v, a, _) => (value(v) | address(a), None),
-            Effect::FloatBinary { dst: d, a, b, .. }
-            | Effect::FloatCompare { dst: d, a, b, .. } => (value(a) | value(b), Some(d)),
-            Effect::FloatUnary { dst: d, src, .. }
-            | Effect::FloatConvert { dst: d, src, .. }
-            | Effect::IntToFloat { dst: d, src, .. }
-            | Effect::FloatToInt { dst: d, src, .. }
-            | Effect::SimdDup { dst: d, src, .. } => (value(src), Some(d)),
-            Effect::FloatMulAdd {
-                dst: d,
-                a,
-                b,
-                addend,
-                ..
-            } => (value(a) | value(b) | value(addend), Some(d)),
-            Effect::FloatCmpFlags { a, b, .. } => (value(a) | value(b), None),
-            Effect::SimdExtractLane { dst: d, src, .. }
-            | Effect::SimdCountBits { dst: d, src, .. }
-            | Effect::SimdAddAcross { dst: d, src, .. } => (reg(src), Some(d)),
-            Effect::SimdInsertLane { dst: d, src, .. } => (reg(d) | value(src), Some(d)),
-            Effect::SimdBinary { dst: d, a, b, .. } => (reg(a) | value(b), Some(d)),
-            Effect::SimdFloatBinary { dst: d, a, b, .. } => (reg(a) | reg(b), Some(d)),
-            Effect::AtomicStore {
-                status, val, addr, ..
-            } => (value(val) | address(addr), status),
-            Effect::AtomicRmw { dst, val, addr, .. } => (value(val) | address(addr), dst),
-            Effect::AtomicCas {
-                expected_dst,
-                desired,
-                addr,
-                ..
-            } => (
-                reg(expected_dst) | value(desired) | address(addr),
-                Some(expected_dst),
-            ),
-            Effect::Fence => (0, None),
-        };
-        s.reads |= reads & !s.kills;
+        let (reads, dst) = effect_regs(effect);
+        s.reads |= reads.into_iter().fold(0, |a, r| a | reg(r)) & !s.kills;
         if let Some(d) = dst {
             s.writes |= reg(d);
             s.kills |= reg(d);
         }
     }
-    s.reads |= sem.condition.map_or(0, condition) | sem.indirect.map_or(0, address);
+    let more = sem.condition.map_or([None; 2], condition_regs);
+    let more = more
+        .into_iter()
+        .chain(sem.indirect.map_or([None; 2], address_regs));
+    s.reads |= more.flatten().fold(0, |a, r| a | reg(r));
     s
+}
+
+/// How many floating-point arguments a variadic call at `at` passes (AArch64, where no register
+/// says): up to the last argument register its block writes before it, since its last call.
+pub(crate) fn float_args_set(prog: &Program, f: &Function, at: u64, abi: &Abi) -> usize {
+    let arch = prog.bin.info.arch;
+    let plugin = prog.arch_plugin();
+    let (Some(regs), Some(b)) = (
+        plugin.lift_registers(arch),
+        f.blocks
+            .iter()
+            .find(|b| b.insns.iter().any(|i| i.addr == at)),
+    ) else {
+        return 0;
+    };
+    let starts: BTreeSet<u64> = f.blocks.iter().map(|b| b.start).collect();
+    let lowered = plugin.lift_block(arch, &b.insns);
+    let mut written: Set = 0;
+    for (i, sem) in b.insns.iter().zip(&lowered) {
+        if i.addr == at {
+            break;
+        }
+        let s = effect_step(i, sem.as_ref(), regs, &starts);
+        if s.transfer == Transfer::None {
+            written |= s.kills;
+        } else {
+            written = 0;
+        }
+    }
+    // the arguments take the registers in order: one set for the call means the ones before it
+    // carry arguments too (`fmul d1, d0, d2; bl printf` passes the caller's own d0 on)
+    abi.float_args
+        .iter()
+        .rposition(|&r| written & bit(r) != 0)
+        .map_or(0, |k| k + 1)
 }
 
 // ---- data flow
@@ -781,7 +852,7 @@ fn summarize(prog: &Program, c: Convention) -> Summaries {
     let variadic: HashSet<u64> = code
         .keys()
         .copied()
-        .filter(|a| c.floats != 0 && saves_float_args(&prog.functions[a]))
+        .filter(|a| c.floats != 0 && saves_float_args(prog, &prog.functions[a], c))
         .collect();
     while let Some(addr) = pending.pop_first() {
         let blocks = &code[&addr];
@@ -806,9 +877,25 @@ fn summarize(prog: &Program, c: Convention) -> Summaries {
     summaries
 }
 
-/// A variadic function of System V saves every floating-point argument register for `va_arg`
-/// (`test al, al; je ...; movaps [rsp+0x50], xmm0; ...; movaps [rsp+0xc0], xmm7`).
-fn saves_float_args(f: &Function) -> bool {
+/// A variadic function saves every floating-point argument register for `va_arg`
+/// (`test al, al; je ...; movaps [rsp+0x50], xmm0; ...; movaps [rsp+0xc0], xmm7` on x86-64,
+/// `stp q0, q1, [sp, #0x50]; ...` on AArch64).
+fn saves_float_args(prog: &Program, f: &Function, c: Convention) -> bool {
+    let arch = prog.bin.info.arch;
+    if arch != Arch::X86_64 {
+        let plugin = prog.arch_plugin();
+        let mut saved: Set = 0;
+        for b in &f.blocks {
+            for sem in plugin.lift_block(arch, &b.insns).into_iter().flatten() {
+                for e in sem.effects {
+                    if let Effect::Store(Value::Reg(r), ..) = e {
+                        saved |= bit(usize::from(r.id));
+                    }
+                }
+            }
+        }
+        return saved & c.floats == c.floats;
+    }
     let mut saved: Set = 0;
     for i in f.blocks.iter().flat_map(|b| &b.insns) {
         let m = i.mnemonic.strip_prefix('v').unwrap_or(&i.mnemonic);
@@ -1038,6 +1125,17 @@ fn must_write(blocks: &[Block], entry: u64, summaries: &Summaries, c: Convention
     done.unwrap_or(0)
 }
 
+/// The register a function returns an integer in: rax, x0, a0.
+fn result_register(prog: &Program) -> usize {
+    let arch = prog.bin.info.arch;
+    if arch == Arch::X86_64 {
+        return 0;
+    }
+    prog.arch_plugin()
+        .lift_registers(arch)
+        .map_or(0, |r| usize::from(r.args[0]))
+}
+
 fn shared(prog: &Program, abi: &Abi, c: Convention) -> Arc<Summaries> {
     prog.artifacts
         .get_or_init_shared(&format!("llvm.registers.{}", abi.name), || {
@@ -1045,28 +1143,24 @@ fn shared(prog: &Program, abi: &Abi, c: Convention) -> Arc<Summaries> {
         })
 }
 
-/// The floating-point signature of `f` (x86-64): it takes a parameter in each floating-point
-/// argument register up to the last one it reads on entry (itself or by passing it on), and returns
-/// a value when [`float_results`] says so. The types come from the instructions that read the
-/// parameters and write the result (`addsd`: `double`, `addss`: `float`; `double` when they do not
-/// tell).
+/// The floating-point signature of `f`: it takes a parameter in each floating-point argument
+/// register up to the last one it reads on entry (itself or by passing it on), and returns a value
+/// when [`float_results`] says so. The types come from the instructions that read the parameters
+/// and write the result (`addsd`: `double`, `addss`: `float`; on AArch64 and RISC-V the width the
+/// register is used at, `d0` / `s0`; `double` when they do not tell).
 pub(crate) fn float_sig(prog: &Program, f: &Function, abi: &Abi) -> FloatSig {
     float_sig_within(prog, f, abi, 4)
 }
 
 /// [`float_sig`], looking `depth` callees deep for the type of a parameter passed on.
 fn float_sig_within(prog: &Program, f: &Function, abi: &Abi, depth: u32) -> FloatSig {
-    if abi.float_args.is_empty()
-        || abi.uses_go_stack()
-        || !abi.results.is_empty()
-        || prog.bin.info.arch != Arch::X86_64
-    {
+    if abi.float_args.is_empty() || abi.uses_go_stack() || !abi.results.is_empty() {
         return FloatSig::default();
     }
     if let Some(name) = &f.thunk_of {
         return (abi.import_floats)(name.split('@').next().unwrap_or(name)).unwrap_or_default();
     }
-    let summaries = shared(prog, abi, Convention::new(abi, 0));
+    let summaries = shared(prog, abi, Convention::new(abi, result_register(prog)));
     let Some(s) = summaries.of.get(&f.addr) else {
         return FloatSig::default();
     };
@@ -1076,6 +1170,54 @@ fn float_sig_within(prog: &Program, f: &Function, abi: &Abi, depth: u32) -> Floa
         .rposition(|&r| s.inputs & bit(r) != 0)
         .map_or(0, |k| k + 1);
     let regs = &abi.float_args[..count];
+    let returns = summaries.float_results.contains(&f.addr);
+    let (types, result) = if prog.bin.info.arch == Arch::X86_64 {
+        x86_float_types(prog, f, abi, regs, returns, depth)
+    } else {
+        effect_float_types(prog, f, abi, regs, returns, depth)
+    };
+    FloatSig {
+        params: types.into_iter().map(|t| t.unwrap_or("double")).collect(),
+        result,
+        variadic: false,
+    }
+}
+
+/// The types of a parameter passed on to a function of the binary, as that function takes them.
+fn passed_on(
+    prog: &Program,
+    abi: &Abi,
+    target: Option<u64>,
+    held: &[Set],
+    types: &mut [Option<&'static str>],
+    depth: u32,
+) {
+    let Some(g) = target.and_then(|t| prog.functions.get(&t)) else {
+        return;
+    };
+    if depth == 0 {
+        return;
+    }
+    let theirs = float_sig_within(prog, g, abi, depth - 1).params;
+    for (&r, t) in abi.float_args.iter().zip(theirs) {
+        for (k, h) in held.iter().enumerate() {
+            if *h & bit(r) != 0 && types[k].is_none() {
+                types[k] = Some(t);
+            }
+        }
+    }
+}
+
+/// The types of the parameters in `regs` and of the result, from SSE / AVX mnemonics.
+fn x86_float_types(
+    prog: &Program,
+    f: &Function,
+    abi: &Abi,
+    regs: &[usize],
+    returns: bool,
+    depth: u32,
+) -> (Vec<Option<&'static str>>, Option<&'static str>) {
+    let count = regs.len();
     let starts: BTreeSet<u64> = f.blocks.iter().map(|b| b.start).collect();
     let mut blocks: Vec<_> = f.blocks.iter().collect();
     blocks.sort_by_key(|b| b.start);
@@ -1118,22 +1260,11 @@ fn float_sig_within(prog: &Program, f: &Function, abi: &Abi, depth: u32) -> Floa
         }
         if step.transfer != Transfer::None {
             // a parameter passed on has the type the callee gives it
-            if let Some(g) = step.target.and_then(|t| prog.functions.get(&t))
-                && depth > 0
-            {
-                let theirs = float_sig_within(prog, g, abi, depth - 1).params;
-                for (j, t) in theirs.into_iter().enumerate() {
-                    for (k, h) in held.iter().enumerate() {
-                        if *h & bit(abi.float_args[j]) != 0 && types[k].is_none() {
-                            types[k] = Some(t);
-                        }
-                    }
-                }
-            }
+            passed_on(prog, abi, step.target, &held, &mut types, depth);
             held.fill(0);
         }
     }
-    let result = summaries.float_results.contains(&f.addr).then(|| {
+    let result = returns.then(|| {
         // the type of the last instruction to write the register before a return
         let r = abi.float_args[0];
         let mut votes = blocks.iter().filter_map(|b| {
@@ -1163,11 +1294,104 @@ fn float_sig_within(prog: &Program, f: &Function, abi: &Abi, depth: u32) -> Floa
         });
         votes.next().unwrap_or("double")
     });
-    FloatSig {
-        params: types.into_iter().map(|t| t.unwrap_or("double")).collect(),
-        result,
-        variadic: false,
+    (types, result)
+}
+
+/// The floating-point type a register access tells: `s0` / `.s` is a `float`, `d0` / `.d` a
+/// `double`; a whole vector register (`q0`) does not tell.
+fn width_type(r: Reg) -> Option<&'static str> {
+    match r.bits {
+        32 => Some("float"),
+        64 => Some("double"),
+        _ => None,
     }
+}
+
+/// [`x86_float_types`] for the architectures lowered to effects, where each access to a register
+/// says how wide it is: a parameter has the type of the first access that reads it at a width
+/// (`fadd d0, d0, d1`, `fsd fa0, 0(a0)`), and copies of the whole register are followed.
+fn effect_float_types(
+    prog: &Program,
+    f: &Function,
+    abi: &Abi,
+    regs: &[usize],
+    returns: bool,
+    depth: u32,
+) -> (Vec<Option<&'static str>>, Option<&'static str>) {
+    let arch = prog.bin.info.arch;
+    let plugin = prog.arch_plugin();
+    let mut types: Vec<Option<&'static str>> = vec![None; regs.len()];
+    let Some(registers) = plugin.lift_registers(arch) else {
+        return (types, returns.then_some("double"));
+    };
+    let starts: BTreeSet<u64> = f.blocks.iter().map(|b| b.start).collect();
+    let mut blocks: Vec<_> = f.blocks.iter().collect();
+    blocks.sort_by_key(|b| b.start);
+    let lowered: Vec<_> = blocks
+        .iter()
+        .map(|b| plugin.lift_block(arch, &b.insns))
+        .collect();
+    let id = |r: Reg| bit(usize::from(r.id));
+    let mut held: Vec<Set> = regs.iter().map(|&r| bit(r)).collect();
+    'scan: for (b, sems) in blocks.iter().zip(&lowered) {
+        for (i, sem) in b.insns.iter().zip(sems) {
+            if held.iter().all(|&h| h == 0) {
+                break 'scan;
+            }
+            for &e in sem.iter().flat_map(|s| &s.effects) {
+                let (reads, dst) = effect_regs(e);
+                for (k, h) in held.iter_mut().enumerate() {
+                    let read = reads.iter().find(|&&r| *h & id(r) != 0);
+                    if let Some(t) = read.and_then(|&r| width_type(r)) {
+                        types[k] = Some(t);
+                        *h = 0;
+                        continue;
+                    }
+                    let copy = matches!(e, Effect::Move(..)) && read.is_some();
+                    if let Some(d) = dst {
+                        *h &= !id(d);
+                        if copy {
+                            *h |= id(d);
+                        }
+                    }
+                }
+            }
+            let step = effect_step(i, sem.as_ref(), registers, &starts);
+            if step.transfer != Transfer::None {
+                passed_on(prog, abi, step.target, &held, &mut types, depth);
+                held.fill(0);
+            }
+        }
+    }
+    let result = returns.then(|| {
+        // the width of the last write of the register before a return, through copies
+        let mut votes = blocks.iter().zip(&lowered).filter_map(|(b, sems)| {
+            if b.insns.last()?.flow != Flow::Ret {
+                return None;
+            }
+            let mut want = abi.float_args[0];
+            for (i, sem) in b.insns.iter().zip(sems).rev() {
+                if !matches!(i.flow, Flow::Seq | Flow::Ret) {
+                    return None;
+                }
+                for &e in sem.as_ref()?.effects.iter().rev() {
+                    let Some(d) = effect_regs(e).1.filter(|&d| usize::from(d.id) == want) else {
+                        continue;
+                    };
+                    if let Some(t) = width_type(d) {
+                        return Some(t);
+                    }
+                    match e {
+                        Effect::Move(_, Value::Reg(src)) => want = usize::from(src.id),
+                        _ => return None,
+                    }
+                }
+            }
+            None
+        });
+        votes.next().unwrap_or("double")
+    });
+    (types, result)
 }
 
 /// The floating-point type an SSE / AVX instruction reads (`src`) or writes, when its mnemonic

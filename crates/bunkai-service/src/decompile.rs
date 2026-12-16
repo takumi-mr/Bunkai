@@ -1,7 +1,7 @@
 //! Decompilation of one function: lift → LLVM → structure (the glue shared by the CLI and the UI).
 
 use crate::profile::{self, Stage};
-use bunkai_core::{Function, Program};
+use bunkai_core::{Arch, Format, Function, Program};
 use bunkai_decomp::{
     DataModel, Layouts, Options, TypeStyle, ast, ir, legalize, proto, structs, unit,
 };
@@ -122,6 +122,10 @@ pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
     o.string_addrs = Arc::clone(addrs);
     o.ignore_indirect_args = lang.ignore_indirect_args();
     o.untyped_globals = !lang.typed_globals();
+    o.float_varargs_in_ints = matches!(
+        (p.bin.info.arch, p.bin.info.format),
+        (Arch::RiscV32 | Arch::RiscV64, _) | (Arch::Arm64, Format::Pe)
+    );
     let ar = Arities {
         p,
         lang,
