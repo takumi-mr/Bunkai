@@ -28,6 +28,8 @@ const RDX: usize = 2;
 const RBX: usize = 3;
 const RSI: usize = 6;
 const RDI: usize = 7;
+/// xmm0..xmm15
+const XMMS: Set = 0xffff << operand::XMM;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Transfer {
@@ -176,6 +178,13 @@ fn x86_step(i: &Insn, got: Option<u64>, blocks: &BTreeSet<u64>) -> Step {
         }
         _ => {}
     }
+    // ymm and zmm registers are not told apart from the xmm register they extend
+    if i.op_str.contains("ymm") || i.op_str.contains("zmm") || m == "vzeroall" {
+        all(&mut s);
+        s.reads |= XMMS;
+        s.writes |= XMMS;
+        return s;
+    }
     let a = bit(RAX);
     let ad = bit(RAX) | bit(RDX);
     let string = matches!(
@@ -224,6 +233,12 @@ fn x86_step(i: &Insn, got: Option<u64>, blocks: &BTreeSet<u64>) -> Step {
         "lahf" | "xlatb" => {
             s.reads = a | bit(RBX);
             s.writes = a;
+        }
+        // the mask goes to xmm0
+        "pcmpestrm" | "pcmpistrm" | "vpcmpestrm" | "vpcmpistrm" => {
+            all(&mut s);
+            s.reads |= if m.contains("estr") { ad } else { 0 };
+            s.writes = bit(operand::XMM);
         }
         "pcmpestri" | "pcmpistri" | "vpcmpestri" | "vpcmpistri" => {
             all(&mut s);

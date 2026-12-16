@@ -1,7 +1,7 @@
 //! Calling conventions: which registers carry the arguments of a call, and which a call destroys.
 //! The lifter models a function as `T f(T %arg_<reg>, ...)` over these registers.
 
-use crate::operand::GPRS;
+use crate::operand::{GPRS, XMM};
 use bunkai_core::{Arch, Format, Program};
 
 #[derive(Debug, Clone)]
@@ -160,32 +160,41 @@ impl Abi {
     }
 
     /// System V AMD64 (Linux, BSD, macOS): rdi rsi rdx rcx r8 r9, then the stack right above the
-    /// return address.
+    /// return address. Floating-point values go in xmm0..xmm7, and a call may change every xmm
+    /// register.
     pub fn sysv() -> Abi {
         Abi {
             name: "sysv",
             args: regs(&["rdi", "rsi", "rdx", "rcx", "r8", "r9"]),
-            clobbered: regs(&["rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "rax"]),
+            clobbered: regs(&["rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11", "rax"])
+                .into_iter()
+                .chain(XMM..XMM + 16)
+                .collect(),
             results: vec![],
             never_returns: none,
             stack_args: Some(0),
-            live_in: vec![],
+            // the floating-point arguments, not yet counted as parameters
+            live_in: (XMM..XMM + 8).collect(),
             custom_clobbers: no_custom_clobbers,
             swift: None,
         }
     }
 
     /// Microsoft x64 (Windows): rcx rdx r8 r9, then the stack above the 32 bytes of shadow space
-    /// the caller reserves for the callee; rsi and rdi are preserved.
+    /// the caller reserves for the callee; rsi and rdi are preserved. Floating-point arguments
+    /// go in xmm0..xmm3 (by position, shared with the integer ones); xmm6..xmm15 are preserved.
     pub fn win64() -> Abi {
         Abi {
             name: "win64",
             args: regs(&["rcx", "rdx", "r8", "r9"]),
-            clobbered: regs(&["rcx", "rdx", "r8", "r9", "r10", "r11", "rax"]),
+            clobbered: regs(&["rcx", "rdx", "r8", "r9", "r10", "r11", "rax"])
+                .into_iter()
+                .chain(XMM..XMM + 6)
+                .collect(),
             results: vec![],
             never_returns: none,
             stack_args: Some(0x20),
-            live_in: vec![],
+            live_in: (XMM..XMM + 4).collect(),
             custom_clobbers: no_custom_clobbers,
             swift: None,
         }

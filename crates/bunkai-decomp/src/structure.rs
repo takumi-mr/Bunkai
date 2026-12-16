@@ -1222,7 +1222,29 @@ fn cast(op: &str, from: &Ty, to: &Ty, e: Expr) -> Expr {
             signed: to.bits() >= 32,
             e: Box::new(e),
         },
+        // the same bits read as another type: a C cast would convert the value
+        "bitcast" => match reinterpret(from, to) {
+            Some(name) => Expr::Call {
+                callee: Box::new(Expr::Global(name.into())),
+                args: vec![e],
+            },
+            None => e,
+        },
         _ => e,
+    }
+}
+
+/// The helper that reads the bits of an integer as a floating-point number or back
+/// (defined by [`crate::unit`]).
+fn reinterpret(from: &Ty, to: &Ty) -> Option<&'static str> {
+    let float = |t: &Ty| matches!(t, Ty::Other(s) if s == "double" || s == "float");
+    let int = |t: &Ty| matches!(t, Ty::Int(_) | Ty::UInt(_));
+    match (from.bits(), to.bits()) {
+        (64, 64) if int(from) && float(to) => Some("bits_to_f64_i64"),
+        (64, 64) if float(from) && int(to) => Some("f64_to_bits_i64"),
+        (32, 32) if int(from) && float(to) => Some("bits_to_f32_i32"),
+        (32, 32) if float(from) && int(to) => Some("f32_to_bits_i32"),
+        _ => None,
     }
 }
 

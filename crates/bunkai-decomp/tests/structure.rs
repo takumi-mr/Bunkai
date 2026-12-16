@@ -727,3 +727,21 @@ entry:
         "{out}"
     );
 }
+
+#[test]
+fn bits_read_as_a_float_are_not_converted() {
+    // the low half of an xmm register compared as `double`s: a C cast would convert the
+    // integer's value instead of reading its bits
+    let out = c(r#"
+define i64 @above(i64 %arg_rdi, i64 %arg_rsi) {
+entry:
+  %b = bitcast i64 %arg_rdi to double
+  %c = bitcast i64 %arg_rsi to double
+  %r = fcmp ogt double %b, %c
+  %z = zext i1 %r to i64
+  ret i64 %z
+}
+"#);
+    assert!(out.contains("= bits_to_f64_i64(rdi);"), "{out}");
+    assert!(!out.contains("(double)"), "{out}");
+}
