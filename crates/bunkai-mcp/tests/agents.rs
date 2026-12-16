@@ -372,3 +372,41 @@ fn library_calls_are_run_as_models_and_listed() {
     let t = ok(&mut s, "emu_call", json!({"function":"fib","args":["6"]}));
     assert!(!t.contains("library functions"), "{t}");
 }
+
+#[test]
+fn observed_targets_are_kept_only_when_asked_and_can_be_forgotten() {
+    let mut s = server("switch_arm64.elf", Options::default());
+    let t = ok(
+        &mut s,
+        "emu_call",
+        json!({"function":"dispatch","args":["3","7"]}),
+    );
+    assert!(!t.contains("recorded"), "{t}");
+    assert_eq!(
+        ok(&mut s, "observed_targets", json!({})),
+        "no observed targets"
+    );
+
+    // a switch through a table that the analysis resolved: the targets are known, and are
+    // kept as observed all the same
+    let t = ok(
+        &mut s,
+        "emu_call",
+        json!({"function":"dispatch","args":["3","7"],"record":true}),
+    );
+    assert!(t.contains("recorded 1 observed targets"), "{t}");
+    let t = ok(&mut s, "observed_targets", json!({"function":"dispatch"}));
+    assert!(
+        t.contains("hints, not proof") && t.contains("dispatch+"),
+        "{t}"
+    );
+    let t = ok(&mut s, "observed_targets", json!({"clear":true}));
+    assert!(
+        t.contains("forgot the observed targets of 1 instructions"),
+        "{t}"
+    );
+    assert_eq!(
+        ok(&mut s, "observed_targets", json!({})),
+        "no observed targets"
+    );
+}

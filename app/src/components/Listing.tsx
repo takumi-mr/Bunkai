@@ -1,7 +1,7 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { displayComment } from "../insn";
+import { displayComment, observedText } from "../insn";
 import { useEmu } from "../emu/store";
 import { useStore } from "../store";
 import type { Insn } from "../types";
@@ -156,7 +156,7 @@ export function Listing() {
               </div>
             );
           const ins = r.ins;
-          const ac = displayComment(ins, func);
+          const ac = [displayComment(ins, func), observedText(ins, t)].filter(Boolean).join("  ");
           const isPc = emuPc === ins.a;
           const isBp = breakpoints.includes(ins.a);
           const mark = marks.get(ins.a);

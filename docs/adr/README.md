@@ -77,3 +77,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0055](0055-represent-the-basic-x87-stack-with-binary64.md) | Represent the basic x87 stack with binary64 | Accepted |
 | [0056](0056-track-x87-control-and-status-in-the-register-journal.md) | Track x87 control and status in the register journal | Accepted |
 | [0057](0057-run-models-of-library-functions-at-the-import-slots.md) | Run models of library functions at the import slots | Accepted |
+| [0058](0058-keep-observed-jump-targets-as-hints-in-the-project.md) | Keep observed jump targets as hints in the project | Accepted |

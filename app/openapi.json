@@ -1534,6 +1534,7 @@
           "start",
           "end",
           "succs",
+          "observed",
           "handlers",
           "insns"
         ],
@@ -1553,6 +1554,13 @@
             "items": {
               "$ref": "#/components/schemas/Insn"
             }
+          },
+          "observed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Blocks of the function that an indirect jump in this block went to in a run of the\nemulator, and that are not in `succs`. A hint, not a proof."
           },
           "start": {
             "type": "string"
@@ -2335,6 +2343,7 @@
           "vn",
           "lbl",
           "ac",
+          "ob",
           "c",
           "x"
         ],
@@ -2379,6 +2388,13 @@
           "o": {
             "type": "string",
             "description": "operands"
+          },
+          "ob": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NamedAddr"
+            },
+            "description": "where this indirect jump or call went in runs of the emulator (a hint, not a proof)"
           },
           "t": {
             "type": [

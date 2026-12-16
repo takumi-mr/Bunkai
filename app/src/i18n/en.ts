@@ -214,6 +214,9 @@ export const en = {
     step: { source: "source", propagate: "passes on", branch: "branch", call: "call", return: "return", sink: "sink" },
     marker: "{{rule}} ({{cwe}}): {{message}}",
   },
+  insn: {
+    observed: "observed in a run: {{targets}}",
+  },
   symbols: {
     filter: "Filter {{total}} items…",
     name: "Name",

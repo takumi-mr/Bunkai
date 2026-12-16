@@ -223,6 +223,9 @@ export const ja: typeof en = {
     },
     marker: "{{rule}}（{{cwe}}）: {{message}}",
   },
+  insn: {
+    observed: "実行で観測: {{targets}}",
+  },
   symbols: {
     filter: "{{total}} 件を絞り込み…",
     name: "名前",
