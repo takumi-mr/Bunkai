@@ -742,7 +742,11 @@ entry:
   ret i64 %z
 }
 "#);
-    assert!(out.contains("= bits_to_f64_i64(rdi);"), "{out}");
+    // the same bits have no effect: they are read where they are used
+    assert!(
+        out.contains("bits_to_f64_i64(rdi) > bits_to_f64_i64(rsi)"),
+        "{out}"
+    );
     assert!(!out.contains("(double)"), "{out}");
 }
 
@@ -810,4 +814,46 @@ entry:
     let out = decompile(ir, &options).unwrap()[0].to_c();
     assert!(out.contains("ldexp(xmm0, rdi)"), "{out}");
     assert!(out.contains("%g\\n\", v1, rsi, xmm1)"), "{out}");
+}
+
+#[test]
+fn variadic_doubles_in_integer_registers_are_read_back_from_their_bits() {
+    // RISC-V: `snprintf(out, 64, "%.3f|%ld|%g", x, n, x * 0.5)` passes the doubles in a3 and a5
+    let ir = r#"
+@fmt = external global i8
+declare i64 @snprintf(i64, i64, i64, i64, i64, i64, i64, i64, ...)
+define i64 @f(i64 %arg_a0, i64 %arg_a1, double %arg_v1) {
+entry:
+  %h = fmul double %arg_v1, 5.000000e-01
+  %x = bitcast double %arg_v1 to i64
+  %y = bitcast double %h to i64
+  %r = call i64 (i64, i64, i64, i64, i64, i64, i64, i64, ...) @snprintf(i64 %arg_a0, i64 64, i64 ptrtoint (ptr @fmt to i64), i64 %x, i64 %arg_a1, i64 %y, i64 undef, i64 undef)
+  ret i64 %r
+}
+"#;
+    let options = Options {
+        strings: std::collections::HashMap::from([("fmt".into(), "%.3f|%ld|%g".into())]).into(),
+        float_varargs_in_ints: true,
+        ..Default::default()
+    };
+    let out = decompile(ir, &options).unwrap()[0].to_c();
+    assert!(out.contains("%g\", v1, a1, v1 * 0.5)"), "{out}");
+}
+
+#[test]
+fn variables_are_not_named_like_parameters() {
+    // AArch64 names its floating-point parameters after v0, v1, ...
+    let ir = r#"
+declare double @g(i64, double)
+define double @f(double %arg_v0, double %arg_v1) {
+entry:
+  %m = fmul double %arg_v0, %arg_v1
+  %c = call double @g(i64 undef, double %m)
+  %s = fadd double %c, %m
+  ret double %s
+}
+"#;
+    let out = decompile(ir, &Options::default()).unwrap()[0].to_c();
+    assert!(out.contains("double v2;"), "{out}");
+    assert!(out.contains("v2 = v0 * v1;"), "{out}");
 }

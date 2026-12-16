@@ -209,9 +209,9 @@ const REQUIRED_CASES: &[(&str, &str)] = &[
     ),
 ];
 
-/// Functions with `double` / `float` parameters and results, which only x86-64 passes in
-/// registers so far. The recompiled function takes the integer parameters first.
-const X86_FLOAT_CASES: &[(&str, &str)] = &[
+/// Functions with `double` / `float` parameters and results. The recompiled function takes the
+/// integer parameters first.
+const FLOAT_CASES: &[(&str, &str)] = &[
     (
         "fp_scale",
         r#"double x = fp_input(it), k = fp_input(it + 1);
@@ -334,13 +334,16 @@ fn recompiled_functions_behave_like_the_originals() {
             .args(["-fno-inline", "-ffp-contract=off", "-fno-pie", "-no-pie"])
             // CET landing pads are x86 only
             .args(native.then_some("-fcf-protection=full"))
+            // the linker puts the constants of small data (`.srodata`) in the writable `.sdata`,
+            // which the decompiler leaves as reads of the original's addresses
+            .args((cpu == "riscv64").then_some("-msmall-data-limit=0"))
             .args(["orig.c", "-o", "orig", "-lm"])
             .current_dir(&dir));
 
         let mut tests = String::new();
         let mut objects = vec![];
         let mut skipped = vec![];
-        let floats = if native { X86_FLOAT_CASES } else { &[] };
+        let floats = FLOAT_CASES;
         for (name, body) in CASES.iter().chain(REQUIRED_CASES).chain(floats) {
             let c = run(Command::new(env!("CARGO_BIN_EXE_bunkai"))
                 .args(["decompile", "orig", name, "--standalone"])

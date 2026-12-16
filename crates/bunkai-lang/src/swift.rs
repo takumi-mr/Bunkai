@@ -58,6 +58,7 @@ impl Lang for Swift {
             (Format::MachO, Arch::Arm64) => Abi {
                 name: "swift-arm64",
                 swift: Some(classify_call),
+                import_floats: crate::import_floats,
                 ..Abi::aapcs64()
             },
             (Format::MachO, Arch::X86_64) => Abi {

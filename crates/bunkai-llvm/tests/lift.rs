@@ -1620,3 +1620,108 @@ fn x86_imports_take_and_return_floating_point_values_by_their_prototypes() {
         bunkai_llvm::optimize(&l.ir).unwrap();
     }
 }
+
+#[test]
+fn aarch64_and_riscv64_functions_take_and_return_floating_point_values() {
+    // caller: stp x29, x30, [sp, #-16]!; fmov d1, #2.5; bl scale; fadd d0, d0, d0;
+    // ldp x29, x30, [sp], #16; ret
+    // scale (0x1018): fmul d0, d0, d1; ret
+    let arm = words_le(&[
+        0xa9bf_7bfd,
+        0x1e60_9001,
+        0x9400_0004,
+        0x1e60_2800,
+        0xa8c1_7bfd,
+        0xd65f_03c0,
+        0x1e61_0800,
+        0xd65f_03c0,
+    ]);
+    // caller: addi sp, sp, -16; sd ra, 8(sp); fmv.d fa1, fa0; jal scale; ld ra, 8(sp);
+    // addi sp, sp, 16; ret
+    // scale (0x101c): fmul.d fa0, fa0, fa1; ret
+    let riscv = words_le(&[
+        0xff01_0113,
+        0x0011_3423,
+        0x22a5_05d3,
+        0x0100_00ef,
+        0x0081_3083,
+        0x0101_0113,
+        0x0000_8067,
+        0x12b5_7553,
+        0x0000_8067,
+    ]);
+    for (arch, code, scale, regs) in [
+        (Arch::Arm64, arm, 0x1018, ["v0", "v1"]),
+        (Arch::RiscV64, riscv, 0x101c, ["fa0", "fa1"]),
+    ] {
+        let p = raw_arch(arch, &code);
+        let [a, b] = regs;
+        let l = bunkai_llvm::lift(&p, &p.functions[&scale]).unwrap();
+        let define = l.ir.lines().find(|l| l.starts_with("define")).unwrap();
+        assert!(define.starts_with("define double "), "{define}");
+        assert!(
+            define.contains(&format!("double %arg_{a}, double %arg_{b})")),
+            "{define}"
+        );
+        // the caller passes both, gets the result back, and takes its own first one
+        let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+        let define = l.ir.lines().find(|l| l.starts_with("define")).unwrap();
+        assert!(define.starts_with("define double "), "{define}");
+        assert!(
+            define.ends_with(&format!("double %arg_{a}) {{")),
+            "{define}"
+        );
+        let call = l.ir.lines().find(|l| l.contains("call double @")).unwrap();
+        assert_eq!(call.matches("double ").count(), 3, "{call}");
+        if llvm() {
+            let opt = bunkai_llvm::optimize(&l.ir).unwrap();
+            assert!(
+                opt.contains("double 2.500000e+00") || arch != Arch::Arm64,
+                "{opt}"
+            );
+        }
+    }
+    // fadd s0, s0, s1; ret / fadd.s fa0, fa0, fa1; ret: `float`s
+    for (arch, code) in [
+        (Arch::Arm64, words_le(&[0x1e21_2800, 0xd65f_03c0])),
+        (Arch::RiscV64, words_le(&[0x00b5_7553, 0x0000_8067])),
+    ] {
+        let p = raw_arch(arch, &code);
+        let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+        let define = l.ir.lines().find(|l| l.starts_with("define")).unwrap();
+        assert!(define.starts_with("define float "), "{define}");
+        assert_eq!(define.matches("float %arg_").count(), 2, "{define}");
+    }
+}
+
+#[test]
+fn aarch64_variadic_calls_pass_the_vector_registers_set_for_them() {
+    let abi = bunkai_llvm::Abi {
+        import_floats: float_imports,
+        ..bunkai_llvm::Abi::aapcs64()
+    };
+    // stp x29, x30, [sp, #-16]!; fmul d1, d0, d0; bl printf; ldp x29, x30, [sp], #16; ret;
+    // nop x3; printf (0x1020): ret
+    let code = words_le(&[
+        0xa9bf_7bfd,
+        0x1e60_0801,
+        0x9400_0006,
+        0xa8c1_7bfd,
+        0xd65f_03c0,
+        0xd503_201f,
+        0xd503_201f,
+        0xd503_201f,
+        0xd65f_03c0,
+    ]);
+    let mut p = raw_arch(Arch::Arm64, &code);
+    p.bin.info.format = bunkai_core::loader::Format::Elf;
+    p.functions.get_mut(&0x1020).unwrap().thunk_of = Some("printf".into());
+    p.labels.insert(0x1020, "printf".into());
+    let l = bunkai_llvm::lift_abi(&p, &p.functions[&0x1000], false, &abi).unwrap();
+    let call = l.ir.lines().find(|l| l.contains("call i64 (")).unwrap();
+    // d1 is set for the call, so d0 (passed on as it came) is an argument too
+    assert_eq!(call.matches("double ").count(), 2, "{call}");
+    if llvm() {
+        bunkai_llvm::optimize(&l.ir).unwrap();
+    }
+}

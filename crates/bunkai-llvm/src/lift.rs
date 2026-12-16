@@ -17,8 +17,9 @@
 //!
 //! Under System V a function also takes `double` / `float` parameters, after the others, in
 //! the xmm registers it reads on entry, and may return one in xmm0 instead of rax (see
-//! [`clobber::float_sig`]). A call to a function of the binary passes and returns them the
-//! same way; imports and indirect calls do not (yet).
+//! [`clobber::float_sig`]); AArch64 and RISC-V do the same with v0..v7 and fa0..fa7. A call to
+//! a function of the binary, or to an import the catalog knows, passes and returns them the
+//! same way; indirect calls do not.
 //!
 //! Where the ABI passes further arguments on the stack (Microsoft x64 above the
 //! shadow space, System V right above the return address), a function takes one
@@ -34,9 +35,14 @@ use crate::operand::{GPRS, Mem, Operand, RBP, RIP, RSP, Reg, XMM, parse, split};
 /// r11, the register MSVC frees a large frame through (see [`Stack::r11`])
 const R11: usize = 11;
 use bunkai_core::lift::Registers;
-use bunkai_core::{Arch, Flow, Function, Insn, Program};
+use bunkai_core::{Arch, Flow, Format, Function, Insn, Program};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
+
+/// The slots of the floating-point argument registers of x86-64.
+const XMMS: [&str; 8] = [
+    "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
+];
 
 pub use crate::abi::Abi;
 mod go_stack;
@@ -634,10 +640,10 @@ impl Lifter<'_> {
         (n >= 5).then(|| 2 * (n - 4))
     }
 
-    /// The floating-point parameters and result of a function of the binary (none for imports,
-    /// unknown targets and the other architectures).
+    /// The floating-point parameters and result of a function of the binary (none for unknown
+    /// targets).
     fn float_sig(&mut self, a: u64) -> crate::abi::FloatSig {
-        if self.registers.is_some() || self.go_stack.is_some() {
+        if self.go_stack.is_some() {
             return Default::default();
         }
         let Some(g) = self.prog.functions.get(&a) else {
@@ -652,10 +658,24 @@ impl Lifter<'_> {
 
     /// The floating-point parameters and result of an imported function, from the catalog.
     fn import_float_sig(&self, name: &str) -> crate::abi::FloatSig {
-        if self.registers.is_some() || self.go_stack.is_some() || self.abi.float_args.is_empty() {
+        if self.go_stack.is_some() || self.abi.float_args.is_empty() {
             return Default::default();
         }
         (self.abi.import_floats)(name).unwrap_or_default()
+    }
+
+    /// How many floating-point arguments the variadic call at the current instruction passes in
+    /// registers: what x86-64 sets `al` to, the registers AArch64 sets before the call. RISC-V
+    /// passes them in the integer registers, and so do Apple's and Microsoft's AArch64 (Apple's on
+    /// the stack).
+    fn variadic_floats(&self) -> usize {
+        match (self.prog.bin.info.arch, self.prog.bin.info.format) {
+            (Arch::X86_64, _) => self.vector_count().unwrap_or(0),
+            (Arch::Arm64, Format::Elf) => self.cur.map_or(0, |at| {
+                clobber::float_args_set(self.prog, self.f, at, &self.abi)
+            }),
+            _ => 0,
+        }
     }
 
     /// How many vector registers the variadic call at the current instruction passes: what it
@@ -685,12 +705,43 @@ impl Lifter<'_> {
         None
     }
 
-    /// The value of xmm`k` as a `double` or `float` (`t`).
+    /// The slot of the `k`th floating-point argument register (xmm`k`, v`k`, fa`k`), and how wide
+    /// it is.
+    fn float_slot(&self, k: usize) -> (&'static str, u32) {
+        match self.registers {
+            Some(r) => {
+                let reg = self.abi.float_args[k];
+                let wide = u8::try_from(reg).is_ok_and(|id| id >= r.vec_base);
+                (r.names[reg], if wide { r.vec_bits } else { r.bits })
+            }
+            None => (XMMS[k], 128),
+        }
+    }
+
+    /// The value of the `k`th floating-point argument register as a `double` or `float` (`t`).
     fn float_reg(&mut self, k: usize, t: &str) -> String {
         let bits = if t == "float" { 32 } else { 64 };
-        let v = self.calc(format!("load i128, ptr %xmm{k}"));
-        let v = self.calc(format!("trunc i128 {v} to i{bits}"));
+        let (slot, width) = self.float_slot(k);
+        let v = self.calc(format!("load i{width}, ptr %{slot}"));
+        let v = if width > bits {
+            self.calc(format!("trunc i{width} {v} to i{bits}"))
+        } else {
+            v
+        };
         self.calc(format!("bitcast i{bits} {v} to {t}"))
+    }
+
+    /// Puts `v`, a `double` or `float` (`t`), in the `k`th floating-point argument register.
+    fn set_float_reg(&mut self, k: usize, t: &str, v: &str) {
+        let bits = if t == "float" { 32 } else { 64 };
+        let (slot, width) = self.float_slot(k);
+        let v = self.calc(format!("bitcast {t} {v} to i{bits}"));
+        let v = if width > bits {
+            self.calc(format!("zext i{bits} {v} to i{width}"))
+        } else {
+            v
+        };
+        self.emit(format!("store i{width} {v}, ptr %{slot}"));
     }
 
     /// Stack arguments of a function of the binary; `None` for imports and unknown targets.
@@ -1870,7 +1921,7 @@ impl Lifter<'_> {
         };
         if float.variadic {
             // varargs travel as `double`
-            float.params = vec!["double"; self.vector_count().unwrap_or(0)];
+            float.params = vec!["double"; self.variadic_floats()];
         }
         for (k, t) in float.params.iter().enumerate() {
             let v = self.float_reg(k, t);
@@ -1917,11 +1968,8 @@ impl Lifter<'_> {
             }
         }
         if let Some(t) = float.result {
-            // the result comes back in xmm0 (rax was clobbered above)
-            let bits = if t == "float" { 32 } else { 64 };
-            let v = self.calc(format!("bitcast {t} {r} to i{bits}"));
-            let v = self.calc(format!("zext i{bits} {v} to i128"));
-            self.emit(format!("store i128 {v}, ptr %xmm0"));
+            // the result comes back in xmm0 / v0 / fa0 (rax was clobbered above)
+            self.set_float_reg(0, t, &r);
         } else if !survives(self.return_index()) {
             // With further result registers, the first one is read through `__bunkai_ret0`
             // as well: an equality test on it then cannot replace the call result that
