@@ -127,6 +127,15 @@ impl Arm64 {
             self.r[i] = v
         }
     }
+    fn arithmetic_flags(&mut self, a: u64, b: u64, res: u64, mask: u64, sub: bool) {
+        let sign = mask ^ (mask >> 1);
+        let carry = if sub { a >= b } else { res < a };
+        let overflow = ((a ^ res) & (if sub { a ^ b } else { !(a ^ b) }) & sign) != 0;
+        self.flags = ((res & sign != 0) as u64) << 31
+            | ((res == 0) as u64) << 30
+            | (carry as u64) << 29
+            | (overflow as u64) << 28;
+    }
     fn cond(&self, c: u32) -> bool {
         let [n, z, carry, v] = [31, 30, 29, 28].map(|i| self.flags & (1u64 << i) != 0);
         let yes = match c >> 1 {
@@ -232,6 +241,41 @@ impl Cpu for Arm64 {
         let kind = w >> 22 & 3;
         let width = if wide { 64 } else { 32 };
         match w {
+            _ if w & 0x3fe0_0410 == 0x3a40_0000 => {
+                if self.cond(w >> 12 & 15) {
+                    let a = self.x(n) & mask;
+                    let b = if w & 0x800 != 0 {
+                        m as u64
+                    } else {
+                        self.x(m) & mask
+                    };
+                    let sub = w >> 30 & 1 != 0;
+                    let res = if sub {
+                        a.wrapping_sub(b)
+                    } else {
+                        a.wrapping_add(b)
+                    } & mask;
+                    self.arithmetic_flags(a, b, res, mask, sub);
+                } else {
+                    self.flags = ((w & 15) as u64) << 28;
+                }
+            }
+            _ if w & 0xbfe0_8c00 == 0x0e00_0000 => {
+                // Each table register contributes all 16 bytes, even for an 8-byte result.
+                let length = 16 * (1 + (w >> 13 & 3) as usize);
+                let count = if w >> 30 & 1 != 0 { 16 } else { 8 };
+                let mut result = [0; 16];
+                for (i, byte) in result[..count].iter_mut().enumerate() {
+                    let index = (self.v[m] >> (8 * i)) as u8 as usize;
+                    if index < length {
+                        let reg = (n + index / 16) % 32;
+                        *byte = (self.v[reg] >> (8 * (index % 16))) as u8;
+                    } else if w & 0x1000 != 0 {
+                        *byte = (self.v[d] >> (8 * i)) as u8;
+                    }
+                }
+                self.v[d] = u128::from_le_bytes(result);
+            }
             _ if w & 0x3fe00800 == 0x1a800000 => {
                 let result = if self.cond(w >> 12 & 15) {
                     self.x(n)
@@ -509,13 +553,7 @@ impl Cpu for Arm64 {
                     a.wrapping_add(b)
                 } & mask;
                 if w >> 29 & 1 != 0 {
-                    let sign = mask ^ (mask >> 1);
-                    let carry = if sub { a >= b } else { res < a };
-                    let overflow = ((a ^ res) & (if sub { a ^ b } else { !(a ^ b) }) & sign) != 0;
-                    self.flags = ((res & sign != 0) as u64) << 31
-                        | ((res == 0) as u64) << 30
-                        | (carry as u64) << 29
-                        | (overflow as u64) << 28;
+                    self.arithmetic_flags(a, b, res, mask, sub);
                     self.put(d, res);
                 } else if imm || extended {
                     self.r[d] = res

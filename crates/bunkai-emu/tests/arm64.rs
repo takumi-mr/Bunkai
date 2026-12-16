@@ -183,3 +183,35 @@ fn scalar_conversion_saturates_and_truncates() {
         assert_eq!(m.cpu().reg(35), (result as i64 as f64).to_bits());
     }
 }
+
+#[test]
+fn conditional_compare_register_and_immediate() {
+    let mut m = machine(&[0xfa42002a, 0x3a451823]);
+    m.cpu_mut().set_reg(1, 0x7fff_ffff);
+    m.cpu_mut().set_reg(2, 0x7fff_ffff);
+    m.set_history(2);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.cpu().reg(32), 0xa000_0000);
+    m.run(1);
+    assert_eq!(m.cpu().reg(32), 0x9000_0000);
+    m.back(2);
+    m.cpu_mut().set_reg(32, 1 << 30);
+    m.run(1);
+    assert_eq!(m.cpu().reg(32), 0x6000_0000);
+    m.run(1);
+    assert_eq!(m.cpu().reg(32), 0x3000_0000);
+}
+#[test]
+fn neon_tables_wrap_and_keep_out_of_range_bytes_only_for_tbx() {
+    let mut m = machine(&[0x4e032020, 0x0e0233e0]);
+    m.cpu_mut().set_reg(35, 0x11);
+    m.cpu_mut().set_reg(38, 0x2200_0000_0000_0000);
+    m.cpu_mut().set_reg(39, 0xffff_ffff_ff20_1f00);
+    m.cpu_mut().set_reg(40, 0xffff_ffff_ffff_ff1f);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!((m.cpu().reg(33), m.cpu().reg(34)), (0x2211, 0x22));
+    m.cpu_mut().set_reg(95, 0x66);
+    m.cpu_mut().set_reg(37, 0x1010ff00);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!((m.cpu().reg(33), m.cpu().reg(34)), (0x6666666611112266, 0));
+}
