@@ -134,3 +134,52 @@ fn select_transforms_only_the_false_operand() {
         assert_eq!(m.cpu().reg(32), u64::from(z) << 30);
     }
 }
+
+#[test]
+fn neon_lane_permutations() {
+    for (word, lo, hi) in [
+        (0x4e823820, 0x13121110_03020100, 0x17161514_07060504),
+        (0x4e425820, 0x0f0e0b0a_07060302, 0x1f1e1b1a_17161312),
+        (0x0e022820, 0x16061404_12021000, 0),
+        (0x6e022820, 0x0c0b0a09_08070605, 0x14131211_100f0e0d),
+    ] {
+        let mut m = machine(&[word]);
+        for i in 0..4 {
+            m.cpu_mut()
+                .set_reg(35 + i, 0x07060504_03020100 + i as u64 * 0x08080808_08080808);
+        }
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!((m.cpu().reg(33), m.cpu().reg(34)), (lo, hi), "{word:x}");
+    }
+}
+
+#[test]
+fn compare_unordered_and_rewind_fpsr() {
+    let mut m = machine(&[0x1e622030, 0xd53b4420, 0xd51b443f]);
+    m.cpu_mut().set_reg(35, f64::NAN.to_bits());
+    m.set_history(3);
+    assert_eq!(m.run(3), Stop::Limit);
+    assert_eq!(
+        (m.cpu().reg(32), m.cpu().reg(0), m.cpu().reg(98)),
+        (3 << 28, 1, 0)
+    );
+    m.back(1);
+    assert_eq!(m.cpu().reg(98), 1);
+    m.back(2);
+    assert_eq!(m.cpu().reg(98), 0);
+}
+
+#[test]
+fn scalar_conversion_saturates_and_truncates() {
+    for (v, result, flags) in [
+        (-3.75f64, (-3i64) as u64, 16),
+        (f64::INFINITY, i64::MAX as u64, 1),
+        (f64::NAN, 0, 1),
+    ] {
+        let mut m = machine(&[0x9e780020, 0x9e620001]);
+        m.cpu_mut().set_reg(35, v.to_bits());
+        assert_eq!(m.run(2), Stop::Limit);
+        assert_eq!((m.cpu().reg(0), m.cpu().reg(98)), (result, flags));
+        assert_eq!(m.cpu().reg(35), (result as i64 as f64).to_bits());
+    }
+}

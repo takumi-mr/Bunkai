@@ -8,6 +8,8 @@ pub(crate) struct Arm64 {
     r: [u64; 32],
     v: [u128; 32],
     flags: u64,
+    fpcr: u64,
+    fpsr: u64,
     pc: u64,
 }
 
@@ -92,6 +94,30 @@ fn logical_mask(w: u32, width: u32) -> Result<u64, Trap> {
     Ok(pattern.rotate_right(rotation))
 }
 
+fn permute(w: u32, a: u128, b: u128) -> Result<u128, Trap> {
+    let width = if w >> 30 & 1 != 0 { 128 } else { 64 };
+    let size = 8 << (w >> 22 & 3);
+    let lanes = width / size;
+    let part = (w >> 14 & 1) * lanes / 2;
+    let kind = w >> 12 & 3;
+    if lanes < 2 || kind == 0 {
+        return Err(Trap::Illegal(w));
+    }
+    let mask = vector::low(size as usize);
+    let mut out = 0;
+    for i in 0..lanes {
+        // Number lanes consecutively across both sources.
+        let index = match kind {
+            1 => 2 * i + (w >> 14 & 1),                      // UZP
+            2 => (i % 2) * lanes + (i & !1) + (w >> 14 & 1), // TRN
+            _ => (i % 2) * lanes + i / 2 + part,             // ZIP
+        };
+        let src = if index < lanes { a } else { b };
+        out |= ((src >> (size * (index % lanes))) & mask) << (i * size);
+    }
+    Ok(out)
+}
+
 impl Arm64 {
     fn x(&self, i: usize) -> u64 {
         if i == 31 { 0 } else { self.r[i] }
@@ -140,11 +166,15 @@ impl Cpu for Arm64 {
             "v19_lo", "v19_hi", "v20_lo", "v20_hi", "v21_lo", "v21_hi", "v22_lo", "v22_hi",
             "v23_lo", "v23_hi", "v24_lo", "v24_hi", "v25_lo", "v25_hi", "v26_lo", "v26_hi",
             "v27_lo", "v27_hi", "v28_lo", "v28_hi", "v29_lo", "v29_hi", "v30_lo", "v30_hi",
-            "v31_lo", "v31_hi",
+            "v31_lo", "v31_hi", "fpcr", "fpsr",
         ]
     }
     fn reg(&self, i: usize) -> u64 {
-        if i == 32 {
+        if i == 97 {
+            self.fpcr
+        } else if i == 98 {
+            self.fpsr
+        } else if i == 32 {
             self.flags
         } else if i > 32 {
             vector::half(&self.v, i - 33)
@@ -153,7 +183,11 @@ impl Cpu for Arm64 {
         }
     }
     fn set_reg(&mut self, i: usize, v: u64) {
-        if i == 32 {
+        if i == 97 {
+            self.fpcr = v & 0xc0_0000
+        } else if i == 98 {
+            self.fpsr = v & 0x0800_009f
+        } else if i == 32 {
             self.flags = v & 0xf0000000
         } else if i < 32 {
             self.r[i] = v
@@ -216,6 +250,102 @@ impl Cpu for Arm64 {
                 shift(self.x(n), w >> 10 & 3, self.x(m) as u32 & (width - 1), wide),
             ),
             0xd503201f => {}
+            _ if w & 0xffdf_ffc0 == 0xd51b_4400 => {
+                let reg = 97 + (w >> 5 & 1) as usize;
+                if w >> 21 & 1 != 0 {
+                    self.put(d, self.reg(reg))
+                } else {
+                    self.set_reg(reg, self.x(d))
+                }
+            }
+            _ if w & 0xbf20_8c00 == 0x0e00_0800 => self.v[d] = permute(w, self.v[n], self.v[m])?,
+            _ if w & 0xbfe0_8400 == 0x2e00_0000 => {
+                let width = if w >> 30 & 1 != 0 { 128 } else { 64 };
+                let shift = (w >> 11 & 15) as usize * 8;
+                if shift >= width {
+                    return Err(illegal);
+                }
+                let mask = vector::low(width);
+                let a = self.v[n] & mask;
+                self.v[d] = if shift == 0 {
+                    a
+                } else {
+                    (a >> shift | (self.v[m] << (width - shift))) & mask
+                };
+            }
+            _ if w & 0xffa0_fc07 == 0x1e20_2000 => {
+                let double = w >> 22 & 1 != 0;
+                if w & 8 != 0 && m != 0 {
+                    return Err(illegal);
+                }
+                let (a, b) = (
+                    self.v[n] as u64,
+                    if w & 8 != 0 { 0 } else { self.v[m] as u64 },
+                );
+                let cmp = vector::scalar(a, double).partial_cmp(&vector::scalar(b, double));
+                if cmp.is_none()
+                    && (w & 16 != 0
+                        || vector::signaling_nan(a, double)
+                        || vector::signaling_nan(b, double))
+                {
+                    self.fpsr |= 1
+                }
+                use std::cmp::Ordering::*;
+                self.flags = match cmp {
+                    Some(Less) => 8,
+                    Some(Equal) => 6,
+                    Some(Greater) => 2,
+                    None => 3,
+                } << 28;
+            }
+            _ if w & 0xffff_fc00 == 0x1e22_c000 => {
+                self.v[d] = vector::scalar(self.v[n] as u64, false).to_bits() as u128
+            }
+            _ if w & 0xffff_fc00 == 0x1e62_4000 => {
+                self.v[d] = (f64::from_bits(self.v[n] as u64) as f32).to_bits() as u128
+            }
+            _ if w & 0x7fbe_fc00 == 0x1e22_0000 => {
+                let value = self.x(n) & mask;
+                let unsigned = w >> 16 & 1 != 0;
+                let signed = if wide {
+                    value as i64
+                } else {
+                    value as i32 as i64
+                };
+                self.v[d] = if w >> 22 & 1 != 0 {
+                    (if unsigned {
+                        value as f64
+                    } else {
+                        signed as f64
+                    })
+                    .to_bits() as u128
+                } else {
+                    (if unsigned {
+                        value as f32
+                    } else {
+                        signed as f32
+                    })
+                    .to_bits() as u128
+                };
+            }
+            _ if w & 0x7fbe_fc00 == 0x1e38_0000 => {
+                let v = vector::scalar(self.v[n] as u64, w >> 22 & 1 != 0);
+                let unsigned = w >> 16 & 1 != 0;
+                let bound = (1u128 << (width - u32::from(!unsigned))) as f64;
+                let min = if unsigned { 0.0 } else { -bound };
+                if v.is_nan() || v.trunc() < min || v.trunc() >= bound {
+                    self.fpsr |= 1
+                } else if v != v.trunc() {
+                    self.fpsr |= 16
+                }
+                let result = match (wide, unsigned) {
+                    (true, true) => v as u64,
+                    (true, false) => v as i64 as u64,
+                    (false, true) => v as u32 as u64,
+                    (false, false) => v as i32 as u32 as u64,
+                };
+                self.put(d, result);
+            }
             // FP/SIMD register transfers with unsigned scaled offsets.
             _ if w & 0x3f000000 == 0x3d000000 => {
                 let scale = (w >> 30) | ((w >> 21) & 4);
