@@ -627,6 +627,7 @@ d:
 fn a_small_block_that_two_arms_share_is_repeated() {
     let out = c(SHARED_BLOCK);
     println!("{out}");
+    println!("{out}");
     assert!(!out.contains("goto"), "{out}");
     assert_eq!(out.matches("= 3;").count(), 2, "{out}");
     for f in decompile(SHARED_BLOCK, &Options::default()).unwrap() {
@@ -643,6 +644,7 @@ fn a_shared_conditional_block_follows_the_branch() {
         )
         .replace("  ret i64 %r\n}", "  ret i64 %r\ne:\n  ret i64 42\n}");
     let out = c(&ir);
+    println!("{out}");
     assert!(!out.contains("goto"), "{out}");
     // the arm that does not reach it returns, so it is written once after the `if`
     assert_eq!(out.matches("= 3;").count(), 1, "{out}");
@@ -652,7 +654,7 @@ fn a_shared_conditional_block_follows_the_branch() {
 }
 
 #[test]
-fn a_big_block_that_two_arms_share_keeps_its_goto() {
+fn a_big_block_that_two_arms_share_is_not_repeated() {
     let big = SHARED_BLOCK.replace(
         "  store i64 3, ptr @g_k\n",
         &(0..10)
@@ -660,9 +662,55 @@ fn a_big_block_that_two_arms_share_keeps_its_goto() {
             .collect::<String>(),
     );
     let out = c(&big);
-    println!("{out}");
-    assert!(out.contains("goto"), "{out}");
     assert_eq!(out.matches("= 4;").count(), 1, "{out}");
+}
+
+#[test]
+fn arms_that_return_early_get_their_own_return() {
+    // `_rl_unget_char` of bash: both arms either return 0 or go on to `put`, and all
+    // come to the one `ret`; `put` is too big to repeat in each arm
+    let out = c(r#"
+@a = global i32 0
+@b = global i32 0
+@g = global i32 0
+
+define i64 @f(i64 %x) {
+entry:
+  %t1 = load i32, ptr @a
+  %t3 = load i32, ptr @b
+  %d = sub i32 %t1, %t3
+  %gt = icmp sgt i32 %t1, %t3
+  br i1 %gt, label %one, label %two
+one:
+  %e1 = icmp eq i32 %d, 1
+  br i1 %e1, label %ret, label %put
+ret:
+  %r = phi i64 [ 1, %put ], [ 0, %two ], [ 0, %one ]
+  ret i64 %r
+two:
+  %e2 = icmp eq i32 %d, -511
+  br i1 %e2, label %ret, label %put
+put:
+  %n = add i32 %t1, -1
+  store i32 %n, ptr @a
+  %v = trunc i64 %x to i32
+  store i32 %v, ptr @g
+  store i32 10, ptr @g
+  store i32 11, ptr @g
+  store i32 12, ptr @g
+  store i32 13, ptr @g
+  store i32 14, ptr @g
+  store i32 15, ptr @g
+  store i32 16, ptr @g
+  store i32 17, ptr @g
+  store i32 18, ptr @g
+  store i32 19, ptr @g
+  br label %ret
+}
+"#);
+    assert!(!out.contains("goto"), "{out}");
+    // too big to repeat
+    assert_eq!(out.matches("= 0x13;").count(), 1, "{out}");
 }
 
 #[test]
@@ -911,6 +959,7 @@ done:
 }
 "#);
     println!("{out}");
+    println!("{out}");
     assert!(!out.contains("goto"), "{out}");
     assert!(out.contains("a != 4 || b != x"), "{out}");
 }
@@ -942,6 +991,7 @@ done:
 }
 declare i64 @next_byte()
 "#);
+    println!("{out}");
     println!("{out}");
     assert!(!out.contains("goto"), "{out}");
     assert_eq!(out.matches("+ 1;").count(), 2, "{out}");

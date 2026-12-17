@@ -306,6 +306,34 @@ fn split_one(g: &mut Func, label: &str, conditional: bool) -> bool {
     true
 }
 
+/// Give each block that comes to a block that only returns (`phi`s and `ret`) its own
+/// copy of it, then copy the `targets` as [`split`] does. A shared tail that a loop
+/// leaves to and that code also falls into (`else { L: v = -1; } return v;`) then ends
+/// in its own `return`, and can be written where the loop leaves. `None` if no block
+/// was copied.
+pub(crate) fn split_returns(f: &Func, targets: &HashSet<String>) -> Option<Func> {
+    let mut g = f.clone();
+    let returns: Vec<String> = g
+        .blocks
+        .iter()
+        .filter(|b| {
+            matches!(b.term, Term::Ret(_))
+                && b.insts
+                    .iter()
+                    .all(|i| matches!(i.op, Op::Phi { .. } | Op::Dbg { .. }))
+        })
+        .map(|b| b.label.clone())
+        .collect();
+    let mut changed = false;
+    for r in &returns {
+        changed |= split_one(&mut g, r, false);
+    }
+    if !changed {
+        return None;
+    }
+    split_targets(&g, targets, false).or(Some(g))
+}
+
 /// Most operations (phis and debug values aside) of a region that is repeated, all its
 /// blocks together: as many as of one block.
 pub const MAX_REGION_INSTS: usize = MAX_INSTS;

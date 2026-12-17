@@ -304,6 +304,7 @@ fn structure_best(f: &ir::Func, o: &Options) -> Function {
         split::split,
         split::split_conditionals,
         split::split_regions,
+        split::split_returns,
     ] {
         for _ in 0..MAX_SPLITS {
             if gotos == 0 {
