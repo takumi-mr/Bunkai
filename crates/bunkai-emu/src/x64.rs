@@ -829,7 +829,7 @@ impl Cpu for X64 {
                     if code == 0x3a && !matches!(op,0x14..=0x17 | 0x20..=0x22) {
                         return Err(Trap::Illegal(op.into()));
                     }
-                    self.element_transfer(mem, &mut d, op)?;
+                    self.element_transfer(mem, &mut d, op, None)?;
                 }
                 code if Self::is_simd(code, d.prefix) => self.simd(mem, &mut d, code)?,
                 // prefetches, hint NOPs and the multi-byte NOP: only the length matters

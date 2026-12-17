@@ -857,3 +857,25 @@ fn insertps_selects_before_zero_mask() {
         [123, 123 << 32, 0xffffffff00000000]
     );
 }
+
+#[test]
+fn vex_insert_merges_from_vvvv_and_extract_preserves_vectors() {
+    // VPINSRQ XMM0,XMM1,RAX,1; VPEXTRB EAX,XMM0,8.
+    let mut m = machine(&[
+        0xc4, 0xe3, 0xf1, 0x22, 0xc0, 1, 0xc4, 0xe3, 0x79, 0x14, 0xc0, 8,
+    ]);
+    m.cpu_mut().set_reg(0, 0x1122334455667788);
+    m.cpu_mut().set_reg(19, 123);
+    m.cpu_mut().set_reg(50, 99);
+    m.set_history(2);
+    assert_eq!(m.run(2), Stop::Limit);
+    assert_eq!(
+        [0, 17, 18, 50].map(|i| m.cpu().reg(i)),
+        [0x88, 123, 0x1122334455667788, 0]
+    );
+    m.back(2);
+    assert_eq!(m.cpu().reg(50), 99);
+    for code in [[0xc5, 0xf5, 0xc4, 0xc0, 1], [0xc5, 0xf1, 0xc5, 0xc1, 1]] {
+        assert_eq!(machine(&code).run(1), Stop::Illegal);
+    }
+}
