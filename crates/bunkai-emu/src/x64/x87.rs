@@ -68,6 +68,45 @@ fn arithmetic(kind: u8, a: u64, b: u64) -> u64 {
 }
 
 impl X64 {
+    fn x87_compare(
+        &mut self,
+        rhs: u64,
+        quiet: bool,
+        integer_flags: bool,
+        pops: usize,
+        bad: Trap,
+    ) -> Result<(), Trap> {
+        let lhs = self.fpu.st[0];
+        let cmp = f64::from_bits(lhs).partial_cmp(&f64::from_bits(rhs));
+        if cmp.is_none()
+            && (!quiet || vector::signaling_nan(lhs, true) || vector::signaling_nan(rhs, true))
+        {
+            // Follow the existing x87 convention for unmasked exceptions.
+            if self.fpu.control & 1 == 0 {
+                return Err(bad);
+            }
+            self.fpu.status |= 1;
+        }
+        use std::cmp::Ordering::*;
+        let flags = match cmp {
+            Some(Greater) => 0,
+            Some(Less) => CF,
+            Some(Equal) => ZF,
+            None => CF | PF | ZF,
+        };
+        self.fpu.status &= !(1 << 9);
+        if integer_flags {
+            self.r[FLAGS] = (self.r[FLAGS] & !(CF | PF | AF | ZF | SF | OF)) | flags;
+        } else {
+            // C0, C2 and C3 correspond to CF, PF and ZF after FNSTSW AX; SAHF.
+            self.fpu.status = (self.fpu.status & !0x4500) | ((flags as u16) << 8);
+        }
+        for _ in 0..pops {
+            self.fpu.pop();
+        }
+        Ok(())
+    }
+
     pub(super) fn x87(&mut self, mem: &mut Memory, d: &mut Decoder) -> Result<(), Trap> {
         let mr = d.byte(mem)?;
         let bad = Trap::Illegal((d.op as u32) << 8 | mr as u32);
@@ -128,6 +167,15 @@ impl X64 {
                         self.fpu.pop()
                     }
                 }
+                (0xd8 | 0xdc | 0xda | 0xde, 2 | 3) if depth != 0 => {
+                    let rhs = if d.op & 2 == 0 {
+                        vector::scalar(self.read(mem, &rm, size)?, size == 8)
+                    } else {
+                        let len = if d.op == 0xda { 4 } else { 2 };
+                        signed(self.read(mem, &rm, len)?, len) as f64
+                    };
+                    self.x87_compare(rhs.to_bits(), false, false, usize::from(kind == 3), bad)?;
+                }
                 (0xd8 | 0xdc, 0 | 1 | 4..=7) if depth != 0 => {
                     let value = vector::scalar(self.read(mem, &rm, size)?, size == 8);
                     self.fpu.st[0] = arithmetic(kind, st[0], value.to_bits());
@@ -137,6 +185,23 @@ impl X64 {
             return Ok(());
         }
         match (d.op, mr) {
+            (0xd9, 0xe4) if depth != 0 => self.x87_compare(0, false, false, 0, bad)?,
+            (0xda, 0xe9) | (0xde, 0xd9) if depth >= 2 => {
+                self.x87_compare(st[1], d.op == 0xda, false, 2, bad)?;
+            }
+            (0xd8, 0xd0..=0xdf) | (0xdd, 0xe0..=0xef) if i < depth => {
+                self.x87_compare(st[i], d.op == 0xdd, false, usize::from(mr & 8 != 0), bad)?;
+            }
+            (0xdb | 0xdf, 0xe8..=0xf7) if i < depth => {
+                self.x87_compare(st[i], mr < 0xf0, true, usize::from(d.op == 0xdf), bad)?;
+            }
+            (0xda | 0xdb, 0xc0..=0xdf) if i < depth => {
+                // B, E, BE, U and their inverses.
+                let condition = [2, 4, 6, 10][kind as usize] | (d.op & 1);
+                if self.cond(condition) {
+                    self.fpu.st[0] = st[i];
+                }
+            }
             (0xdf, 0xe0) => self.write(mem, Operand::Reg(0), 2, self.fpu.status_word() as u64)?,
             (0xdb, 0xe2) => self.fpu.status &= !0x80ff,
             (0xd9, 0xfc) if depth != 0 => {
