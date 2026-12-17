@@ -176,7 +176,8 @@ export class Emulator {
     this.x.emu_set_pc(this.h, pc);
   }
   reg(i: number): bigint {
-    return this.x.emu_reg(this.h, i);
+    // Wasm i64 results cross the JS boundary as signed BigInts, including SIMD masks.
+    return BigInt.asUintN(this.bits, this.x.emu_reg(this.h, i));
   }
   setReg(i: number, v: bigint) {
     this.x.emu_set_reg(this.h, i, v);
