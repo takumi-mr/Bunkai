@@ -479,18 +479,45 @@ impl Cpu for Arm64 {
                 ) as u128;
             }
             _ if w & 0xbf60_fc00 == 0x0e40_0c00 => {
-                let sign = ((w >> 23 & 1) as u16) << 15;
-                let width = if w & (1 << 30) != 0 { 128 } else { 64 };
-                let mut result = 0;
-                for i in (0..width).step_by(16) {
-                    let h = self.half_fma(
-                        (self.v[n] >> i) as u16 ^ sign,
-                        (self.v[m] >> i) as u16,
-                        (self.v[d] >> i) as u16,
-                    );
-                    result |= u128::from(h) << i;
-                }
-                self.v[d] = result;
+                self.v[d] = self.half_accumulate(
+                    d,
+                    n,
+                    self.v[m],
+                    if w & (1 << 30) != 0 { 128 } else { 64 },
+                    w & (1 << 23) != 0,
+                );
+            }
+            _ if w & 0xafe0_fc00 == 0x0e40_1c00 => {
+                let width = match w >> 28 & 5 {
+                    0 => 64,
+                    4 => 128,
+                    5 => 16,
+                    _ => return Err(illegal),
+                };
+                self.v[d] = self.half_mulx(self.v[n], self.v[m], width);
+            }
+            _ if matches!(
+                w & 0xafc0_f400,
+                0x0f00_1000 | 0x0f00_5000 | 0x0f00_9000 | 0x2f00_9000
+            ) =>
+            {
+                let width = match w >> 28 & 5 {
+                    0 => 64,
+                    4 => 128,
+                    5 => 16,
+                    _ => return Err(illegal),
+                };
+                // H:L:M is the index. M is not part of the source register.
+                let index = ((w >> 9) & 4) | ((w >> 20) & 3);
+                let selected = (self.v[m & 15] >> (16 * index)) as u16;
+                let rhs = u128::from(selected) * (u128::MAX / 65535);
+                self.v[d] = if w & (1 << 29) != 0 {
+                    self.half_mulx(self.v[n], rhs, width)
+                } else if w & 0x8000 != 0 {
+                    self.half_math(self.v[n], rhs, width, Op::Mul)
+                } else {
+                    self.half_accumulate(d, n, rhs, width, w & 0x4000 != 0)
+                };
             }
             _ if w & 0xffff_fc00 == 0x1ee1_c000 || w & 0xbfff_fc00 == 0x2ef9_f800 => {
                 let width = if w & (1 << 28) != 0 {
