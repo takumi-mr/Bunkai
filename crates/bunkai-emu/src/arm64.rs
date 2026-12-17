@@ -327,6 +327,38 @@ impl Cpu for Arm64 {
         let kind = w >> 22 & 3;
         let width = if wide { 64 } else { 32 };
         match w {
+            _ if w & 0x1fe0_fc00 == 0x1a00_0000 => {
+                // SBC adds the complemented operand and C (one means no borrow).
+                let a = self.x(n) & mask;
+                let b = if w & (1 << 30) != 0 {
+                    !self.x(m)
+                } else {
+                    self.x(m)
+                } & mask;
+                let carry = self.flags >> 29 & 1;
+                let result = a.wrapping_add(b).wrapping_add(carry) & mask;
+                if w & (1 << 29) != 0 {
+                    self.arithmetic_flags(a, b, result, mask, false);
+                    // With carry-in, wrapping can also yield exactly a.
+                    if carry != 0 && result == a {
+                        self.flags |= 1 << 29;
+                    }
+                }
+                self.put(d, result);
+            }
+            _ if w & 0x7fe0_f800 == 0x1ac0_0800 => {
+                let (a, b) = (self.x(n) & mask, self.x(m) & mask);
+                let result = if b == 0 {
+                    0
+                } else if w & 0x400 == 0 {
+                    a / b
+                } else if wide {
+                    (a as i64).wrapping_div(b as i64) as u64
+                } else {
+                    (a as i32).wrapping_div(b as i32) as u32 as u64
+                };
+                self.put(d, result);
+            }
             _ if w & 0x3fe0_0410 == 0x3a40_0000 => {
                 if self.cond(w >> 12 & 15) {
                     let a = self.x(n) & mask;
@@ -858,13 +890,30 @@ impl Cpu for Arm64 {
                     self.put(d, result)
                 }
             }
-            _ if w & 0x7fe08000 == 0x1b000000 => self.put(
-                d,
-                self.x(n)
-                    .wrapping_mul(self.x(m))
-                    .wrapping_add(self.x((w >> 10 & 31) as usize))
-                    & mask,
-            ),
+            _ if w & 0x7fe0_0000 == 0x1b00_0000 || w & 0xff60_0000 == 0x9b20_0000 => {
+                let (x, y) = (self.x(n), self.x(m));
+                let product = match w >> 21 & 7 {
+                    1 => (x as i32 as i64 * y as i32 as i64) as u64,
+                    5 => (x as u32 as u64) * (y as u32 as u64),
+                    _ => x.wrapping_mul(y),
+                };
+                let acc = self.x((w >> 10 & 31) as usize);
+                let result = if w & 0x8000 != 0 {
+                    acc.wrapping_sub(product)
+                } else {
+                    acc.wrapping_add(product)
+                };
+                self.put(d, result & mask);
+            }
+            _ if w & 0xff60_fc00 == 0x9b40_7c00 => {
+                let (x, y) = (self.x(n), self.x(m));
+                let high = if w & (1 << 23) != 0 {
+                    ((u128::from(x) * u128::from(y)) >> 64) as u64
+                } else {
+                    ((x as i64 as i128 * y as i64 as i128) >> 64) as u64
+                };
+                self.put(d, high);
+            }
             _ if w & 0x3f800000 == 0x39000000 || w & 0x3fa04c00 == 0x38204800 => {
                 let len = 1usize << (w >> 30);
                 let off = if w >> 24 & 1 != 0 {

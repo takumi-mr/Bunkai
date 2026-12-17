@@ -610,3 +610,62 @@ fn half_neon_fixed_point_scale_saturation_and_reverse() {
     m.back(2);
     assert_eq!(m.cpu().reg(98), 0);
 }
+
+#[test]
+fn carry_and_borrow_edges_update_nzcv_and_rewind() {
+    for (op, x, y, c, value, nzcv) in [
+        (0x3a020020, 0x7fffffff, 0, 1, 0x80000000, 9),
+        (0x3a020020, 0, u64::MAX, 1, 0, 6),
+        (0xba020020, u64::MAX, 0, 1, 0, 6),
+        (0xfa020020, 0, 0, 0, u64::MAX, 8),
+        (0xfa020020, 42, 42, 1, 0, 6),
+        (0x7a020020, 0x80000000, 0, 0, 0x7fffffff, 3),
+        (0xda0203e0, 9, 2, 1, u64::MAX - 1, 2),
+        (0x1a020020, u64::MAX, 0, 1, 0, 2),
+    ] {
+        let mut m = machine(&[op]);
+        m.cpu_mut().set_reg(1, x);
+        m.cpu_mut().set_reg(2, y);
+        m.cpu_mut().set_reg(32, c << 29);
+        m.set_history(1);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!(
+            (m.cpu().reg(0), m.cpu().reg(32)),
+            (value, nzcv << 28),
+            "{op:x}"
+        );
+        m.back(1);
+        assert_eq!((m.cpu().reg(0), m.cpu().reg(32)), (0, c << 29));
+    }
+}
+
+#[test]
+fn integer_products_and_quotients() {
+    for (op, x, y, expected) in [
+        (0x9b028c20, 4, 5, (-13i64) as u64),
+        (0x1b028c20, 4, 5, 0xfffffff3),
+        (0x9b220c20, 0xffffffff, 3, 4),
+        (0x9b228c20, 0xffffffff, 3, 10),
+        (0x9ba20c20, 0xffffffff, 3, 0x300000004),
+        (0x9ba28c20, 2, 3, 1),
+        (0x9b427c20, u64::MAX, 2, u64::MAX),
+        (0x9bc27c20, u64::MAX, u64::MAX, u64::MAX - 1),
+        (0x9ac20820, u64::MAX, 2, i64::MAX as u64),
+        (0x1ac20820, u64::MAX, 1 << 32, 0),
+        (0x1ac20c20, 0xfffffff9, 2, 0xfffffffd),
+        (0x1ac20c20, 0x80000000, u64::MAX, 0x80000000),
+        (0x9ac20c20, 1 << 63, u64::MAX, 1 << 63),
+        (0x9ac20c20, 42, 0, 0),
+    ] {
+        let mut m = machine(&[op]);
+        for (i, v) in [(1, x), (2, y), (3, 7), (32, 0xf0000000)] {
+            m.cpu_mut().set_reg(i, v);
+        }
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!(
+            (m.cpu().reg(0), m.cpu().reg(32)),
+            (expected, 0xf0000000),
+            "{op:x}"
+        );
+    }
+}
