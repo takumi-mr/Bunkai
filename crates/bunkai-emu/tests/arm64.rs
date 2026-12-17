@@ -252,3 +252,57 @@ fn neon_double_zero_and_absolute_comparisons() {
     }
     assert_eq!(machine(&[0x0e62e420]).run(1), Stop::Illegal);
 }
+
+#[test]
+fn conditional_fp_compare_skips_signaling_nan_and_rewinds() {
+    // FCCMP S1,S2,#13,EQ then FCCMPE D1,D2,#9,NE.
+    let mut m = machine(&[0x1e22042d, 0x1e621439]);
+    m.cpu_mut().set_reg(35, 0x7ff8_0000_7f80_0001);
+    m.set_history(2);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!((m.cpu().reg(32), m.cpu().reg(98)), (13 << 28, 0));
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!((m.cpu().reg(32), m.cpu().reg(98)), (9 << 28, 0));
+    m.back(2);
+    m.cpu_mut().set_reg(32, 4 << 28);
+    assert_eq!(m.run(2), Stop::Limit);
+    assert_eq!((m.cpu().reg(32), m.cpu().reg(98)), (3 << 28, 1));
+    m.back(2);
+    assert_eq!((m.cpu().reg(32), m.cpu().reg(98)), (4 << 28, 0));
+}
+
+#[test]
+fn half_precision_comparisons() {
+    for (word, a, b, nzcv, invalid) in [
+        (0x1ee2e420, 0x8000, 0, 6, 0),
+        (0x1ee2e420, 0x03ff, 0x0400, 8, 0),
+        (0x1ee2e420, 0x7e00, 0, 3, 0),
+        (0x1ee2e420, 0x7c01, 0, 3, 1),
+        (0x1ee02028, 1, 0, 2, 0),
+        (0x1ee22030, 0x7e00, 0, 3, 1),
+    ] {
+        let mut m = machine(&[word]);
+        m.cpu_mut().set_reg(35, a);
+        m.cpu_mut().set_reg(37, b);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!((m.cpu().reg(32), m.cpu().reg(98)), (nzcv << 28, invalid));
+    }
+}
+
+#[test]
+fn neon_half_masks_and_scalar_clear() {
+    for (word, lo, hi) in [
+        (0x4e422420, 0x0000_ffff_0000_ffff, u64::MAX),
+        (0x2ec22c20, 0x0000_0000_ffff_0000, 0),
+        (0x6ef8c820, 0x0000_ffff_0000_ffff, u64::MAX),
+        (0x0ef8e820, 0x0000_0000_ffff_0000, 0),
+        (0x5e422420, 0xffff, 0),
+    ] {
+        let mut m = machine(&[word]);
+        m.cpu_mut().set_reg(35, 0x7e00_7c00_bc00_8000);
+        m.cpu_mut().set_reg(37, 0x0000_7c00_0000_0000);
+        m.cpu_mut().set_reg(34, u64::MAX);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!((m.cpu().reg(33), m.cpu().reg(34)), (lo, hi), "{word:x}");
+    }
+}
