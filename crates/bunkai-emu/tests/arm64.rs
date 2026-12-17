@@ -558,3 +558,55 @@ fn extended_half_multiply_zero_times_infinity_is_signed_two() {
         assert_eq!((m.cpu().reg(33), m.cpu().reg(98)), (result, 0));
     }
 }
+
+#[test]
+fn half_fixed_point_widths_and_rounding_boundaries() {
+    for (word, input, expected, flags) in [
+        (0x1ec2fc20, 0xffff_fffd, 0xbe00, 0),
+        (0x9ec30020, 1 << 63, 0x3800, 0),
+        // One unit above the midpoint between 0.5 and its successor.
+        (0x9ec30020, (1 << 63) + (1 << 52) + 1, 0x3801, 16),
+        (0x9ec30020, (1 << 63) + (1 << 52), 0x3800, 16),
+        (0x9ec30020, 1, 0, 24),
+    ] {
+        let mut m = machine(&[word]);
+        m.cpu_mut().set_reg(1, input);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!((m.cpu().reg(33), m.cpu().reg(98)), (expected, flags));
+    }
+    for (word, input, expected, flags) in [
+        (0x1ed88020, 0x3c00, 0x7fff_ffff, 1),
+        (0x9ed9f820, 0x3e00, 6, 0),
+        (0x9ed90020, 0x3800, 1 << 63, 0),
+        (0x9ed90020, 0x3c00, u64::MAX, 1),
+    ] {
+        let mut m = machine(&[word]);
+        m.cpu_mut().set_reg(35, input);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!((m.cpu().reg(0), m.cpu().reg(98)), (expected, flags));
+    }
+    assert_eq!(machine(&[0x1ec30020]).run(1), Stop::Illegal);
+}
+
+#[test]
+fn half_neon_fixed_point_scale_saturation_and_reverse() {
+    let mut m = machine(&[0x0f1ce420, 0x6f18fc20, 0x5f1efc20]);
+    m.cpu_mut().set_reg(35, 0xfff0_0010_0008_0000);
+    m.cpu_mut().set_reg(36, 0x3c00);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(
+        (m.cpu().reg(33), m.cpu().reg(34)),
+        (0xbc00_3c00_3800_0000, 0)
+    );
+    m.cpu_mut().set_reg(35, 0xbc00_7bff_3800_3e00);
+    m.set_history(2);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(
+        [33, 34, 98].map(|i| m.cpu().reg(i)),
+        [0x0000_ffff_0080_0180, 256, 1]
+    );
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!((m.cpu().reg(33), m.cpu().reg(34)), (6, 0));
+    m.back(2);
+    assert_eq!(m.cpu().reg(98), 0);
+}

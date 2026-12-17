@@ -539,19 +539,32 @@ impl Cpu for Arm64 {
             _ if w & 0xffff_fc00 == 0x1e62_4000 => {
                 self.v[d] = (f64::from_bits(self.v[n] as u64) as f32).to_bits() as u128
             }
+            _ if matches!(w & 0x7ffe_0000, 0x1ec2_0000 | 0x1ed8_0000) => {
+                let frac = 64 - count;
+                if frac > width {
+                    return Err(illegal);
+                }
+                let unsigned = w & 0x10000 != 0;
+                if w & (1 << 20) == 0 {
+                    self.v[d] = self.integer_half(self.x(n) & mask, width, unsigned, frac) as u128;
+                } else {
+                    let result = self.half_integer(self.v[n] as u16, width, unsigned, 3, frac);
+                    self.put(d, result);
+                }
+            }
             _ if w & 0x7ffe_fc00 == 0x1ee2_0000 => {
-                self.v[d] = self.integer_half(self.x(n) & mask, width, w & 0x10000 != 0) as u128;
+                self.v[d] = self.integer_half(self.x(n) & mask, width, w & 0x10000 != 0, 0) as u128;
             }
             _ if w & 0x7fe6_fc00 == 0x1ee0_0000 || w & 0x7ffe_fc00 == 0x1ee4_0000 => {
                 let mode = if w & 0x40000 != 0 { 4 } else { w >> 19 & 3 };
-                let result = self.half_integer(self.v[n] as u16, width, w & 0x10000 != 0, mode);
+                let result = self.half_integer(self.v[n] as u16, width, w & 0x10000 != 0, mode, 0);
                 self.put(d, result);
             }
-            // Unscaled half <-> 16-bit integer, SIMD scalar and vector forms.
+            // Half <-> 16-bit integer or fixed point, SIMD scalar and vector forms.
             _ if matches!(
                 w & 0x8fff_fc00,
                 0x0e79_a800 | 0x0e79_b800 | 0x0e79_c800 | 0x0e79_d800 | 0x0ef9_a800 | 0x0ef9_b800
-            ) =>
+            ) || matches!(w & 0x8ff0_fc00, 0x0f10_e400 | 0x0f10_fc00) =>
             {
                 let lanes = match w >> 28 & 5 {
                     0 => 4,
@@ -560,11 +573,16 @@ impl Cpu for Arm64 {
                     _ => return Err(illegal),
                 };
                 let unsigned = w & (1 << 29) != 0;
+                let frac = if w & (1 << 24) != 0 {
+                    16 - (w >> 16 & 15)
+                } else {
+                    0
+                };
                 let mode = match w & 0x80_f000 {
                     0xa000 => 0,
                     0x80_a000 => 1,
                     0xb000 => 2,
-                    0x80_b000 => 3,
+                    0x80_b000 | 0xf000 => 3,
                     0xc000 => 4,
                     _ => 5,
                 };
@@ -572,9 +590,9 @@ impl Cpu for Arm64 {
                 for i in 0..lanes {
                     let input = (self.v[n] >> (16 * i)) as u16;
                     let value = if mode == 5 {
-                        self.integer_half(input.into(), 16, unsigned)
+                        self.integer_half(input.into(), 16, unsigned, frac)
                     } else {
-                        self.half_integer(input, 16, unsigned, mode) as u16
+                        self.half_integer(input, 16, unsigned, mode, frac) as u16
                     };
                     result |= u128::from(value) << (16 * i);
                 }

@@ -106,18 +106,24 @@ impl Arm64 {
         out
     }
 
-    pub(super) fn integer_half(&mut self, raw: u64, width: u32, unsigned: bool) -> u16 {
+    pub(super) fn integer_half(&mut self, raw: u64, width: u32, unsigned: bool, frac: u32) -> u16 {
         let value = if unsigned {
-            raw as f64
+            i128::from(raw)
         } else {
-            (((raw << (64 - width)) as i64) >> (64 - width)) as f64
+            i128::from(((raw << (64 - width)) as i64) >> (64 - width))
         };
-        // All integers in binary16 range are exact in binary64.
-        self.round_half(value)
+        self.round_fixed(value, frac)
     }
 
-    pub(super) fn half_integer(&mut self, raw: u16, width: u32, unsigned: bool, mode: u32) -> u64 {
-        let value = decode(raw).0;
+    pub(super) fn half_integer(
+        &mut self,
+        raw: u16,
+        width: u32,
+        unsigned: bool,
+        mode: u32,
+        frac: u32,
+    ) -> u64 {
+        let value = decode(raw).0 * (1u128 << frac) as f64;
         let rounded = match mode {
             0 => value.round_ties_even(),
             1 => value.ceil(),
@@ -223,11 +229,16 @@ impl Arm64 {
             };
             return if negative { 0x8000 } else { 0 };
         }
-        // Preserve a sticky bit when the exact sum exceeds binary64 precision.
+        self.round_fixed(sum, 48)
+    }
+
+    fn round_fixed(&mut self, sum: i128, frac: u32) -> u16 {
+        // Keep a sticky bit so truncation to binary64 cannot turn a value
+        // just above a binary16 midpoint into an exact tie.
         let mag = sum.unsigned_abs();
         let shift = (128 - mag.leading_zeros()).saturating_sub(53);
         let sticky = u128::from(mag & ((1 << shift) - 1) != 0);
-        let value = (((mag >> shift) | sticky) << shift) as f64 / scale;
+        let value = (((mag >> shift) | sticky) << shift) as f64 / (1u128 << frac) as f64;
         self.round_half(if sum < 0 { -value } else { value })
     }
 
