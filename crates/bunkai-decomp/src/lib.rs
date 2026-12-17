@@ -17,6 +17,7 @@ pub mod ir;
 pub mod legalize;
 pub mod proto;
 pub mod reach;
+pub mod shortcircuit;
 pub mod split;
 pub mod sret;
 pub mod structs;

@@ -300,7 +300,11 @@ fn structure_best(f: &ir::Func, o: &Options) -> Function {
     // Try ordinary shared tails first. A conditional copy adds incoming edges at
     // both its successors, so only keep it if it improves on that result.
     let mut current: Option<ir::Func> = None;
-    for split_targets in [split::split, split::split_conditionals] {
+    for split_targets in [
+        split::split,
+        split::split_conditionals,
+        split::split_regions,
+    ] {
         for _ in 0..MAX_SPLITS {
             if gotos == 0 {
                 return best;
@@ -480,7 +484,9 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
         slots: vec![],
     };
     let body = Structurizer::new(cfg).run(&mut s, 0);
+    // after `opt`, which hoists what follows an arm that jumps away
     let mut body = opt(body);
+    crate::shortcircuit::merge(&mut body);
     remove_dead(&mut body);
     // labels nobody jumps to
     let mut targets: HashSet<String> = HashSet::new();
