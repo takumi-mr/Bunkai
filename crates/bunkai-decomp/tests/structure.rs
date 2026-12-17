@@ -635,7 +635,7 @@ fn a_small_block_that_two_arms_share_is_repeated() {
 }
 
 #[test]
-fn a_small_shared_conditional_block_can_be_repeated() {
+fn a_shared_conditional_block_follows_the_branch() {
     let ir = SHARED_BLOCK
         .replace(
             "  store i64 3, ptr @g_k\n  br label %d",
@@ -644,7 +644,8 @@ fn a_small_shared_conditional_block_can_be_repeated() {
         .replace("  ret i64 %r\n}", "  ret i64 %r\ne:\n  ret i64 42\n}");
     let out = c(&ir);
     assert!(!out.contains("goto"), "{out}");
-    assert_eq!(out.matches("= 3;").count(), 2, "{out}");
+    // the arm that does not reach it returns, so it is written once after the `if`
+    assert_eq!(out.matches("= 3;").count(), 1, "{out}");
     for f in decompile(&ir, &Options::default()).unwrap() {
         assert!(bunkai_decomp::undefined_vars(&f).is_empty(), "{out}");
     }
@@ -884,4 +885,64 @@ entry:
     assert!(out.contains("double f(double xmm0)"), "{out}");
     assert!(out.contains("ldexp(xmm0, 3)"), "{out}");
     assert!(out.contains("g(2, 1.5)"), "{out}");
+}
+
+#[test]
+fn and_of_two_tests_needs_no_goto() {
+    // if (a != 4) goto L; if (b == x) r = 1; else { L: r = c == 0 ? ... }
+    let out = c(r#"
+define i64 @f(i64 %a, i64 %b, i64 %x, i64 %c) {
+entry:
+  %t1 = icmp ne i64 %a, 4
+  br i1 %t1, label %l, label %second
+second:
+  %t2 = icmp eq i64 %b, %x
+  br i1 %t2, label %done, label %l
+l:
+  %t3 = icmp eq i64 %c, 0
+  br i1 %t3, label %z, label %nz
+z:
+  br label %done
+nz:
+  br label %done
+done:
+  %r = phi i64 [ 1, %second ], [ 2, %z ], [ 0, %nz ]
+  ret i64 %r
+}
+"#);
+    println!("{out}");
+    assert!(!out.contains("goto"), "{out}");
+    assert!(out.contains("a != 4 || b != x"), "{out}");
+}
+
+#[test]
+fn a_small_shared_region_is_repeated() {
+    // zreadc in bash: two places reach the same `if`, each with its own value of %i
+    let out = c(r#"
+@pos = external global i64
+define i64 @f(i64 %a, i64 %b, ptr %out) {
+entry:
+  %t1 = icmp eq i64 %a, 0
+  br i1 %t1, label %fill, label %shared
+fill:
+  %n = call i64 @next_byte()
+  %t2 = icmp slt i64 %n, 1
+  br i1 %t2, label %done, label %shared
+shared:
+  %i = phi i64 [ %b, %entry ], [ 0, %fill ]
+  %t3 = icmp eq ptr %out, null
+  br i1 %t3, label %done, label %store
+store:
+  %j = add i64 %i, 1
+  store i64 %j, ptr @pos
+  br label %done
+done:
+  %r = phi i64 [ %n, %fill ], [ 1, %shared ], [ 1, %store ]
+  ret i64 %r
+}
+declare i64 @next_byte()
+"#);
+    println!("{out}");
+    assert!(!out.contains("goto"), "{out}");
+    assert_eq!(out.matches("+ 1;").count(), 2, "{out}");
 }

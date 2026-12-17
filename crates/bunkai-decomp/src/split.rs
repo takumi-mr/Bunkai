@@ -305,3 +305,251 @@ fn split_one(g: &mut Func, label: &str, conditional: bool) -> bool {
     }
     true
 }
+
+/// Most operations (phis and debug values aside) of a region that is repeated, all its
+/// blocks together: as many as of one block.
+pub const MAX_REGION_INSTS: usize = MAX_INSTS;
+/// Most blocks of a region that is repeated.
+pub const MAX_REGION_BLOCKS: usize = 6;
+
+/// Like [`split`], for a block and the blocks it dominates together: a small piece of
+/// code without loops that several places jump to (`if (c) x = 1; else x = 2;` before
+/// a `return` that others reach as well).
+pub(crate) fn split_regions(f: &Func, targets: &HashSet<String>) -> Option<Func> {
+    let mut g = f.clone();
+    let mut changed = false;
+    let mut labels: Vec<&String> = targets.iter().collect();
+    labels.sort();
+    for label in labels {
+        changed |= split_region(&mut g, label);
+    }
+    changed.then_some(g)
+}
+
+fn split_region(g: &mut Func, label: &str) -> bool {
+    let Some(ti) = g.blocks.iter().position(|b| b.label == label) else {
+        return false;
+    };
+    if ti == 0 {
+        return false;
+    }
+    let index: HashMap<&str, usize> = g
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.label.as_str(), i))
+        .collect();
+    let mut succs: Vec<Vec<usize>> = vec![];
+    for b in &g.blocks {
+        let mut v: Vec<usize> = vec![];
+        for l in successors(&b.term) {
+            let Some(&i) = index.get(l.as_str()) else {
+                return false;
+            };
+            if !v.contains(&i) {
+                v.push(i);
+            }
+        }
+        succs.push(v);
+    }
+    let cfg = Cfg::new(&succs);
+    let mut preds: Vec<usize> = cfg.preds[ti]
+        .iter()
+        .copied()
+        .filter(|&p| cfg.rpo_idx[p] != usize::MAX)
+        .collect();
+    preds.sort_by_key(|&p| cfg.rpo_idx[p]);
+    preds.dedup();
+    // one copy at most: a region is bigger than a block
+    if preds.len() != 2 {
+        return false;
+    }
+    // the region: what the block dominates, without loops
+    let region: Vec<usize> = (0..cfg.n)
+        .filter(|&b| cfg.rpo_idx[b] != usize::MAX && cfg.dominates(ti, b))
+        .collect();
+    let inside = |b: usize| region.contains(&b);
+    if region.len() > MAX_REGION_BLOCKS
+        || region
+            .iter()
+            .any(|&b| cfg.loops.contains_key(&b) || cfg.succs[b].contains(&ti))
+    {
+        return false;
+    }
+    let size: usize = region
+        .iter()
+        .map(|&b| {
+            g.blocks[b]
+                .insts
+                .iter()
+                .filter(|i| !matches!(i.op, Op::Phi { .. } | Op::Dbg { .. }))
+                .count()
+        })
+        .sum();
+    if size > MAX_REGION_INSTS
+        || region.iter().any(|&b| {
+            g.blocks[b]
+                .insts
+                .iter()
+                .any(|i| matches!(i.op, Op::Other(_)))
+        })
+    {
+        return false;
+    }
+    // inside the region, only the first block is entered from outside
+    if region
+        .iter()
+        .any(|&b| b != ti && cfg.preds[b].iter().any(|&p| !inside(p)))
+    {
+        return false;
+    }
+    let exits: Vec<usize> = {
+        let mut v: Vec<usize> = vec![];
+        for &b in &region {
+            for &s in &cfg.succs[b] {
+                if !inside(s) && !v.contains(&s) {
+                    v.push(s);
+                }
+            }
+        }
+        v
+    };
+    let labels: HashSet<String> = region.iter().map(|&b| g.blocks[b].label.clone()).collect();
+    // what the region defines may only be read inside it, or by the phis of where it leaves to
+    let defs: HashSet<String> = region
+        .iter()
+        .flat_map(|&b| g.blocks[b].insts.iter().filter_map(|i| i.dest.clone()))
+        .collect();
+    let mut outside: Vec<Value> = vec![];
+    for (bi, b) in g.blocks.iter().enumerate() {
+        if inside(bi) {
+            continue;
+        }
+        for i in &b.insts {
+            if let Op::Phi { incoming } = &i.op
+                && exits.contains(&bi)
+            {
+                outside.extend(
+                    incoming
+                        .iter()
+                        .filter(|(_, l)| !labels.contains(l))
+                        .map(|x| x.0.clone()),
+                );
+            } else if !matches!(i.op, Op::Dbg { .. }) {
+                outside.extend(i.op.values().into_iter().cloned());
+            }
+        }
+        if let Term::CondBr(v, ..) | Term::Switch { v, .. } | Term::Ret(Some(v)) = &b.term {
+            outside.push(v.clone());
+        }
+    }
+    if outside
+        .iter()
+        .any(|v| matches!(v, Value::Local(n) if defs.contains(n)))
+    {
+        return false;
+    }
+
+    let originals: Vec<crate::ir::Block> = region.iter().map(|&b| g.blocks[b].clone()).collect();
+    let mut known: HashSet<String> = g.blocks.iter().map(|b| b.label.clone()).collect();
+    let mut names: HashSet<String> = g
+        .blocks
+        .iter()
+        .flat_map(|b| b.insts.iter().filter_map(|i| i.dest.clone()))
+        .chain(g.params.iter().map(|(name, _)| name.clone()))
+        .collect();
+    for (k, &p) in preds.iter().skip(1).enumerate() {
+        let plabel = g.blocks[p].label.clone();
+        let edge_loc = g.blocks[p].term_loc;
+        let mut n = k + 1;
+        let suffix = loop {
+            let suffix = format!("_r{n}");
+            let clash = labels
+                .iter()
+                .any(|l| known.contains(&format!("{l}{suffix}")))
+                || defs.iter().any(|d| names.contains(&format!("{d}{suffix}")));
+            if !clash {
+                break suffix;
+            }
+            n += 1;
+        };
+        let rename = |v: &mut Value| {
+            if let Value::Local(n) = v
+                && defs.contains(n)
+            {
+                n.push_str(&suffix);
+            }
+        };
+        let relabel = |l: &str| -> String {
+            if labels.contains(l) {
+                format!("{l}{suffix}")
+            } else {
+                l.to_string()
+            }
+        };
+        for b in &originals {
+            let mut copy = b.clone();
+            copy.label = relabel(&b.label);
+            known.insert(copy.label.clone());
+            for i in &mut copy.insts {
+                if let Op::Phi { incoming } = &mut i.op {
+                    if b.label == label {
+                        // entered from `p` only, the first block's phi is a copy
+                        let from_p = incoming.iter().find(|(_, l)| *l == plabel);
+                        i.op = Op::Copy(from_p.map_or(Value::Undef, |x| x.0.clone()));
+                        i.loc = edge_loc.or(i.loc);
+                    } else {
+                        for (_, l) in incoming.iter_mut() {
+                            *l = relabel(l);
+                        }
+                    }
+                }
+                each_value(&mut i.op, &mut |v| rename(v));
+                if let Some(d) = &mut i.dest {
+                    d.push_str(&suffix);
+                    names.insert(d.clone());
+                }
+            }
+            if let Some(v) = term_value(&mut copy.term) {
+                rename(v);
+            }
+            for l in labels.iter() {
+                retarget(&mut copy.term, l, &relabel(l));
+            }
+            g.blocks.push(copy);
+        }
+        // the copy is entered from `p` only
+        retarget(&mut g.blocks[p].term, label, &relabel(label));
+        for i in &mut g.blocks[ti].insts {
+            if let Op::Phi { incoming } = &mut i.op {
+                incoming.retain(|(_, l)| *l != plabel);
+            }
+        }
+        // and leaves to the same places as the region does
+        for &s in &exits {
+            for i in &mut g.blocks[s].insts {
+                if let Op::Phi { incoming } = &mut i.op {
+                    let extra: Vec<(Value, String)> = incoming
+                        .iter()
+                        .filter(|(_, l)| labels.contains(l))
+                        .map(|(v, l)| {
+                            let mut v = v.clone();
+                            rename(&mut v);
+                            (v, relabel(l))
+                        })
+                        .collect();
+                    incoming.extend(extra);
+                }
+            }
+        }
+    }
+    // the first block is entered from one block now
+    let edge_loc = g.blocks[preds[0]].term_loc;
+    for i in &mut g.blocks[ti].insts {
+        if let Op::Phi { incoming } = &i.op {
+            i.op = Op::Copy(incoming.first().map_or(Value::Undef, |x| x.0.clone()));
+            i.loc = edge_loc.or(i.loc);
+        }
+    }
+    true
+}
