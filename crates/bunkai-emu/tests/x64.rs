@@ -1154,3 +1154,47 @@ fn masked_move_fault_does_not_partially_commit() {
         Stop::Illegal
     );
 }
+
+#[test]
+fn vector_tests_reduce_selected_bits_and_preserve_registers() {
+    for (code, expected) in [
+        (&[0x66, 0x0f, 0x38, 0x17, 0xca][..], 1), // PTEST, bit 0 overlaps
+        (&[0xc4, 0xe2, 0x7d, 0x17, 0xca], 0),     // VPTEST also sees upper non-overlap
+        (&[0xc4, 0xe2, 0x79, 0x0e, 0xca], 0x41),
+        (&[0xc4, 0xe2, 0x7d, 0x0e, 0xca], 0x40),
+        (&[0xc4, 0xe2, 0x7d, 0x0f, 0xca], 0x41),
+    ] {
+        let mut m = machine(code);
+        m.cpu_mut().set_reg(16, 0xcd5);
+        m.cpu_mut().set_reg(19, 1);
+        m.cpu_mut().set_reg(21, 1);
+        m.cpu_mut().set_reg(54, 1 << 31);
+        m.set_history(1);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!(
+            [16, 19, 21, 54].map(|i| m.cpu().reg(i)),
+            [0x400 | expected, 1, 1, 1 << 31]
+        );
+        m.back(1);
+        assert_eq!(m.cpu().reg(16), 0xcd5);
+    }
+}
+
+#[test]
+fn vtest_memory_width_and_reserved_encodings() {
+    for (prefix, stop, flags) in [(0x79, Stop::Limit, 1), (0x7d, Stop::Fault, 0x8d5)] {
+        let mut m = machine(&[0xc4, 0xe2, prefix, 0x0f, 8]);
+        m.cpu_mut().set_reg(0, 4080);
+        m.cpu_mut().set_reg(16, 0x8d5);
+        m.cpu_mut().set_reg(19, 1 << 63);
+        m.mem.load(4080, &(1u64 << 63).to_le_bytes()).unwrap();
+        assert_eq!(m.run(1), stop);
+        assert_eq!(m.cpu().reg(16), flags);
+    }
+    for control in [0x71, 0xf9, 0x78] {
+        assert_eq!(
+            machine(&[0xc4, 0xe2, control, 0x0e, 0xca]).run(1),
+            Stop::Illegal
+        );
+    }
+}
