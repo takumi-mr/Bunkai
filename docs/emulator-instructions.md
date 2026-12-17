@@ -127,7 +127,9 @@
 | アトミック | XCHG、CMPXCHG、XADD（`LOCK` 付きを含む） | ✅ | |
 | システム | SYSCALL、INT3 | ✅ | |
 | ヒント・フェンス | NOP、多バイト NOP、PREFETCH*、LFENCE、MFENCE、SFENCE | ✅ | 何もしない |
-| 未対応の整数命令 | CPUID、RDTSC、XGETBV、UD2、HLT、INT n、ENTER、CMPXCHG8B / 16B、PUSHA 系、BMI1 / BMI2（ANDN、SHLX、MULX ほか）、ADX、CRC32 | ❌ | |
+| ADX | ADCX、ADOX | ✅ | CF と OF を独立したキャリーとして扱う |
+| チェックサム | CRC32 | ✅ | CRC32C。入力は 8・16・32・64 ビット |
+| 未対応の整数命令 | CPUID、RDTSC、XGETBV、UD2、HLT、INT n、ENTER、CMPXCHG8B / 16B、PUSHA 系、BMI1 / BMI2（ANDN、SHLX、MULX ほか） | ❌ | |
 
 ### SSE / SSE2
 
