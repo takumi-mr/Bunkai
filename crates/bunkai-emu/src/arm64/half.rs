@@ -1,5 +1,5 @@
 //! IEEE binary16 conversions for A64 scalar and Advanced SIMD instructions.
-use super::Arm64;
+use super::{Arm64, Op};
 
 pub(super) fn decode(h: u16) -> (f64, bool) {
     let frac = h & 0x3ff;
@@ -50,6 +50,60 @@ impl Arm64 {
             return (((raw >> sign) as u16 & 1) << 15) | 0x7e00 | ((raw >> frac) as u16 & 1023);
         }
         self.round_half(x)
+    }
+
+    pub(super) fn half_math(&mut self, a: u128, b: u128, width: usize, op: Op) -> u128 {
+        let mut out = 0;
+        for offset in (0..width).step_by(16) {
+            let left = (a >> offset) as u16;
+            let right = (b >> offset) as u16;
+            let (x, sx) = decode(left);
+            let (y, sy) = decode(right);
+            // Signaling operands take priority over quiet NaNs.
+            let result = if sx || sy || x.is_nan() || y.is_nan() {
+                if sx || sy {
+                    self.fpsr |= 1;
+                }
+                let nan = if sx || (!sy && x.is_nan()) {
+                    left
+                } else {
+                    right
+                };
+                nan | 0x200
+            } else {
+                // Binary64 holds every exact binary16 sum and product. Quotients
+                // have ample guard bits before the single rounding to binary16.
+                let z = match op {
+                    Op::Add => x + y,
+                    Op::Sub => x - y,
+                    Op::Mul => x * y,
+                    Op::Div => {
+                        if y == 0.0 && x != 0.0 && x.is_finite() {
+                            self.fpsr |= 2;
+                        }
+                        x / y
+                    }
+                };
+                if z.is_nan() {
+                    self.fpsr |= 1;
+                    0x7e00
+                } else if z == 0.0
+                    && self.fpcr >> 22 == 2
+                    && match op {
+                        Op::Add => (left ^ right) & 0x8000 != 0,
+                        Op::Sub => (left ^ right) & 0x8000 == 0,
+                        _ => false,
+                    }
+                {
+                    // Exact cancellation rounds to -0 only toward -infinity.
+                    0x8000
+                } else {
+                    self.round_half(z)
+                }
+            };
+            out |= u128::from(result) << offset;
+        }
+        out
     }
 
     fn round_half(&mut self, x: f64) -> u16 {
