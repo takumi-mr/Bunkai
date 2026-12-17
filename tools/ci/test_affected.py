@@ -1,5 +1,7 @@
 """Tests of affected.py: python3 -m unittest discover tools/ci"""
 
+import json
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -8,12 +10,14 @@ sys.path.insert(0, str(Path(__file__).parent))
 import affected  # noqa: E402
 
 
-def package(name, deps=(), tests=()):
+def package(name, deps=(), tests=(), kinds=("lib",)):
+    targets = [{"name": name, "kind": [k]} for k in kinds]
+    targets.extend({"name": t, "kind": ["test"]} for t in tests)
     return {
         "name": name,
         "manifest_path": f"/w/crates/{name}/Cargo.toml",
         "dependencies": [{"name": d} for d in deps],
-        "targets": [{"name": t, "kind": ["test"]} for t in tests],
+        "targets": targets,
     }
 
 
@@ -32,7 +36,7 @@ METADATA = {
         package("bunkai-emu", ["bunkai-core"], ["x64"]),
         package("bunkai-mcp", ["bunkai-emu", "bunkai-core", "bunkai-service"], ["agents"]),
         package("bunkai-api", ["bunkai-service"]),
-        package("bunkai", ["bunkai-mcp", "bunkai-api", "bunkai-decomp"], ["equiv", "wasm_plugins"]),
+        package("bunkai", ["bunkai-mcp", "bunkai-api", "bunkai-decomp"], ["equiv", "wasm_plugins"], kinds=("bin",)),
     ],
 }
 METADATA["packages"].append(
@@ -62,9 +66,39 @@ class Affected(unittest.TestCase):
         p = run("crates/bunkai-emu/src/x64.rs")
         self.assertEqual(set(p["crates"]), {"bunkai-emu", "bunkai-mcp", "bunkai"})
         self.assertFalse(p["equiv"] or p["llvm"] or p["full"])
-        # `bunkai` is tested, but not its differential test
-        self.assertIn("-p bunkai --lib --bins --test wasm_plugins", p["test_args"])
+        # `bunkai` is tested (it has a binary target and no library target), but not its differential test
+        self.assertIn("-p bunkai --bins --test wasm_plugins", p["test_args"])
         self.assertNotIn("equiv", " ".join(p["test_args"]))
+
+    def test_target_flags_include_lib_only_when_the_package_has_one(self):
+        bin_only = [{"name": "bunkai", "kind": ["bin"]}, {"name": "equiv", "kind": ["test"]}]
+        self.assertEqual(affected.test_flags_without(bin_only, "equiv"), ["--bins"])
+        lib_and_bin = [{"name": "bunkai", "kind": ["rlib"]}, *bin_only, {"name": "wasm_plugins", "kind": ["test"]}]
+        self.assertEqual(
+            affected.test_flags_without(lib_and_bin, "equiv"),
+            ["--lib", "--bins", "--test wasm_plugins"],
+        )
+
+    def test_real_workspace_target_flags_match_existing_targets(self):
+        root = Path(__file__).resolve().parents[2]
+        real_meta = json.loads(
+            subprocess.run(
+                ["cargo", "metadata", "--format-version", "1", "--no-deps"],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+        )
+        p = affected.plan(["crates/bunkai/src/main.rs"], real_meta)
+        self.assertFalse(p["equiv"])
+        self.assertEqual(len(p["test_args"]), 1)
+        arg = p["test_args"][0]
+        bunkai_targets = next(pkg["targets"] for pkg in real_meta["packages"] if pkg["name"] == "bunkai")
+        self.assertEqual("--lib" in arg.split(), any(affected.LIB_KINDS & set(t["kind"]) for t in bunkai_targets))
+        self.assertEqual("--bins" in arg.split(), any("bin" in t["kind"] for t in bunkai_targets))
+        self.assertNotIn("equiv", arg)
+        self.assertIn("--test wasm_plugins", arg)
 
     def test_a_decompiler_change_tests_the_whole_bunkai_package(self):
         p = run("crates/bunkai-decomp/src/lib.rs")
