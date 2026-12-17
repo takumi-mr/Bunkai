@@ -247,6 +247,21 @@ impl X64 {
             }
             return self.lane_transfer(mem, d, op, lhs, control & 128 != 0);
         }
+        if map == 1
+            && ((scalar && matches!(op, 0x2a | 0x2c | 0x2d | 0x5a))
+                || (!scalar && matches!(op, 0x2e | 0x2f)))
+        {
+            // Conversions to XMM merge the remaining low lane from VEX.vvvv.
+            // Integer destinations and flag comparisons reserve that field.
+            if matches!(op, 0x2c..=0x2f) && lhs != 0 {
+                return Err(bad);
+            }
+            d.prefix = [0, 0x66, 0xf3, 0xf2][pp as usize];
+            if d.op == 0xc4 && control & 128 != 0 {
+                d.rex |= 8;
+            }
+            return self.scalar_fp(mem, d, op, Some(lhs));
+        }
         if map == 1 && matches!(op, 0x5a | 0x5b | 0xe6) {
             if lhs != 0 {
                 return Err(bad);
