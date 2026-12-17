@@ -391,3 +391,47 @@ fn neon_half_math_accumulates_flags_and_rewinds() {
     m.back(2);
     assert_eq!(m.cpu().reg(98), 0);
 }
+
+#[test]
+fn half_fma_signs_single_rounding_and_sticky_bit() {
+    for (word, a, b, c, result, flags) in [
+        (0x1fc20c20, 0x4000, 0x4200, 0x3c00, 0x4700, 0),
+        (0x1fc28c20, 0x4000, 0x4200, 0x3c00, 0xc500, 0),
+        (0x1fe20c20, 0x4000, 0x4200, 0x3c00, 0xc700, 0),
+        (0x1fe28c20, 0x4000, 0x4200, 0x3c00, 0x4500, 0),
+        // (1 + 2^-10)(1 - 2^-10) - 1 = -2^-20.
+        (0x1fc20c20, 0x3c01, 0x3bfe, 0xbc00, 0x8010, 0),
+        (0x1fc20c20, 1, 1, 0x7800, 0x7800, 16),
+        (0x1fc20c20, 0, 0x7c00, 0, 0x7e00, 1),
+    ] {
+        let mut m = machine(&[word]);
+        for (reg, v) in [(35, a), (37, b), (39, c)] {
+            m.cpu_mut().set_reg(reg, v);
+        }
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!((m.cpu().reg(33), m.cpu().reg(98)), (result, flags));
+    }
+}
+
+#[test]
+fn half_neon_accumulate_sqrt_and_reverse() {
+    let mut m = machine(&[0x4e420c20, 0x0ec20c20, 0x6ef9f820, 0x1ee1c020]);
+    m.cpu_mut().set_reg(35, 0x8000_bc00_4400_4000);
+    m.cpu_mut().set_reg(36, 0x4400);
+    m.cpu_mut().set_reg(37, 0x4000);
+    m.cpu_mut().set_reg(38, 0x4000);
+    m.set_history(4);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!((m.cpu().reg(33), m.cpu().reg(34)), (0x4400, 0x4800));
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!((m.cpu().reg(33), m.cpu().reg(34)), (0, 0));
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(
+        [33, 34, 98].map(|i| m.cpu().reg(i)),
+        [0x8000_7e00_4000_3da8, 0x4000, 17]
+    );
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!((m.cpu().reg(33), m.cpu().reg(34)), (0x3da8, 0));
+    m.back(4);
+    assert_eq!(m.cpu().reg(98), 0);
+}
