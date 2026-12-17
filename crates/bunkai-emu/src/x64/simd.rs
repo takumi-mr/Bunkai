@@ -38,14 +38,31 @@ fn pack(a: u128, b: u128, bits: usize, unsigned: bool) -> u128 {
     })
 }
 
-fn shift_lanes(v: u128, bits: usize, count: u64, kind: u8) -> u128 {
-    let count = count.min(u64::from(u8::MAX)) as usize;
-    vector::lanes(v, 0, bits, 128, |x, _| match kind {
-        // arithmetic right
-        4 => (signed_lane(x, bits) >> count.min(bits - 1)) as u128,
-        _ if count >= bits => 0,
+pub(super) fn shift_element(x: u128, bits: usize, count: u128, kind: u8) -> u128 {
+    match kind {
+        4 => (signed_lane(x, bits) >> count.min((bits - 1) as u128)) as u128,
+        _ if count >= bits as u128 => 0,
         2 => x >> count,
-        _ => x << count,
+        6 => x << count,
+        _ => unreachable!(),
+    }
+}
+
+pub(super) fn shift_lanes(v: u128, bits: usize, count: u64, kind: u8) -> u128 {
+    vector::lanes(v, 0, bits, 128, |x, _| {
+        shift_element(x, bits, count.into(), kind)
+    })
+}
+
+pub(super) fn shift_immediate(v: u128, code: u8, kind: u8, count: u8) -> Option<u128> {
+    let bits = u32::from(count) * 8;
+    Some(match (code, kind) {
+        (0x73, 3) => v.checked_shr(bits).unwrap_or(0),
+        (0x73, 7) => v.checked_shl(bits).unwrap_or(0),
+        (0x71 | 0x72, 2 | 4 | 6) | (0x73, 2 | 6) => {
+            shift_lanes(v, 16 << (code - 0x71), count.into(), kind)
+        }
+        _ => return None,
     })
 }
 
@@ -170,16 +187,7 @@ impl X64 {
                 let Operand::Reg(i) = rm else { return Err(bad) };
                 let count = d.byte(mem)?;
                 let kind = mr >> 3 & 7;
-                let v = self.xmm[i];
-                let bytes = usize::from(count.min(16)) * 8;
-                self.xmm[i] = match (code, kind) {
-                    (0x73, 3) => v.checked_shr(bytes as u32).unwrap_or(0),
-                    (0x73, 7) => v.checked_shl(bytes as u32).unwrap_or(0),
-                    (0x71 | 0x72, 2 | 4 | 6) | (0x73, 2 | 6) => {
-                        shift_lanes(v, 16 << (code - 0x71), count.into(), kind)
-                    }
-                    _ => return Err(bad),
-                };
+                self.xmm[i] = shift_immediate(self.xmm[i], code, kind, count).ok_or(bad)?;
             }
             0x70 => {
                 let v = source(self, mem, &rm, 16)?;
