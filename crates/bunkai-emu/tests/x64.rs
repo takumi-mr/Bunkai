@@ -947,3 +947,72 @@ fn register_broadcast_clears_upper_and_rejects_invalid_forms() {
         );
     }
 }
+
+#[test]
+fn avx_scalar_conversions_merge_from_first_source() {
+    for (code, expected) in [
+        (
+            &[0xc4, 0xe1, 0xf2, 0x2a, 0xc0][..],
+            0x12345678_00000000 | (-4294967296f32).to_bits() as u64,
+        ),
+        (&[0xc5, 0xf3, 0x2a, 0xc0], 0),
+        (&[0xc5, 0xf2, 0x5a, 0xc2], 1.5f64.to_bits()),
+    ] {
+        let mut m = machine(code);
+        m.cpu_mut().set_reg(0, 0xffffffff00000000);
+        m.cpu_mut().set_reg(19, 0x1234567800000000);
+        m.cpu_mut().set_reg(20, 123);
+        m.cpu_mut().set_reg(21, 1.5f32.to_bits() as u64);
+        m.cpu_mut().set_reg(50, 99);
+        m.set_history(1);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!([17, 18, 50].map(|i| m.cpu().reg(i)), [expected, 123, 0]);
+        m.back(1);
+        assert_eq!(m.cpu().reg(50), 99);
+    }
+}
+
+#[test]
+fn avx_scalar_integer_conversion_obeys_width_and_rounding() {
+    for (code, input, expected, flags) in [
+        (
+            &[0xc4, 0xe1, 0xfa, 0x2c, 0xc1][..],
+            (-2.75f32).to_bits() as u64,
+            (-2i64) as u64,
+            32,
+        ),
+        (
+            &[0xc5, 0xfb, 0x2d, 0xc1],
+            (-2.75f64).to_bits(),
+            0xffff_fffd,
+            32,
+        ),
+        (
+            &[0xc5, 0xfb, 0x2d, 0xc1],
+            f64::INFINITY.to_bits(),
+            0x8000_0000,
+            1,
+        ),
+    ] {
+        let mut m = machine(code);
+        m.cpu_mut().set_reg(19, input);
+        m.cpu_mut().set_reg(49, 0x3f80);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!(
+            (m.cpu().reg(0), m.cpu().reg(49)),
+            (expected, 0x3f80 | flags)
+        );
+    }
+    assert_eq!(machine(&[0xc5, 0xf3, 0x2d, 0xc1]).run(1), Stop::Illegal);
+}
+
+#[test]
+fn avx_unordered_compare_sets_flags_but_only_comi_signals_quiet_nan() {
+    let mut m = machine(&[0xc5, 0xf8, 0x2e, 0xca, 0xc5, 0xf9, 0x2f, 0xca]);
+    m.cpu_mut().set_reg(19, 0x7ff80000_7fc00000);
+    for invalid in [0, 1] {
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!(m.cpu().reg(16) & 0x8d5, 0x45);
+        assert_eq!(m.cpu().reg(49) & 1, invalid);
+    }
+}
