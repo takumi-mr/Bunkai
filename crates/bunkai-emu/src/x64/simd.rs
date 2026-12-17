@@ -67,6 +67,41 @@ pub(super) fn shift_immediate(v: u128, code: u8, kind: u8, count: u8) -> Option<
 }
 
 impl X64 {
+    pub(super) fn vector_test(
+        &mut self,
+        mem: &mut Memory,
+        d: &mut Decoder,
+        op: u8,
+        wide: bool,
+    ) -> Result<(), Trap> {
+        let mr = d.byte(mem)?;
+        let reg = (mr >> 3 & 7 | (d.rex & 4) << 1) as usize;
+        let rm = d.operand(mem, &self.r, mr, 0)?;
+        let len = if wide { 32 } else { 16 };
+        let data = self.vector_source(mem, rm, len)?;
+        // VTESTPS/PD reduce only the sign bits. PTEST/VPTEST reduce all bits.
+        let mask = match op {
+            0x0e => 0x80000000_80000000_80000000_80000000u128,
+            0x0f => 0x8000000000000000_8000000000000000,
+            _ => u128::MAX,
+        };
+        let mut flags = ZF | CF;
+        for (a, bytes) in [self.xmm[reg], self.upper[reg]]
+            .into_iter()
+            .zip(data[..len].as_chunks::<16>().0)
+        {
+            let b = u128::from_le_bytes(*bytes) & mask;
+            if a & b != 0 {
+                flags &= !ZF;
+            }
+            if !a & b != 0 {
+                flags &= !CF;
+            }
+        }
+        self.r[FLAGS] = (self.r[FLAGS] & !(CF | PF | AF | ZF | SF | OF)) | flags;
+        Ok(())
+    }
+
     pub(super) fn element_transfer(
         &mut self,
         mem: &mut Memory,
@@ -152,6 +187,9 @@ impl X64 {
         } else {
             None
         };
+        if code38 == Some(0x17) {
+            return self.vector_test(mem, d, 0x17, false);
+        }
         if code38.is_some_and(|c| !matches!(c, 0x00 | 0x29 | 0x37 | 0x40)) {
             return Err(bad);
         }
