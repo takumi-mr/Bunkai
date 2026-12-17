@@ -9,11 +9,17 @@
 //! if (a) { if (b) goto L; X } else { L: Y }     if (a && !b) X else Y
 //! if (a) goto L; if (b) X else { L: Y }         if (!a && b) X else Y
 //! if (a) goto L; if (b) { L: Y } else X         if (a || b) Y else X
+//! if (a) goto L; if (b) goto L;                   if (a || b) goto L;
 //! ```
 //!
-//! Only a label that one `goto` leads to is taken, and only when nothing comes
+//! Except in the last shape, only a label that one `goto` leads to is taken, and only when nothing comes
 //! between the two tests (source markers aside), so that `b` is evaluated exactly
 //! when it was before.
+//!
+//! When the C text is printed, [`merge_assigned`] also takes one assignment between
+//! the tests into the second one: `if (a) goto L; v = e; if (v == 0) goto L;` is
+//! `if (a || (v = e) == 0)`. It runs on a copy, so the analyses never see an
+//! assignment inside an expression.
 
 use crate::ast::{BinOp, Expr, Stmt};
 use crate::structure::negate;
@@ -21,6 +27,15 @@ use std::collections::HashMap;
 
 /// Join the tests of `body` that lead to shared code into one condition.
 pub fn merge(body: &mut Vec<Stmt>) {
+    merge_with(body, false);
+}
+
+/// [`merge`], also taking into the second test an assignment that comes before it.
+pub fn merge_assigned(body: &mut Vec<Stmt>) {
+    merge_with(body, true);
+}
+
+fn merge_with(body: &mut Vec<Stmt>, assign: bool) {
     loop {
         let mut gotos: HashMap<String, usize> = HashMap::new();
         for s in body.iter() {
@@ -30,25 +45,45 @@ pub fn merge(body: &mut Vec<Stmt>) {
                 }
             });
         }
-        if !rewrite(body, &Gotos(gotos)) {
+        if !rewrite(body, &Gotos { gotos, assign }) {
             return;
         }
     }
 }
 
-/// How many `goto`s lead to each label.
-struct Gotos(HashMap<String, usize>);
+struct Gotos {
+    /// How many `goto`s lead to each label.
+    gotos: HashMap<String, usize>,
+    /// An assignment may come between the tests.
+    assign: bool,
+}
 
 impl Gotos {
     fn once(&self, l: &str) -> bool {
-        self.0.get(l) == Some(&1)
+        self.gotos.get(l) == Some(&1)
+    }
+
+    /// The next statement from `from` on that is not quiet.
+    fn next(&self, list: &[Stmt], from: usize) -> Option<usize> {
+        (from..list.len()).find(|&j| !self.quiet(&list[j]))
+    }
+
+    /// `v = e;` at `k`, when an assignment may come between the tests: the variable,
+    /// the value, and the statement after it.
+    fn assignment(&self, list: &[Stmt], k: usize) -> Option<(String, Expr, usize)> {
+        match &list[k] {
+            Stmt::Assign(v, e) if self.assign => {
+                Some((v.clone(), e.clone(), self.next(list, k + 1)?))
+            }
+            _ => None,
+        }
     }
 
     /// A statement that does nothing: a source marker, or a label no `goto` leads to.
     fn quiet(&self, s: &Stmt) -> bool {
         match s {
             Stmt::Loc(_) => true,
-            Stmt::Label(l) => !self.0.contains_key(l),
+            Stmt::Label(l) => !self.gotos.contains_key(l),
             _ => false,
         }
     }
@@ -63,8 +98,13 @@ impl Gotos {
         }
     }
 
-    /// `if (b) goto L;`: the test and the label.
+    /// `if (b) goto L;`, when one `goto` leads to `L`: the test and the label.
     fn goto_test(&self, s: &Stmt) -> Option<(Expr, String)> {
+        self.jump_test(s).filter(|(_, l)| self.once(l))
+    }
+
+    /// `if (b) goto L;`: the test and the label.
+    fn jump_test(&self, s: &Stmt) -> Option<(Expr, String)> {
         let Stmt::If { cond, then, els } = s else {
             return None;
         };
@@ -73,14 +113,22 @@ impl Gotos {
         }
         let mut rest = then.iter().filter(|s| !self.quiet(s));
         match (rest.next(), rest.next()) {
-            (Some(Stmt::Goto(l)), None) if self.once(l) => Some((cond.clone(), l.clone())),
+            (Some(Stmt::Goto(l)), None) => Some((cond.clone(), l.clone())),
             _ => None,
         }
     }
 
     /// Take `if (b) goto l;` from the start of `list` (after quiet statements) and give `b`.
+    /// With [`Gotos::assign`], `v = e; if (b) goto l;` gives `b` with the assignment in it.
     fn take_goto_test(&self, list: &mut Vec<Stmt>, l: &str) -> Option<Expr> {
-        let k = list.iter().position(|s| !self.quiet(s))?;
+        let k = self.next(list, 0)?;
+        if let Some((v, e, j)) = self.assignment(list, k) {
+            let (b, to) = self.goto_test(&list[j])?;
+            let b = fold(&v, &e, b).filter(|_| to == l)?;
+            list.remove(j);
+            list.remove(k);
+            return Some(b);
+        }
         let (b, to) = self.goto_test(&list[k])?;
         if to != l {
             return None;
@@ -117,26 +165,65 @@ fn rewrite(list: &mut Vec<Stmt>, g: &Gotos) -> bool {
     }
     let mut i = 0;
     while i < list.len() {
-        let Some((a, l)) = g.goto_test(&list[i]) else {
+        let Some((a, l)) = g.jump_test(&list[i]) else {
             i += 1;
             continue;
         };
-        let Some(j) = (i + 1..list.len()).find(|&j| !g.quiet(&list[j])) else {
+        let Some(mut j) = g.next(list, i + 1) else {
             break;
         };
+        let set = g.assignment(list, j);
+        if let Some((.., after)) = &set {
+            j = *after;
+        }
+        // `if (a) goto L; if (b) goto L;`
+        if let Some((b, to)) = g.jump_test(&list[j])
+            && to == l
+            && let Some(b) = match &set {
+                Some((v, e, _)) => fold(v, e, b),
+                None => Some(b),
+            }
+        {
+            list.remove(j);
+            if set.is_some() {
+                let k = g.next(list, i + 1).unwrap_or(i + 1);
+                list.remove(k);
+            }
+            if let Stmt::If { cond, .. } = &mut list[i] {
+                *cond = or(a, b);
+            }
+            changed = true;
+            continue;
+        }
+        if !g.once(&l) {
+            i += 1;
+            continue;
+        }
         let Stmt::If { cond, then, els } = &mut list[j] else {
+            i += 1;
+            continue;
+        };
+        let Some(b) = (match &set {
+            Some((v, e, _)) => fold(v, e, cond.clone()),
+            None => Some(cond.clone()),
+        }) else {
             i += 1;
             continue;
         };
         if let Some((k, _)) = g.leading_label(els).filter(|(_, x)| *x == l) {
             els.remove(k);
-            *cond = and(negate(a), cond.clone());
+            *cond = and(negate(a), b);
         } else if let Some((k, _)) = g.leading_label(then).filter(|(_, x)| *x == l) {
             then.remove(k);
-            *cond = or(a, cond.clone());
+            *cond = or(a, b);
         } else {
             i += 1;
             continue;
+        }
+        if set.is_some() {
+            // the assignment comes right after the test that is taken away
+            let k = g.next(list, i + 1).unwrap_or(i + 1);
+            list.remove(k);
         }
         list.remove(i);
         changed = true;
@@ -144,12 +231,65 @@ fn rewrite(list: &mut Vec<Stmt>, g: &Gotos) -> bool {
     changed
 }
 
+/// `b` with its one read of `v` made `(v = e)`, when that changes nothing: `v` is read
+/// once, where it is always evaluated (not behind `&&`, `||` or `?:`), and nothing else
+/// in `b` could see `e` evaluated later or be seen by it.
+fn fold(v: &str, e: &Expr, mut b: Expr) -> Option<Expr> {
+    let mut reads = 0;
+    b.walk(&mut |x| reads += usize::from(matches!(x, Expr::Var(y) if y == v)));
+    if reads != 1 || (e.has_call() && b.has_effect()) || (e.has_effect() && b.has_call()) {
+        return None;
+    }
+    let mut value = Some(e.clone());
+    place(&mut b, v, &mut value).then_some(b)
+}
+
+/// Put `value` as `(v = value)` where `x` reads `v`, if that read is always evaluated.
+fn place(x: &mut Expr, v: &str, value: &mut Option<Expr>) -> bool {
+    match x {
+        Expr::Var(y) if y == v => match value.take() {
+            Some(e) => {
+                *x = Expr::Assign(v.to_string(), Box::new(e));
+                true
+            }
+            None => false,
+        },
+        Expr::Bin(BinOp::LAnd | BinOp::LOr, a, _) | Expr::Cond(a, ..) => place(a, v, value),
+        Expr::Bin(_, a, b) | Expr::PtrAdd(a, b) | Expr::Index(a, b) => {
+            place(a, v, value) || place(b, v, value)
+        }
+        Expr::Un(_, a)
+        | Expr::Cast { e: a, .. }
+        | Expr::Deref { ptr: a, .. }
+        | Expr::Field(a, _)
+        | Expr::Member(a, _)
+        | Expr::InstanceOf(a, _) => place(a, v, value),
+        Expr::Call { callee, args } => {
+            place(callee, v, value) || args.iter_mut().any(|a| place(a, v, value))
+        }
+        Expr::ObjcMessage { receiver, args, .. } => {
+            place(receiver, v, value) || args.iter_mut().any(|a| place(a, v, value))
+        }
+        // `&v` stays the variable itself
+        _ => false,
+    }
+}
+
 fn or(a: Expr, b: Expr) -> Expr {
-    Expr::bin(BinOp::LOr, a, b)
+    join(BinOp::LOr, a, b)
 }
 
 fn and(a: Expr, b: Expr) -> Expr {
-    Expr::bin(BinOp::LAnd, a, b)
+    join(BinOp::LAnd, a, b)
+}
+
+/// `a op b`, grouped from the left (`a || b || c`, not `a || (b || c)`), as it is
+/// evaluated the same.
+fn join(op: BinOp, a: Expr, b: Expr) -> Expr {
+    match b {
+        Expr::Bin(o, x, y) if o == op => Expr::bin(op, join(op, a, *x), *y),
+        b => Expr::bin(op, a, b),
+    }
 }
 
 #[cfg(test)]
@@ -225,6 +365,164 @@ mod tests {
         let before = body.clone();
         merge(&mut body);
         assert_eq!(body, before);
+    }
+
+    fn assign(n: &str, e: Expr) -> Stmt {
+        Stmt::Assign(n.into(), e)
+    }
+    fn is_zero(e: Expr) -> Expr {
+        Expr::bin(BinOp::Eq, e, Expr::Int(0))
+    }
+    fn goto_if_zero(n: &str, l: &str) -> Stmt {
+        Stmt::If {
+            cond: is_zero(v(n)),
+            then: vec![Stmt::Goto(l.into())],
+            els: vec![],
+        }
+    }
+    fn load(p: &str) -> Expr {
+        Expr::Deref {
+            ty: crate::ast::Ty::Int(64),
+            signed: true,
+            ptr: Box::new(v(p)),
+        }
+    }
+
+    #[test]
+    fn an_assignment_between_the_tests_goes_into_the_second() {
+        let body = vec![
+            goto_if("a", "L"),
+            assign("w", load("p")),
+            Stmt::If {
+                cond: is_zero(v("w")),
+                then: vec![Stmt::Label("L".into()), call("y")],
+                els: vec![call("x")],
+            },
+        ];
+        let mut plain = body.clone();
+        merge(&mut plain);
+        assert_eq!(plain, body);
+        let mut joined = body;
+        merge_assigned(&mut joined);
+        let set = Expr::Assign("w".into(), Box::new(load("p")));
+        assert_eq!(
+            joined,
+            vec![Stmt::If {
+                cond: or(v("a"), is_zero(set)),
+                then: vec![call("y")],
+                els: vec![call("x")],
+            }]
+        );
+        assert_eq!(
+            crate::ast::expr(&joined_cond(&joined), 0),
+            "a || (w = *(int64_t *)p) == 0"
+        );
+    }
+
+    fn joined_cond(body: &[Stmt]) -> Expr {
+        match &body[0] {
+            Stmt::If { cond, .. } => cond.clone(),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn an_assignment_before_a_goto_test_in_the_other_arm() {
+        let mut body = vec![Stmt::If {
+            cond: v("a"),
+            then: vec![Stmt::Label("L".into()), call("y")],
+            els: vec![assign("w", load("p")), goto_if_zero("w", "L"), call("x")],
+        }];
+        merge_assigned(&mut body);
+        let set = Expr::Assign("w".into(), Box::new(load("p")));
+        assert_eq!(
+            body,
+            vec![Stmt::If {
+                cond: or(v("a"), is_zero(set)),
+                then: vec![call("y")],
+                els: vec![call("x")],
+            }]
+        );
+    }
+
+    #[test]
+    fn an_assignment_read_behind_a_short_circuit_stays() {
+        // `c && w`: `w` would not be assigned when `c` is false
+        let body = vec![Stmt::If {
+            cond: v("a"),
+            then: vec![Stmt::Label("L".into()), call("y")],
+            els: vec![
+                assign("w", load("p")),
+                Stmt::If {
+                    cond: and(v("c"), v("w")),
+                    then: vec![Stmt::Goto("L".into())],
+                    els: vec![],
+                },
+                call("x"),
+            ],
+        }];
+        let mut joined = body.clone();
+        merge_assigned(&mut joined);
+        assert_eq!(joined, body);
+    }
+
+    #[test]
+    fn a_call_assigned_before_a_test_that_reads_memory_stays() {
+        let f = Expr::Call {
+            callee: Box::new(Expr::Global("f".into())),
+            args: vec![],
+        };
+        let body = vec![
+            goto_if("a", "L"),
+            assign("w", f),
+            Stmt::If {
+                cond: Expr::bin(BinOp::Eq, v("w"), load("p")),
+                then: vec![Stmt::Label("L".into()), call("y")],
+                els: vec![call("x")],
+            },
+        ];
+        let mut joined = body.clone();
+        merge_assigned(&mut joined);
+        assert_eq!(joined, body);
+    }
+
+    #[test]
+    fn two_tests_that_jump_to_the_same_label_are_one() {
+        let mut body = vec![
+            goto_if("a", "L"),
+            goto_if("b", "L"),
+            assign("w", load("p")),
+            goto_if_zero("w", "L"),
+            call("x"),
+            Stmt::Label("L".into()),
+            call("y"),
+        ];
+        let mut plain = body.clone();
+        merge(&mut plain);
+        assert_eq!(
+            plain[0],
+            Stmt::If {
+                cond: or(v("a"), v("b")),
+                then: vec![Stmt::Goto("L".into())],
+                els: vec![],
+            }
+        );
+        assert_eq!(plain.len(), 6);
+        merge_assigned(&mut body);
+        let set = Expr::Assign("w".into(), Box::new(load("p")));
+        assert_eq!(
+            body,
+            vec![
+                Stmt::If {
+                    cond: or(or(v("a"), v("b")), is_zero(set)),
+                    then: vec![Stmt::Goto("L".into())],
+                    els: vec![],
+                },
+                call("x"),
+                Stmt::Label("L".into()),
+                call("y"),
+            ]
+        );
     }
 
     #[test]

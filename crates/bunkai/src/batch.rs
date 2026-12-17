@@ -108,6 +108,7 @@ pub fn decompile_all(p: &Program, lang: &dyn Lang, profile_on: bool) {
     });
     let wall = start.elapsed();
     let (mut ok, mut failed, mut with_goto, mut lines, mut broken) = (0, 0, 0, 0, 0);
+    let mut seen = Readability::default();
     for t in &results {
         let f = t.f;
         match &t.out {
@@ -115,6 +116,7 @@ pub fn decompile_all(p: &Program, lang: &dyn Lang, profile_on: bool) {
                 ok += 1;
                 lines += r.text.lines().count();
                 with_goto += r.text.contains("goto ") as usize;
+                seen.add(&readability(&r.text));
                 let undefined: Vec<String> = r
                     .functions
                     .iter()
@@ -147,6 +149,10 @@ pub fn decompile_all(p: &Program, lang: &dyn Lang, profile_on: bool) {
     }
     println!(
         "{ok} functions decompiled, {failed} failed; {broken} read undefined variables; {with_goto} still use goto; {lines} lines"
+    );
+    println!(
+        "readability: {} gotos, {} casts, {} unnamed fields",
+        seen.gotos, seen.casts, seen.fields
     );
     if profile_on {
         eprintln!(
@@ -191,6 +197,115 @@ fn print_profile<T>(wall: Duration, results: &[Timed<'_, T>]) {
             t.f.addr,
             t.f.insn_count(),
             t.f.name
+        );
+    }
+}
+
+/// What makes decompiled code hard to read, counted in its text: the numbers to watch
+/// while the structurer and the type recovery improve (`task regress:decomp`).
+#[derive(Debug, Default, PartialEq)]
+struct Readability {
+    /// `goto` statements
+    gotos: usize,
+    /// casts to a C type (`(long *)v`, `(unsigned char)x`), not calls or grouping
+    casts: usize,
+    /// fields known only by their offset (`p->field_8`)
+    fields: usize,
+}
+
+impl Readability {
+    fn add(&mut self, o: &Readability) {
+        self.gotos += o.gotos;
+        self.casts += o.casts;
+        self.fields += o.fields;
+    }
+}
+
+fn readability(text: &str) -> Readability {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut r = Readability::default();
+    for line in text.lines() {
+        let code = line.split("//").next().unwrap_or("");
+        r.gotos += code
+            .match_indices("goto ")
+            .filter(|(i, _)| !code[..*i].ends_with(word))
+            .count();
+        r.fields += code
+            .match_indices("field_")
+            .filter(|(i, _)| !code[..*i].ends_with(word))
+            .count();
+        for (i, _) in code.match_indices('(') {
+            // a call or a subscript has a name or a bracket before its parenthesis
+            if code[..i].ends_with(|c: char| word(c) || c == ')' || c == ']') {
+                continue;
+            }
+            let rest = &code[i + 1..];
+            if let Some(end) = rest.find(')')
+                && is_c_type(&rest[..end])
+            {
+                r.casts += 1;
+            }
+        }
+    }
+    r
+}
+
+/// Is this a C type as the decompiler writes it (`unsigned long *`, `struct stat *`, `uint8_t`)?
+fn is_c_type(t: &str) -> bool {
+    let t = t.trim_end_matches(['*', ' ']);
+    let t = t.strip_prefix("const ").unwrap_or(t);
+    if let Some(tag) = t.strip_prefix("struct ") {
+        return !tag.is_empty() && tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    }
+    let t = t
+        .strip_prefix("unsigned ")
+        .or_else(|| t.strip_prefix("signed "))
+        .unwrap_or(t);
+    matches!(
+        t,
+        "char"
+            | "short"
+            | "int"
+            | "long"
+            | "long long"
+            | "float"
+            | "double"
+            | "long double"
+            | "void"
+            | "bool"
+            | "_Bool"
+            | "size_t"
+            | "ssize_t"
+            | "unsigned"
+            | "signed"
+    ) || t
+        .strip_prefix("uint")
+        .or_else(|| t.strip_prefix("int"))
+        .and_then(|n| n.strip_suffix("_t"))
+        .is_some_and(|n| matches!(n, "8" | "16" | "32" | "64" | "128" | "ptr"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_what_hurts_readability() {
+        let text = "long f(long a) {
+    long v = *(long *)a + (unsigned char)a;
+    if (a) goto L1;
+    p->field_8 = sizeof(int) + g(a) + (a + 1);
+    // goto in a comment, (int) too
+L1:
+    return (struct stat *)a != 0;
+}";
+        assert_eq!(
+            readability(text),
+            Readability {
+                gotos: 1,
+                casts: 3,
+                fields: 1
+            }
         );
     }
 }

@@ -54,23 +54,36 @@ DECOMPILER = {"bunkai-core", "bunkai-llvm", "bunkai-decomp", "bunkai-lang", "bun
 LLVM = {"bunkai-llvm"}
 # The test target that needs gcc, clang and opt, in the package `bunkai`.
 EQUIV = ("bunkai", "equiv")
+LIB_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
 
 UI_CRATES = {"bunkai", "bunkai-app"}
 
 
 def workspace(metadata):
-    """(directory of each crate -> name, crate -> crates it depends on, crate -> test targets)."""
+    """(directory of each crate -> name, crate -> crates it depends on, crate -> cargo targets)."""
     packages = metadata["packages"]
     names = {p["name"] for p in packages}
     root = metadata["workspace_root"].replace("\\", "/").rstrip("/") + "/"
-    dirs, deps, tests = {}, {}, {}
+    dirs, deps, targets = {}, {}, {}
     for p in packages:
         manifest = p["manifest_path"].replace("\\", "/")
         dirs[str(PurePosixPath(manifest).parent.relative_to(PurePosixPath(root)))] = p["name"]
         # all kinds: normal, dev and build dependencies
         deps[p["name"]] = {d["name"] for d in p["dependencies"] if d["name"] in names}
-        tests[p["name"]] = sorted(t["name"] for t in p["targets"] if "test" in t["kind"])
-    return dirs, deps, tests
+        targets[p["name"]] = p["targets"]
+    return dirs, deps, targets
+
+
+def test_flags_without(targets, excluded_test):
+    """Cargo target flags that run everything in a package except one integration test."""
+    flags = []
+    if any(LIB_KINDS & set(t["kind"]) for t in targets):
+        flags.append("--lib")
+    if any("bin" in t["kind"] for t in targets):
+        flags.append("--bins")
+    tests = sorted(t["name"] for t in targets if "test" in t["kind"] and t["name"] != excluded_test)
+    flags.extend(f"--test {t}" for t in tests)
+    return flags
 
 
 def dependents(seeds, deps):
@@ -109,7 +122,7 @@ def classify(path, dirs):
 
 
 def plan(files, metadata, full=False):
-    dirs, deps, tests = workspace(metadata)
+    dirs, deps, targets = workspace(metadata)
     everything = set(deps)
     seeds, ui, reasons = set(), False, []
     for f in files:
@@ -141,9 +154,12 @@ def plan(files, metadata, full=False):
         if others:
             test_args.append(" ".join(f"-p {n}" for n in others))
         if EQUIV[0] in affected:
-            targets = [t for t in tests[EQUIV[0]] if t != EQUIV[1]]
-            extra = "" if equiv else " --lib --bins" + "".join(f" --test {t}" for t in targets)
-            test_args.append(f"-p {EQUIV[0]}{extra}")
+            if equiv:
+                test_args.append(f"-p {EQUIV[0]}")
+            else:
+                flags = test_flags_without(targets[EQUIV[0]], EQUIV[1])
+                if flags:
+                    test_args.append(f"-p {EQUIV[0]} {' '.join(flags)}")
         clippy_args = [" ".join(f"-p {n}" for n in sorted(affected))]
     return {
         "full": full,
