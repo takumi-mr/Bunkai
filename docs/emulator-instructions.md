@@ -60,7 +60,7 @@
 | --- | --- | :-: | --- |
 | 分岐 | B、BL、BR、BLR、RET | ✅ | |
 | 条件分岐 | B.cond、CBZ、CBNZ | ✅ | |
-| ビットテスト分岐 | TBZ、TBNZ | ❌ | |
+| ビットテスト分岐 | TBZ、TBNZ | ✅ | |
 | PC 相対 | ADR、ADRP | ✅ | |
 | 即値の移動 | MOVZ、MOVN、MOVK（MOV の別名を含む） | ✅ | |
 | 加減算 | ADD、ADDS、SUB、SUBS（即値・シフト付きレジスタ・拡張レジスタ。CMP、CMN、NEG を含む） | ✅ | |
@@ -71,7 +71,7 @@
 | 乗算 | MADD（MUL の別名を含む） | ✅ | |
 | 乗算（その他） | MSUB、SMADDL、SMSUBL、UMADDL、UMSUBL、SMULH、UMULH | ✅ | |
 | 除算 | UDIV、SDIV | ✅ | ゼロ除算では 0、符号付きの最小値を −1 で割ると最小値を返す |
-| ビット操作 | CLZ、CLS、RBIT、REV、REV16、REV32 | ❌ | |
+| ビット操作 | CLZ、CLS、RBIT、REV、REV16、REV32 | ✅ | |
 | 条件選択 | CSEL、CSINC、CSINV、CSNEG（CSET、CINC などを含む） | ✅ | |
 | 条件付き比較 | CCMP、CCMN（レジスタ・即値） | ✅ | |
 | ロード・ストア（符号なしオフセット） | LDR、STR、LDRB、STRB、LDRH、STRH | ✅ | 即値オフセット（スケール付き）とレジスタオフセット（拡張・シフト付き） |
