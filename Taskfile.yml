@@ -216,6 +216,15 @@ tasks:
     vars:
       PY: '{{if eq OS "windows"}}python{{else}}python3{{end}}'
 
+  ci:plan:
+    desc: "Show what CI would run for the changes against BASE (default origin/main; ADR-0059). FULL=1 for a push to main"
+    vars:
+      BASE: '{{.BASE | default "origin/main"}}'
+      PY: '{{if eq OS "windows"}}python{{else}}python3{{end}}'
+    cmds:
+      - '{{.PY}} -m unittest discover tools/ci'
+      - '{{.PY}} tools/ci/affected.py {{if .FULL}}--full{{else}}--base {{.BASE}}{{end}}'
+
   adr-check:
     desc: "Check docs/adr: numbering, titles, the index, and that Accepted records are unchanged since BASE (default origin/main; ADR-0001)"
     vars:
