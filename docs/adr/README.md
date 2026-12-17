@@ -79,3 +79,5 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0057](0057-run-models-of-library-functions-at-the-import-slots.md) | Run models of library functions at the import slots | Accepted |
 | [0058](0058-keep-observed-jump-targets-as-hints-in-the-project.md) | Keep observed jump targets as hints in the project | Accepted |
 | [0059](0059-run-ci-on-the-crates-a-change-can-affect.md) | Run CI on the crates a change can affect | Accepted |
+| [0060](0060-unpack-packed-binaries-before-analysis.md) | Unpack packed binaries before analysis | Proposed |
+| [0061](0061-deobfuscate-script-sources-before-analysis.md) | Deobfuscate script sources before analysis | Proposed |
