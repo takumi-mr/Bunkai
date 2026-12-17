@@ -215,7 +215,32 @@ mod tests {
                 "{name}"
             );
         }
-        assert!(table().len() > 350);
+        assert!(table().len() > 800);
+    }
+
+    #[test]
+    fn names_are_declared_once() {
+        // the table keeps the last of two declarations, so a repeat would silently change one
+        let mut seen = std::collections::HashSet::new();
+        for d in catalog::libraries().iter().flat_map(|l| &l.protos) {
+            assert!(seen.insert(d.name), "{} is declared twice", d.name);
+        }
+    }
+
+    #[test]
+    fn va_list_and_wide_functions() {
+        let m = DataModel::LP64;
+        let v = lookup("vsnprintf", &m).unwrap();
+        assert!(!v.variadic);
+        assert_eq!(v.params.len(), 4);
+        assert!(lookup("snprintf", &m).unwrap().variadic);
+        assert_eq!(
+            lookup("wcscpy", &m).unwrap().params[0],
+            Ty::Other("wchar_t *".into())
+        );
+        assert_eq!(struct_param("__xstat", 2), Some("stat"));
+        assert!(lookup("epoll_wait", &m).is_some());
+        assert!(lookup("arc4random_buf", &m).is_some());
     }
 
     #[test]
