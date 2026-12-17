@@ -1,4 +1,5 @@
 //! Little-endian A64 integer and SIMD subset.
+mod half;
 use crate::vector::{self, Op};
 use crate::{Cpu, Fault, Flow, Memory, Trap};
 
@@ -152,23 +153,7 @@ impl Arm64 {
                     vector::signaling_nan(raw, bits == 64),
                 );
             }
-            // Widen binary16 exactly, retaining the signaling bit before conversion.
-            let h = raw as u16;
-            let frac = h & 0x3ff;
-            let magnitude = match (h >> 10) & 31 {
-                0 => f64::from(frac) / 16777216.0,
-                31 if frac == 0 => f64::INFINITY,
-                31 => f64::NAN,
-                exp => f64::from_bits(((u64::from(exp) + 1008) << 52) | (u64::from(frac) << 42)),
-            };
-            (
-                if h & 0x8000 == 0 {
-                    magnitude
-                } else {
-                    -magnitude
-                },
-                h & 0x7e00 == 0x7c00 && frac != 0,
-            )
+            half::decode(raw as u16)
         };
         let ((x, sx), (y, sy)) = (decode(a), decode(b));
         if sx || sy || (signal_all && (x.is_nan() || y.is_nan())) {
@@ -446,6 +431,42 @@ impl Cpu for Arm64 {
                     }
                 };
                 self.flags = nzcv << 28;
+            }
+            _ if w & 0xfffe_fc00 == 0x1ee6_0000 => {
+                if w & 0x10000 == 0 {
+                    self.put(d, self.v[n] as u16 as u64)
+                } else {
+                    self.v[d] = self.x(n) as u16 as u128
+                }
+            }
+            _ if w & 0xffbf_fc00 == 0x1e23_c000 => {
+                self.v[d] = self.narrow_half(self.v[n] as u64, w & 0x400000 != 0) as u128;
+            }
+            _ if w & 0xffff_7c00 == 0x1ee2_4000 => {
+                self.v[d] = self.widen_half(self.v[n] as u16, w & 0x8000 != 0) as u128;
+            }
+            _ if w & 0xbfff_ec00 == 0x0e21_6800 => {
+                let high = w & (1 << 30) != 0;
+                let input = self.v[n];
+                let mut result = 0;
+                if w & 0x1000 != 0 {
+                    // FCVTL2 reads the upper half of the source.
+                    let lanes = input >> if high { 64 } else { 0 };
+                    for i in 0..4 {
+                        let word = self.widen_half((lanes >> (16 * i)) as u16, false);
+                        result |= (word as u128) << (32 * i);
+                    }
+                } else {
+                    // FCVTN2 preserves the low half of the destination.
+                    if high {
+                        result = self.v[d] & vector::low(64);
+                    }
+                    for i in 0..4 {
+                        let h = self.narrow_half((input >> (32 * i)) as u64, false);
+                        result |= (h as u128) << (16 * i + if high { 64 } else { 0 });
+                    }
+                }
+                self.v[d] = result;
             }
             _ if w & 0xffff_fc00 == 0x1e22_c000 => {
                 self.v[d] = vector::scalar(self.v[n] as u64, false).to_bits() as u128
