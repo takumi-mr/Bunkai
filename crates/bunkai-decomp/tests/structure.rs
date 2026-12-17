@@ -635,7 +635,7 @@ fn a_small_block_that_two_arms_share_is_repeated() {
 }
 
 #[test]
-fn a_small_shared_conditional_block_can_be_repeated() {
+fn a_shared_conditional_block_follows_the_branch() {
     let ir = SHARED_BLOCK
         .replace(
             "  store i64 3, ptr @g_k\n  br label %d",
@@ -644,7 +644,8 @@ fn a_small_shared_conditional_block_can_be_repeated() {
         .replace("  ret i64 %r\n}", "  ret i64 %r\ne:\n  ret i64 42\n}");
     let out = c(&ir);
     assert!(!out.contains("goto"), "{out}");
-    assert_eq!(out.matches("= 3;").count(), 2, "{out}");
+    // the arm that does not reach it returns, so it is written once after the `if`
+    assert_eq!(out.matches("= 3;").count(), 1, "{out}");
     for f in decompile(&ir, &Options::default()).unwrap() {
         assert!(bunkai_decomp::undefined_vars(&f).is_empty(), "{out}");
     }
