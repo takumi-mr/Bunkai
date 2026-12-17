@@ -922,31 +922,8 @@ impl Cpu for Arm64 {
                 self.put(d, high);
             }
             _ if w & 0x3a00_0000 == 0x3800_0000 => self.single_transfer(mem, w)?,
-            _ if w & 0xfe000000 == 0xa8000000 => {
-                let mode = w >> 23 & 3;
-                let t = (w >> 10 & 31) as usize;
-                let load = w >> 22 & 1 != 0;
-                if mode == 0 || (load && t == d) || (mode != 2 && n != 31 && (n == t || n == d)) {
-                    return Err(illegal);
-                }
-                let base = self.r[n];
-                let updated = base.wrapping_add(signed(w >> 15, 7) << 3);
-                let addr = if mode == 1 { base } else { updated };
-                let mut bytes = [0; 16];
-                if load {
-                    mem.read(addr, &mut bytes)?;
-                    self.put(d, u64::from_le_bytes(bytes[..8].try_into().unwrap()));
-                    self.put(t, u64::from_le_bytes(bytes[8..].try_into().unwrap()));
-                } else {
-                    bytes[..8].copy_from_slice(&self.x(d).to_le_bytes());
-                    bytes[8..].copy_from_slice(&self.x(t).to_le_bytes());
-                    mem.fetch(addr, &mut [0; 16])?;
-                    mem.write(addr, &bytes)?;
-                }
-                if mode != 2 {
-                    self.r[n] = updated;
-                }
-            }
+            _ if w & 0x3a00_0000 == 0x2800_0000 => self.pair_transfer(mem, w)?,
+            _ if w & 0x3b00_0000 == 0x1800_0000 => self.literal_load(mem, w)?,
             _ => return Err(illegal),
         }
         self.pc = next;

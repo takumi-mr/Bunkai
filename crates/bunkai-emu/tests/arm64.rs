@@ -779,3 +779,75 @@ fn single_transfer_faults_do_not_commit_writeback() {
         assert_eq!(machine(&[word]).run(1), Stop::Illegal, "{word:x}");
     }
 }
+
+#[test]
+fn literal_loads_are_pc_relative_and_clear_unused_bits() {
+    for (word, reg, lo, hi) in [
+        (0x18000040, 0, 1, 0),
+        (0x58000040, 0, 0x200000001, 0),
+        (0x1c000040, 33, 1, 0),
+        (0x5c000040, 33, 0x200000001, 0),
+        (0x9c000040, 33, 0x200000001, 0x400000003),
+    ] {
+        let mut m = machine(&[word, 0, 1, 2, 3, 4]);
+        m.cpu_mut().set_reg(reg, u64::MAX);
+        if reg == 33 {
+            m.cpu_mut().set_reg(34, u64::MAX);
+        }
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!((m.cpu().reg(reg), m.cpu().reg(reg + 1)), (lo, hi));
+    }
+    let mut m = machine(&[0x80000001, 0x98ffffe0]);
+    m.reset(4, 4096);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.cpu().reg(0), 0xffffffff80000001);
+}
+
+#[test]
+fn integer_and_simd_pairs_scale_by_element_size() {
+    let mut m = machine(&[0x283f0440, 0x69408440, 0x28c107e0, 0x2d410440]);
+    m.cpu_mut().set_reg(0, u64::MAX);
+    m.cpu_mut().set_reg(1, 0x80000000);
+    m.cpu_mut().set_reg(2, 136);
+    m.cpu_mut().set_reg(31, 128);
+    assert_eq!(m.run(1), Stop::Limit);
+    m.cpu_mut().set_reg(2, 124);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(
+        [0, 1, 2].map(|i| m.cpu().reg(i)),
+        [u64::MAX, 0xffffffff80000000, 124]
+    );
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(
+        [0, 1, 31].map(|i| m.cpu().reg(i)),
+        [0xffffffff, 0x80000000, 136]
+    );
+    m.cpu_mut().set_reg(2, 120);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!([33, 35].map(|i| m.cpu().reg(i)), [0xffffffff, 0x80000000]);
+}
+
+#[test]
+fn simd_pair_rewinds_all_32_bytes_and_faults_atomically() {
+    let mut m = machine(&[0xadbf07e0, 0xacc10fe2]);
+    for i in 0..4 {
+        m.cpu_mut().set_reg(33 + i, i as u64 + 1);
+    }
+    m.set_history(2);
+    assert_eq!(m.run(2), Stop::Limit);
+    assert_eq!(
+        [31, 37, 38, 39, 40].map(|i| m.cpu().reg(i)),
+        [4096, 1, 2, 3, 4]
+    );
+    m.back(2);
+    assert_eq!(m.mem.peek(4064, 32), [0; 32]);
+    for (word, sp) in [(0xadbf07e0, 4112), (0xacc10fe2, 4080)] {
+        let mut m = machine(&[word]);
+        m.cpu_mut().set_reg(31, sp);
+        m.cpu_mut().set_reg(33, 123);
+        m.cpu_mut().set_reg(37, 456);
+        assert_eq!(m.run(1), Stop::Fault);
+        assert_eq!(m.mem.peek(4080, 16), [0; 16]);
+        assert_eq!([31, 37].map(|i| m.cpu().reg(i)), [sp, 456]);
+    }
+}
