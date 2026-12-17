@@ -468,14 +468,14 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
         }
     }
     let coalesced = {
-        let can = |n: &str| {
-            !folded.contains(n)
-                && !results.contains_key(n)
-                && !slot_of.contains_key(n)
-                && !params.contains_key(n)
+        let can =
+            |n: &str| !folded.contains(n) && !results.contains_key(n) && !params.contains_key(n);
+        // one variable has one stack slot, the one its names are kept by
+        let same = |a: &str, b: &str| {
+            local_ty.get(a) == local_ty.get(b)
+                && hints.get(a) == hints.get(b)
+                && slot_of.get(a) == slot_of.get(b)
         };
-        let same =
-            |a: &str, b: &str| local_ty.get(a) == local_ty.get(b) && hints.get(a) == hints.get(b);
         crate::coalesce::coalesce(f, &cfg, &can, &same)
     };
     let mut s = S {
