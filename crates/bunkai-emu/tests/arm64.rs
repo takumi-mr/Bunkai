@@ -435,3 +435,64 @@ fn half_neon_accumulate_sqrt_and_reverse() {
     m.back(4);
     assert_eq!(m.cpu().reg(98), 0);
 }
+
+#[test]
+fn half_integer_rounding_modes_and_saturation() {
+    for (word, input, expected, flags) in [
+        (0x9ee00020, 0x4100, 2, 16),
+        (0x9ee40020, 0x4100, 3, 16),
+        (0x1ee80020, 0xc100, 0xffff_fffe, 16),
+        (0x1ef00020, 0xc100, 0xffff_fffd, 16),
+        (0x9ef80020, 0xc100, (-2i64) as u64, 16),
+        (0x1ef90020, 0xc100, 0, 1),
+        (0x9ef80020, 0x7c00, i64::MAX as u64, 1),
+        (0x9ef90020, 0x7c00, u64::MAX, 1),
+        (0x1ef80020, 0x7e01, 0, 1),
+    ] {
+        let mut m = machine(&[word]);
+        m.cpu_mut().set_reg(35, input);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!(
+            (m.cpu().reg(0), m.cpu().reg(98)),
+            (expected, flags),
+            "{word:x}"
+        );
+    }
+}
+
+#[test]
+fn half_from_signed_and_unsigned_registers() {
+    for (word, input, expected) in [
+        (0x9ee20020, u64::MAX, 0xbc00),
+        (0x1ee30020, 0xffff_ffff_0000_0801, 0x6801),
+        (0x9ee30020, u64::MAX, 0x7c00),
+    ] {
+        let mut m = machine(&[word]);
+        m.cpu_mut().set_reg(1, input);
+        m.cpu_mut().set_reg(97, 1 << 22);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!(m.cpu().reg(33), expected);
+    }
+}
+
+#[test]
+fn half_simd_integer_lanes_saturate_independently() {
+    let mut m = machine(&[0x4ef9b820, 0x2e79c820, 0x5ef9b820, 0x4e79d820]);
+    m.cpu_mut().set_reg(35, 0x7bff_fbff_4100_c100);
+    m.cpu_mut().set_reg(36, 0x7e00_7c00_0000_3c00);
+    m.set_history(4);
+    for (lo, hi) in [
+        (0x7fff_8000_0002_fffe, 0x0000_7fff_0000_0001),
+        (0xffe0_0000_0003_0000, 0),
+        (0xfffe, 0),
+    ] {
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!((m.cpu().reg(33), m.cpu().reg(34)), (lo, hi));
+    }
+    assert_eq!(m.cpu().reg(98), 17);
+    m.cpu_mut().set_reg(35, 0xffff);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.cpu().reg(33), 0xbc00);
+    m.back(4);
+    assert_eq!(m.cpu().reg(98), 0);
+}
