@@ -58,4 +58,72 @@ impl X64 {
         self.bit_flags(result, size, carry);
         self.write(mem, Operand::Reg(dst), size, result)
     }
+
+    pub(super) fn bmi2(
+        &mut self,
+        mem: &mut Memory,
+        d: &mut Decoder,
+        op: u8,
+        control: u8,
+    ) -> Result<(), Trap> {
+        let size = if control & 128 != 0 { 8 } else { 4 };
+        let width = (size * 8) as u32;
+        let v = (!control >> 3 & 15) as usize;
+        let mr = d.byte(mem)?;
+        let dst = (mr >> 3 & 7 | (d.rex & 4) << 1) as usize;
+        let rm = d.operand(mem, &self.r, mr, u64::from(op == 0xf0))?;
+        let pp = control & 3;
+        let shift = if op == 0xf0 {
+            u32::from(d.byte(mem)?)
+        } else {
+            self.r[v] as u32
+        } & (width - 1);
+        let x = self.read(mem, &rm, size)?;
+        let result = match (op, pp) {
+            (0xf0, _) if size == 4 => (x as u32).rotate_right(shift) as u64,
+            (0xf0, _) => x.rotate_right(shift),
+            (0xf5, 0) => {
+                let index = self.r[v] as u8 as u32;
+                let value = if index >= width {
+                    x
+                } else {
+                    x & ((1 << index) - 1)
+                };
+                self.bit_flags(value, size, index >= width);
+                value
+            }
+            (0xf5, _) => {
+                // PEXT packs selected bits; PDEP scatters consecutive bits.
+                let mut out = 0;
+                let mut selected = x;
+                let mut packed = 1u64;
+                while selected != 0 {
+                    let bit = selected.isolate_lowest_one();
+                    let (from, to) = if pp == 2 {
+                        (bit, packed)
+                    } else {
+                        (packed, bit)
+                    };
+                    if self.r[v] & from != 0 {
+                        out |= to;
+                    }
+                    selected &= selected - 1;
+                    packed <<= 1;
+                }
+                out
+            }
+            (0xf6, _) => {
+                // Read both sources before either write. For coincident
+                // destinations the high half is the final value.
+                let product = u128::from(self.r[2] & mask(size)) * u128::from(x);
+                self.write(mem, Operand::Reg(v), size, product as u64)?;
+                (product >> width) as u64
+            }
+            (0xf7, 1) => x << shift,
+            (0xf7, 2) => (signed(x, size) >> shift) as u64,
+            (0xf7, 3) => x >> shift,
+            _ => unreachable!(),
+        };
+        self.write(mem, Operand::Reg(dst), size, result)
+    }
 }

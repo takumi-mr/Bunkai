@@ -1467,3 +1467,73 @@ fn bmi1_extended_registers_faults_and_reserved_groups() {
         assert_eq!(machine(&code).run(1), Stop::Illegal);
     }
 }
+
+#[test]
+fn bmi2_shifts_rotate_and_pack_preserve_flags() {
+    for (control, op, mr, a, b, expected) in [
+        (0xe9, 0xf7, 0xc1, 3, 65, 6),
+        (0x6b, 0xf7, 0xc1, u64::MAX, 33, 0x7fffffff),
+        (0xea, 0xf7, 0xc1, 1 << 63, 63, u64::MAX),
+        (0x7b, 0xf0, 0xc1, 1, 0, 1 << 29),
+        (0xf2, 0xf5, 0xc2, 0b10001010, 0b11001010, 0b1011),
+        (0x73, 0xf5, 0xc2, 0b1011, 0b11001010, 0b10001010),
+        (0xf3, 0xf5, 0xc2, u64::MAX, u64::MAX, u64::MAX),
+        (0xf2, 0xf5, 0xc2, u64::MAX, 0, 0),
+    ] {
+        let mut m = machine(&[
+            0xc4,
+            if op == 0xf0 { 0xe3 } else { 0xe2 },
+            control,
+            op,
+            mr,
+            35,
+        ]);
+        m.cpu_mut().set_reg(1, a);
+        m.cpu_mut().set_reg(2, b);
+        m.cpu_mut().set_reg(16, 0xcd5);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!((m.cpu().reg(0), m.cpu().reg(16)), (expected, 0xcd5));
+    }
+}
+
+#[test]
+fn bzhi_uses_low_byte_without_modulo_and_sets_carry() {
+    for (index, expected, flags) in [
+        (256, 0, 64),
+        (31, 0x7fffffff, 0),
+        (32, 0xffffffff, 129),
+        (255, 0xffffffff, 129),
+    ] {
+        let mut m = machine(&[0xc4, 0xe2, 0x68, 0xf5, 0xc1]);
+        m.cpu_mut().set_reg(1, u64::MAX);
+        m.cpu_mut().set_reg(2, index);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!((m.cpu().reg(0), m.cpu().reg(16) & 0x8c1), (expected, flags));
+    }
+}
+
+#[test]
+fn mulx_writes_both_halves_after_reading_aliased_operands() {
+    let mut m = machine(&[0xc4, 0x62, 0xb3, 0xf6, 0xc1, 0xc4, 0xe2, 0x73, 0xf6, 0xc2]);
+    m.cpu_mut().set_reg(1, 2);
+    m.cpu_mut().set_reg(2, u64::MAX);
+    m.cpu_mut().set_reg(16, 0xcd5);
+    m.set_history(2);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!((m.cpu().reg(8), m.cpu().reg(9)), (1, u64::MAX - 1));
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!([0, 1, 16].map(|r| m.cpu().reg(r)), [0xfffffffe, 1, 0xcd5]);
+    m.back(2);
+    assert_eq!([0, 1, 8, 9].map(|r| m.cpu().reg(r)), [0, 2, 0, 0]);
+}
+
+#[test]
+fn rorx_accounts_for_trailing_immediate_and_rejects_reserved_vvvv() {
+    let mut m = machine(&[0xc4, 0xe3, 0x7b, 0xf0, 5, 0, 0, 0, 0, 1, 1, 0, 0, 0]);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.cpu().reg(0), 1 << 31);
+    assert_eq!(
+        machine(&[0xc4, 0xe3, 0x73, 0xf0, 0xc1, 3]).run(1),
+        Stop::Illegal
+    );
+}
