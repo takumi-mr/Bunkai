@@ -1,0 +1,243 @@
+//! Variables that only hold an address, declared as pointers to what is read there.
+//!
+//! A variable the code only reads and writes through, always as one type, is an integer
+//! to the lifter, and each access casts it:
+//!
+//! ```text
+//! long v1;                                unsigned char *v1;
+//! v1 = *(long *)&bash_input;              v1 = (unsigned char *)*(long *)&bash_input;
+//! if (*(unsigned char *)v1 == 0x2d) {     if (*v1 == 0x2d) {
+//!     *(unsigned char *)v1 = 0;               *v1 = 0;
+//! ```
+//!
+//! Declared as a pointer to that type, the accesses need no cast, and each assignment
+//! needs one instead; a variable is declared so when that leaves fewer casts. Anything
+//! else done with it (arithmetic, passing it to a call, returning it) would need it to
+//! be an integer again, so such variables stay as they are; comparing it with 0 is the
+//! only other use taken.
+//!
+//! A variable that is a pointer already (`int *v = __errno_location()`) is read and
+//! written as `*v` where the type matches.
+//!
+//! This is done on a copy when the C text is printed, after `stack::split`.
+
+use crate::ast::{BinOp, Expr, Function, Stmt, Ty};
+use crate::stack::{each_child, read_ty};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Default)]
+struct Uses {
+    /// variable -> the types read or written through it
+    through: HashMap<String, Vec<Ty>>,
+    /// variable -> the values it is set to
+    set_to: HashMap<String, Vec<Expr>>,
+    /// variables used in any other way
+    other: HashSet<String>,
+}
+
+impl Uses {
+    fn expr(&mut self, e: &Expr) {
+        match e {
+            Expr::Deref { ty, signed, ptr } => match &**ptr {
+                Expr::Var(v) => self
+                    .through
+                    .entry(v.clone())
+                    .or_default()
+                    .push(read_ty(ty, *signed)),
+                p => self.expr(p),
+            },
+            Expr::Bin(BinOp::Eq | BinOp::Ne, a, b)
+                if matches!(
+                    (&**a, &**b),
+                    (Expr::Var(_), Expr::Int(0)) | (Expr::Int(0), Expr::Var(_))
+                ) => {}
+            Expr::Var(v) => {
+                self.other.insert(v.clone());
+            }
+            e => each_child(e, &mut |x| self.expr(x)),
+        }
+    }
+
+    fn stmt(&mut self, s: &Stmt) {
+        match s {
+            Stmt::Store { ty, ptr, val } => {
+                match ptr {
+                    // what a store prints as (see `ast::stmt`)
+                    Expr::Var(v) => self
+                        .through
+                        .entry(v.clone())
+                        .or_default()
+                        .push(read_ty(ty, ty.bits() > 8)),
+                    p => self.expr(p),
+                }
+                self.expr(val);
+            }
+            Stmt::Assign(v, e) => {
+                self.set_to.entry(v.clone()).or_default().push(e.clone());
+                self.expr(e);
+            }
+            s => {
+                self.other.extend(s.defines().cloned());
+                s.each_expr_shallow(&mut |e| self.expr(e));
+            }
+        }
+    }
+}
+
+/// The C type of a pointer to `t`, if it is one a variable can be declared with.
+fn pointer_to(t: &Ty) -> Option<String> {
+    let c = match t {
+        Ty::Int(_) | Ty::UInt(_) | Ty::Bool | Ty::Ptr => t.c(true),
+        Ty::Other(s)
+            if s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ' ') =>
+        {
+            t.c(true)
+        }
+        _ => return None,
+    };
+    Some(if c.ends_with('*') {
+        format!("{c}*")
+    } else {
+        format!("{c} *")
+    })
+}
+
+/// A conversion to an integer as wide as a pointer, or to a pointer: assigned to a
+/// pointer variable, it converts to that instead.
+fn is_word_cast(t: &Ty) -> bool {
+    matches!(t, Ty::Int(64) | Ty::UInt(64) | Ty::Ptr)
+}
+
+/// An assignment of `e` to a pointer variable needs no cast of its own.
+fn has_cast(e: &Expr) -> bool {
+    match e {
+        Expr::Int(0) => true,
+        Expr::Cast { ty, .. } => is_word_cast(ty),
+        _ => false,
+    }
+}
+
+/// Declare the variables of `f` that are only read and written through, as one type, as
+/// pointers to it, where that leaves fewer casts, and write what is read and written
+/// through any pointer variable as the type it points to as `*v`.
+pub fn declare(f: &mut Function) {
+    let mut uses = Uses::default();
+    for s in &f.body {
+        s.walk(&mut |x| uses.stmt(x));
+    }
+    // variable -> the type read through it as `*v`
+    let mut pointee: HashMap<String, Ty> = HashMap::new();
+    // variable -> the pointer type it is declared with now
+    let mut declared: HashMap<String, String> = HashMap::new();
+    for (v, t) in f.params.iter().chain(&f.locals) {
+        let Some(acc) = uses.through.get(v) else {
+            continue;
+        };
+        if let Ty::Other(s) = t
+            && s.ends_with('*')
+        {
+            // a pointer already: what is read as the type it points to
+            let c = t.c(true);
+            if let Some(a) = acc.iter().find(|a| pointer_to(a).is_some_and(|p| p == c)) {
+                pointee.insert(v.clone(), a.clone());
+            }
+            continue;
+        }
+        let local = f.locals.iter().any(|(n, _)| n == v);
+        if !local || !is_word_cast(t) || uses.other.contains(v) {
+            continue;
+        }
+        if !acc.iter().all(|a| *a == acc[0]) {
+            continue;
+        }
+        let Some(ptr) = pointer_to(&acc[0]) else {
+            continue;
+        };
+        let casts = uses
+            .set_to
+            .get(v)
+            .map_or(0, |es| es.iter().filter(|e| !has_cast(e)).count());
+        if acc.len() > casts {
+            pointee.insert(v.clone(), acc[0].clone());
+            declared.insert(v.clone(), ptr);
+        }
+    }
+    if pointee.is_empty() {
+        return;
+    }
+    rewrite(&mut f.body, &pointee, &declared);
+    for (v, t) in &mut f.locals {
+        if let Some(p) = declared.get(v) {
+            *t = Ty::Other(p.clone());
+        }
+    }
+}
+
+/// `v` if `ptr` is a variable that points to `ty`.
+fn through<'a>(ptr: &'a Expr, ty: &Ty, pointee: &HashMap<String, Ty>) -> Option<&'a String> {
+    match ptr {
+        Expr::Var(v) if pointee.get(v) == Some(ty) => Some(v),
+        _ => None,
+    }
+}
+
+fn rewrite(body: &mut [Stmt], pointee: &HashMap<String, Ty>, declared: &HashMap<String, String>) {
+    for s in body.iter_mut() {
+        for b in s.blocks_mut() {
+            rewrite(b, pointee, declared);
+        }
+        match s {
+            Stmt::Store { ty, ptr, val } => {
+                if through(ptr, &read_ty(ty, ty.bits() > 8), pointee).is_some() {
+                    // a store through `&*v` prints as `*v = ..`
+                    let v = std::mem::replace(ptr, Expr::Undef);
+                    *ptr = Expr::AddrOf(Box::new(Expr::Pointee(Box::new(v))));
+                } else {
+                    fix(ptr, pointee);
+                }
+                fix(val, pointee);
+            }
+            Stmt::Assign(v, e) if declared.contains_key(v) => {
+                fix(e, pointee);
+                let ty = Ty::Other(declared[v].clone());
+                match e {
+                    Expr::Int(0) => {}
+                    Expr::Cast { ty: t, .. } if is_word_cast(t) => *t = ty,
+                    e => {
+                        let inner = std::mem::replace(e, Expr::Undef);
+                        *e = Expr::Cast {
+                            ty,
+                            signed: true,
+                            e: Box::new(inner),
+                        };
+                    }
+                }
+            }
+            Stmt::Assign(_, e)
+            | Stmt::Results(_, e)
+            | Stmt::Expr(e)
+            | Stmt::Defer(e)
+            | Stmt::If { cond: e, .. }
+            | Stmt::While { cond: e, .. }
+            | Stmt::DoWhile { cond: e, .. }
+            | Stmt::Switch { value: e, .. }
+            | Stmt::Synchronized { lock: e, .. }
+            | Stmt::Return(Some(e))
+            | Stmt::Throw(e) => fix(e, pointee),
+            _ => {}
+        }
+    }
+}
+
+/// Reads through the pointer variables in `e`, as `*v`.
+fn fix(e: &mut Expr, pointee: &HashMap<String, Ty>) {
+    e.walk_mut(&mut |x| {
+        if let Expr::Deref { ty, signed, ptr } = x
+            && through(ptr, &read_ty(ty, *signed), pointee).is_some()
+        {
+            let p = std::mem::replace(&mut **ptr, Expr::Undef);
+            *x = Expr::Pointee(Box::new(p));
+        }
+    });
+}

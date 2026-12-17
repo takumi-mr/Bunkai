@@ -261,6 +261,7 @@ fn place(x: &mut Expr, v: &str, value: &mut Option<Expr>) -> bool {
         Expr::Un(_, a)
         | Expr::Cast { e: a, .. }
         | Expr::Deref { ptr: a, .. }
+        | Expr::Pointee(a)
         | Expr::Field(a, _)
         | Expr::Member(a, _)
         | Expr::InstanceOf(a, _) => place(a, v, value),

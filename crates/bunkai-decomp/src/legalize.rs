@@ -302,6 +302,10 @@ impl Pass<'_> {
                 self.value(a);
                 self.vars.get(v).map_or(Kind::Unknown, |t| kind(t, &model))
             }
+            Expr::Pointee(p) => {
+                self.value(p);
+                Kind::Unknown
+            }
             Expr::Member(base, _) | Expr::InstanceOf(base, _) => {
                 self.expr(base);
                 Kind::Unknown

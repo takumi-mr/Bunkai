@@ -60,7 +60,7 @@ struct Uses {
 }
 
 /// The type a read gives: `*(unsigned char *)p` reads a `uint8_t`.
-fn read_ty(ty: &Ty, signed: bool) -> Ty {
+pub(crate) fn read_ty(ty: &Ty, signed: bool) -> Ty {
     match ty {
         Ty::Int(n) if !signed => Ty::UInt(*n),
         t => t.clone(),
@@ -165,7 +165,7 @@ impl Uses {
 }
 
 /// Call `f` on each expression `e` is made of.
-fn each_child(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+pub(crate) fn each_child(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     match e {
         Expr::Un(_, a)
         | Expr::Cast { e: a, .. }
