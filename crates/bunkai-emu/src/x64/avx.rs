@@ -245,6 +245,15 @@ impl X64 {
             }
             return self.bmi1(mem, d, op, control);
         }
+        if matches!(
+            (map, op, pp),
+            (2, 0xf5, 0 | 2 | 3) | (2, 0xf6, 3) | (2, 0xf7, 1..=3) | (3, 0xf0, 3)
+        ) {
+            if wide || (op == 0xf0 && lhs != 0) {
+                return Err(bad);
+            }
+            return self.bmi2(mem, d, op, control);
+        }
         if map == 2 && matches!(op, 0x0e | 0x0f | 0x17) {
             if pp != 1 || lhs != 0 || (op != 0x17 && control & 128 != 0) {
                 return Err(bad);
