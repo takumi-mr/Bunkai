@@ -1198,3 +1198,100 @@ fn vtest_memory_width_and_reserved_encodings() {
         );
     }
 }
+
+#[test]
+fn x87_compare_integer_flags_quiet_nan_and_rewind() {
+    for (op, mr, value, flags, invalid) in [
+        (0xdb, 0xf1, 0f64.to_bits(), 1, 0),
+        (0xdf, 0xf1, 1f64.to_bits(), 64, 0),
+        (0xdb, 0xe9, 2f64.to_bits(), 0, 0),
+        (0xdf, 0xe9, f64::NAN.to_bits(), 69, 0),
+        (0xdb, 0xf1, f64::NAN.to_bits(), 69, 1),
+        (0xdf, 0xe9, 0x7ff0000000000001, 69, 1),
+    ] {
+        let mut m = machine(&[op, mr]);
+        for (r, v) in [
+            (16, 0xcd5),
+            (82, value),
+            (83, 1f64.to_bits()),
+            (90, 2),
+            (92, 0x4700),
+        ] {
+            m.cpu_mut().set_reg(r, v);
+        }
+        m.set_history(1);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!(m.cpu().reg(16), 0x400 | flags);
+        assert_eq!(m.cpu().reg(92) & 0x47ff, 0x4500 | invalid);
+        assert_eq!(m.cpu().reg(90), if op == 0xdf { 1 } else { 2 });
+        m.back(1);
+        assert_eq!([16, 82, 90].map(|r| m.cpu().reg(r)), [0xcd5, value, 2]);
+    }
+}
+
+#[test]
+fn x87_status_compare_pop_counts_and_integer_memory() {
+    for (op, mr, left, right, status, pops) in [
+        (0xd8, 0xd1, -1.0, 0.0, 0x100, 0),
+        (0xdd, 0xe9, f64::NAN, 0.0, 0x4500, 1),
+        (0xde, 0xd9, -0.0, 0.0, 0x4000, 2),
+        (0xda, 0xe9, 2.0, 1.0, 0, 2),
+        (0xd9, 0xe4, 0.0, 2.0, 0x4000, 0),
+        (0xde, 0x10, -2.0, 0.0, 0x100, 0),
+        (0xda, 0x18, -1.0, 0.0, 0x4000, 1),
+        (0xdc, 0x18, 0.0, 0.0, 0x4501, 1),
+    ] {
+        let mut m = machine(&[op, mr]);
+        m.mem.load(4096, &[0xff; 8]).unwrap();
+        for (r, v) in [
+            (0, 4096),
+            (16, 0x8d5),
+            (82, left.to_bits()),
+            (83, f64::to_bits(right)),
+            (90, 2),
+            (92, 0x4700),
+        ] {
+            m.cpu_mut().set_reg(r, v);
+        }
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!(
+            (m.cpu().reg(92) & 0x47ff, m.cpu().reg(90), m.cpu().reg(16)),
+            (status, 2 - pops, 0x8d5)
+        );
+    }
+}
+
+#[test]
+fn x87_compare_fault_and_unmasked_invalid_keep_stack() {
+    for (code, stop) in [([0xdf, 0xf1], Stop::Illegal), ([0xdc, 0x18], Stop::Fault)] {
+        let mut m = machine(&code);
+        for (r, v) in [
+            (0, 0x100000),
+            (16, 0x800),
+            (82, f64::NAN.to_bits()),
+            (90, 2),
+            (91, 0x37e),
+        ] {
+            m.cpu_mut().set_reg(r, v);
+        }
+        assert_eq!(m.run(1), stop);
+        assert_eq!(
+            [16, 82, 90].map(|r| m.cpu().reg(r)),
+            [0x800, f64::NAN.to_bits(), 2]
+        );
+    }
+}
+
+#[test]
+fn x87_conditional_moves_follow_comparison_flags() {
+    for (index, flag) in [1, 64, 64, 4].into_iter().enumerate() {
+        for op in [0xda, 0xdb] {
+            let mut m = machine(&[op, 0xc1 + (index as u8) * 8]);
+            m.cpu_mut().set_reg(16, flag);
+            m.cpu_mut().set_reg(90, 2);
+            m.cpu_mut().set_reg(83, 1f64.to_bits());
+            assert_eq!(m.run(1), Stop::Limit);
+            assert_eq!(m.cpu().reg(82), if op == 0xda { 1f64.to_bits() } else { 0 });
+        }
+    }
+}
