@@ -48,6 +48,8 @@ impl Ty {
             Ty::Void => "void".into(),
             Ty::Bool => "bool".into(),
             Ty::Ptr => "void *".into(),
+            // the x87 80-bit float, as C compilers for x86 name it
+            Ty::Other(s) if s == "x86_fp80" => "long double".into(),
             Ty::Other(s) => crate::datamodel::current().respell(s),
             Ty::Int(128) => {
                 if signed {
@@ -712,8 +714,16 @@ pub fn struct_declaration(s: &Struct) -> String {
             let _ = writeln!(o, "    {gap} gap_{end:x}[{:#x}];", offset - end);
         }
         let t = ty.c(true);
-        let space = if t.ends_with('*') { "" } else { " " };
-        let _ = writeln!(o, "    {t}{space}{name};");
+        match t.split_once(" [") {
+            // bytes of a member that is no scalar (`uint8_t st_atim[16]`)
+            Some((base, dim)) => {
+                let _ = writeln!(o, "    {base} {name}[{dim};");
+            }
+            None => {
+                let space = if t.ends_with('*') { "" } else { " " };
+                let _ = writeln!(o, "    {t}{space}{name};");
+            }
+        }
         end = offset + u64::from(bits / 8);
     }
     o.push_str("};\n");

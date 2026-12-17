@@ -650,3 +650,13 @@ fn another_address_in_the_frame_does_not_spoil_a_structure_that_lies_below() {
     let inside = ir.replace("store i64 7, ptr %cp", "store i64 7, ptr %zp");
     assert!(!recovered(&inside, &model).contains("stat_buf"));
 }
+
+#[test]
+fn a_stat_buffer_in_the_frame_has_the_whole_structure() {
+    // every byte, so that `stat` has as much room as it writes
+    let out = recovered(FRAME_PROBE, &glibc());
+    assert!(out.contains("struct stat {"), "{out}");
+    assert!(out.contains("int32_t st_mode;"), "{out}");
+    assert!(out.contains("uint8_t st_atim[16];"), "{out}");
+    assert!(out.contains("int64_t __glibc_reserved2;"), "{out}");
+}

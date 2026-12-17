@@ -1,10 +1,10 @@
 //! Decompiled functions as one C file that compiles on its own: the types, the
 //! structures, and a declaration of everything the code names but does not define.
 
-use crate::ast::{Expr, Function, Stmt, Struct, Ty};
+use crate::ast::{Expr, Field, Function, Stmt, Struct, Ty};
 use crate::datamodel::{DataModel, TypeStyle, with_style};
 use crate::proto::{self, Proto};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
 /// Names the library headers would define, as far as the prototypes use them.
@@ -96,6 +96,22 @@ fn prototype(name: &str, p: &Proto) -> String {
     format!("{}({});", declaration(&p.ret, name), params.join(", "))
 }
 
+/// Add the fields of `s` that `into` does not have and that overlap none of its own.
+fn merge(into: &mut Struct, s: Struct) {
+    into.packed |= s.packed;
+    let end = |f: &Field| f.offset + u64::from(f.bits / 8).max(1);
+    for f in s.fields {
+        let apart = into
+            .fields
+            .iter()
+            .all(|g| g.name != f.name && (end(g) <= f.offset || g.offset >= end(&f)));
+        if apart {
+            into.fields.push(f);
+        }
+    }
+    into.fields.sort_by_key(|f| f.offset);
+}
+
 /// Does `text` use `word` as a whole identifier?
 fn mentions(text: &str, word: &str) -> bool {
     let part = |c: char| c.is_ascii_alphanumeric() || c == '_';
@@ -128,12 +144,22 @@ pub fn emit(
         }
     }
     let defined: HashSet<String> = functions.iter().map(|f| f.name.clone()).collect();
-    let mut structs: BTreeMap<usize, Struct> = BTreeMap::new();
+    // Each function has the fields it uses; the file has them all, one definition for
+    // each name (a structure of the table and one of the catalog can both be `stat`).
+    let mut structs: Vec<Struct> = vec![];
+    let mut by_name: HashMap<String, usize> = HashMap::new();
     for f in &mut functions {
         for s in std::mem::take(&mut f.structs) {
-            structs.entry(s.id).or_insert(s);
+            match by_name.get(&s.name) {
+                Some(&i) => merge(&mut structs[i], s),
+                None => {
+                    by_name.insert(s.name.clone(), structs.len());
+                    structs.push(s);
+                }
+            }
         }
     }
+    structs.sort_by_key(|s| s.id);
     let mut called: BTreeSet<String> = BTreeSet::new();
     let mut named: BTreeSet<String> = BTreeSet::new();
     // global variables read or written as the type they have (`Expr::AddrOf`)
@@ -180,7 +206,7 @@ pub fn emit(
     };
     with_style(style, || {
         let mut body = String::new();
-        for s in structs.values() {
+        for s in &structs {
             let _ = writeln!(body, "{}", crate::ast::struct_declaration(s));
         }
         // declarations of what is defined below
@@ -244,6 +270,11 @@ pub fn emit(
             if mentions(&body, name) {
                 let _ = writeln!(out, "{line}");
             }
+        }
+        // a wide character as `getwc` returns it: 16 bits on Windows
+        if mentions(&body, "wint_t") {
+            let bits = if *model == DataModel::LLP64 { 16 } else { 32 };
+            let _ = writeln!(out, "typedef uint{bits}_t wint_t;");
         }
         // structures point to each other, also to ones that are not defined here
         let tags: BTreeSet<&str> = body
