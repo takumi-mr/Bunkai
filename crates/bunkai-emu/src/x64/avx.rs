@@ -190,6 +190,18 @@ impl X64 {
         let scalar = pp >= 2;
         let bits = if pp & 1 != 0 { 64 } else { 32 };
         let op = d.byte(mem)?;
+        if matches!((map,op),(1,0xc4|0xc5)|(3,0x14..=0x17|0x20..=0x22)) {
+            if wide || pp != 1 || (matches!(op, 0xc5 | 0x14..=0x17) && lhs != 0) {
+                return Err(bad);
+            }
+            if map == 3 && control & 128 != 0 {
+                if !matches!(op, 0x16 | 0x22) {
+                    return Err(bad);
+                }
+                d.rex |= 8;
+            }
+            return self.element_transfer(mem, d, op, Some(lhs));
+        }
         if map == 3 {
             if !wide || pp != 1 {
                 return Err(bad);
