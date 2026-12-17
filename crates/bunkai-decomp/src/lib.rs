@@ -22,6 +22,7 @@ pub mod reach;
 pub mod shortcircuit;
 pub mod split;
 pub mod sret;
+pub mod stack;
 pub mod structs;
 pub mod structure;
 pub mod structurize;

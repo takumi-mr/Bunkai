@@ -16,7 +16,7 @@
    本体の最後が `if (c) break;` の `while (1)` は、自分の `continue` がなければ `do { .. } while (!c);` にします。C を出力するときは、本体の最初が代入 1 つと `if (c) break;` の `while (1)` も、代入を条件に入れた `while` にします（`while ((v = *p) != 0)`、[loops.rs](src/loops.rs)）。
    ループや分岐から自分の `return` で抜けるコードが、合流しないために関数の末尾へ置かれ `goto` で届くときは、[tail.rs](src/tail.rs) がそのコードを `goto` の位置へ移します（1 つの `goto` だけが届き、上から流れ込まず、`return` などで終わり、外側の文への `break` / `continue` を含まないときだけ。ラベルは関数全体で有効なので、移しても意味は変わりません）。
 3. [proto.rs](src/proto.rs)、[structs.rs](src/structs.rs)、[datamodel.rs](src/datamodel.rs) で、既知の関数宣言、メモリへのアクセス、対象の型幅を出力に反映します。
-4. [ast.rs](src/ast.rs) が C 風に出力します。C プロファイルでは [legalize.rs](src/legalize.rs) が型を整え、単体の C ファイルに書き出す場合は [unit.rs](src/unit.rs) が必要な宣言を加えます。
+4. [ast.rs](src/ast.rs) が C 風に出力します。出力の直前に、[stack.rs](src/stack.rs) がスタックフレームのバイト配列（`frame`）のうち、決まったオフセットで 1 つの型としてだけ読み書きされる部分を、変数（`frame_28`）にします（関数の外へ渡るアドレスより下の部分だけ。解析はバイト配列のまま扱います）。C プロファイルでは [legalize.rs](src/legalize.rs) が型を整え、単体の C ファイルに書き出す場合は [unit.rs](src/unit.rs) が必要な宣言を加えます。
 
 ## 設計上の要点
 

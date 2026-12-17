@@ -984,6 +984,14 @@ impl Function {
     }
 
     fn print(&self) -> String {
+        // the pieces of the stack frame are given variables only here, so that the
+        // analyses keep reading the frame
+        let mut f = self.clone();
+        crate::stack::split(&mut f);
+        f.print_as_is()
+    }
+
+    fn print_as_is(&self) -> String {
         let mut o = String::new();
         for s in &self.structs {
             let _ = writeln!(o, "{}", struct_declaration(s));
