@@ -1348,3 +1348,60 @@ fn xlat_wraps_before_adding_segment_and_preserves_rax_on_fault() {
     assert_eq!(m.cpu().reg(0), 0x1234_5642);
     assert_eq!(machine(&[0x67, 0x8b, 0x00]).run(1), Stop::Illegal);
 }
+
+#[test]
+fn adx_carries_are_unsigned_independent_and_reversible() {
+    // ADCX EAX,ECX; ADOX R8,R9; ADCX EAX,ECX.
+    let mut m = machine(&[
+        0x66, 15, 0x38, 0xf6, 0xc1, 0xf3, 0x4d, 15, 0x38, 0xf6, 0xc1, 0x66, 15, 0x38, 0xf6, 0xc1,
+    ]);
+    m.cpu_mut().set_reg(0, u64::MAX);
+    m.cpu_mut().set_reg(8, i64::MAX as u64);
+    m.cpu_mut().set_reg(16, 0xcd5);
+    m.set_history(3);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!((m.cpu().reg(0), m.cpu().reg(16)), (0, 0xcd5));
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!((m.cpu().reg(8), m.cpu().reg(16)), (1 << 63, 0x4d5));
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!((m.cpu().reg(0), m.cpu().reg(16)), (1, 0x4d4));
+    m.back(3);
+    assert_eq!((m.cpu().reg(0), m.cpu().reg(16)), (u64::MAX, 0xcd5));
+}
+
+#[test]
+fn adox_memory_wrap_and_fault() {
+    let mut m = machine(&[0xf3, 0x48, 15, 0x38, 0xf6, 3]);
+    m.cpu_mut().set_reg(0, u64::MAX);
+    m.cpu_mut().set_reg(3, 4096);
+    m.cpu_mut().set_reg(16, 1);
+    assert_eq!(m.run(1), Stop::Fault);
+    assert_eq!((m.cpu().reg(0), m.cpu().reg(16)), (u64::MAX, 1));
+    m.mem.load(4096, &1u64.to_le_bytes()).unwrap();
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!((m.cpu().reg(0), m.cpu().reg(16)), (0, 0x801));
+}
+
+#[test]
+fn crc32c_matches_check_string_at_each_source_width() {
+    for code in [
+        &[0xf2, 0x48, 15, 0x38, 0xf1, 3, 0xf2, 15, 0x38, 0xf0, 0x43, 8][..],
+        &[
+            0xf2, 15, 0x38, 0xf1, 3, 0x66, 0xf2, 15, 0x38, 0xf1, 0x43, 4, 0x66, 0xf2, 15, 0x38,
+            0xf1, 0x43, 6, 0xf2, 15, 0x38, 0xf0, 0xc5,
+        ],
+    ] {
+        let mut m = machine(code);
+        m.mem.load(4087, b"123456789").unwrap();
+        m.cpu_mut().set_reg(0, u64::MAX);
+        m.cpu_mut().set_reg(1, 0x3900); // CH supplies the final byte in the second sequence.
+        m.cpu_mut().set_reg(3, 4087);
+        m.cpu_mut().set_reg(16, 0xcd5);
+        m.set_history(4);
+        let steps = if code.len() == 12 { 2 } else { 4 };
+        assert_eq!(m.run(steps), Stop::Limit);
+        assert_eq!((m.cpu().reg(0), m.cpu().reg(16)), (0x1cf96d7c, 0xcd5));
+        m.back(steps);
+        assert_eq!(m.cpu().reg(0), u64::MAX);
+    }
+}

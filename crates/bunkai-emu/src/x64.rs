@@ -867,6 +867,13 @@ impl Cpu for X64 {
                     }
                     self.element_transfer(mem, &mut d, op, None)?;
                 }
+                0x38 if matches!(d.prefix, 0x66 | 0xf3) && d.peek(mem)? == 0xf6 => {
+                    d.byte(mem)?;
+                    self.adx(mem, &mut d)?;
+                }
+                0x38 if d.prefix == 0xf2 && matches!(d.peek(mem)?, 0xf0 | 0xf1) => {
+                    self.crc32(mem, &mut d, size)?;
+                }
                 code if Self::is_simd(code, d.prefix) => self.simd(mem, &mut d, code)?,
                 // prefetches, hint NOPs and the multi-byte NOP: only the length matters
                 0x0d | 0x18..=0x1f => {

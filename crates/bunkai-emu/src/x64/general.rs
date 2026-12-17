@@ -9,6 +9,49 @@ impl X64 {
         (mr >> 3 & 7 | (d.rex & 4) << 1) as usize
     }
 
+    pub(super) fn adx(&mut self, mem: &mut Memory, d: &mut Decoder) -> Result<(), Trap> {
+        // 66 selects ADCX, not a 16-bit operand. ADOX uses OF as a second
+        // independent unsigned carry chain.
+        let size = if d.rex & 8 != 0 { 8 } else { 4 };
+        let flag = if d.prefix == 0x66 { CF } else { OF };
+        let mr = d.byte(mem)?;
+        let dst = Self::modrm_reg(d, mr);
+        let src = d.operand(mem, &self.r, mr, 0)?;
+        let a = self.r[dst] & mask(size);
+        let b = self.read(mem, &src, size)?;
+        let sum = u128::from(a) + u128::from(b) + u128::from(self.r[FLAGS] & flag != 0);
+        self.write(mem, Operand::Reg(dst), size, sum as u64)?;
+        self.r[FLAGS] &= !flag;
+        if sum > u128::from(mask(size)) {
+            self.r[FLAGS] |= flag;
+        }
+        Ok(())
+    }
+
+    pub(super) fn crc32(
+        &mut self,
+        mem: &mut Memory,
+        d: &mut Decoder,
+        size: usize,
+    ) -> Result<(), Trap> {
+        let bytes = if d.byte(mem)? == 0xf0 { 1 } else { size };
+        let mr = d.byte(mem)?;
+        let dst = Self::modrm_reg(d, mr);
+        let src = d.sized_operand(mem, &self.r, mr, 0, bytes)?;
+        let data = self.read(mem, &src, bytes)?;
+        let mut crc = self.r[dst] as u32;
+        // Reflected Castagnoli polynomial. The instruction neither seeds
+        // nor complements the accumulator, and consumes low bytes first.
+        for byte in &data.to_le_bytes()[..bytes] {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ if crc & 1 != 0 { 0x82f6_3b78 } else { 0 };
+            }
+        }
+        self.r[dst] = u64::from(crc);
+        Ok(())
+    }
+
     // INC and DEC set the flags of ADD / SUB 1, but keep CF.
     fn step_by_one(&mut self, v: u64, size: usize, down: bool) -> u64 {
         let carry = self.r[FLAGS] & CF;
