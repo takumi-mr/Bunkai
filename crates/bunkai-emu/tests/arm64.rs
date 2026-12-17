@@ -306,3 +306,45 @@ fn neon_half_masks_and_scalar_clear() {
         assert_eq!((m.cpu().reg(33), m.cpu().reg(34)), (lo, hi), "{word:x}");
     }
 }
+
+#[test]
+fn half_conversions_round_once_and_restore_flags() {
+    let tie = 1.0f64 + 1.0 / 2048.0;
+    for (x, mode, bits, flags) in [
+        (tie, 0, 0x3c00, 16),
+        (tie.next_up(), 0, 0x3c01, 16),
+        (tie, 1, 0x3c01, 16),
+        (-tie, 2, 0xbc01, 16),
+        (65536.0, 3, 0x7bff, 20),
+        (65520.0, 0, 0x7c00, 20),
+        (-1.0 / 33554432.0, 0, 0x8000, 24),
+        (1.0 / 16777216.0, 0, 1, 0),
+    ] {
+        // FCVT H0,D1; FMOV W1,H0; FMOV H0,W1.
+        let mut m = machine(&[0x1e63c020, 0x1ee60001, 0x1ee70020]);
+        m.cpu_mut().set_reg(35, x.to_bits());
+        m.cpu_mut().set_reg(97, mode << 22);
+        m.set_history(4);
+        assert_eq!(m.run(3), Stop::Limit);
+        assert_eq!(
+            (m.cpu().reg(33), m.cpu().reg(1), m.cpu().reg(98)),
+            (bits, bits, flags)
+        );
+        m.back(3);
+        assert_eq!(m.cpu().reg(98), 0);
+    }
+}
+
+#[test]
+fn neon_half_conversion_selects_the_correct_half() {
+    let mut m = machine(&[0x4e217820, 0x4e216800, 0x0e216800]);
+    m.cpu_mut().set_reg(36, 0x4000_3c00_8000_0001);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.cpu().reg(33), 0x80000000_33800000);
+    assert_eq!(m.cpu().reg(34), 0x40000000_3f800000);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.cpu().reg(33), 0x80000000_33800000);
+    assert_eq!(m.cpu().reg(34), 0x4000_3c00_8000_0001);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.cpu().reg(34), 0);
+}
