@@ -1,5 +1,6 @@
 //! Long-mode integer and SSE subset. Decode only bytes needed by the current instruction.
 mod avx;
+mod bmi;
 mod general;
 mod packed;
 mod simd;

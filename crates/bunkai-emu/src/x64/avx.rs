@@ -239,6 +239,12 @@ impl X64 {
         let scalar = pp >= 2;
         let bits = if pp & 1 != 0 { 64 } else { 32 };
         let op = d.byte(mem)?;
+        if map == 2 && pp == 0 && matches!(op, 0xf2 | 0xf3 | 0xf7) {
+            if wide {
+                return Err(bad);
+            }
+            return self.bmi1(mem, d, op, control);
+        }
         if map == 2 && matches!(op, 0x0e | 0x0f | 0x17) {
             if pp != 1 || lhs != 0 || (op != 0x17 && control & 128 != 0) {
                 return Err(bad);
