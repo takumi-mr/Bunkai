@@ -16,6 +16,7 @@ mod coalesce;
 pub mod datamodel;
 pub mod ir;
 pub mod legalize;
+pub mod loops;
 pub mod proto;
 pub mod reach;
 pub mod shortcircuit;
