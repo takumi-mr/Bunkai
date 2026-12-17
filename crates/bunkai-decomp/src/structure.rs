@@ -326,6 +326,20 @@ fn structure_best(f: &ir::Func, o: &Options) -> Function {
     best
 }
 
+/// `c ? a : b`, or the `&&` / `||` it is when one side is a boolean constant: LLVM
+/// writes `c || b` as `select i1 c, i1 true, i1 b`. The other side is then evaluated
+/// only when it is needed, so it must not call anything.
+fn logical(c: Expr, a: Expr, b: Expr) -> Expr {
+    let calls = |e: &Expr| e.has_call();
+    match (&a, &b) {
+        (Expr::Bool(true), _) if !calls(&b) => Expr::bin(BinOp::LOr, c, b),
+        (_, Expr::Bool(false)) if !calls(&a) => Expr::bin(BinOp::LAnd, c, a),
+        (Expr::Bool(false), _) if !calls(&b) => Expr::bin(BinOp::LAnd, negate(c), b),
+        (_, Expr::Bool(true)) if !calls(&a) => Expr::bin(BinOp::LOr, negate(c), a),
+        _ => Expr::Cond(Box::new(c), Box::new(a), Box::new(b)),
+    }
+}
+
 /// How many times a block that is the target of `goto`s is split again.
 const MAX_SPLITS: usize = 3;
 
@@ -454,14 +468,14 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
         }
     }
     let coalesced = {
-        let can = |n: &str| {
-            !folded.contains(n)
-                && !results.contains_key(n)
-                && !slot_of.contains_key(n)
-                && !params.contains_key(n)
+        let can =
+            |n: &str| !folded.contains(n) && !results.contains_key(n) && !params.contains_key(n);
+        // one variable has one stack slot, the one its names are kept by
+        let same = |a: &str, b: &str| {
+            local_ty.get(a) == local_ty.get(b)
+                && hints.get(a) == hints.get(b)
+                && slot_of.get(a) == slot_of.get(b)
         };
-        let same =
-            |a: &str, b: &str| local_ty.get(a) == local_ty.get(b) && hints.get(a) == hints.get(b);
         crate::coalesce::coalesce(f, &cfg, &can, &same)
     };
     let mut s = S {
@@ -1863,7 +1877,7 @@ impl<'a> S<'a> {
             }
             Op::Select { c, a, b } => {
                 let (c, a, b) = (self.val(c), self.val(a), self.val(b));
-                Expr::Cond(Box::new(c), Box::new(a), Box::new(b))
+                logical(c, a, b)
             }
             Op::Load { ptr } => Expr::Deref {
                 ty: i.ty.clone(),

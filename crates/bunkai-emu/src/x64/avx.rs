@@ -239,6 +239,12 @@ impl X64 {
         let scalar = pp >= 2;
         let bits = if pp & 1 != 0 { 64 } else { 32 };
         let op = d.byte(mem)?;
+        if map == 2 && matches!(op, 0x0e | 0x0f | 0x17) {
+            if pp != 1 || lhs != 0 || (op != 0x17 && control & 128 != 0) {
+                return Err(bad);
+            }
+            return self.vector_test(mem, d, op, wide);
+        }
         if map == 2 && pp == 1 && matches!(op, 0x2c..=0x2f | 0x8c | 0x8e) {
             let w = control & 128 != 0;
             let qword = if op < 0x80 {
