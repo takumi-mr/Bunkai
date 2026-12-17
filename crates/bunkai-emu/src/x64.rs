@@ -201,7 +201,13 @@ fn binary(op: u8, a: u128, b: u128, bits: usize, width: usize) -> u128 {
     }
 }
 impl X64 {
-    fn scalar_sse(&mut self, mem: &mut Memory, d: &mut Decoder, op: u8) -> Result<(), Trap> {
+    fn scalar_fp(
+        &mut self,
+        mem: &mut Memory,
+        d: &mut Decoder,
+        op: u8,
+        merge: Option<usize>,
+    ) -> Result<(), Trap> {
         let double = matches!(d.prefix, 0x66 | 0xf2);
         let int_size = if d.rex & 8 != 0 { 8 } else { 4 };
         let mr = d.byte(mem)?;
@@ -248,8 +254,12 @@ impl X64 {
                 } else {
                     (if op == 0x2a { int as f32 } else { value as f32 }).to_bits() as u128
                 };
-                self.xmm[dst] =
-                    self.xmm[dst] & !vector::low(if to_double { 64 } else { 32 }) | result;
+                self.xmm[dst] = self.xmm[merge.unwrap_or(dst)]
+                    & !vector::low(if to_double { 64 } else { 32 })
+                    | result;
+                if merge.is_some() {
+                    self.upper[dst] = 0;
+                }
             }
         }
         Ok(())
@@ -866,10 +876,10 @@ impl Cpu for X64 {
                     self.packed_convert(mem, &mut d, code, pp, None)?;
                 }
                 code @ (0x2a | 0x2c | 0x2d | 0x5a) if matches!(d.prefix, 0xf2 | 0xf3) => {
-                    self.scalar_sse(mem, &mut d, code)?
+                    self.scalar_fp(mem, &mut d, code, None)?
                 }
                 code @ (0x2e | 0x2f) if matches!(d.prefix, 0 | 0x66) => {
-                    self.scalar_sse(mem, &mut d, code)?
+                    self.scalar_fp(mem, &mut d, code, None)?
                 }
                 0xae if d.prefix == 0 => {
                     let mr = d.byte(mem)?;
