@@ -234,7 +234,7 @@ fn rewrite(list: &mut Vec<Stmt>, g: &Gotos) -> bool {
 /// `b` with its one read of `v` made `(v = e)`, when that changes nothing: `v` is read
 /// once, where it is always evaluated (not behind `&&`, `||` or `?:`), and nothing else
 /// in `b` could see `e` evaluated later or be seen by it.
-fn fold(v: &str, e: &Expr, mut b: Expr) -> Option<Expr> {
+pub(crate) fn fold(v: &str, e: &Expr, mut b: Expr) -> Option<Expr> {
     let mut reads = 0;
     b.walk(&mut |x| reads += usize::from(matches!(x, Expr::Var(y) if y == v)));
     if reads != 1 || (e.has_call() && b.has_effect()) || (e.has_effect() && b.has_call()) {

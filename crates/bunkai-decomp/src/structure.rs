@@ -529,6 +529,7 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
         });
     }
     prune_labels(&mut body, &targets);
+    crate::loops::bottom_tests(&mut body);
 
     // variables that are really used
     let mut used: HashSet<String> = HashSet::new();

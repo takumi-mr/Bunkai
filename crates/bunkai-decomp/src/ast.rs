@@ -1045,6 +1045,7 @@ impl Function {
         // analysis meets an assignment inside an expression
         let mut body = self.body.clone();
         crate::shortcircuit::merge_assigned(&mut body);
+        crate::loops::top_tests(&mut body);
         block(&mut o, &body, 1);
         o.push_str("}\n");
         o
