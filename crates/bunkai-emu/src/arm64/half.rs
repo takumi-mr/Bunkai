@@ -106,6 +106,65 @@ impl Arm64 {
         out
     }
 
+    pub(super) fn half_sqrt(&mut self, h: u16) -> u16 {
+        let (x, signal) = decode(h);
+        if signal || x < 0.0 {
+            self.fpsr |= 1;
+        }
+        if x.is_nan() {
+            h | 0x200
+        } else if x < 0.0 {
+            0x7e00
+        } else {
+            self.round_half(x.sqrt())
+        }
+    }
+
+    pub(super) fn half_fma(&mut self, left: u16, right: u16, addend: u16) -> u16 {
+        let (x, _) = decode(left);
+        let (y, _) = decode(right);
+        let (z, _) = decode(addend);
+        let invalid_product = (x == 0.0 && y.is_infinite()) || (y == 0.0 && x.is_infinite());
+        let operands = [addend, left, right];
+        if let Some(nan) = operands.into_iter().find(|&v| decode(v).1) {
+            self.fpsr |= 1;
+            return nan | 0x200;
+        }
+        if invalid_product {
+            self.fpsr |= 1;
+            return 0x7e00;
+        }
+        if let Some(nan) = operands.into_iter().find(|&v| decode(v).0.is_nan()) {
+            return nan;
+        }
+        let product = x * y;
+        if product.is_infinite() || z.is_infinite() {
+            if (product + z).is_nan() {
+                self.fpsr |= 1;
+                return 0x7e00;
+            }
+            return self.round_half(product + z);
+        }
+        // Every half is a multiple of 2^-24. Accumulate exactly in units
+        // of 2^-48, even when a tiny product breaks a tie or changes IXC.
+        let scale = (1u64 << 48) as f64;
+        let sum = (product * scale) as i128 + (z * scale) as i128;
+        if sum == 0 {
+            let negative = if product.is_sign_negative() == z.is_sign_negative() {
+                z.is_sign_negative()
+            } else {
+                self.fpcr >> 22 == 2
+            };
+            return if negative { 0x8000 } else { 0 };
+        }
+        // Preserve a sticky bit when the exact sum exceeds binary64 precision.
+        let mag = sum.unsigned_abs();
+        let shift = (128 - mag.leading_zeros()).saturating_sub(53);
+        let sticky = u128::from(mag & ((1 << shift) - 1) != 0);
+        let value = (((mag >> shift) | sticky) << shift) as f64 / scale;
+        self.round_half(if sum < 0 { -value } else { value })
+    }
+
     fn round_half(&mut self, x: f64) -> u16 {
         let sign = if x.is_sign_negative() { 0x8000 } else { 0 };
         if x.is_infinite() {

@@ -468,6 +468,44 @@ impl Cpu for Arm64 {
                 }
                 self.v[d] = result;
             }
+            _ if w & 0xffc0_0000 == 0x1fc0_0000 => {
+                let a = (w >> 10 & 31) as usize;
+                let negate_addend = (w >> 21 & 1) as u16;
+                let negate_product = negate_addend ^ (w >> 15 & 1) as u16;
+                self.v[d] = self.half_fma(
+                    self.v[n] as u16 ^ (negate_product << 15),
+                    self.v[m] as u16,
+                    self.v[a] as u16 ^ (negate_addend << 15),
+                ) as u128;
+            }
+            _ if w & 0xbf60_fc00 == 0x0e40_0c00 => {
+                let sign = ((w >> 23 & 1) as u16) << 15;
+                let width = if w & (1 << 30) != 0 { 128 } else { 64 };
+                let mut result = 0;
+                for i in (0..width).step_by(16) {
+                    let h = self.half_fma(
+                        (self.v[n] >> i) as u16 ^ sign,
+                        (self.v[m] >> i) as u16,
+                        (self.v[d] >> i) as u16,
+                    );
+                    result |= u128::from(h) << i;
+                }
+                self.v[d] = result;
+            }
+            _ if w & 0xffff_fc00 == 0x1ee1_c000 || w & 0xbfff_fc00 == 0x2ef9_f800 => {
+                let width = if w & (1 << 28) != 0 {
+                    16
+                } else if w & (1 << 30) != 0 {
+                    128
+                } else {
+                    64
+                };
+                let mut result = 0;
+                for i in (0..width).step_by(16) {
+                    result |= u128::from(self.half_sqrt((self.v[n] >> i) as u16)) << i;
+                }
+                self.v[d] = result;
+            }
             _ if w & 0xffff_fc00 == 0x1e22_c000 => {
                 self.v[d] = vector::scalar(self.v[n] as u64, false).to_bits() as u128
             }
