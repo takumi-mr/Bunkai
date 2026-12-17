@@ -211,6 +211,51 @@ impl Structurizer {
         (!self.emitted[m]).then_some(m)
     }
 
+    /// Where the arms of a branch in `b` that do not leave on their own meet again:
+    /// [`Structurizer::merge_of`], or else the first block that `b` dominates and that
+    /// two or more arms reach. Code placed after the statement is reached only by the
+    /// arms that fall through to it; the others end with their own `return`, `break`,
+    /// `continue` or `goto`, so the placement is right without post-dominance.
+    fn join_of(&self, b: usize, arms: &[usize]) -> Option<usize> {
+        if let Some(m) = self.merge_of(b) {
+            return Some(m);
+        }
+        let open = self.open.last();
+        let allowed = |t: usize| {
+            !self.emitted[t]
+                && t != b
+                && self.cfg.rpo_idx[t] != usize::MAX
+                && open.is_none_or(|l| l.body[t] && t != l.header)
+                && self.fence.as_ref().is_none_or(|f| f[t])
+                && self.dominates(b, t)
+        };
+        let mut reached = vec![0usize; self.cfg.n];
+        let mut seen = vec![usize::MAX; self.cfg.n];
+        let mut distinct: Vec<usize> = vec![];
+        for &a in arms {
+            if !distinct.contains(&a) {
+                distinct.push(a);
+            }
+        }
+        if distinct.len() < 2 {
+            return None;
+        }
+        for (k, &a) in distinct.iter().enumerate() {
+            let mut work = vec![a];
+            while let Some(t) = work.pop() {
+                if !allowed(t) || seen[t] == k {
+                    continue;
+                }
+                seen[t] = k;
+                reached[t] += 1;
+                work.extend(self.cfg.succs[t].iter().copied());
+            }
+        }
+        (0..self.cfg.n)
+            .filter(|&t| reached[t] >= 2)
+            .max_by_key(|&t| (reached[t], std::cmp::Reverse(self.cfg.rpo_idx[t])))
+    }
+
     fn dominates(&self, a: usize, mut b: usize) -> bool {
         while a != b {
             match self.cfg.idom[b] {
@@ -376,7 +421,7 @@ impl Structurizer {
                     then: t,
                     els: e,
                 } => {
-                    let merge = self.merge_of(cur);
+                    let merge = self.join_of(cur, &[t, e]);
                     // both edges are evaluated before either arm, while this block's pending values are known
                     let (ct, ce) = (src.edge(cur, t), src.edge(cur, e));
                     let pushed = self.push_stop(merge);
@@ -394,7 +439,8 @@ impl Structurizer {
                     }
                 }
                 Exit::Switch { value, groups } => {
-                    let merge = self.merge_of(cur);
+                    let arms: Vec<usize> = groups.iter().map(|g| g.0).collect();
+                    let merge = self.join_of(cur, &arms);
                     let copies: Vec<Vec<Stmt>> =
                         groups.iter().map(|g| src.edge(cur, g.0)).collect();
                     let pushed = self.push_stop(merge);

@@ -10,7 +10,7 @@
 
 1. [ir.rs](src/ir.rs) が LLVM IR をパースし、[structure.rs](src/structure.rs) が SSA の値（代入先が一意な中間値）を式に戻します。分岐ごとに値が変わる `phi` は、辺ごとの代入に落とします。
 2. [cfg.rs](src/cfg.rs) が支配関係やループを調べ、[structurize.rs](src/structurize.rs) が合流位置やループの入口を使って文を組み立てます。[reach.rs](src/reach.rs) は Java 側から使う到達可能性解析です。
-   合流位置（後支配）は `return` で終わる出口だけから求め、戻らない呼び出し（`abort` など、`unreachable` で終わるブロック）は数えません。片側が `abort()` で終わる `if` の後でも、両側が合流するところから続けて書けます。ループの脇の出口は、ループからしか入らず、`return` で終わるかループの出口に合流するなら、ループの中に書きます（`goto` ではなく `return` / `break` になる）。
+   合流位置（後支配）は `return` で終わる出口だけから求め、戻らない呼び出し（`abort` など、`unreachable` で終わるブロック）は数えません。片側が `abort()` で終わる `if` の後でも、両側が合流するところから続けて書けます。後支配で合流位置が求まらない `if` / `switch`（腕の一部が `return` や `continue` で抜ける）は、分岐が支配し、2 つ以上の腕が到達する最初のブロックを、文の後に置きます。そこへ到達しない腕は自分の `return` / `break` / `continue` / `goto` で抜けるので、後支配がなくても置き方は正しくなります。ループの脇の出口は、ループからしか入らず、`return` で終わるかループの出口に合流するなら、ループの中に書きます（`goto` ではなく `return` / `break` になる）。
    `goto` が残った関数は、行き先が小さいブロックなら [split.rs](src/split.rs) が IR の段階で複製し、構造化をやり直します（`goto` が減った場合だけ採用）。入口が 2 つで、行き先が支配するループのない小さい領域（合わせて 8 命令以下）も、同じように複製します。
    `if (a) goto L; if (b) X else { L: Y }` のように、2 つの条件が同じコードへ飛ぶ形は、[shortcircuit.rs](src/shortcircuit.rs) が `if (!a && b) X else Y` / `||` にまとめます（間に文がないときだけ）。
 3. [proto.rs](src/proto.rs)、[structs.rs](src/structs.rs)、[datamodel.rs](src/datamodel.rs) で、既知の関数宣言、メモリへのアクセス、対象の型幅を出力に反映します。
