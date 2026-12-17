@@ -297,6 +297,11 @@ impl Pass<'_> {
                 }
             }
             Expr::Name(_) => Kind::Unknown,
+            // made only when printing, after this
+            Expr::Assign(v, a) => {
+                self.value(a);
+                self.vars.get(v).map_or(Kind::Unknown, |t| kind(t, &model))
+            }
             Expr::Member(base, _) | Expr::InstanceOf(base, _) => {
                 self.expr(base);
                 Kind::Unknown

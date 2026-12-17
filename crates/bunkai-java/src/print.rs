@@ -20,6 +20,7 @@ fn precedence(e: &Expr) -> u8 {
         Expr::Bin(op, ..) => op.prec(),
         Expr::InstanceOf(..) => 10,
         Expr::Cond(..) => 3,
+        Expr::Assign(..) => 2,
         _ => 20,
     }
 }
@@ -81,6 +82,7 @@ pub(crate) fn expr(e: &Expr, min: u8) -> String {
         Expr::Cast { ty, e, .. } => format!("({}) {}", ty.c(true), expr(e, 14)),
         Expr::Member(base, name) => format!("{}.{name}", expr(base, 16)),
         Expr::InstanceOf(e, ty) => format!("{} instanceof {ty}", expr(e, 11)),
+        Expr::Assign(v, e) => format!("{v} = {}", expr(e, 2)),
         Expr::Index(a, i) => format!("{}[{}]", expr(a, 16), expr(i, 0)),
         Expr::Call { callee, args } => format!("{}({})", expr(callee, 16), list(args)),
         Expr::Cond(c, a, b) => format!("{} ? {} : {}", expr(c, 4), expr(a, 4), expr(b, 3)),
