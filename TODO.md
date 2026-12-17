@@ -176,6 +176,9 @@
 - [ ] 🟢 型・構造体の定義、呼び出し規約、スタック変数
 - [ ] 🟢 バイナリ差分（BinDiff 風）
 
+- [ ] 🟡 パックされたバイナリの展開を、読み込みの前段に入れる（[ADR-0060](docs/adr/0060-unpack-packed-binaries-before-analysis.md)、Proposed）：パック判定を `info` に出す、UPX などの形式展開、エミュレータによる展開（OEP の推定とダンプ）、派生ファイルとして保存
+- [ ] 🟡 スクリプトのソースの難読化解除を、解析の前段に入れる（[ADR-0061](docs/adr/0061-deobfuscate-script-sources-before-analysis.md)、Proposed）：許可リストの純粋な関数だけで定数を畳み、`exec` / `eval` の中身を層として解析する。結果の層と親の範囲を表示に出す
+
 ## Java（JVM バイトコード）
 
 - [ ] 🟢 `try` を復元できない形（大きい JAR で、例外ハンドラを持つメソッドの 0.1〜2.3%）への対応と、try-with-resources（今は `addSuppressed` を含む `catch (Throwable)`）
