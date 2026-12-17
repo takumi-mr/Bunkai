@@ -1078,3 +1078,79 @@ fn vcmppd_alias_reads_both_halves_before_write() {
         [u64::MAX, 0, 0, u64::MAX]
     );
 }
+
+#[test]
+fn masked_load_suppresses_faults_and_watches_only_selected_lanes() {
+    // VMASKMOVPS YMM0,YMM1,[RAX]. The last two lanes are unmapped.
+    let mut m = machine(&[0xc4, 0xe2, 0x75, 0x2c, 0]);
+    m.cpu_mut().set_reg(0, 4072);
+    m.mem.load(4072, &[0x42; 24]).unwrap();
+    m.cpu_mut().set_reg(19, 0x7fffffff_80000000);
+    m.cpu_mut().set_reg(52, 1 << 63);
+    m.cpu_mut().set_reg(53, 1);
+    m.cpu_mut().set_reg(18, u64::MAX);
+    m.add_watch(bunkai_emu::Watch {
+        addr: 4076,
+        len: 16,
+        read: true,
+        write: true,
+    });
+    m.set_history(1);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(
+        [17, 18, 50, 51].map(|i| m.cpu().reg(i)),
+        [0x42424242, 0, 0x42424242_00000000, 0]
+    );
+    m.back(1);
+    assert_eq!(m.cpu().reg(18), u64::MAX);
+    m.add_watch(bunkai_emu::Watch {
+        addr: 4092,
+        len: 4,
+        read: true,
+        write: false,
+    });
+    assert_eq!(m.run(1), Stop::Watch);
+}
+
+#[test]
+fn masked_stores_keep_disabled_bytes_and_rewind() {
+    for (control, op) in [(0x71, 0x2f), (0xf5, 0x8e)] {
+        let mut m = machine(&[0xc4, 0xe2, control, op, 0]);
+        m.cpu_mut().set_reg(0, 4080);
+        m.cpu_mut().set_reg(19, 1);
+        m.cpu_mut().set_reg(20, 1 << 63);
+        m.cpu_mut().set_reg(18, 123);
+        m.mem.load(4080, &[0xaa; 16]).unwrap();
+        m.set_history(1);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!(m.mem.peek(4080, 8), [0xaa; 8]);
+        assert_eq!(m.mem.peek(4088, 8), 123u64.to_le_bytes());
+        m.back(1);
+        assert_eq!(m.mem.peek(4080, 16), [0xaa; 16]);
+    }
+}
+
+#[test]
+fn masked_move_fault_does_not_partially_commit() {
+    for op in [0x8c, 0x8e] {
+        let mut m = machine(&[0xc4, 0xe2, 0x71, op, 0]);
+        m.cpu_mut().set_reg(0, 4092);
+        m.cpu_mut().set_reg(17, 123);
+        m.cpu_mut().set_reg(19, u64::MAX);
+        m.cpu_mut().set_reg(50, 456);
+        m.mem.load(4092, &[42; 4]).unwrap();
+        assert_eq!(m.run(1), Stop::Fault);
+        assert_eq!(m.mem.peek(4092, 4), [42; 4]);
+        assert_eq!((m.cpu().reg(17), m.cpu().reg(50)), (123, 456));
+        m.cpu_mut().set_reg(0, 4096);
+        m.cpu_mut().set_reg(19, 0);
+        assert_eq!(m.run(1), Stop::Limit);
+        if op == 0x8c {
+            assert_eq!((m.cpu().reg(17), m.cpu().reg(50)), (0, 0));
+        }
+    }
+    assert_eq!(
+        machine(&[0xc4, 0xe2, 0x71, 0x8c, 0xc0]).run(1),
+        Stop::Illegal
+    );
+}
