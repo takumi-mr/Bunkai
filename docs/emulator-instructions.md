@@ -75,8 +75,9 @@
 | 条件選択 | CSEL、CSINC、CSINV、CSNEG（CSET、CINC などを含む） | ✅ | |
 | 条件付き比較 | CCMP、CCMN（レジスタ・即値） | ✅ | |
 | ロード・ストア（符号なしオフセット） | LDR、STR、LDRB、STRB、LDRH、STRH | ✅ | 即値オフセット（スケール付き）とレジスタオフセット（拡張・シフト付き） |
-| ロード・ストア（その他の形式） | プリ / ポストインデックス、LDUR / STUR（スケールなしオフセット）、LDR（リテラル） | ❌ | |
-| 符号拡張ロード | LDRSB、LDRSH、LDRSW | ❌ | |
+| ロード・ストア（その他の形式） | プリ / ポストインデックス、LDUR / STUR（スケールなしオフセット） | ✅ | |
+| リテラル | LDR、LDRSW | ❌ | |
+| 符号拡張ロード | LDRSB、LDRSH、LDRSW | ✅ | LDURSB、LDURSH、LDURSW を含む |
 | ペア | LDP、STP（64 ビット X レジスタ。ポストインデックス・符号付きオフセット・プリインデックス） | ✅ | |
 | ペア（その他） | LDPSW、32 ビット W レジスタ、SIMD レジスタのペア | ❌ | |
 | 排他・アトミック | LDXR、STXR、LDAXR、STLXR、LDADD、CAS、SWP ほか | ❌ | |
@@ -90,7 +91,7 @@
 | FP スカラー：変換 | FCVT（半精度 ↔ 単精度 ↔ 倍精度）、SCVTF、UCVTF、FCVTZS、FCVTZU（固定小数点を含む） | △ | 半精度では FCVTAS / FCVTMS / FCVTNS / FCVTPS 系の丸め指定も実行する。それ以外の丸めモードは ❌ |
 | FP スカラー：転送 | FMOV（汎用レジスタ ↔ FP レジスタ） | ✅ | |
 | FP スカラー：その他 | FMOV（レジスタ間・即値）、FABS、FNEG、FSQRT、FMADD / FMSUB / FNMADD / FNMSUB、FMAX、FMIN、FRINT*、FCSEL | △ | 半精度の FMADD 系・FSQRT だけ ✅。単精度・倍精度は ❌ |
-| FP / SIMD ロード・ストア | LDR / STR（B、H、S、D、Q レジスタ。符号なしオフセット） | ✅ | プリ / ポストインデックス、LDP / STP、LD1 / ST1 ほかは ❌ |
+| FP / SIMD ロード・ストア | LDR / STR、LDUR / STUR（B、H、S、D、Q レジスタ。レジスタオフセットとプリ / ポストインデックスを含む） | ✅ | LDP / STP、LD1 / ST1 ほかは ❌ |
 | NEON：FP 演算 | FADD、FSUB、FMUL、FDIV（ベクトル、単精度・倍精度・半精度） | ✅ | |
 | NEON：FP 比較 | FCMEQ、FCMGE、FCMGT、FACGE、FACGT、ゼロとの比較 | ✅ | |
 | NEON：整数 | ADD、SUB（ベクトル） | ✅ | |

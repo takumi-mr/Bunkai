@@ -1,5 +1,6 @@
 //! Little-endian A64 integer and SIMD subset.
 mod half;
+mod transfer;
 use crate::vector::{self, Op};
 use crate::{Cpu, Fault, Flow, Memory, Trap};
 
@@ -689,23 +690,6 @@ impl Cpu for Arm64 {
                 };
                 self.put(d, result);
             }
-            // FP/SIMD register transfers with unsigned scaled offsets.
-            _ if w & 0x3f000000 == 0x3d000000 => {
-                let scale = (w >> 30) | ((w >> 21) & 4);
-                if scale > 4 {
-                    return Err(illegal);
-                }
-                let len = 1usize << scale;
-                let addr = self.r[n].wrapping_add(((w >> 10 & 4095) as u64) << scale);
-                let mut buf = [0; 16];
-                if w >> 22 & 1 != 0 {
-                    mem.read(addr, &mut buf[..len])?;
-                    self.v[d] = u128::from_le_bytes(buf);
-                } else {
-                    mem.fetch(addr, &mut buf[..len])?;
-                    mem.write(addr, &self.v[d].to_le_bytes()[..len])?;
-                }
-            }
             _ if matches!(w & 0xfffe_fc00, 0x1e26_0000 | 0x9e66_0000) => {
                 if w >> 16 & 1 == 0 {
                     self.put(d, self.v[n] as u64 & mask)
@@ -937,23 +921,7 @@ impl Cpu for Arm64 {
                 };
                 self.put(d, high);
             }
-            _ if w & 0x3f800000 == 0x39000000 || w & 0x3fa04c00 == 0x38204800 => {
-                let len = 1usize << (w >> 30);
-                let off = if w >> 24 & 1 != 0 {
-                    (w >> 10 & 4095) as u64 * len as u64
-                } else {
-                    extend(self.x(m), w >> 13 & 7) << if w >> 12 & 1 != 0 { w >> 30 } else { 0 }
-                };
-                let addr = self.r[n].wrapping_add(off);
-                if w >> 22 & 1 != 0 {
-                    let mut buf = [0; 8];
-                    mem.read(addr, &mut buf[..len])?;
-                    self.put(d, u64::from_le_bytes(buf))
-                } else {
-                    mem.fetch(addr, &mut [0; 8][..len])?;
-                    mem.write(addr, &self.x(d).to_le_bytes()[..len])?
-                }
-            }
+            _ if w & 0x3a00_0000 == 0x3800_0000 => self.single_transfer(mem, w)?,
             _ if w & 0xfe000000 == 0xa8000000 => {
                 let mode = w >> 23 & 3;
                 let t = (w >> 10 & 31) as usize;
