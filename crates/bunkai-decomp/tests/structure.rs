@@ -151,9 +151,9 @@ entry:
 "#);
     println!("{out}");
     // the load must be read before the store
-    let l = out.find("*(").unwrap();
-    assert!(out.contains("= *("), "{out}");
-    assert!(l > 0);
+    let load = out.find("v2 = *v1;").expect(&out);
+    let store = out.find("*v1 = 5;").expect(&out);
+    assert!(load < store, "{out}");
 }
 
 #[test]
@@ -1120,4 +1120,41 @@ entry:
     assert!(out.contains("frame_8 = a;"), "{out}");
     assert!(!out.contains("+ 8"), "{out}");
     assert!(out.contains("+ 0x18"), "{out}");
+}
+
+#[test]
+fn a_variable_only_read_through_as_one_type_points_to_it() {
+    // `%q` is only read and written through as `i8`; `%s` is also given to a call, so
+    // it stays an integer
+    let out = c(r#"
+@g = global i64 0
+@h = global i64 0
+declare void @take(ptr)
+
+define i64 @f() {
+entry:
+  %p = load i64, ptr @g
+  %q = inttoptr i64 %p to ptr
+  %c = load i8, ptr %q
+  %z = icmp eq i8 %c, 0
+  br i1 %z, label %done, label %set
+set:
+  store i8 0, ptr %q
+  %t = load i64, ptr @h
+  %s = inttoptr i64 %t to ptr
+  %d = load i32, ptr %s
+  %e = add i32 %d, 1
+  store i32 %e, ptr %s
+  call void @take(ptr %s)
+  br label %done
+done:
+  %r = zext i8 %c to i64
+  ret i64 %r
+}
+"#);
+    assert!(out.contains("uint8_t *v1;"), "{out}");
+    assert!(out.contains("v1 = (uint8_t *)*(int64_t *)&g;"), "{out}");
+    assert!(out.contains("v2 = *v1;"), "{out}");
+    assert!(out.contains("*v1 = 0;"), "{out}");
+    assert!(out.contains("*(int32_t *)"), "{out}");
 }

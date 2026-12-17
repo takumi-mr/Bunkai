@@ -213,6 +213,9 @@ pub enum Expr {
     /// `(v = e)`: an assignment whose value is used. Only the printer makes it (see
     /// `shortcircuit::merge_assigned`), so the analyses never meet one.
     Assign(String, Box<Expr>),
+    /// `*p`: what a variable declared as a pointer to the type read points to. Only the
+    /// printer makes it (see `pointee`), so the analyses never meet one.
+    Pointee(Box<Expr>),
 }
 
 impl Expr {
@@ -230,6 +233,7 @@ impl Expr {
             | Expr::InstanceOf(a, _)
             | Expr::AddrOf(a)
             | Expr::Assign(_, a)
+            | Expr::Pointee(a)
             | Expr::Field(a, _) => a.walk(f),
             Expr::Bin(_, a, b) | Expr::PtrAdd(a, b) | Expr::Index(a, b) => {
                 a.walk(f);
@@ -261,6 +265,7 @@ impl Expr {
             | Expr::InstanceOf(a, _)
             | Expr::AddrOf(a)
             | Expr::Assign(_, a)
+            | Expr::Pointee(a)
             | Expr::Field(a, _) => a.walk_mut(f),
             Expr::Bin(_, a, b) | Expr::PtrAdd(a, b) | Expr::Index(a, b) => {
                 a.walk_mut(f);
@@ -291,8 +296,10 @@ impl Expr {
     pub fn has_effect(&self) -> bool {
         let mut r = false;
         self.walk(&mut |e| {
-            r |= matches!(e, Expr::Deref { .. } | Expr::ObjcMessage { .. })
-                || (matches!(e, Expr::Call { .. }) && !e.is_result_of() && !e.is_reinterpret())
+            r |= matches!(
+                e,
+                Expr::Deref { .. } | Expr::Pointee(_) | Expr::ObjcMessage { .. }
+            ) || (matches!(e, Expr::Call { .. }) && !e.is_result_of() && !e.is_reinterpret())
         });
         r
     }
@@ -621,6 +628,7 @@ fn prec(e: &Expr) -> u8 {
         | Expr::Cast { .. }
         | Expr::Deref { .. }
         | Expr::AddrOf(_)
+        | Expr::Pointee(_)
         | Expr::Field(..) => 14,
         Expr::Bin(op, ..) => op.prec(),
         Expr::PtrAdd(..) => 12,
@@ -800,6 +808,7 @@ pub fn expr(e: &Expr, min: u8) -> String {
         Expr::InstanceOf(e, ty) => format!("{} instanceof {ty}", expr(e, 11)),
         Expr::AddrOf(x) => format!("&{}", expr(x, 14)),
         Expr::Assign(v, e) => format!("{v} = {}", expr(e, 2)),
+        Expr::Pointee(p) => format!("*{}", expr(p, 14)),
     };
     if prec(e) < min { format!("({s})") } else { s }
 }
@@ -988,6 +997,7 @@ impl Function {
         // analyses keep reading the frame
         let mut f = self.clone();
         crate::stack::split(&mut f);
+        crate::pointee::declare(&mut f);
         f.print_as_is()
     }
 
