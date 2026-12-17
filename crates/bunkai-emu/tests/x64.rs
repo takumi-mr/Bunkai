@@ -1016,3 +1016,65 @@ fn avx_unordered_compare_sets_flags_but_only_comi_signals_quiet_nan() {
         assert_eq!(m.cpu().reg(49) & 1, invalid);
     }
 }
+
+#[test]
+fn vcmpps_all_predicates_and_quiet_nan_signaling() {
+    // From least to most significant: less, equal, greater, unordered.
+    let expected = [2, 1, 3, 8, 13, 14, 12, 7, 10, 9, 11, 0, 5, 6, 4, 15];
+    for imm in 0..32 {
+        let mut m = machine(&[0xc5, 0xf4, 0xc2, 0xc2, imm | 0xe0]);
+        m.cpu_mut().set_reg(19, 0xbf800000);
+        m.cpu_mut().set_reg(20, 0x7fc00000_3f800000);
+        m.cpu_mut().set_reg(52, 0xbf800000);
+        m.cpu_mut().set_reg(53, 0x7fc00000_3f800000);
+        assert_eq!(m.run(1), Stop::Limit);
+        let mask = expected[(imm & 15) as usize];
+        for (i, reg) in [17, 18, 50, 51].into_iter().enumerate() {
+            let pair = mask >> ((i % 2) * 2) & 3;
+            assert_eq!(
+                m.cpu().reg(reg),
+                [0, 0xffffffff, 0xffffffff00000000, u64::MAX][pair],
+                "{imm}"
+            );
+        }
+        let invalid = matches!(
+            imm,
+            1 | 2 | 5 | 6 | 9 | 10 | 13 | 14 | 16 | 19 | 20 | 23 | 24 | 27 | 28 | 31
+        );
+        assert_eq!(m.cpu().reg(49) & 1, u64::from(invalid), "{imm}");
+    }
+}
+
+#[test]
+fn scalar_vcmp_merges_and_rewinds_with_page_end_operand() {
+    let mut m = machine(&[0xc5, 0xf2, 0xc2, 0, 29, 0xc5, 0xf3, 0xc2, 0xc2, 17]);
+    m.cpu_mut().set_reg(0, 4092);
+    m.mem.load(4092, &1f32.to_le_bytes()).unwrap();
+    m.cpu_mut().set_reg(19, 0x12345678_40000000);
+    m.cpu_mut().set_reg(20, 42);
+    m.cpu_mut().set_reg(50, 99);
+    m.cpu_mut().set_reg(21, 0x7ff00000_00000001);
+    m.set_history(2);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(
+        [17, 18, 50].map(|i| m.cpu().reg(i)),
+        [0x12345678_ffffffff, 42, 0]
+    );
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!([17, 18, 49].map(|i| m.cpu().reg(i)), [0, 42, 0x1f81]);
+    m.back(2);
+    assert_eq!((m.cpu().reg(49), m.cpu().reg(50)), (0x1f80, 99));
+}
+
+#[test]
+fn vcmppd_alias_reads_both_halves_before_write() {
+    let mut m = machine(&[0xc5, 0xf5, 0xc2, 0xca, 12]);
+    m.cpu_mut().set_reg(19, 1f64.to_bits());
+    m.cpu_mut().set_reg(52, f64::NAN.to_bits());
+    m.cpu_mut().set_reg(53, (-1f64).to_bits());
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(
+        [19, 20, 52, 53].map(|i| m.cpu().reg(i)),
+        [u64::MAX, 0, 0, u64::MAX]
+    );
+}
