@@ -660,3 +660,82 @@ fn vex_saturation_both_halves_and_memory() {
     assert_eq!(m.run(1), Stop::Limit);
     assert_eq!((m.cpu().reg(17), m.cpu().reg(50)), (0xfdff_0000, 0));
 }
+
+#[test]
+fn vex_immediate_shifts_stay_in_each_128_bit_lane() {
+    // VPSLLW, VPSRLDQ, VPSLLDQ (the last count exceeds the lane).
+    let mut m = machine(&[
+        0xc5, 0xfd, 0x71, 0xf1, 3, 0xc5, 0xfd, 0x73, 0xd9, 8, 0xc5, 0xfd, 0x73, 0xf9, 255,
+    ]);
+    m.cpu_mut().set_reg(19, 0x8001);
+    m.cpu_mut().set_reg(20, 7);
+    m.cpu_mut().set_reg(52, 0x4002);
+    m.cpu_mut().set_reg(53, 9);
+    for expected in [[8, 56, 16, 72], [7, 0, 9, 0], [0; 4]] {
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!([17, 18, 50, 51].map(|i| m.cpu().reg(i)), expected);
+    }
+}
+
+#[test]
+fn vex_shared_count_uses_only_low_qword_and_reads_16_bytes() {
+    let mut m = machine(&[0xc5, 0xf5, 0xe2, 0xc2, 0xc5, 0xf5, 0xf3, 0]);
+    m.cpu_mut().set_reg(19, 0x8000_0000);
+    m.cpu_mut().set_reg(52, 0xffff_ffff_0000_0001);
+    m.cpu_mut().set_reg(21, 32);
+    m.cpu_mut().set_reg(54, 1);
+    // Place the count immediately before an unmapped page.
+    m.cpu_mut().set_reg(0, 4080);
+    m.mem
+        .load(4080, &[1, 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0])
+        .unwrap();
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(
+        (m.cpu().reg(17), m.cpu().reg(50)),
+        (0xffff_ffff, 0xffff_ffff_0000_0000)
+    );
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(
+        (m.cpu().reg(17), m.cpu().reg(50)),
+        (1 << 32, 0xffff_fffe_0000_0002)
+    );
+}
+
+#[test]
+fn avx2_variable_counts_do_not_wrap() {
+    for (op, lo, hi) in [
+        (0x47, 0x8000_0000_8000_0000, 0),
+        (0x45, 0x8000_0000, 0),
+        (0x46, 0x8000_0000, 0xffff_ffff_0000_0000),
+    ] {
+        let mut m = machine(&[0xc4, 0xe2, 0x75, op, 0xc2]);
+        m.cpu_mut().set_reg(19, 0x0000_0001_8000_0000);
+        m.cpu_mut().set_reg(21, 31 << 32);
+        m.cpu_mut().set_reg(52, 0x8000_0000_0000_0001);
+        m.cpu_mut().set_reg(54, 0xffff_ffff_0000_0020);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!((m.cpu().reg(17), m.cpu().reg(50)), (lo, hi));
+    }
+    let mut m = machine(&[0xc4, 0xe2, 0xf1, 0x45, 0xc2]);
+    m.cpu_mut().set_reg(19, 1 << 63);
+    m.cpu_mut().set_reg(20, u64::MAX);
+    m.cpu_mut().set_reg(21, 63);
+    m.cpu_mut().set_reg(22, 1 << 32);
+    m.cpu_mut().set_reg(50, 123);
+    m.set_history(1);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!([17, 18, 50].map(|i| m.cpu().reg(i)), [1, 0, 0]);
+    m.back(1);
+    assert_eq!(m.cpu().reg(50), 123);
+}
+
+#[test]
+fn reserved_vex_shift_forms_are_illegal() {
+    for bytes in [
+        [0xc4, 0xe2, 0xf1, 0x46, 0xc2],
+        [0xc5, 0xfd, 0x73, 0xe1, 1],
+        [0xc5, 0xfd, 0x71, 0x30, 1],
+    ] {
+        assert_eq!(machine(&bytes).run(1), Stop::Illegal);
+    }
+}

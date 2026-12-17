@@ -130,6 +130,55 @@ impl X64 {
             return self.packed_convert(mem, d, op, pp, Some(wide));
         }
         let key = (map as u16) << 8 | op as u16;
+        // Immediate shifts put the destination in VEX.vvvv, not ModRM.reg.
+        if pp == 1 && matches!(key, 0x171..=0x173) {
+            let mr = d.byte(mem)?;
+            if mr < 192 {
+                return Err(bad);
+            }
+            let src = (mr & 7 | (d.rex & 1) << 3) as usize;
+            let count = d.byte(mem)?;
+            let shift = |v| simd::shift_immediate(v, op, mr >> 3 & 7, count).ok_or(bad);
+            let lo = shift(self.xmm[src])?;
+            let hi = if wide { shift(self.upper[src])? } else { 0 };
+            self.xmm[lhs] = lo;
+            self.upper[lhs] = hi;
+            return Ok(());
+        }
+        if pp == 1 && matches!(key,0x1d1..=0x1d3 | 0x1e1..=0x1e2 | 0x1f1..=0x1f3 | 0x245..=0x247) {
+            let variable = map == 2;
+            let qword = variable && control & 128 != 0;
+            if qword && op == 0x46 {
+                return Err(bad);
+            }
+            let mr = d.byte(mem)?;
+            let dest = (mr >> 3 & 7 | (d.rex & 4) << 1) as usize;
+            let rm = d.operand(mem, &self.r, mr, 0)?;
+            // Uniform counts come from the low qword of an XMM/m128 operand, even for YMM.
+            let buf = self.vector_source(mem, rm, if variable && wide { 32 } else { 16 })?;
+            let kind = match key {
+                0x1d1..=0x1d3 | 0x245 => 2,
+                0x1e1..=0x1e2 | 0x246 => 4,
+                _ => 6,
+            };
+            let shift = |v, offset| {
+                if variable {
+                    let counts = u128::from_le_bytes(buf[offset..offset + 16].try_into().unwrap());
+                    let bits = if qword { 64 } else { 32 };
+                    vector::lanes(v, counts, bits, 128, |x, c| {
+                        simd::shift_element(x, bits, c, kind)
+                    })
+                } else {
+                    let count = u64::from_le_bytes(buf[..8].try_into().unwrap());
+                    simd::shift_lanes(v, 16 << ((op & 3) - 1), count, kind)
+                }
+            };
+            let lo = shift(self.xmm[lhs], 0);
+            let hi = if wide { shift(self.upper[lhs], 16) } else { 0 };
+            self.xmm[dest] = lo;
+            self.upper[dest] = hi;
+            return Ok(());
+        }
         let shuffle_fp = key == 0x1c6 && pp <= 1;
         let shuffle_dwords = key == 0x170 && pp == 1 && lhs == 0;
         let integer = pp == 1 && is_integer_lane(key);
