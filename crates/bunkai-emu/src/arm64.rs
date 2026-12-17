@@ -407,6 +407,23 @@ impl Cpu for Arm64 {
             _ if w & 0x1f800000 == 0x13000000 => {
                 self.put(d, bitfield(w, self.x(n), self.x(d))? & mask)
             }
+            _ if w & 0x7fff_e000 == 0x5ac0_0000 => {
+                let x = self.x(n) & mask;
+                let result = match count {
+                    0 => x.reverse_bits() >> (64 - width),
+                    1 => ((x & 0x00ff_00ff_00ff_00ff) << 8) | ((x >> 8) & 0x00ff_00ff_00ff_00ff),
+                    2 => x.swap_bytes().rotate_left(32),
+                    3 if wide => x.swap_bytes(),
+                    4 => u64::from(x.leading_zeros() - (64 - width)),
+                    5 => {
+                        // Count copies of the sign bit, excluding the bit itself.
+                        let normalized = if x >> (width - 1) == 0 { x } else { x ^ mask };
+                        u64::from(normalized.leading_zeros() - (64 - width) - 1)
+                    }
+                    _ => return Err(illegal),
+                };
+                self.put(d, result);
+            }
             _ if w & 0x7fe0f000 == 0x1ac02000 => self.put(
                 d,
                 shift(self.x(n), w >> 10 & 3, self.x(m) as u32 & (width - 1), wide),
@@ -789,6 +806,12 @@ impl Cpu for Arm64 {
                     self.r[30] = next;
                 }
                 next = target;
+            }
+            _ if w & 0x7e00_0000 == 0x3600_0000 => {
+                let bit = (w >> 26 & 32) | (w >> 19 & 31);
+                if self.x(d) >> bit & 1 == u64::from(w >> 24 & 1) {
+                    next = self.pc.wrapping_add(signed(w >> 5, 14) << 2);
+                }
             }
             _ if w & 0xff000010 == 0x54000000 || w & 0x7e000000 == 0x34000000 => {
                 let take = if w >> 24 == 0x54 {

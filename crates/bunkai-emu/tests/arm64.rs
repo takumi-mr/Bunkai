@@ -669,3 +669,58 @@ fn integer_products_and_quotients() {
         );
     }
 }
+
+#[test]
+fn bit_operations_observe_register_width_and_leave_flags() {
+    let x = 0x0123_4567_89ab_cdef;
+    for (op, input, expected) in [
+        (0x5ac00020, 0xffff_ffff_0000_0001, 1 << 31),
+        (0xdac00020, 1, 1 << 63),
+        (0x5ac00420, x, 0xab89_efcd),
+        (0xdac00420, x, 0x2301_6745_ab89_efcd),
+        (0x5ac00820, x, 0xefcd_ab89),
+        (0xdac00820, x, 0x6745_2301_efcd_ab89),
+        (0xdac00c20, x, 0xefcd_ab89_6745_2301),
+        (0x5ac01020, 1 << 32, 32),
+        (0xdac01020, 0, 64),
+        (0x5ac01420, u64::MAX, 31),
+        (0xdac01420, 0, 63),
+        (0xdac01420, 1 << 63, 0),
+        (0x5ac01420, 0xf0000000, 3),
+    ] {
+        let mut m = machine(&[op]);
+        m.cpu_mut().set_reg(1, input);
+        m.cpu_mut().set_reg(32, 0xb0000000);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!(
+            (m.cpu().reg(0), m.cpu().reg(32)),
+            (expected, 0xb0000000),
+            "{op:x}"
+        );
+    }
+    for op in [0x5ac00c20, 0xdac01820] {
+        assert_eq!(machine(&[op]).run(1), Stop::Illegal);
+    }
+}
+
+#[test]
+fn test_bit_branches_use_split_index_signed_offset_and_zr() {
+    for (word, x, target) in [
+        (0x36f80040, 1 << 63, 8),
+        (0x36f80040, 1 << 31, 4),
+        (0xb600005f, 0, 8),
+        (0x37000060, 1, 12),
+        (0xb7ffffe0, 1 << 63, u64::MAX - 3),
+        (0xb7ffffe0, 1 << 31, 4),
+    ] {
+        let mut m = machine(&[word]);
+        m.cpu_mut().set_reg(0, x);
+        m.cpu_mut().set_reg(31, 1 << 32);
+        m.cpu_mut().set_reg(32, 0xf0000000);
+        m.set_history(1);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!((m.cpu().pc(), m.cpu().reg(32)), (target, 0xf0000000));
+        m.back(1);
+        assert_eq!(m.cpu().pc(), 0);
+    }
+}

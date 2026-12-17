@@ -221,7 +221,7 @@
 方式は [ADR-0013](docs/adr/0013-emulator-in-webassembly-inside-the-ui.md) を参照してください。RISC-V RV32IMAC / RV64IMAC と ARM64・x86-64 の命令の一部（整数・浮動小数点・SIMD）を実行できます。命令ごとの対応は[命令セット対応表](docs/emulator-instructions.md)を参照してください。
 
 - [ ] 🟡 x86-64 の未対応命令（x87 の 80 ビット実数の読み書きと超越関数・例外、AVX2 のギャザー、AVX-512、AES、CPUID・RDTSC、MXCSR の算術丸めと例外処理など）。`task emu:coverage` で多い順に確認できる
-- [ ] 🟡 ARM64 の未対応命令（CLZ・REV・RBIT、TBZ・TBNZ、符号拡張ロード・プリ／ポストインデックス・LDUR、排他・アトミック命令、浮動小数点の FMAX・FMIN・FRINT・FABS・FNEG・FSQRT・FMADD（半精度を除く）、NEON の DUP・INS・MOVI・整数の乗算とシフト・LD1 / ST1 など、FPCR の丸め・FPSR 例外の完全な再現など）
+- [ ] 🟡 ARM64 の未対応命令（符号拡張ロード・プリ／ポストインデックス・LDUR、排他・アトミック命令、浮動小数点の FMAX・FMIN・FRINT・FABS・FNEG・FSQRT・FMADD（半精度を除く）、NEON の DUP・INS・MOVI・整数の乗算とシフト・LD1 / ST1 など、FPCR の丸め・FPSR 例外の完全な再現など）
 - [ ] 🟢 Linux のユーザーランド向けの初期状態（`argv` / 環境変数 / auxv をスタックに積む）と、静的リンクの ELF を動かすためのシステムコール（`brk` / `mmap` / `writev` など）
 - [ ] 🟢 動的リンクされたプログラムの実行（読み込んだライブラリをメモリに置き、PLT / GOT を解決する）。ライブラリ関数のモデルは [ADR-0057](docs/adr/0057-run-models-of-library-functions-at-the-import-slots.md) で済み
 - [ ] 🟢 メモリの保護（実行・書き込み禁止の違反を例外にする）と、ウォッチポイントの長さ・読み取りの GUI からの指定
