@@ -128,7 +128,8 @@
 - [ ] 🟢 構造体の編集を広げる：変数の型を別の構造体に付け替える、CLI の `decompile` と MCP からの利用
 - [ ] 🟢 既知の関数のポインタ戻り値以外を手がかりにしたフィールド型、構造体の配列、固定長配列の復元
 - [ ] 🟢 データモデルの判定の残り：Cygwin / MSYS2 は `cygwin1.dll` / `msys-2.0.dll` の import で判定するが、実物の PE で確認していない（Cygwin 環境がない）。`.comment` のコンパイラは `bunkai info` に出すだけで、判定には使っていない（x32 以外の `-mabi` の例外は ELF クラスで足りる。他に使い道が見つかれば足す）
-- [ ] 🟢 カタログの拡充：プロトタイプ（`va_list` やワイド文字を取る `printf` 系、POSIX の残り、macOS / Darwin、Linux 固有、C++ 標準ライブラリ、Windows API の残り）、対象 OS による絞り込み、カタログ一覧の CLI / API / GUI 表示
+- [ ] 🟢 カタログの拡充：プロトタイプの残り（C++ 標準ライブラリ、Windows API の残り、macOS の `$INODE64` 付きの名前、Objective-C / Swift のランタイムの精査）、対象 OS による絞り込み、カタログ一覧の CLI / API / GUI 表示
+  - 申し送り：`va_list` を取る関数は `void *` で書き、可変長にしない（引数は呼び出し側のレジスタではなく `va_list` の指す先にある）。同じ名前を 2 つのファイルに書くと後の方が黙って勝つので、`names_are_declared_once` が重複を弾く。macOS の `darwin.txt` は実機の Mach-O で確認していない（名前は `libSystem` の公開シンボルから書いた）
 - [ ] 🟡 型ライブラリ：`struct stat` や `FILE`、Windows の構造体の定義（フィールドの名前・型・オフセット）をカタログに持ち、`p->field_8` を `st->st_size` のように表示する
   - 申し送り：版ごとの管理は入った（`catalog/types/` に 1 ファイル 1 版、`catalog.rs` の `find_struct` が `library` / `arch` / `version` で選ぶ。版を指定しないと同じ arch で最新の版、指定した版がなければ別の版から推定しない）。
   - 申し送り：`stat` / `fstat` / `lstat` の引数（`struct stat *`）から構造体に名前を当てる。対象は `DataModel.layouts` が決まるバイナリだけ（ELF・x86-64・`libc.so.6` に動的リンク）。静的リンクのバイナリや他の arch では当てない。OS は見ていない（ELF の OS ABI を読んでいないので、FreeBSD の x86-64 でも当たりうる。オフセットの照合で、構造体にない位置の読み書きがあれば当てない）。
