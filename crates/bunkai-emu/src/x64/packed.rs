@@ -84,11 +84,17 @@ impl X64 {
         Ok(())
     }
 
-    pub(super) fn sse_compare(&mut self, mem: &mut Memory, d: &mut Decoder) -> Result<(), Trap> {
+    pub(super) fn fp_compare(
+        &mut self,
+        mem: &mut Memory,
+        d: &mut Decoder,
+        vex: Option<(usize, bool)>,
+    ) -> Result<(), Trap> {
         let mr = d.byte(mem)?;
         let reg = (mr >> 3 & 7 | (d.rex & 4) << 1) as usize;
         let rm = d.operand(mem, &self.r, mr, 1)?;
-        let predicate = d.byte(mem)? & 7;
+        let predicate = d.byte(mem)? & if vex.is_some() { 31 } else { 7 };
+        let (lhs, wide) = vex.unwrap_or((reg, false));
         let double = matches!(d.prefix, 0x66 | 0xf2);
         let bits = if double { 64 } else { 32 };
         let width = if matches!(d.prefix, 0xf2 | 0xf3) {
@@ -96,32 +102,58 @@ impl X64 {
         } else {
             128
         };
-        let src = self.vector_source(mem, rm, width / 8)?;
-        let b = u128::from_le_bytes(src[..16].try_into().unwrap());
-        let a = self.xmm[reg];
-        let mut out = a & !vector::low(width);
-        for shift in (0..width).step_by(bits) {
-            let (x, y) = ((a >> shift) as u64, (b >> shift) as u64);
-            let cmp = vector::scalar(x, double).partial_cmp(&vector::scalar(y, double));
-            if cmp.is_none()
-                && (matches!(predicate, 1 | 2 | 5 | 6)
-                    || vector::signaling_nan(x, double)
-                    || vector::signaling_nan(y, double))
-            {
-                self.mxcsr |= 1
+        let src = self.vector_source(mem, rm, if wide { 32 } else { width / 8 })?;
+        // Predicates 16..31 have the same truth values but reverse the
+        // signaling behavior for quiet NaNs.
+        let signaling = matches!(predicate & 3, 1 | 2) ^ (predicate & 16 != 0);
+        let mut compare = |a: u128, bytes: &[u8]| {
+            let b = u128::from_le_bytes(bytes.try_into().unwrap());
+            let mut out = a & !vector::low(width);
+            for shift in (0..width).step_by(bits) {
+                let (x, y) = ((a >> shift) as u64, (b >> shift) as u64);
+                let cmp = vector::scalar(x, double).partial_cmp(&vector::scalar(y, double));
+                if cmp.is_none()
+                    && (signaling
+                        || vector::signaling_nan(x, double)
+                        || vector::signaling_nan(y, double))
+                {
+                    self.mxcsr |= 1;
+                }
+                use std::cmp::Ordering::*;
+                let yes = match predicate & 15 {
+                    0 => cmp == Some(Equal),
+                    1 => cmp == Some(Less),
+                    2 => matches!(cmp, Some(Less | Equal)),
+                    3 => cmp.is_none(),
+                    4 => cmp != Some(Equal),
+                    5 => cmp != Some(Less),
+                    6 => matches!(cmp, None | Some(Greater)),
+                    7 => cmp.is_some(),
+                    8 => matches!(cmp, None | Some(Equal)),
+                    9 => matches!(cmp, None | Some(Less)),
+                    10 => cmp != Some(Greater),
+                    11 => false,
+                    12 => matches!(cmp, Some(Less | Greater)),
+                    13 => matches!(cmp, Some(Equal | Greater)),
+                    14 => cmp == Some(Greater),
+                    _ => true,
+                };
+                if yes {
+                    out |= vector::low(bits) << shift;
+                }
             }
-            use std::cmp::Ordering::*;
-            let yes = match predicate & 3 {
-                0 => cmp == Some(Equal),
-                1 => cmp == Some(Less),
-                2 => matches!(cmp, Some(Less | Equal)),
-                _ => cmp.is_none(),
-            };
-            if yes ^ (predicate >= 4) {
-                out |= vector::low(bits) << shift;
-            }
+            out
+        };
+        let lo = compare(self.xmm[lhs], &src[..16]);
+        let hi = if wide {
+            compare(self.upper[lhs], &src[16..])
+        } else {
+            0
+        };
+        self.xmm[reg] = lo;
+        if vex.is_some() {
+            self.upper[reg] = hi;
         }
-        self.xmm[reg] = out;
         Ok(())
     }
 }

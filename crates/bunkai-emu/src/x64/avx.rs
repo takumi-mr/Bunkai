@@ -241,6 +241,10 @@ impl X64 {
                 return Ok(());
             }
         }
+        if map == 1 && op == 0xc2 {
+            d.prefix = [0, 0x66, 0xf3, 0xf2][pp as usize];
+            return self.fp_compare(mem, d, Some((lhs, wide && !scalar)));
+        }
         if map == 3 {
             if !wide || pp != 1 {
                 return Err(bad);

@@ -833,7 +833,7 @@ impl Cpu for X64 {
                 return Err(Trap::Break);
             }
             0x0f => match d.byte(mem)? {
-                0xc2 => self.sse_compare(mem, &mut d)?,
+                0xc2 => self.fp_compare(mem, &mut d, None)?,
                 code @ (0xc4 | 0xc5 | 0x3a) if d.prefix == 0x66 => {
                     let op = if code == 0x3a { d.byte(mem)? } else { code };
                     if code == 0x3a && !matches!(op,0x14..=0x17 | 0x20..=0x22) {
