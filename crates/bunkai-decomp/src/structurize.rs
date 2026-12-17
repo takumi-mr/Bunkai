@@ -454,14 +454,24 @@ impl Structurizer {
             .copied()
             .find(|s| exits.contains(s))
             .or_else(|| exits.iter().copied().min_by_key(|&e| self.cfg.rpo_idx[e]));
-        // inside a region a `goto` would take them out of it: a way out of the loop
-        // that never comes back is written in the loop
-        if self.fence.is_some() {
-            for b in exits {
-                if Some(b) != exit && self.dominates(h, b) {
-                    for (t, inside) in body.iter_mut().enumerate() {
-                        *inside |= self.dominates(b, t);
-                    }
+        for b in exits {
+            if Some(b) == exit || !self.dominates(h, b) {
+                continue;
+            }
+            let only: Vec<bool> = (0..self.cfg.n).map(|t| self.dominates(b, t)).collect();
+            // a way out of the loop that only the loop leads to, and that ends or
+            // goes on where the loop does, is written in the loop: it then ends with a
+            // `return` or a `break` instead of a `goto` to code placed after the loop.
+            // Inside a region a `goto` would take it out of the region, so there any
+            // way out that never comes back is written in the loop.
+            let closed = (0..self.cfg.n).filter(|&t| only[t]).all(|t| {
+                self.cfg.succs[t]
+                    .iter()
+                    .all(|&s| only[s] || Some(s) == exit)
+            });
+            if closed || self.fence.is_some() {
+                for (t, inside) in body.iter_mut().enumerate() {
+                    *inside |= only[t];
                 }
             }
         }

@@ -91,6 +91,15 @@ impl Cfg {
 
     /// Like [`Cfg::new`], with `root` as the entry: only what it reaches is analysed.
     pub fn rooted(succs: &[Vec<usize>], root: usize) -> Cfg {
+        Cfg::with_dead_ends(succs, root, &[])
+    }
+
+    /// Like [`Cfg::rooted`], where the blocks marked in `dead` end in code that is never
+    /// reached (a call that does not return). Post-dominance looks only at the other
+    /// exits, so that a branch whose one side ends there still has a merge: the
+    /// `if (p == 0) { abort(); }` before the code both sides lead to. When every exit is
+    /// dead, they all count.
+    pub fn with_dead_ends(succs: &[Vec<usize>], root: usize, dead: &[bool]) -> Cfg {
         let n = succs.len();
         let mut preds = vec![vec![]; n];
         for (u, ss) in succs.iter().enumerate() {
@@ -123,9 +132,12 @@ impl Cfg {
         });
 
         // post-dominators on the reversed graph with a virtual exit `n`
-        let exits: Vec<usize> = (0..n)
+        let all_exits: Vec<usize> = (0..n)
             .filter(|&b| succs[b].is_empty() && c.rpo_idx[b] != usize::MAX)
             .collect();
+        let is_dead = |b: usize| dead.get(b).copied().unwrap_or(false);
+        let live: Vec<usize> = all_exits.iter().copied().filter(|&b| !is_dead(b)).collect();
+        let exits = if live.is_empty() { all_exits } else { live };
         let rsucc = |b: usize| -> Vec<usize> {
             if b == n {
                 exits.clone()
@@ -140,7 +152,7 @@ impl Cfg {
         let rrpo = reverse_postorder(n + 1, n, &rsucc);
         let rpred = |b: usize| -> Vec<usize> {
             let mut v = c.succs[b].clone();
-            if c.succs[b].is_empty() {
+            if exits.contains(&b) {
                 v.push(n);
             }
             v
@@ -209,5 +221,20 @@ mod tests {
         let body = &c.loops[&3];
         assert_eq!(body.iter().filter(|b| **b).count(), 2);
         assert!(body[3] && body[4]);
+    }
+
+    #[test]
+    fn a_dead_end_does_not_hide_the_merge() {
+        // 0 -> 1, 3 ; 1 -> 2, 3 ; 2 dead (abort) ; 3 returns
+        let succs = [vec![1, 3], vec![2, 3], vec![], vec![]];
+        assert_eq!(Cfg::new(&succs).ipdom[0], None);
+        let c = Cfg::with_dead_ends(&succs, 0, &[false, false, true, false]);
+        assert_eq!(c.ipdom[0], Some(3));
+        assert_eq!(c.ipdom[1], Some(3));
+        assert_eq!(c.ipdom[2], None);
+        // with only dead ends, they count
+        let c = Cfg::with_dead_ends(&[vec![1, 2], vec![], vec![]], 0, &[false, true, true]);
+        assert_eq!(c.ipdom[0], None);
+        assert_eq!(c.ipdom[1], None);
     }
 }

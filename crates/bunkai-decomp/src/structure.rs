@@ -350,7 +350,12 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
             v
         })
         .collect();
-    let cfg = Cfg::new(&succs);
+    let dead: Vec<bool> = f
+        .blocks
+        .iter()
+        .map(|b| matches!(b.term, Term::Unreachable))
+        .collect();
+    let cfg = Cfg::with_dead_ends(&succs, 0, &dead);
 
     let results = result_reads(f);
     let folded: HashSet<String> = results.values().flatten().map(|r| r.1.clone()).collect();
