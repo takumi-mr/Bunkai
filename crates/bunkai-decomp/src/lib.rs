@@ -23,6 +23,7 @@ pub mod sret;
 pub mod structs;
 pub mod structure;
 pub mod structurize;
+pub mod tail;
 pub mod unit;
 
 pub use datamodel::{DataModel, Layouts, TypeStyle, with_style};
