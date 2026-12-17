@@ -202,6 +202,45 @@ impl X64 {
             }
             return self.element_transfer(mem, d, op, Some(lhs));
         }
+        if map == 2 && pp == 1 && control & 128 == 0 {
+            let bytes = match op {
+                0x78 => 1,
+                0x79 => 2,
+                0x18 | 0x58 => 4,
+                0x59 => 8,
+                0x19 if wide => 8,
+                0x1a | 0x5a if wide => 16,
+                0x16 | 0x36 if wide => 32,
+                _ => 0,
+            };
+            if bytes != 0 {
+                if bytes != 32 && lhs != 0 {
+                    return Err(bad);
+                }
+                let mr = d.byte(mem)?;
+                if bytes == 16 && mr >= 192 {
+                    return Err(bad);
+                }
+                let dst = (mr >> 3 & 7 | (d.rex & 4) << 1) as usize;
+                let rm = d.operand(mem, &self.r, mr, 0)?;
+                let data = self.vector_source(mem, rm, bytes)?;
+                let result = if bytes == 32 {
+                    // VPERMD and VPERMPS index all eight words, even across 128-bit halves.
+                    [self.xmm[lhs], self.upper[lhs]].map(|indices| {
+                        vector::lanes(indices, 0, 32, 128, |index, _| {
+                            let at = 4 * (index as usize & 7);
+                            u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as u128
+                        })
+                    })
+                } else {
+                    let value = u128::from_le_bytes(data[..16].try_into().unwrap());
+                    let repeated = vector::lanes(0, 0, bytes * 8, 128, |_, _| value);
+                    [repeated, if wide { repeated } else { 0 }]
+                };
+                [self.xmm[dst], self.upper[dst]] = result;
+                return Ok(());
+            }
+        }
         if map == 3 {
             if !wide || pp != 1 {
                 return Err(bad);
