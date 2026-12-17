@@ -15,7 +15,7 @@ fn unpack(a: u128, b: u128, bits: usize, high: bool) -> u128 {
     })
 }
 
-fn signed_lane(v: u128, bits: usize) -> i128 {
+pub(super) fn signed_lane(v: u128, bits: usize) -> i128 {
     (v << (128 - bits)) as i128 >> (128 - bits)
 }
 
@@ -57,8 +57,8 @@ impl X64 {
             0x6f | 0x7f => matches!(prefix, 0x66 | 0xf3),
             0x7e => matches!(prefix, 0x66 | 0xf3),
             0x70 => matches!(prefix, 0x66 | 0xf2 | 0xf3),
-            0x38 | 0x60..=0x6e | 0x71..=0x76 | 0xd1..=0xd7 | 0xda..=0xdf => prefix == 0x66,
-            0xe1 | 0xe2 | 0xea..=0xef | 0xf1..=0xf4 | 0xf8..=0xfe => prefix == 0x66,
+            0x38 | 0x60..=0x6e | 0x71..=0x76 | 0xd1..=0xdf => prefix == 0x66,
+            0xe1 | 0xe2 | 0xe8..=0xef | 0xf1..=0xf4 | 0xf8..=0xfe => prefix == 0x66,
             _ => false,
         }
     }
@@ -246,19 +246,7 @@ impl X64 {
                         0x1f4 => vector::lanes(a, b, 64, 128, |x, y| {
                             (x & vector::low(32)) * (y & vector::low(32))
                         }),
-                        op @ (0x164..=0x166
-                        | 0x174..=0x176
-                        | 0x1d4
-                        | 0x1d5
-                        | 0x1db
-                        | 0x1df
-                        | 0x1eb
-                        | 0x1ef
-                        | 0x1f8..=0x1fe
-                        | 0x200
-                        | 0x229
-                        | 0x237
-                        | 0x240) => super::avx::integer_lane(op, a, b),
+                        op if super::avx::is_integer_lane(op) => super::avx::integer_lane(op, a, b),
                         _ => return Err(bad),
                     };
             }

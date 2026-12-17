@@ -17,6 +17,26 @@ fn shuffle(a: u128, b: u128, imm: u8, double: bool) -> u128 {
     }
 }
 
+pub(super) fn is_integer_lane(op: u16) -> bool {
+    matches!(op, 0x164..=0x166
+                        | 0x174..=0x176
+                        | 0x1d4
+                        | 0x1d5
+                        | 0x1d8..=0x1d9
+                        | 0x1dc..=0x1dd
+                        | 0x1e8..=0x1e9
+                        | 0x1ec..=0x1ed
+                        | 0x1db
+                        | 0x1df
+                        | 0x1eb
+                        | 0x1ef
+                        | 0x1f8..=0x1fe
+                        | 0x200
+                        | 0x229
+                        | 0x237
+                        | 0x240)
+}
+
 pub(super) fn integer_lane(op: u16, a: u128, b: u128) -> u128 {
     match op {
         0x200 => {
@@ -28,6 +48,24 @@ pub(super) fn integer_lane(op: u16, a: u128, b: u128) -> u128 {
                     table[(i & 15) as usize]
                 }
             }))
+        }
+        // PADDS/PSUBS and PADDUS/PSUBUS, byte and word forms.
+        0x1d8..=0x1d9 | 0x1dc..=0x1dd | 0x1e8..=0x1e9 | 0x1ec..=0x1ed => {
+            let bits = 8 << (op & 1);
+            let add = op & 4 != 0;
+            let signed = op & 0x20 != 0;
+            let sign = 1i128 << (bits - 1);
+            vector::lanes(a, b, bits, 128, |x, y| {
+                if signed {
+                    let x = simd::signed_lane(x, bits);
+                    let y = simd::signed_lane(y, bits);
+                    (if add { x + y } else { x - y }).clamp(-sign, sign - 1) as u128
+                } else if add {
+                    (x + y).min(vector::low(bits))
+                } else {
+                    x.saturating_sub(y)
+                }
+            })
         }
         0x1db => a & b,
         0x1df => !a & b,
@@ -94,8 +132,7 @@ impl X64 {
         let key = (map as u16) << 8 | op as u16;
         let shuffle_fp = key == 0x1c6 && pp <= 1;
         let shuffle_dwords = key == 0x170 && pp == 1 && lhs == 0;
-        let integer = pp == 1
-            && matches!(key,0x200|0x1db|0x1df|0x1eb|0x1ef|0x1fc..=0x1fe|0x1d4|0x1f8..=0x1fb|0x1d5|0x240|0x174..=0x176|0x229|0x164..=0x166|0x237);
+        let integer = pp == 1 && is_integer_lane(key);
         if shuffle_fp || shuffle_dwords || integer {
             let mr = d.byte(mem)?;
             let dest = (mr >> 3 & 7 | (d.rex & 4) << 1) as usize;
