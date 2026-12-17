@@ -1,4 +1,4 @@
-//! VEX.0F and VEX.0F38 floating-point and integer subset. The low 128 bits alias the legacy XMM registers.
+//! VEX.0F, VEX.0F38 and VEX.0F3A floating-point and integer subset. The low 128 bits alias the legacy XMM registers.
 use super::*;
 
 // Shuffle selectors are relative to each 128-bit lane. VSHUFPD consumes
@@ -103,6 +103,73 @@ pub(super) fn integer_lane(op: u16, a: u128, b: u128) -> u128 {
 }
 
 impl X64 {
+    fn lane_transfer(
+        &mut self,
+        mem: &mut Memory,
+        d: &mut Decoder,
+        op: u8,
+        lhs: usize,
+        w: bool,
+    ) -> Result<(), Trap> {
+        let bad = Trap::Illegal(d.op as u32);
+        match (op, w) {
+            (0x00 | 0x01, true) | (0x19 | 0x39, false) if lhs == 0 => (),
+            (0x06 | 0x46 | 0x18 | 0x38, false) => (),
+            _ => return Err(bad),
+        }
+        let mr = d.byte(mem)?;
+        let reg = (mr >> 3 & 7 | (d.rex & 4) << 1) as usize;
+        let rm = d.operand(mem, &self.r, mr, 1)?;
+        let imm = d.byte(mem)?;
+        // VEXTRACTF128 / VEXTRACTI128 reverse the ModRM operand direction.
+        if matches!(op, 0x19 | 0x39) {
+            let value = if imm & 1 == 0 {
+                self.xmm[reg]
+            } else {
+                self.upper[reg]
+            };
+            match rm {
+                Operand::Reg(i) => {
+                    self.xmm[i] = value;
+                    self.upper[i] = 0;
+                }
+                Operand::Addr(addr) => mem.write(addr, &value.to_le_bytes())?,
+                Operand::High(_) => unreachable!(),
+            }
+            return Ok(());
+        }
+        let insert = matches!(op, 0x18 | 0x38);
+        let buf = self.vector_source(mem, rm, if insert { 16 } else { 32 })?;
+        let low = u128::from_le_bytes(buf[..16].try_into().unwrap());
+        let high = u128::from_le_bytes(buf[16..].try_into().unwrap());
+        let result = if insert {
+            let mut lanes = [self.xmm[lhs], self.upper[lhs]];
+            lanes[(imm & 1) as usize] = low;
+            lanes
+        } else if matches!(op, 0x06 | 0x46) {
+            let lanes = [self.xmm[lhs], self.upper[lhs], low, high];
+            [imm, imm >> 4].map(|sel| {
+                if sel & 8 != 0 {
+                    0
+                } else {
+                    lanes[(sel & 3) as usize]
+                }
+            })
+        } else {
+            // VPERMQ / VPERMPD select four qwords across the whole YMM source.
+            let words = [
+                low as u64,
+                (low >> 64) as u64,
+                high as u64,
+                (high >> 64) as u64,
+            ];
+            let pick = |sel: u8| u128::from(words[(sel & 3) as usize]);
+            [imm, imm >> 4].map(|sel| pick(sel) | pick(sel >> 2) << 64)
+        };
+        [self.xmm[reg], self.upper[reg]] = result;
+        Ok(())
+    }
+
     pub(super) fn avx(&mut self, mem: &mut Memory, d: &mut Decoder) -> Result<(), Trap> {
         let bad = Trap::Illegal(d.op as u32);
         let first = d.byte(mem)?;
@@ -111,7 +178,7 @@ impl X64 {
             d.rex = (!first >> 5) & 4;
             first
         } else {
-            if !matches!(map, 1 | 2) {
+            if !matches!(map, 1..=3) {
                 return Err(bad);
             }
             d.rex = !first >> 5;
@@ -123,6 +190,12 @@ impl X64 {
         let scalar = pp >= 2;
         let bits = if pp & 1 != 0 { 64 } else { 32 };
         let op = d.byte(mem)?;
+        if map == 3 {
+            if !wide || pp != 1 {
+                return Err(bad);
+            }
+            return self.lane_transfer(mem, d, op, lhs, control & 128 != 0);
+        }
         if map == 1 && matches!(op, 0x5a | 0x5b | 0xe6) {
             if lhs != 0 {
                 return Err(bad);
