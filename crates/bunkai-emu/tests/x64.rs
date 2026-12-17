@@ -793,3 +793,89 @@ fn lane_transfers_reject_reserved_widths_and_sources() {
         assert_eq!(m.run(1), Stop::Illegal);
     }
 }
+
+#[test]
+fn sse_insert_extract_mask_indices_and_zero_extend() {
+    for (code, expected) in [
+        (
+            &[
+                0x66, 15, 0x3a, 0x20, 0xc8, 0xff, 0x66, 15, 0x3a, 0x14, 0xc8, 15,
+            ][..],
+            0x88,
+        ),
+        (&[0x66, 15, 0xc4, 0xc8, 13, 0x66, 15, 0xc5, 0xc1, 5], 0x7788),
+        (
+            &[0x66, 15, 0x3a, 0x22, 0xc8, 6, 0x66, 15, 0x3a, 0x16, 0xc8, 2],
+            0x55667788,
+        ),
+        (
+            &[
+                0x66, 0x48, 15, 0x3a, 0x22, 0xc8, 3, 0x66, 0x48, 15, 0x3a, 0x16, 0xc8, 1,
+            ],
+            0x1122334455667788,
+        ),
+    ] {
+        let mut m = machine(code);
+        m.cpu_mut().set_reg(0, 0x1122334455667788);
+        m.cpu_mut().set_reg(19, 123);
+        m.cpu_mut().set_reg(52, 456);
+        assert_eq!(m.run(1), Stop::Limit);
+        m.cpu_mut().set_reg(0, u64::MAX);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!([0, 19, 52].map(|i| m.cpu().reg(i)), [expected, 123, 456]);
+    }
+}
+
+#[test]
+fn sse_extract_byte_and_rip_relative_insert_rewind() {
+    // PEXTRB [RAX],XMM1,1; PINSRB XMM0,[RIP+4079],0.
+    let mut m = machine(&[
+        0x66, 15, 0x3a, 0x14, 8, 1, 0x66, 15, 0x3a, 0x20, 5, 0xef, 15, 0, 0, 0,
+    ]);
+    m.cpu_mut().set_reg(0, 4095);
+    m.cpu_mut().set_reg(19, 0xab00);
+    m.set_history(2);
+    assert_eq!(m.run(2), Stop::Limit);
+    assert_eq!(m.cpu().reg(17), 0xab);
+    m.back(2);
+    let mut byte = [0];
+    m.mem.read(4095, &mut byte).unwrap();
+    assert_eq!(byte, [0]);
+}
+
+#[test]
+fn insertps_selects_before_zero_mask() {
+    let mut m = machine(&[
+        0x66, 15, 0x3a, 0x21, 0xca, 0x95, 0x66, 15, 0x3a, 0x17, 0xc8, 1,
+    ]);
+    m.cpu_mut().set_reg(19, u64::MAX);
+    m.cpu_mut().set_reg(20, u64::MAX);
+    m.cpu_mut().set_reg(22, 123);
+    assert_eq!(m.run(2), Stop::Limit);
+    assert_eq!(
+        [0, 19, 20].map(|i| m.cpu().reg(i)),
+        [123, 123 << 32, 0xffffffff00000000]
+    );
+}
+
+#[test]
+fn vex_insert_merges_from_vvvv_and_extract_preserves_vectors() {
+    // VPINSRQ XMM0,XMM1,RAX,1; VPEXTRB EAX,XMM0,8.
+    let mut m = machine(&[
+        0xc4, 0xe3, 0xf1, 0x22, 0xc0, 1, 0xc4, 0xe3, 0x79, 0x14, 0xc0, 8,
+    ]);
+    m.cpu_mut().set_reg(0, 0x1122334455667788);
+    m.cpu_mut().set_reg(19, 123);
+    m.cpu_mut().set_reg(50, 99);
+    m.set_history(2);
+    assert_eq!(m.run(2), Stop::Limit);
+    assert_eq!(
+        [0, 17, 18, 50].map(|i| m.cpu().reg(i)),
+        [0x88, 123, 0x1122334455667788, 0]
+    );
+    m.back(2);
+    assert_eq!(m.cpu().reg(50), 99);
+    for code in [[0xc5, 0xf5, 0xc4, 0xc0, 1], [0xc5, 0xf1, 0xc5, 0xc1, 1]] {
+        assert_eq!(machine(&code).run(1), Stop::Illegal);
+    }
+}

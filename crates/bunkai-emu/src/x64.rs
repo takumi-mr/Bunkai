@@ -824,6 +824,13 @@ impl Cpu for X64 {
             }
             0x0f => match d.byte(mem)? {
                 0xc2 => self.sse_compare(mem, &mut d)?,
+                code @ (0xc4 | 0xc5 | 0x3a) if d.prefix == 0x66 => {
+                    let op = if code == 0x3a { d.byte(mem)? } else { code };
+                    if code == 0x3a && !matches!(op,0x14..=0x17 | 0x20..=0x22) {
+                        return Err(Trap::Illegal(op.into()));
+                    }
+                    self.element_transfer(mem, &mut d, op, None)?;
+                }
                 code if Self::is_simd(code, d.prefix) => self.simd(mem, &mut d, code)?,
                 // prefetches, hint NOPs and the multi-byte NOP: only the length matters
                 0x0d | 0x18..=0x1f => {
