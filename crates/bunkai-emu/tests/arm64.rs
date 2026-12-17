@@ -348,3 +348,46 @@ fn neon_half_conversion_selects_the_correct_half() {
     assert_eq!(m.run(1), Stop::Limit);
     assert_eq!(m.cpu().reg(34), 0);
 }
+
+#[test]
+fn half_math_scalar_rounding_and_exceptions() {
+    for (op, x, y, mode, result, flags) in [
+        (0x1ee22820, 0x3c00, 0x1000, 1, 0x3c01, 16),
+        (0x1ee23820, 0x3c00, 0x3c00, 2, 0x8000, 0),
+        (0x1ee20820, 0x7bff, 0x4000, 0, 0x7c00, 20),
+        (0x1ee21820, 0xbc00, 0, 0, 0xfc00, 2),
+        (0x1ee21820, 0, 0, 0, 0x7e00, 1),
+        (0x1ee22820, 0x7e01, 0xfc02, 0, 0xfe02, 1),
+        (0x1ee21820, 0x3c00, 0x4200, 0, 0x3555, 16),
+    ] {
+        let mut m = machine(&[op]);
+        m.cpu_mut().set_reg(34, u64::MAX);
+        m.cpu_mut().set_reg(35, x);
+        m.cpu_mut().set_reg(37, y);
+        m.cpu_mut().set_reg(97, mode << 22);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!([33, 34, 98].map(|i| m.cpu().reg(i)), [result, 0, flags]);
+    }
+}
+
+#[test]
+fn neon_half_math_accumulates_flags_and_rewinds() {
+    // FDIV V0.8H,V1.8H,V2.8H; FSUB V0.4H,V1.4H,V2.4H.
+    let mut m = machine(&[0x6e423c20, 0x0ec21420]);
+    m.cpu_mut().set_reg(35, 0x3c00_4000_0000_3c00);
+    m.cpu_mut().set_reg(37, 0x4000_3c00_0000_0000);
+    m.cpu_mut().set_reg(36, 0x3c00);
+    m.cpu_mut().set_reg(38, 0x4200);
+    m.set_history(2);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.cpu().reg(33), 0x3800_4000_7e00_7c00);
+    assert_eq!(m.cpu().reg(34) & 65535, 0x3555);
+    assert_eq!(m.cpu().reg(98), 19);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(
+        (m.cpu().reg(33), m.cpu().reg(34)),
+        (0xbc00_3c00_0000_3c00, 0)
+    );
+    m.back(2);
+    assert_eq!(m.cpu().reg(98), 0);
+}

@@ -540,7 +540,21 @@ impl Cpu for Arm64 {
                     self.v[d] = (self.x(n) & mask) as u128
                 }
             }
-            _ if w & 0xffa0_cc00 == 0x1e20_0800 => {
+            _ if matches!(
+                w & 0xbfe0_fc00,
+                0x0e40_1400 | 0x0ec0_1400 | 0x2e40_1c00 | 0x2e40_3c00
+            ) =>
+            {
+                let op = match w & 0xbfe0_fc00 {
+                    0x0e40_1400 => Op::Add,
+                    0x0ec0_1400 => Op::Sub,
+                    0x2e40_1c00 => Op::Mul,
+                    _ => Op::Div,
+                };
+                let width = if w & (1 << 30) != 0 { 128 } else { 64 };
+                self.v[d] = self.half_math(self.v[n], self.v[m], width, op);
+            }
+            _ if w & 0xff20_cc00 == 0x1e20_0800 && kind != 2 => {
                 let bits = if w >> 22 & 1 != 0 { 64 } else { 32 };
                 let op = match w >> 12 & 3 {
                     0 => Op::Mul,
@@ -548,7 +562,11 @@ impl Cpu for Arm64 {
                     2 => Op::Add,
                     _ => Op::Sub,
                 };
-                self.v[d] = vector::float(self.v[n], self.v[m], bits, bits, op);
+                self.v[d] = if kind == 3 {
+                    self.half_math(self.v[n], self.v[m], 16, op)
+                } else {
+                    vector::float(self.v[n], self.v[m], bits, bits, op)
+                };
             }
             _ if let Some((key, bits)) = comparison_format(w) => {
                 self.v[d] = self.compare_lanes(w, n, m, key, bits)?;
