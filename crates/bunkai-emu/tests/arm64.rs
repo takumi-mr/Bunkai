@@ -724,3 +724,58 @@ fn test_bit_branches_use_split_index_signed_offset_and_zr() {
         assert_eq!(m.cpu().pc(), 0);
     }
 }
+
+#[test]
+fn signed_loads_use_the_correct_offset_and_destination_width() {
+    for (word, base, after, expected) in [
+        (0x39800420, 127, 127, 0xffff_ffff_ffff_ff80),
+        (0x38dff420, 128, 127, 0xffff_ff80),
+        (0x78e2d820, 130, 130, 0xffff_8180),
+        (0xb89fcc20, 132, 128, 0xffff_ffff_8382_8180),
+        (0xb89fc020, 132, 132, 0xffff_ffff_8382_8180),
+    ] {
+        let mut m = machine(&[word]);
+        m.mem.load(128, &[0x80, 0x81, 0x82, 0x83]).unwrap();
+        m.cpu_mut().set_reg(1, base);
+        m.cpu_mut().set_reg(2, 0xffff_ffff);
+        m.set_history(1);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!((m.cpu().reg(0), m.cpu().reg(1)), (expected, after));
+        m.back(1);
+        assert_eq!((m.cpu().reg(0), m.cpu().reg(1)), (0, base));
+    }
+}
+
+#[test]
+fn single_stack_and_simd_indexing_rewind() {
+    let mut m = machine(&[0xf81f8fe0, 0xf84087e2, 0x3c810421, 0x3cdf0020, 0x3ce27820]);
+    m.cpu_mut().set_reg(0, u64::MAX);
+    m.cpu_mut().set_reg(1, 128);
+    m.cpu_mut().set_reg(35, 123);
+    m.cpu_mut().set_reg(36, 456);
+    m.set_history(5);
+    assert_eq!(m.run(2), Stop::Limit);
+    assert_eq!((m.cpu().reg(2), m.cpu().reg(31)), (u64::MAX, 4096));
+    assert_eq!(m.run(2), Stop::Limit);
+    assert_eq!([1, 33, 34].map(|r| m.cpu().reg(r)), [144, 123, 456]);
+    m.cpu_mut().set_reg(33, 0);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.cpu().reg(33), 123);
+    m.back(5);
+    assert_eq!(m.mem.peek(128, 16), [0; 16]);
+    assert_eq!(m.mem.peek(4088, 8), [0; 8]);
+    assert_eq!(m.cpu().reg(1), 128);
+}
+
+#[test]
+fn single_transfer_faults_do_not_commit_writeback() {
+    for word in [0x38dff420, 0x3c810421, 0xb89fcc20, 0xb81ff020] {
+        let mut m = machine(&[word]);
+        m.cpu_mut().set_reg(1, 4097);
+        assert_eq!(m.run(1), Stop::Fault, "{word:x}");
+        assert_eq!((m.cpu().reg(1), m.cpu().pc()), (4097, 0));
+    }
+    for word in [0xf8408421, 0xb8800020 | 0x400000, 0x38200820, 0xf8800020] {
+        assert_eq!(machine(&[word]).run(1), Stop::Illegal, "{word:x}");
+    }
+}
