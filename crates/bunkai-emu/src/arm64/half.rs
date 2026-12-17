@@ -106,6 +106,37 @@ impl Arm64 {
         out
     }
 
+    pub(super) fn integer_half(&mut self, raw: u64, width: u32, unsigned: bool) -> u16 {
+        let value = if unsigned {
+            raw as f64
+        } else {
+            (((raw << (64 - width)) as i64) >> (64 - width)) as f64
+        };
+        // All integers in binary16 range are exact in binary64.
+        self.round_half(value)
+    }
+
+    pub(super) fn half_integer(&mut self, raw: u16, width: u32, unsigned: bool, mode: u32) -> u64 {
+        let value = decode(raw).0;
+        let rounded = match mode {
+            0 => value.round_ties_even(),
+            1 => value.ceil(),
+            2 => value.floor(),
+            3 => value.trunc(),
+            4 => value.round(),
+            _ => unreachable!(),
+        };
+        let bound = 1i128 << (width - u32::from(!unsigned));
+        let min = if unsigned { 0 } else { -bound };
+        if rounded.is_nan() || rounded < min as f64 || rounded >= bound as f64 {
+            self.fpsr |= 1;
+        } else if rounded != value {
+            self.fpsr |= 16;
+        }
+        // Rust's saturating cast also maps NaN to zero.
+        (rounded as i128).clamp(min, bound - 1) as u64 & (u64::MAX >> (64 - width))
+    }
+
     pub(super) fn half_sqrt(&mut self, h: u16) -> u16 {
         let (x, signal) = decode(h);
         if signal || x < 0.0 {
