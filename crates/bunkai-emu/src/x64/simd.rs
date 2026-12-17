@@ -72,6 +72,7 @@ impl X64 {
         mem: &mut Memory,
         d: &mut Decoder,
         op: u8,
+        merge: Option<usize>,
     ) -> Result<(), Trap> {
         let size = match op {
             0x14 | 0x20 => 1,
@@ -85,6 +86,7 @@ impl X64 {
         let imm = d.byte(mem)? as usize;
         let bits = size * 8;
         let lane = imm & (16 / size - 1);
+        let source = self.xmm[merge.unwrap_or(reg)];
         match op {
             // The original PEXTRW encoding places the vector source in r/m.
             0xc5 => {
@@ -109,7 +111,7 @@ impl X64 {
                     _ => self.read(mem, &rm, 4)? as u128,
                 };
                 let shift = 32 * ((imm >> 4) & 3);
-                let mut out = (self.xmm[reg] & !(vector::low(32) << shift)) | value << shift;
+                let mut out = (source & !(vector::low(32) << shift)) | value << shift;
                 for i in 0..4 {
                     if imm & (1 << i) != 0 {
                         out &= !(vector::low(32) << (32 * i));
@@ -120,8 +122,11 @@ impl X64 {
             _ => {
                 let value = self.read(mem, &rm, size)? as u128;
                 let shift = bits * lane;
-                self.xmm[reg] = (self.xmm[reg] & !(vector::low(bits) << shift)) | value << shift;
+                self.xmm[reg] = (source & !(vector::low(bits) << shift)) | value << shift;
             }
+        }
+        if merge.is_some() && matches!(op, 0xc4 | 0x20..=0x22) {
+            self.upper[reg] = 0;
         }
         Ok(())
     }
