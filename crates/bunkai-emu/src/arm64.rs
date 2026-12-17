@@ -118,21 +118,86 @@ fn permute(w: u32, a: u128, b: u128) -> Result<u128, Trap> {
     Ok(out)
 }
 
+// Normalize scalar and half-precision encodings to the vector single-precision opcode.
+fn comparison_format(w: u32) -> Option<(u32, usize)> {
+    let v = w & !0x1000_0000;
+    let (key, bits) = match v & 0xbf60_0400 {
+        0x0e40_0400 | 0x2e40_0400 => ((v & 0xbfa0_fc00) ^ 0x0020_c000, 16),
+        0x0e60_0000 | 0x2e60_0000 if v >> 16 & 31 == 24 => (v & 0xbfa0_fc00, 16),
+        _ if v & 0x400 != 0 || v >> 16 & 31 == 0 => (v & 0xbfa0_fc00, 32 << (v >> 22 & 1)),
+        _ => return None,
+    };
+    matches!(
+        key,
+        0x0e20_e400
+            | 0x2e20_e400
+            | 0x2ea0_e400
+            | 0x2e20_ec00
+            | 0x2ea0_ec00
+            | 0x0ea0_d800
+            | 0x2ea0_d800
+            | 0x0ea0_e800
+            | 0x2ea0_c800
+            | 0x0ea0_c800
+    )
+    .then_some((key, bits))
+}
+
 impl Arm64 {
-    fn compare_lanes(&mut self, w: u32, n: usize, m: usize) -> Result<u128, Trap> {
-        let double = w >> 22 & 1 != 0;
-        let width = if w >> 30 & 1 != 0 { 128 } else { 64 };
-        if double && width == 64 {
-            return Err(Trap::Illegal(w));
+    fn compare_inputs(&mut self, a: u64, b: u64, bits: usize, signal_all: bool) -> (f64, f64) {
+        let decode = |raw: u64| {
+            if bits != 16 {
+                return (
+                    vector::scalar(raw, bits == 64),
+                    vector::signaling_nan(raw, bits == 64),
+                );
+            }
+            // Widen binary16 exactly, retaining the signaling bit before conversion.
+            let h = raw as u16;
+            let frac = h & 0x3ff;
+            let magnitude = match (h >> 10) & 31 {
+                0 => f64::from(frac) / 16777216.0,
+                31 if frac == 0 => f64::INFINITY,
+                31 => f64::NAN,
+                exp => f64::from_bits(((u64::from(exp) + 1008) << 52) | (u64::from(frac) << 42)),
+            };
+            (
+                if h & 0x8000 == 0 {
+                    magnitude
+                } else {
+                    -magnitude
+                },
+                h & 0x7e00 == 0x7c00 && frac != 0,
+            )
+        };
+        let ((x, sx), (y, sy)) = (decode(a), decode(b));
+        if sx || sy || (signal_all && (x.is_nan() || y.is_nan())) {
+            self.fpsr |= 1;
         }
-        let bits = if double { 64 } else { 32 };
-        let key = w & 0xbfa0_fc00;
+        (x, y)
+    }
+
+    fn compare_lanes(
+        &mut self,
+        w: u32,
+        n: usize,
+        m: usize,
+        key: u32,
+        bits: usize,
+    ) -> Result<u128, Trap> {
+        let width = match w >> 28 & 5 {
+            0 if bits != 64 => 64,
+            4 => 128,
+            5 => bits,
+            _ => return Err(Trap::Illegal(w)),
+        };
         let zero = w & 0x400 == 0;
         let rhs = if zero { 0 } else { self.v[m] };
         let mut result = 0;
         for at in (0..width).step_by(bits) {
             let (a, b) = ((self.v[n] >> at) as u64, (rhs >> at) as u64);
-            let (x, y) = (vector::scalar(a, double), vector::scalar(b, double));
+            let quiet = matches!(key, 0x0e20_e400 | 0x0ea0_d800);
+            let (x, y) = self.compare_inputs(a, b, bits, !quiet);
             let yes = match key {
                 0x0e20_e400 | 0x0ea0_d800 => x == y,
                 0x2e20_e400 | 0x2ea0_c800 => x >= y,
@@ -143,12 +208,6 @@ impl Arm64 {
                 0x2ea0_ec00 => x.abs() > y.abs(),
                 _ => return Err(Trap::Illegal(w)),
             };
-            let quiet = matches!(key, 0x0e20_e400 | 0x0ea0_d800);
-            if (x.is_nan() || y.is_nan())
-                && (!quiet || vector::signaling_nan(a, double) || vector::signaling_nan(b, double))
-            {
-                self.fpsr |= 1
-            }
             if yes {
                 result |= vector::low(bits) << at;
             }
@@ -359,30 +418,34 @@ impl Cpu for Arm64 {
                     (a >> shift | (self.v[m] << (width - shift))) & mask
                 };
             }
-            _ if w & 0xffa0_fc07 == 0x1e20_2000 => {
-                let double = w >> 22 & 1 != 0;
-                if w & 8 != 0 && m != 0 {
+            _ if w & 0xff20_fc07 == 0x1e20_2000 || w & 0xff20_0c00 == 0x1e20_0400 => {
+                let conditional = w & 0x400 != 0;
+                let zero = !conditional && w & 8 != 0;
+                let bits = match kind {
+                    0 => 32,
+                    1 => 64,
+                    3 => 16,
+                    _ => return Err(illegal),
+                };
+                if zero && m != 0 {
                     return Err(illegal);
                 }
-                let (a, b) = (
-                    self.v[n] as u64,
-                    if w & 8 != 0 { 0 } else { self.v[m] as u64 },
-                );
-                let cmp = vector::scalar(a, double).partial_cmp(&vector::scalar(b, double));
-                if cmp.is_none()
-                    && (w & 16 != 0
-                        || vector::signaling_nan(a, double)
-                        || vector::signaling_nan(b, double))
-                {
-                    self.fpsr |= 1
-                }
-                use std::cmp::Ordering::*;
-                self.flags = match cmp {
-                    Some(Less) => 8,
-                    Some(Equal) => 6,
-                    Some(Greater) => 2,
-                    None => 3,
-                } << 28;
+                // FCCMP(E) does not inspect the operands on a failed condition.
+                let nzcv = if conditional && !self.cond(w >> 12 & 15) {
+                    (w & 15) as u64
+                } else {
+                    let rhs = if zero { 0 } else { self.v[m] };
+                    let (x, y) =
+                        self.compare_inputs(self.v[n] as u64, rhs as u64, bits, w & 16 != 0);
+                    use std::cmp::Ordering::*;
+                    match x.partial_cmp(&y) {
+                        Some(Less) => 8,
+                        Some(Equal) => 6,
+                        Some(Greater) => 2,
+                        None => 3,
+                    }
+                };
+                self.flags = nzcv << 28;
             }
             _ if w & 0xffff_fc00 == 0x1e22_c000 => {
                 self.v[d] = vector::scalar(self.v[n] as u64, false).to_bits() as u128
@@ -466,15 +529,8 @@ impl Cpu for Arm64 {
                 };
                 self.v[d] = vector::float(self.v[n], self.v[m], bits, bits, op);
             }
-            _ if matches!(
-                w & 0xbfa0_fc00,
-                0x0e20_e400 | 0x2e20_e400 | 0x2ea0_e400 | 0x2e20_ec00 | 0x2ea0_ec00
-            ) || matches!(
-                w & 0xbfbf_fc00,
-                0x0ea0_d800 | 0x2ea0_d800 | 0x0ea0_e800 | 0x2ea0_c800 | 0x0ea0_c800
-            ) =>
-            {
-                self.v[d] = self.compare_lanes(w, n, m)?;
+            _ if let Some((key, bits)) = comparison_format(w) => {
+                self.v[d] = self.compare_lanes(w, n, m, key, bits)?;
             }
             _ if w & 0x9f20_0400 == 0x0e20_0400 => {
                 let width = if w >> 30 & 1 != 0 { 128 } else { 64 };
