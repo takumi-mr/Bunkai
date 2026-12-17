@@ -1295,3 +1295,56 @@ fn x87_conditional_moves_follow_comparison_flags() {
         }
     }
 }
+
+#[test]
+fn loops_use_address_width_preserve_flags_and_rewind() {
+    for (code, count, flags, after, pc) in [
+        (&[0xe2, 0xfe][..], 0, 0, u64::MAX, 0),
+        (&[0xe2, 0xfe], 1, 64, 0, 2),
+        (&[0xe1, 0xfe], 2, 64, 1, 0),
+        (&[0xe1, 0xfe], 2, 0, 1, 2),
+        (&[0xe0, 0xfe], 2, 0, 1, 0),
+        (&[0xe0, 0xfe], 2, 64, 1, 2),
+        (&[0x67, 0xe2, 0xfd], 1 << 32, 64, 0xffffffff, 0),
+        (&[0xe3, 5], 1 << 32, 0, 1 << 32, 2),
+        (&[0x67, 0xe3, 5], 1 << 32, 0, 1 << 32, 8),
+    ] {
+        let mut m = machine(code);
+        m.cpu_mut().set_reg(1, count);
+        m.cpu_mut().set_reg(16, flags);
+        m.set_history(1);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!(
+            (m.cpu().reg(1), m.cpu().reg(16), m.cpu().pc()),
+            (after, flags, pc)
+        );
+        m.back(1);
+        assert_eq!((m.cpu().reg(1), m.cpu().pc()), (count, 0));
+    }
+}
+
+#[test]
+fn lahf_sahf_transfer_only_the_five_status_flags() {
+    let mut m = machine(&[0x9f, 0x9e]);
+    m.cpu_mut().set_reg(0, 0x12345678);
+    m.cpu_mut().set_reg(16, 0xfff);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.cpu().reg(0), 0x1234d778);
+    m.cpu_mut().set_reg(0, 0x0100);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.cpu().reg(16), 0xf2b);
+}
+
+#[test]
+fn xlat_wraps_before_adding_segment_and_preserves_rax_on_fault() {
+    let mut m = machine(&[0x64, 0x67, 0xd7, 0xd7]);
+    m.cpu_mut().set_reg(93, 128);
+    m.cpu_mut().set_reg(3, 0xffff_ffff);
+    m.cpu_mut().set_reg(0, 0x1234_5602);
+    m.mem.load(129, &[0x42]).unwrap();
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.cpu().reg(0), 0x1234_5642);
+    assert_eq!(m.run(1), Stop::Fault);
+    assert_eq!(m.cpu().reg(0), 0x1234_5642);
+    assert_eq!(machine(&[0x67, 0x8b, 0x00]).run(1), Stop::Illegal);
+}

@@ -35,6 +35,7 @@ struct Decoder {
     op: u8,
     /// 66 before the opcode: 16-bit operands, also when F2 / F3 is the mandatory prefix
     word: bool,
+    addr32: bool,
     /// the segment override (0x64 or 0x65) and, once known, its base
     segment_prefix: u8,
     segment: u64,
@@ -61,6 +62,7 @@ impl Decoder {
             rex: 0,
             op: 0,
             word: false,
+            addr32: false,
             segment_prefix: 0,
             segment: 0,
         };
@@ -70,6 +72,7 @@ impl Decoder {
         for _ in 0..14 {
             match b {
                 0x66 => d.word = true,
+                0x67 => d.addr32 = true,
                 0xf2 | 0xf3 => d.prefix = b,
                 0x64 | 0x65 => d.segment_prefix = b,
                 0x26 | 0x2e | 0x36 | 0x3e | 0xf0 => {}
@@ -86,6 +89,10 @@ impl Decoder {
         } else {
             b
         };
+        // Only these implicit-address instructions implement the override.
+        if d.addr32 && !matches!(d.op, 0xd7 | 0xe0..=0xe3) {
+            return Err(Trap::Illegal(0x67));
+        }
         Ok(d)
     }
     fn bytes<const N: usize>(&mut self, mem: &Memory) -> Result<[u8; N], Trap> {
@@ -810,6 +817,25 @@ impl Cpu for X64 {
                 let dst = d.operand(mem, &self.r, mr, 0)?;
                 self.write(mem, dst, 8, v)?;
             }
+            0x9e | 0x9f => {
+                let bits = SF | ZF | AF | PF | CF;
+                if op == 0x9e {
+                    self.r[FLAGS] = (self.r[FLAGS] & !bits) | ((self.r[0] >> 8) & bits);
+                } else {
+                    let ah = (self.r[FLAGS] & bits) | 2;
+                    self.r[0] = (self.r[0] & !0xff00) | (ah << 8);
+                }
+            }
+            0xd7 => {
+                let offset = self.r[3].wrapping_add(self.r[0] & 255);
+                let offset = if d.addr32 {
+                    offset & 0xffff_ffff
+                } else {
+                    offset
+                };
+                let byte = self.read(mem, &Operand::Addr(d.segment.wrapping_add(offset)), 1)?;
+                self.r[0] = (self.r[0] & !255) | byte;
+            }
             0x9c if !d.word => self.push(mem, self.r[FLAGS])?,
             0x9d if !d.word => {
                 let v = self.read(mem, &Operand::Addr(self.r[SP]), 8)?;
@@ -1016,6 +1042,20 @@ impl Cpu for X64 {
                     0xc3 => d.next = v,
                     0xc9 => self.r[5] = v,
                     _ => self.r[reg] = v,
+                }
+            }
+            0xe0..=0xe3 => {
+                let off = d.byte(mem)? as i8 as u64;
+                let mask = if d.addr32 { u32::MAX as u64 } else { u64::MAX };
+                let take = if op == 0xe3 {
+                    self.r[1] & mask == 0
+                } else {
+                    self.r[1] = self.r[1].wrapping_sub(1) & mask;
+                    let zero = self.r[FLAGS] & ZF != 0;
+                    self.r[1] != 0 && (op == 0xe2 || zero == (op == 0xe1))
+                };
+                if take {
+                    d.next = d.next.wrapping_add(off);
                 }
             }
             0xe8 | 0xe9 | 0xeb | 0x70..=0x7f => {
