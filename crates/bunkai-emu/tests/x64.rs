@@ -879,3 +879,71 @@ fn vex_insert_merges_from_vvvv_and_extract_preserves_vectors() {
         assert_eq!(machine(&code).run(1), Stop::Illegal);
     }
 }
+
+#[test]
+fn avx2_permute_uses_full_source_before_overwriting_indices() {
+    for op in [0x16, 0x36] {
+        let mut m = machine(&[0xc4, 0xe2, 0x75, op, 0xca]);
+        for (i, reg) in [21, 22, 54, 55].into_iter().enumerate() {
+            let n = (i * 2) as u64;
+            m.cpu_mut().set_reg(reg, n | ((n + 1) << 32));
+        }
+        m.cpu_mut().set_reg(19, 0xffff_ffff_0000_000c);
+        m.cpu_mut().set_reg(52, 0x0000_0001_0000_0002);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!(
+            [19, 20, 52, 53].map(|i| m.cpu().reg(i)),
+            [7 << 32 | 4, 0, 1 << 32 | 2, 0]
+        );
+    }
+}
+
+#[test]
+fn broadcasts_read_exactly_one_element_at_page_end() {
+    for (op, size) in [
+        (0x78, 1),
+        (0x79, 2),
+        (0x58, 4),
+        (0x59, 8),
+        (0x18, 4),
+        (0x19, 8),
+        (0x1a, 16),
+        (0x5a, 16),
+    ] {
+        let mut m = machine(&[0xc4, 0xe2, 0x7d, op, 0]);
+        let addr = 4096 - size;
+        let bytes: Vec<_> = (1..=size as u8).collect();
+        m.mem.load(addr, &bytes).unwrap();
+        m.cpu_mut().set_reg(0, addr);
+        m.set_history(1);
+        assert_eq!(m.run(1), Stop::Limit);
+        let actual: Vec<_> = [17, 18, 50, 51]
+            .into_iter()
+            .flat_map(|i| m.cpu().reg(i).to_le_bytes())
+            .collect();
+        assert_eq!(actual, bytes.repeat(32 / size as usize));
+        m.back(1);
+        assert_eq!(m.cpu().reg(50), 0);
+    }
+}
+
+#[test]
+fn register_broadcast_clears_upper_and_rejects_invalid_forms() {
+    let mut m = machine(&[0xc4, 0xe2, 0x79, 0x78, 0xc1]);
+    m.cpu_mut().set_reg(19, 0xabcd);
+    m.cpu_mut().set_reg(50, 1);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!((m.cpu().reg(17), m.cpu().reg(50)), (0xcdcdcdcdcdcdcdcd, 0));
+    for (control, op) in [
+        (0x79, 0x19),
+        (0x7d, 0x1a),
+        (0x75, 0x78),
+        (0x79, 0x36),
+        (0xfd, 0x16),
+    ] {
+        assert_eq!(
+            machine(&[0xc4, 0xe2, control, op, 0xc1]).run(1),
+            Stop::Illegal
+        );
+    }
+}
