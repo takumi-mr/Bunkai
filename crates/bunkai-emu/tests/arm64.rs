@@ -496,3 +496,65 @@ fn half_simd_integer_lanes_saturate_independently() {
     m.back(4);
     assert_eq!(m.cpu().reg(98), 0);
 }
+
+#[test]
+fn indexed_half_selects_all_eight_lanes_and_preserves_aliased_source() {
+    // FMLA V2.8H,V1.8H,V2.H[index]. Lane 0 must not change later products.
+    for index in 0..8 {
+        let word = 0x4f021022 | (index & 3) << 20 | (index >> 2) << 11;
+        let mut m = machine(&[word]);
+        for r in [35, 36] {
+            m.cpu_mut().set_reg(r, 0x4000_4000_4000_4000);
+        }
+        m.cpu_mut()
+            .set_reg(37 + index as usize / 4, 0x3c00 << ((index % 4) * 16));
+        m.set_history(1);
+        assert_eq!(m.run(1), Stop::Limit);
+        for lane in 0..8 {
+            let bits = m.cpu().reg(37 + lane / 4) >> ((lane % 4) * 16) & 65535;
+            assert_eq!(
+                bits,
+                if lane == index as usize {
+                    0x4200
+                } else {
+                    0x4000
+                }
+            );
+        }
+        m.back(1);
+        assert_eq!(
+            m.cpu().reg(37 + index as usize / 4),
+            0x3c00 << ((index % 4) * 16)
+        );
+    }
+}
+
+#[test]
+fn indexed_half_scalar_and_short_vector_clear_high_bits() {
+    for (word, lo) in [
+        (0x5f325820, 0xbc00),                // FMLS H0,H1,V2.H[7]
+        (0x5f329020, 0x4000),                // FMUL H0,H1,V2.H[3]
+        (0x0f021820, 0x4200_4200_4200_4200), // FMLA V0.4H,V1.4H,V2.H[4]
+    ] {
+        let mut m = machine(&[word]);
+        m.cpu_mut().set_reg(33, 0x3c00_3c00_3c00_3c00);
+        m.cpu_mut().set_reg(34, u64::MAX);
+        m.cpu_mut().set_reg(35, 0x4000_4000_4000_4000);
+        m.cpu_mut().set_reg(37, 0x3c00_0000_0000_0000);
+        m.cpu_mut().set_reg(38, 0x3c00_0000_0000_3c00);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!((m.cpu().reg(33), m.cpu().reg(34)), (lo, 0));
+    }
+}
+
+#[test]
+fn extended_half_multiply_zero_times_infinity_is_signed_two() {
+    for (word, result) in [(0x5e421c20, 0xc000), (0x2f129820, 0xc000_4000_4000_c000)] {
+        let mut m = machine(&[word]);
+        m.cpu_mut().set_reg(35, 0x8000_0000_0000_8000);
+        m.cpu_mut().set_reg(37, 0x7c00);
+        m.cpu_mut().set_reg(38, 0x7c00_0000);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!((m.cpu().reg(33), m.cpu().reg(98)), (result, 0));
+    }
+}

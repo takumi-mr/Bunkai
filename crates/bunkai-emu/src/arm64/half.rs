@@ -151,6 +151,41 @@ impl Arm64 {
         }
     }
 
+    pub(super) fn half_mulx(&mut self, a: u128, b: u128, width: usize) -> u128 {
+        let mut result = 0;
+        for i in (0..width).step_by(16) {
+            let (x, y) = ((a >> i) as u16, (b >> i) as u16);
+            // FMULX defines zero times infinity as a signed two.
+            let lane = match (x & 0x7fff, y & 0x7fff) {
+                (0, 0x7c00) | (0x7c00, 0) => u128::from(0x4000 | ((x ^ y) & 0x8000)),
+                _ => self.half_math(x.into(), y.into(), 16, Op::Mul),
+            };
+            result |= lane << i;
+        }
+        result
+    }
+
+    pub(super) fn half_accumulate(
+        &mut self,
+        d: usize,
+        n: usize,
+        rhs: u128,
+        width: usize,
+        subtract: bool,
+    ) -> u128 {
+        let sign = u16::from(subtract) << 15;
+        let mut result = 0;
+        for i in (0..width).step_by(16) {
+            let h = self.half_fma(
+                (self.v[n] >> i) as u16 ^ sign,
+                (rhs >> i) as u16,
+                (self.v[d] >> i) as u16,
+            );
+            result |= u128::from(h) << i;
+        }
+        result
+    }
+
     pub(super) fn half_fma(&mut self, left: u16, right: u16, addend: u16) -> u16 {
         let (x, _) = decode(left);
         let (y, _) = decode(right);
