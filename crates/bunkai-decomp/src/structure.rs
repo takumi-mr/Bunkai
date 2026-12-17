@@ -207,6 +207,8 @@ struct S<'a> {
     load_signs: HashMap<String, bool>,
     model: DataModel,
     slots: Vec<(String, String)>,
+    /// the value whose variable a value shares (a `phi` and what flows into it)
+    coalesced: HashMap<String, String>,
 }
 
 /// The `__bunkai_retN(r)` instructions that read a further result register of the call that made
@@ -451,6 +453,17 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
             hints.remove(n);
         }
     }
+    let coalesced = {
+        let can = |n: &str| {
+            !folded.contains(n)
+                && !results.contains_key(n)
+                && !slot_of.contains_key(n)
+                && !params.contains_key(n)
+        };
+        let same =
+            |a: &str, b: &str| local_ty.get(a) == local_ty.get(b) && hints.get(a) == hints.get(b);
+        crate::coalesce::coalesce(f, &cfg, &can, &same)
+    };
     let mut s = S {
         f,
         o,
@@ -483,6 +496,7 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
         load_signs,
         model,
         slots: vec![],
+        coalesced,
     };
     let body = Structurizer::new(cfg).run(&mut s, 0);
     // after `opt`, which hoists what follows an arm that jumps away
@@ -1551,6 +1565,12 @@ impl<'a> S<'a> {
     fn var(&mut self, n: &str) -> String {
         if let Some(v) = self.params.get(n).or_else(|| self.vars.get(n)) {
             return v.clone();
+        }
+        // a value that shares the variable of another
+        if let Some(first) = self.coalesced.get(n).filter(|f| *f != n).cloned() {
+            let v = self.var(&first);
+            self.vars.insert(n.to_string(), v.clone());
+            return v;
         }
         // not the name of a parameter (`v1` is a register of AArch64)
         let v = loop {

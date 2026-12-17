@@ -12,6 +12,7 @@
 pub mod ast;
 pub mod catalog;
 pub mod cfg;
+mod coalesce;
 pub mod datamodel;
 pub mod ir;
 pub mod legalize;

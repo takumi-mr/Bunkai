@@ -996,3 +996,60 @@ declare i64 @next_byte()
     assert!(!out.contains("goto"), "{out}");
     assert_eq!(out.matches("+ 1;").count(), 2, "{out}");
 }
+
+#[test]
+fn a_loop_variable_is_one_variable() {
+    // `p` and `p2` are never live together: `p = p + 1`, not `v2 = v1 + 1; v1 = v2;`
+    let out = c(r#"
+define i64 @f(ptr %s) {
+entry:
+  br label %loop
+loop:
+  %p = phi ptr [ %s, %entry ], [ %p2, %loop ]
+  %n = phi i64 [ 0, %entry ], [ %n2, %loop ]
+  %p2 = getelementptr i8, ptr %p, i64 1
+  %n2 = add i64 %n, 1
+  %c = load i8, ptr %p2
+  %z = icmp eq i8 %c, 0
+  br i1 %z, label %done, label %loop
+done:
+  ret i64 %n2
+}
+"#);
+    let copies = out
+        .lines()
+        .filter(|l| {
+            let l = l.trim();
+            l.strip_suffix(';')
+                .and_then(|l| l.split_once(" = "))
+                .is_some_and(|(a, b)| a.starts_with('v') && b.starts_with('v') && !b.contains(' '))
+        })
+        .count();
+    assert_eq!(copies, 0, "{out}");
+}
+
+#[test]
+fn a_value_read_after_the_next_one_is_made_keeps_its_variable() {
+    // `n` is read after `n2` is made: they cannot be one variable
+    let out = c(r#"
+declare void @use(i64)
+
+define void @f(i64 %k) {
+entry:
+  br label %loop
+loop:
+  %n = phi i64 [ 0, %entry ], [ %n2, %loop ]
+  %n2 = add i64 %n, 1
+  call void @use(i64 %n2)
+  call void @use(i64 %n)
+  %z = icmp eq i64 %n2, %k
+  br i1 %z, label %done, label %loop
+done:
+  ret void
+}
+"#);
+    assert!(out.contains("use(v"), "{out}");
+    let uses: Vec<&str> = out.lines().filter(|l| l.contains("use(")).collect();
+    assert_eq!(uses.len(), 2, "{out}");
+    assert_ne!(uses[0].trim(), uses[1].trim(), "{out}");
+}
