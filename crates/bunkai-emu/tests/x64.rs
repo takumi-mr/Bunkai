@@ -620,3 +620,43 @@ fn integer_simd_moves_unpacks_and_masks() {
     assert_eq!(m.cpu().pc(), 0x800);
     assert_eq!(m.cpu().reg(1), 0x3333);
 }
+
+#[test]
+fn packed_saturation_preserves_legacy_upper_and_rewinds() {
+    for (op, a, b, expected) in [
+        (0xec, 0x7f80_2001, 0x01ff_01fe, 0x7f80_21ff),
+        (0xed, 0x7fff_8000, 0x0001_ffff, 0x7fff_8000),
+        (0xe8, 0x807f_1000, 0x01ff_0101, 0x807f_0fff),
+        (0xe9, 0x8000_7fff, 0x0001_ffff, 0x8000_7fff),
+        (0xdc, 0x80fe, 0x9002, 0xffff),
+        (0xdd, 0x8000_fffe, 0x9000_0002, 0xffff_ffff),
+        (0xd8, 0x8001, 0x0102, 0x7f00),
+        (0xd9, 0x8000_0001, 0x0001_0002, 0x7fff_0000),
+    ] {
+        let mut m = machine(&[0x66, 0x0f, op, 0xc1]);
+        m.cpu_mut().set_reg(17, a);
+        m.cpu_mut().set_reg(19, b);
+        m.cpu_mut().set_reg(50, 42);
+        m.set_history(1);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!((m.cpu().reg(17), m.cpu().reg(50)), (expected, 42), "{op:x}");
+        m.back(1);
+        assert_eq!(m.cpu().reg(17), a);
+    }
+}
+
+#[test]
+fn vex_saturation_both_halves_and_memory() {
+    // VPADDUSB YMM0,YMM1,YMM2 then VPSUBUSW XMM0,XMM1,[RAX].
+    let mut m = machine(&[0xc5, 0xf5, 0xdc, 0xc2, 0xc5, 0xf1, 0xd9, 0]);
+    m.mem.load(4096, &[1; 16]).unwrap();
+    m.cpu_mut().set_reg(0, 4096);
+    m.cpu_mut().set_reg(19, 0xff00_0001);
+    m.cpu_mut().set_reg(21, 0x0101_0001);
+    m.cpu_mut().set_reg(52, 0xf0);
+    m.cpu_mut().set_reg(54, 0x20);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!((m.cpu().reg(17), m.cpu().reg(50)), (0xff01_0002, 255));
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!((m.cpu().reg(17), m.cpu().reg(50)), (0xfdff_0000, 0));
+}
