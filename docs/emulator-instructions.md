@@ -119,13 +119,15 @@
 | ビット操作 | BT、BTS、BTR、BTC、BSF、BSR、TZCNT、LZCNT、POPCNT、BSWAP | ✅ | |
 | 条件付き | Jcc（短形式・長形式）、CMOVcc、SETcc | ✅ | |
 | 分岐・呼び出し | JMP（相対・間接）、CALL（相対・間接）、RET、RET imm16 | ✅ | `REP RET` と `BND` 付きの分岐も実行する |
+| カウンタ分岐 | LOOP、LOOPE、LOOPNE、JRCXZ、JECXZ | ✅ | アドレスサイズで RCX / ECX を選ぶ |
+| テーブル参照 | XLAT | ✅ | RBX / EBX と AL を使い、FS / GS のベースも反映する |
 | スタック | PUSH、POP、PUSH imm、PUSHFQ、POPFQ、LEAVE | ✅ | 16 ビット幅のスタック操作は ❌ |
-| フラグ操作 | CLC、STC、CMC、CLD、STD | ✅ | |
+| フラグ操作 | CLC、STC、CMC、CLD、STD、LAHF、SAHF | ✅ | |
 | 文字列 | MOVS、CMPS、STOS、LODS、SCAS（`REP` / `REPE` / `REPNE`） | ✅ | REP は 1 回の実行で 1 要素を処理する |
 | アトミック | XCHG、CMPXCHG、XADD（`LOCK` 付きを含む） | ✅ | |
 | システム | SYSCALL、INT3 | ✅ | |
 | ヒント・フェンス | NOP、多バイト NOP、PREFETCH*、LFENCE、MFENCE、SFENCE | ✅ | 何もしない |
-| 未対応の整数命令 | CPUID、RDTSC、XGETBV、UD2、HLT、INT n、ENTER、LOOP / JRCXZ、LAHF / SAHF、CMPXCHG8B / 16B、XLAT、PUSHA 系、BMI1 / BMI2（ANDN、SHLX、MULX ほか）、ADX、CRC32 | ❌ | |
+| 未対応の整数命令 | CPUID、RDTSC、XGETBV、UD2、HLT、INT n、ENTER、CMPXCHG8B / 16B、PUSHA 系、BMI1 / BMI2（ANDN、SHLX、MULX ほか）、ADX、CRC32 | ❌ | |
 
 ### SSE / SSE2
 
