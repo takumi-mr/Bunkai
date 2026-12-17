@@ -307,7 +307,7 @@
 
 ## CI / リリース
 
-- [ ] 🟡 変更が影響するクレートだけ CI で実行する（[ADR-0059](docs/adr/0059-run-ci-on-the-crates-a-change-can-affect.md)、Proposed）：先に現在の各ステップの所要時間を測る。`main` では全部実行し、必須チェックは全体を判定する 1 つの job にする
+- [ ] 🟡 CI の必須チェックを `check` から `ci`（[ADR-0059](docs/adr/0059-run-ci-on-the-crates-a-change-can-affect.md)）に切り替える：ブランチ保護の設定で、PR からは変えられない。`main` の全実行を数週間見て、取りこぼしたパスを「常に全部実行」の一覧に足す。licenses ジョブは `cargo-about` のインストールが大半なのでキャッシュする
 - [ ] LLVM の opt がない Windows で bunkai-service の tests/pipeline.rs のデコンパイル準備・停止テストが失敗する。LLVM ありの Docker では 7 件とも通る。ほかのデコンパイルテストと実行条件をそろえる。
 
 - [ ] 🟡 ADR Guard / ADR Immutability（`.github/workflows/adr.yml`）を、ブランチ保護の必須チェックにする。`adr-amend` ラベルをリポジトリに作る（[ADR-0001](docs/adr/0001-record-architecture-decisions.md)。どちらも GitHub の設定）

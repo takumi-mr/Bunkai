@@ -1,6 +1,9 @@
 name: CI
 
 # Format, lint and test only. Release binaries and installers: release.yml (on tags).
+# A pull request runs what its change can affect (ADR-0059): `plan` decides with
+# tools/ci/affected.py, the jobs below follow it, and `ci` is the single required check.
+# A push to main runs everything.
 on:
   push:
     branches: [main]
@@ -11,50 +14,131 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      rust: ${{ steps.plan.outputs.rust }}
+      ui: ${{ steps.plan.outputs.ui }}
+      licenses: ${{ steps.plan.outputs.licenses }}
+      equiv: ${{ steps.plan.outputs.equiv }}
+      llvm: ${{ steps.plan.outputs.llvm }}
+      test_args: ${{ steps.plan.outputs.test_args }}
+      clippy_args: ${{ steps.plan.outputs.clippy_args }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Unit tests of the planner
+        run: python3 -m unittest discover tools/ci
+      - id: plan
+        env:
+          BASE: origin/${{ github.base_ref }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            python3 tools/ci/affected.py --base "$BASE" --github-output "$GITHUB_OUTPUT"
+          else
+            python3 tools/ci/affected.py --full --github-output "$GITHUB_OUTPUT"
+          fi
+
+  format:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
-      # the steps run the tasks in Taskfile.yml, so they can be reproduced locally
-      - uses: go-task/setup-task@v2
-        with:
-          version: 3.x
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: oven-sh/setup-bun@v2
-      - name: Format
-        run: task fmt:check
-      # the licenses of the dependencies are shipped with the binaries (ADR-0047)
+      - uses: ./.github/actions/setup
+      - run: task fmt:check
+
+  # the licenses of the dependencies are shipped with the binaries (ADR-0047)
+  licenses:
+    needs: plan
+    if: needs.plan.outputs.licenses == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
       - uses: taiki-e/install-action@cargo-about
-      - name: Third-party licenses
-        run: task licenses:check
-      # the workspace includes the Tauri app; LLVM 18 lets the decompiler tests run
-      - name: System deps
+      - run: task licenses:check
+
+  lint:
+    needs: plan
+    if: needs.plan.outputs.rust == 'true' || needs.plan.outputs.ui == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with: { system-deps: "true", cache: "true" }
+      - name: UI and generated types
+        if: needs.plan.outputs.ui == 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev \
-            libayatana-appindicator3-dev libxdo-dev gdbserver llvm-18 llvm-18-dev libpolly-18-dev \
-            gcc clang gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
-            gcc-riscv64-linux-gnu libc6-dev-riscv64-cross
-      - uses: Swatinem/rust-cache@v2
-      - name: Lint and type check
-        run: task lint
-      - name: Tests
-        run: task test
-      - name: Decompiler equivalence for AArch64
-        run: task test:equiv CC=aarch64-linux-gnu-gcc
-      - name: Decompiler equivalence for RISC-V
-        run: task test:equiv CC=riscv64-linux-gnu-gcc
-      - name: Decompiler with in-process LLVM
+          task ui
+          task api:check
+          cd app && bun run lint
+      - name: Clippy
+        if: needs.plan.outputs.rust == 'true'
         env:
-          LLVM_SYS_181_PREFIX: /usr/lib/llvm-18
+          ARGS: ${{ needs.plan.outputs.clippy_args }}
+        run: |
+          task ui
+          echo "$ARGS" | jq -r '.[]' | while read -r a; do cargo clippy $a --all-targets -- -D warnings; done
+
+  test:
+    needs: plan
+    if: needs.plan.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with: { system-deps: "true", cache: "true" }
+      - name: Tests
+        env:
+          ARGS: ${{ needs.plan.outputs.test_args }}
+        run: |
+          task ui
+          echo "$ARGS" | jq -r '.[]' | while read -r a; do cargo test $a; done
+
+  equiv:
+    needs: plan
+    if: needs.plan.outputs.equiv == 'true'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: AArch64, cc: aarch64-linux-gnu-gcc }
+          - { name: RISC-V, cc: riscv64-linux-gnu-gcc }
+    name: Decompiler equivalence for ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with: { system-deps: "true", cache: "true" }
+      - run: task test:equiv CC=${{ matrix.cc }}
+
+  llvm:
+    needs: plan
+    if: needs.plan.outputs.llvm == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      LLVM_SYS_181_PREFIX: /usr/lib/llvm-18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with: { system-deps: "true", cache: "true" }
+      - name: Decompiler with in-process LLVM
         run: task test:llvm
       # the release builds link LLVM in (ADR-0046): make sure that still links and runs
       - name: Decompiler with statically linked LLVM
-        env:
-          LLVM_SYS_181_PREFIX: /usr/lib/llvm-18
         run: cargo test -p bunkai-llvm --features llvm-static
+
+  # The one required check: a job that was skipped on purpose passes, one that failed or
+  # was cancelled does not.
+  ci:
+    if: always()
+    needs: [plan, format, licenses, lint, test, equiv, llvm]
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for r in $RESULTS; do
+            case "$r" in success|skipped) ;; *) echo "a job ended with: $r"; exit 1 ;; esac
+          done
