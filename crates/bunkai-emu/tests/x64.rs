@@ -1405,3 +1405,65 @@ fn crc32c_matches_check_string_at_each_source_width() {
         assert_eq!(m.cpu().reg(0), u64::MAX);
     }
 }
+
+#[test]
+fn bmi1_low_bits_and_defined_flags() {
+    for (control, mr, input, expected, flags) in [
+        (0x78, 0xd9, 0xffff_ffff_8000_0000, 0x80000000, 0x81),
+        (0x78, 0xd9, 0, 0, 0x40),
+        (0x78, 0xd1, 0, 0xffffffff, 0x81),
+        (0x78, 0xd1, 0x28, 15, 0),
+        (0xf8, 0xc9, 0, 0, 0x41),
+        (0xf8, 0xc9, 0x8000_0000_0000_0010, 1 << 63, 0x80),
+    ] {
+        let mut m = machine(&[0xc4, 0xe2, control, 0xf3, mr]);
+        m.cpu_mut().set_reg(1, input);
+        m.cpu_mut().set_reg(16, 0xcc1);
+        m.set_history(1);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!((m.cpu().reg(0), m.cpu().reg(16)), (expected, 0x400 | flags));
+        m.back(1);
+        assert_eq!(m.cpu().reg(16), 0xcc1);
+    }
+}
+
+#[test]
+fn bmi1_extract_clips_instead_of_wrapping() {
+    for (control, result) in [
+        (0, 0),
+        (0x0804, 0x21),
+        (0xff3f, 1),
+        (0x0140, 0),
+        (0xffff, 0),
+        (0x4000, 0x8000000000000210),
+    ] {
+        let mut m = machine(&[0xc4, 0xe2, 0xe8, 0xf7, 0xc1]);
+        m.cpu_mut().set_reg(1, 0x8000000000000210);
+        m.cpu_mut().set_reg(2, control);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!(m.cpu().reg(0), result);
+        assert_eq!(m.cpu().reg(16) & 0x841, if result == 0 { 64 } else { 0 });
+    }
+}
+
+#[test]
+fn bmi1_extended_registers_faults_and_reserved_groups() {
+    let mut m = machine(&[0xc4, 0x42, 0xb0, 0xf2, 2, 0xc4, 0xc2, 0x38, 0xf3, 0xd1]);
+    m.cpu_mut().set_reg(8, 11);
+    m.cpu_mut().set_reg(9, 0x28);
+    m.cpu_mut().set_reg(10, 4096);
+    m.cpu_mut().set_reg(16, 0x841);
+    assert_eq!(m.run(1), Stop::Fault);
+    assert_eq!((m.cpu().reg(8), m.cpu().reg(16)), (11, 0x841));
+    m.mem.load(4096, &[255; 8]).unwrap();
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.cpu().reg(8), !0x28);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.cpu().reg(8), 15);
+    for code in [
+        [0xc4, 0xe2, 0x78, 0xf3, 0xc1],
+        [0xc4, 0xe2, 0x74, 0xf2, 0xc2],
+    ] {
+        assert_eq!(machine(&code).run(1), Stop::Illegal);
+    }
+}
