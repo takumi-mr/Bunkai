@@ -67,6 +67,65 @@ pub(super) fn shift_immediate(v: u128, code: u8, kind: u8, count: u8) -> Option<
 }
 
 impl X64 {
+    pub(super) fn element_transfer(
+        &mut self,
+        mem: &mut Memory,
+        d: &mut Decoder,
+        op: u8,
+    ) -> Result<(), Trap> {
+        let size = match op {
+            0x14 | 0x20 => 1,
+            0xc4 | 0xc5 | 0x15 => 2,
+            0x16 | 0x22 if d.rex & 8 != 0 => 8,
+            _ => 4,
+        };
+        let mr = d.byte(mem)?;
+        let reg = (mr >> 3 & 7 | (d.rex & 4) << 1) as usize;
+        let rm = d.operand(mem, &self.r, mr, 1)?;
+        let imm = d.byte(mem)? as usize;
+        let bits = size * 8;
+        let lane = imm & (16 / size - 1);
+        match op {
+            // The original PEXTRW encoding places the vector source in r/m.
+            0xc5 => {
+                let Operand::Reg(src) = rm else {
+                    return Err(Trap::Illegal(op.into()));
+                };
+                self.r[reg] = pick(self.xmm[src], bits, lane) as u64;
+            }
+            0x14..=0x17 => {
+                let value = pick(self.xmm[reg], bits, lane) as u64;
+                let width = if matches!(rm, Operand::Reg(_)) {
+                    size.max(4)
+                } else {
+                    size
+                };
+                self.write(mem, rm, width, value)?;
+            }
+            0x21 => {
+                // INSERTPS selects the source only for a register operand.
+                let value = match rm {
+                    Operand::Reg(i) => pick(self.xmm[i], 32, imm >> 6),
+                    _ => self.read(mem, &rm, 4)? as u128,
+                };
+                let shift = 32 * ((imm >> 4) & 3);
+                let mut out = (self.xmm[reg] & !(vector::low(32) << shift)) | value << shift;
+                for i in 0..4 {
+                    if imm & (1 << i) != 0 {
+                        out &= !(vector::low(32) << (32 * i));
+                    }
+                }
+                self.xmm[reg] = out;
+            }
+            _ => {
+                let value = self.read(mem, &rm, size)? as u128;
+                let shift = bits * lane;
+                self.xmm[reg] = (self.xmm[reg] & !(vector::low(bits) << shift)) | value << shift;
+            }
+        }
+        Ok(())
+    }
+
     /// Whether the 0F opcode with this mandatory prefix is one of [`X64::simd`].
     pub(super) fn is_simd(code: u8, prefix: u8) -> bool {
         match code {
