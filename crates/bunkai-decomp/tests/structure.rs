@@ -1053,3 +1053,45 @@ done:
     assert_eq!(uses.len(), 2, "{out}");
     assert_ne!(uses[0].trim(), uses[1].trim(), "{out}");
 }
+
+#[test]
+fn a_select_of_a_boolean_constant_is_and_or_or() {
+    let out = c(r#"
+define i64 @f(i64 %a, i64 %b) {
+entry:
+  %x = icmp eq i64 %a, 0
+  %y = icmp eq i64 %b, 0
+  %or = select i1 %x, i1 true, i1 %y
+  %and = select i1 %x, i1 %y, i1 false
+  %both = and i1 %or, %and
+  br i1 %both, label %yes, label %no
+yes:
+  ret i64 1
+no:
+  ret i64 0
+}
+"#);
+    assert!(!out.contains('?'), "{out}");
+    assert!(out.contains("||") && out.contains("&&"), "{out}");
+}
+
+#[test]
+fn a_select_that_would_skip_a_call_stays() {
+    let out = c(r#"
+declare i1 @g()
+
+define i64 @f(i64 %a) {
+entry:
+  %x = icmp eq i64 %a, 0
+  %y = call i1 @g()
+  %or = select i1 %x, i1 true, i1 %y
+  br i1 %or, label %yes, label %no
+yes:
+  ret i64 1
+no:
+  ret i64 0
+}
+"#);
+    assert!(out.contains("g()"), "{out}");
+    assert!(!out.contains("|| g()"), "{out}");
+}
