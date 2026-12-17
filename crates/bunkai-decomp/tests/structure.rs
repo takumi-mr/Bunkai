@@ -1095,3 +1095,29 @@ no:
     assert!(out.contains("g()"), "{out}");
     assert!(!out.contains("|| g()"), "{out}");
 }
+
+#[test]
+fn a_piece_of_the_frame_read_as_one_type_is_a_variable() {
+    // `+8` is read and written as `i64`; `+16` goes to a callee, which may write
+    // anything after it, so `+24` stays in the frame
+    let out = c(r#"
+declare void @fill(ptr)
+
+define i64 @f(i64 %a) {
+entry:
+  %frame = alloca [32 x i8]
+  %p8 = getelementptr i8, ptr %frame, i64 8
+  store i64 %a, ptr %p8
+  %p16 = getelementptr i8, ptr %frame, i64 16
+  call void @fill(ptr %p16)
+  %p24 = getelementptr i8, ptr %frame, i64 24
+  %x = load i64, ptr %p24
+  %y = load i64, ptr %p8
+  %r = add i64 %x, %y
+  ret i64 %r
+}
+"#);
+    assert!(out.contains("frame_8 = a;"), "{out}");
+    assert!(!out.contains("+ 8"), "{out}");
+    assert!(out.contains("+ 0x18"), "{out}");
+}
