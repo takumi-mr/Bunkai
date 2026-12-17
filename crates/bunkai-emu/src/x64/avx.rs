@@ -170,6 +170,55 @@ impl X64 {
         Ok(())
     }
 
+    // VMASKMOVPS/PD and VPMASKMOVD/Q use the sign bit of each mask
+    // element. Disabled lanes must not touch memory or trigger watchpoints.
+    fn masked_move(
+        &mut self,
+        mem: &mut Memory,
+        d: &mut Decoder,
+        mask: usize,
+        width: usize,
+        size: usize,
+        store: bool,
+    ) -> Result<(), Trap> {
+        let mr = d.byte(mem)?;
+        if mr >= 192 {
+            return Err(Trap::Illegal(d.op.into()));
+        }
+        let reg = (mr >> 3 & 7 | (d.rex & 4) << 1) as usize;
+        let Operand::Addr(base) = d.operand(mem, &self.r, mr, 0)? else {
+            unreachable!()
+        };
+        let selectors = [self.xmm[mask], self.upper[mask]];
+        let active = |offset: usize| {
+            let sign = (offset % 16 + size) * 8 - 1;
+            selectors[offset / 16] & (1 << sign) != 0
+        };
+        let mut bytes = [0; 32];
+        if store {
+            bytes[..16].copy_from_slice(&self.xmm[reg].to_le_bytes());
+            bytes[16..].copy_from_slice(&self.upper[reg].to_le_bytes());
+            // Validate all selected destinations before the first write.
+            for offset in (0..width).step_by(size).filter(|&i| active(i)) {
+                mem.fetch(base.wrapping_add(offset as u64), &mut [0; 8][..size])?;
+            }
+        }
+        for offset in (0..width).step_by(size).filter(|&i| active(i)) {
+            let addr = base.wrapping_add(offset as u64);
+            let lane = &mut bytes[offset..offset + size];
+            if store {
+                mem.write(addr, lane)?;
+            } else {
+                mem.read(addr, lane)?;
+            }
+        }
+        if !store {
+            self.xmm[reg] = u128::from_le_bytes(bytes[..16].try_into().unwrap());
+            self.upper[reg] = u128::from_le_bytes(bytes[16..].try_into().unwrap());
+        }
+        Ok(())
+    }
+
     pub(super) fn avx(&mut self, mem: &mut Memory, d: &mut Decoder) -> Result<(), Trap> {
         let bad = Trap::Illegal(d.op as u32);
         let first = d.byte(mem)?;
@@ -190,6 +239,25 @@ impl X64 {
         let scalar = pp >= 2;
         let bits = if pp & 1 != 0 { 64 } else { 32 };
         let op = d.byte(mem)?;
+        if map == 2 && pp == 1 && matches!(op, 0x2c..=0x2f | 0x8c | 0x8e) {
+            let w = control & 128 != 0;
+            let qword = if op < 0x80 {
+                if w {
+                    return Err(bad);
+                }
+                op & 1 != 0
+            } else {
+                w
+            };
+            return self.masked_move(
+                mem,
+                d,
+                lhs,
+                if wide { 32 } else { 16 },
+                if qword { 8 } else { 4 },
+                op & 2 != 0,
+            );
+        }
         if matches!((map,op),(1,0xc4|0xc5)|(3,0x14..=0x17|0x20..=0x22)) {
             if wide || pp != 1 || (matches!(op, 0xc5 | 0x14..=0x17) && lhs != 0) {
                 return Err(bad);
