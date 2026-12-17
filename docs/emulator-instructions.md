@@ -64,13 +64,13 @@
 | PC 相対 | ADR、ADRP | ✅ | |
 | 即値の移動 | MOVZ、MOVN、MOVK（MOV の別名を含む） | ✅ | |
 | 加減算 | ADD、ADDS、SUB、SUBS（即値・シフト付きレジスタ・拡張レジスタ。CMP、CMN、NEG を含む） | ✅ | |
-| キャリー付き加減算 | ADC、ADCS、SBC、SBCS | ❌ | |
+| キャリー付き加減算 | ADC、ADCS、SBC、SBCS | ✅ | NGC、NGCS を含む |
 | 論理演算 | AND、ORR、EOR、ANDS（即値・シフト付きレジスタ）、BIC、ORN、EON、BICS（TST、MOV、MVN を含む） | ✅ | |
 | シフト（レジスタ） | LSLV、LSRV、ASRV、RORV | ✅ | |
 | ビットフィールド | SBFM、UBFM、BFM（LSL / LSR / ASR / UBFX / SBFX / SXT / UXT / BFI などの別名を含む） | ✅ | |
 | 乗算 | MADD（MUL の別名を含む） | ✅ | |
-| 乗算（その他） | MSUB、SMADDL、UMADDL、SMULH、UMULH | ❌ | |
-| 除算 | UDIV、SDIV | ❌ | |
+| 乗算（その他） | MSUB、SMADDL、SMSUBL、UMADDL、UMSUBL、SMULH、UMULH | ✅ | |
+| 除算 | UDIV、SDIV | ✅ | ゼロ除算では 0、符号付きの最小値を −1 で割ると最小値を返す |
 | ビット操作 | CLZ、CLS、RBIT、REV、REV16、REV32 | ❌ | |
 | 条件選択 | CSEL、CSINC、CSINV、CSNEG（CSET、CINC などを含む） | ✅ | |
 | 条件付き比較 | CCMP、CCMN（レジスタ・即値） | ✅ | |
