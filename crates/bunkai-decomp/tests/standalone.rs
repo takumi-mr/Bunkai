@@ -126,3 +126,55 @@ entry:
     assert!(out.contains("float g(float xmm0)"), "{out}");
     assert!(out.contains("fabs((double)xmm0)"), "{out}");
 }
+
+#[test]
+fn a_structure_two_functions_use_is_defined_once_with_the_fields_of_both() {
+    use bunkai_decomp::ast::{Field, Struct, Ty};
+    let model = DataModel::LP64;
+    let mut fs = decompile(
+        r#"
+define i64 @f() {
+  ret i64 0
+}
+
+define i64 @g() {
+  ret i64 1
+}
+"#,
+        &Options::default(),
+    )
+    .unwrap();
+    let with = |offset: u64| Struct {
+        id: 3,
+        name: "s4".into(),
+        packed: false,
+        fields: vec![Field {
+            offset,
+            bits: 64,
+            name: format!("field_{offset:x}"),
+            ty: Ty::Int(64),
+        }],
+    };
+    fs[0].structs = vec![with(8)];
+    fs[1].structs = vec![with(0)];
+    let signature = |name: &str| proto::lookup(name, &model);
+    let is_function = |name: &str| proto::lookup(name, &model).is_some();
+    let out = unit::emit(fs, &signature, &is_function, &model, TypeStyle::Fixed);
+    assert_eq!(out.matches("struct s4 {").count(), 1, "{out}");
+    let first = out.find("int64_t field_0;").expect(&out);
+    let second = out.find("int64_t field_8;").expect(&out);
+    assert!(first < second, "{out}");
+}
+
+#[test]
+fn wint_t_is_defined() {
+    let out = standalone(
+        r#"
+define i64 @f(i64 %rdi) {
+  %c = call i64 @fgetwc(i64 %rdi)
+  ret i64 %c
+}
+"#,
+    );
+    assert!(out.contains("typedef uint32_t wint_t;"), "{out}");
+}

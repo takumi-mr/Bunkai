@@ -1194,7 +1194,9 @@ impl Table {
             s.each_expr_mut(&mut |e| e.walk_mut(&mut |x| rewrite(x)));
         }
 
-        f.structs = used
+        // those of the catalog in the stack frame (`frame_structs`) stay, unless one of
+        // the table has the name
+        let mut structs: Vec<Struct> = used
             .iter()
             .map(|&k| Struct {
                 id: k,
@@ -1206,6 +1208,12 @@ impl Table {
                 fields: described[&k].values().map(|f| f.0.clone()).collect(),
             })
             .collect();
+        for s in std::mem::take(&mut f.structs) {
+            if s.id == Struct::FIXED && structs.iter().all(|t| t.name != s.name) {
+                structs.push(s);
+            }
+        }
+        f.structs = structs;
     }
 }
 
@@ -1405,9 +1413,44 @@ pub fn frame_structs(f: &mut Function, model: &DataModel) {
     for st in &mut f.body {
         st.each_expr_mut(&mut |e| e.walk_mut(&mut |x| rewrite(x)));
     }
-    for ((_, tag), name) in taken.iter().zip(&names) {
+    for ((region, tag), name) in taken.iter().zip(&names) {
         f.locals
             .push((name.clone(), Ty::Other(format!("struct {tag}"))));
+        if f.structs.iter().all(|s| s.name != *tag) {
+            f.structs.push(whole(region.def, model));
+        }
+    }
+}
+
+/// The definition of a structure of the catalog, every byte of it: a field as wide as
+/// it reaches (to the next one), as an integer of that width or as bytes.
+fn whole(def: &StructDef, model: &DataModel) -> Struct {
+    let fields = def
+        .fields
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let end = def.fields.get(i + 1).map_or(def.size, |n| n.offset);
+            let width = end.saturating_sub(d.offset);
+            let signed = field_type_of(&d.ty, model).ok().and_then(|t| t.2);
+            let ty = match (width, signed) {
+                (1 | 2 | 4 | 8, Some(false)) => Ty::UInt(width as u32 * 8),
+                (1 | 2 | 4 | 8, _) => Ty::Int(width as u32 * 8),
+                _ => Ty::Other(format!("uint8_t [{width}]")),
+            };
+            Field {
+                offset: d.offset,
+                bits: width as u32 * 8,
+                name: d.name.clone(),
+                ty,
+            }
+        })
+        .collect();
+    Struct {
+        id: Struct::FIXED,
+        name: def.name.clone(),
+        packed: false,
+        fields,
     }
 }
 
