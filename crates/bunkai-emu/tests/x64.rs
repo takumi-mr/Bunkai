@@ -739,3 +739,57 @@ fn reserved_vex_shift_forms_are_illegal() {
         assert_eq!(machine(&bytes).run(1), Stop::Illegal);
     }
 }
+
+#[test]
+fn vex_cross_lane_permutations() {
+    for (control, op, mr, imm, dest, expected) in [
+        (0x75, 0x06, 0xc2, 0x13, 0, [7, 8, 3, 4]),
+        (0x75, 0x46, 0xca, 0x82, 1, [5, 6, 0, 0]),
+        (0xfd, 0x00, 0xc1, 0x1b, 0, [4, 3, 2, 1]),
+        (0xfd, 0x01, 0xc1, 0x55, 0, [2, 2, 2, 2]),
+        (0x75, 0x18, 0xc2, 1, 0, [1, 2, 5, 6]),
+        (0x7d, 0x19, 0xca, 1, 2, [3, 4, 0, 0]),
+    ] {
+        let mut m = machine(&[0xc4, 0xe3, control, op, mr, imm]);
+        for (n, idx) in [19, 20, 52, 53, 21, 22, 54, 55].into_iter().enumerate() {
+            m.cpu_mut().set_reg(idx, n as u64 + 1);
+        }
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!(
+            [17, 18, 50, 51].map(|i| m.cpu().reg(i + dest * 2)),
+            expected
+        );
+    }
+}
+
+#[test]
+fn lane_transfers_use_exactly_16_bytes_and_rewind_stores() {
+    // Insert [RAX] into the low half, then extract the high half to [RAX].
+    let mut m = machine(&[0xc4, 0xe3, 0x75, 0x38, 8, 0, 0xc4, 0xe3, 0x7d, 0x39, 8, 1]);
+    m.mem.load(4080, &[42; 16]).unwrap();
+    m.cpu_mut().set_reg(0, 4080);
+    m.cpu_mut().set_reg(52, 123);
+    m.set_history(2);
+    assert_eq!(m.run(2), Stop::Limit);
+    assert_eq!(m.cpu().reg(19), u64::from_le_bytes([42; 8]));
+    let mut bytes = [0; 16];
+    m.mem.read(4080, &mut bytes).unwrap();
+    assert_eq!(u128::from_le_bytes(bytes), 123);
+    m.back(1);
+    m.mem.read(4080, &mut bytes).unwrap();
+    assert_eq!(bytes, [42; 16]);
+}
+
+#[test]
+fn lane_transfers_reject_reserved_widths_and_sources() {
+    for (control, op) in [
+        (0x71, 0x18),
+        (0xf5, 0x38),
+        (0x75, 0x19),
+        (0x7d, 0),
+        (0xf5, 1),
+    ] {
+        let mut m = machine(&[0xc4, 0xe3, control, op, 0xc2, 0]);
+        assert_eq!(m.run(1), Stop::Illegal);
+    }
+}
