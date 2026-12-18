@@ -1168,6 +1168,19 @@ fn as_unsigned(e: Expr, bits: u32) -> Expr {
     }
 }
 
+/// The value shifted, as wide as the shift: in C a constant is an `int`, and so is
+/// `1 << n` (wrong from `n` = 31 on, where the code shifts 64 bits).
+fn shifted(a: Expr, bits: u32, signed: bool) -> Expr {
+    match a {
+        Expr::Int(_) if bits > 32 => Expr::Cast {
+            ty: Ty::Int(bits),
+            signed,
+            e: Box::new(a),
+        },
+        a => a,
+    }
+}
+
 fn bin(op: &str, ty: &Ty, a: Expr, b: Expr) -> Expr {
     use BinOp as B;
     let bits = ty.bits();
@@ -1187,7 +1200,7 @@ fn bin(op: &str, ty: &Ty, a: Expr, b: Expr) -> Expr {
         "fmul" => Expr::bin(B::Mul, a, b),
         "udiv" => Expr::bin(B::UDiv, as_unsigned(a, bits), as_unsigned(b, bits)),
         "urem" => Expr::bin(B::URem, as_unsigned(a, bits), as_unsigned(b, bits)),
-        "shl" => Expr::bin(B::Shl, a, b),
+        "shl" => Expr::bin(B::Shl, shifted(a, bits, true), b),
         // `(x << 32) >> 32` is a sign extension of the low 32 bits
         "ashr" => match (a, &b) {
             (Expr::Bin(B::Shl, x, k), Expr::Int(n))
@@ -1199,9 +1212,9 @@ fn bin(op: &str, ty: &Ty, a: Expr, b: Expr) -> Expr {
                     e: x,
                 }
             }
-            (a, _) => Expr::bin(B::AShr, a, b),
+            (a, _) => Expr::bin(B::AShr, shifted(a, bits, true), b),
         },
-        "lshr" => Expr::bin(B::LShr, as_unsigned(a, bits), b),
+        "lshr" => Expr::bin(B::LShr, shifted(as_unsigned(a, bits), bits, false), b),
         "and" if boolean => Expr::bin(B::LAnd, a, b),
         "and" => match b {
             // register zero-extension: `(x + 0xffffffff) & 0xffffffff` is `(uint32_t)(x - 1)`
@@ -1537,26 +1550,29 @@ fn intrinsic(n: &str, args: &mut Vec<Expr>) -> String {
         .rsplit_once(".i")
         .or_else(|| rest.rsplit_once(".f"))
         .map_or((rest, ""), |(b, w)| (b, w));
+    // the C functions of `long double` (x87) end in `l`: the `double` ones would round it
+    let l = if rest.ends_with(".f80") { "l" } else { "" };
     match base {
         "bswap" => format!("__builtin_bswap{width}"),
         // the second argument only says what the optimizer may assume of zero or the minimum
+        // `ctpop_i64`: `__builtin_popcount` would count only the low 32 bits
+        "ctpop" => rest.replace('.', "_"),
         "abs" | "ctlz" | "cttz" => {
             args.truncate(1);
             rest.replace('.', "_")
         }
-        "fma" | "fmuladd" => "fma".into(),
-        "fabs" => "fabs".into(),
-        "sqrt" => "sqrt".into(),
-        "rint" => "rint".into(),
-        "floor" => "floor".into(),
-        "ceil" => "ceil".into(),
-        "trunc" => "trunc".into(),
-        "round" => "round".into(),
-        "minnum" | "minimum" => "fmin".into(),
-        "maxnum" | "maximum" => "fmax".into(),
-        "copysign" => "copysign".into(),
+        "fma" | "fmuladd" => format!("fma{l}"),
+        "fabs" => format!("fabs{l}"),
+        "sqrt" => format!("sqrt{l}"),
+        "rint" => format!("rint{l}"),
+        "floor" => format!("floor{l}"),
+        "ceil" => format!("ceil{l}"),
+        "trunc" => format!("trunc{l}"),
+        "round" => format!("round{l}"),
+        "minnum" | "minimum" => format!("fmin{l}"),
+        "maxnum" | "maximum" => format!("fmax{l}"),
+        "copysign" => format!("copysign{l}"),
         "bitreverse" => "__builtin_bitreverse".into(),
-        "ctpop" => "__builtin_popcount".into(),
         "fshl" | "fshr" if args.len() == 3 && args[0] == args[1] => {
             args.remove(1);
             format!(

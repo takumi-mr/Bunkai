@@ -178,3 +178,30 @@ define i64 @f(i64 %rdi) {
     );
     assert!(out.contains("typedef uint32_t wint_t;"), "{out}");
 }
+
+#[test]
+fn operations_keep_the_width_they_have_in_the_code() {
+    let out = standalone(
+        r#"
+define i64 @f(i64 %a, i64 %n, x86_fp80 %x) {
+  %bit = shl i64 1, %n
+  %mask = lshr i64 74, %n
+  %count = call i64 @llvm.ctpop.i64(i64 %a)
+  %t = call x86_fp80 @llvm.trunc.f80(x86_fp80 %x)
+  %i = fptosi x86_fp80 %t to i64
+  %s1 = add i64 %bit, %mask
+  %s2 = add i64 %s1, %count
+  %s3 = add i64 %s2, %i
+  ret i64 %s3
+}
+declare i64 @llvm.ctpop.i64(i64)
+declare x86_fp80 @llvm.trunc.f80(x86_fp80)
+"#,
+    );
+    // `1 << n` and `0x4a >> n` would shift an `int`
+    assert!(out.contains("(int64_t)1 << n"), "{out}");
+    assert!(out.contains("(uint64_t)0x4a >> n"), "{out}");
+    // `__builtin_popcount` counts 32 bits, `trunc` rounds to a `double`
+    assert!(out.contains("ctpop_i64(a)"), "{out}");
+    assert!(out.contains("truncl(x)"), "{out}");
+}
