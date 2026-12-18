@@ -56,6 +56,8 @@ struct Step {
     transfer: Transfer,
     /// the function of the binary control goes to; `None` for imports and pointers
     target: Option<u64>,
+    /// the argument registers a callee of unknown arity may take here (see [`arguments_set`])
+    upto: Set,
 }
 
 impl Step {
@@ -67,6 +69,7 @@ impl Step {
             kills: 0,
             transfer: Transfer::None,
             target: None,
+            upto: 0,
         }
     }
 }
@@ -83,6 +86,10 @@ struct Summary {
     writes: Set,
     /// registers whose value on entry it uses
     inputs: Set,
+    /// registers it may use besides: the argument registers of a callee of unknown arity, which
+    /// a caller keeps across an earlier call but does not count as its own inputs (so that they do
+    /// not spread to the callers of every function that calls through a pointer)
+    maybe: Set,
     /// registers it writes on every way to its return
     must: Set,
 }
@@ -100,12 +107,20 @@ struct Convention {
     imports: fn(&str) -> Option<FloatSig>,
     /// see [`Abi::positional`]
     positional: bool,
+    /// the integer argument registers, in order
+    ints: [Set; 16],
+    /// whether a call keeps alive what its callee may read (see [`Summary::maybe`])
+    maybe: bool,
 }
 
 impl Convention {
     fn new(abi: &Abi, result: usize) -> Self {
         let set = |regs: &[usize]| regs.iter().fold(0, |s, &r| s | bit(r));
         let floats = set(&abi.float_args);
+        let mut ints = [0; 16];
+        for (slot, &r) in ints.iter_mut().zip(&abi.args) {
+            *slot = bit(r);
+        }
         Convention {
             args: set(&abi.args) | floats,
             clobbered: set(&abi.clobbered),
@@ -113,7 +128,14 @@ impl Convention {
             floats,
             imports: abi.import_floats,
             positional: abi.positional(),
+            ints,
+            maybe: false,
         }
+    }
+
+    /// All integer argument registers: what a call to a function of unknown arity may read.
+    fn all_ints(&self) -> Set {
+        self.ints.iter().fold(0, |s, r| s | r)
     }
 
     /// The `k`th floating-point argument register.
@@ -138,13 +160,16 @@ struct Summaries {
 }
 
 impl Summaries {
-    /// Imports, thunks and pointers may change everything the convention allows.
+    /// Imports, thunks and pointers may change everything the convention allows, and may take as
+    /// many integer arguments as there are registers for them: a value the caller keeps in an
+    /// argument register across an earlier call may be one of them.
     fn of(&self, target: Option<u64>, c: Convention) -> Summary {
         target
             .and_then(|t| self.of.get(&t).copied())
             .unwrap_or(Summary {
                 writes: c.clobbered,
                 inputs: 0,
+                maybe: c.all_ints(),
                 must: 0,
             })
     }
@@ -155,6 +180,17 @@ impl Summaries {
             c.result | c.float_result()
         } else {
             c.result
+        }
+    }
+}
+
+impl Summary {
+    /// The registers a call at `s` keeps alive for the callee.
+    fn reads(&self, s: &Step, c: Convention) -> Set {
+        if c.maybe {
+            self.inputs | self.maybe & s.upto
+        } else {
+            self.inputs
         }
     }
 }
@@ -696,7 +732,9 @@ fn import_slot(prog: &Program, i: &Insn) -> Option<u64> {
 }
 
 /// What a call to an imported function does, by the address it is called at (its PLT stub or its
-/// import table slot), for the ones whose floating-point signature the catalog knows (`sqrt`).
+/// import table slot), for the ones whose prototype the catalog knows (`sqrt`, `strcpy`): it reads
+/// the registers of its parameters, and of a variadic one (`printf`) all integer argument
+/// registers.
 fn import_summaries(prog: &Program, c: Convention) -> Vec<(u64, Summary, bool)> {
     let thunks = prog
         .functions
@@ -710,16 +748,28 @@ fn import_summaries(prog: &Program, c: Convention) -> Vec<(u64, Summary, bool)> 
         .chain(slots)
         .filter_map(|(a, name)| {
             let sig = (c.imports)(name.split('@').next().unwrap_or(name))?;
+            // the integer parameters take the next integer register, or that of their position
+            let ints = sig.params.iter().enumerate().filter(|(_, t)| t.is_none());
+            let ints = ints.enumerate().fold(0, |s, (n, (k, _))| {
+                s | c
+                    .ints
+                    .get(if c.positional { k } else { n })
+                    .copied()
+                    .unwrap_or(0)
+            });
             let sig = crate::abi::by_register(sig, c.positional, c.floats.count_ones() as usize);
-            let inputs = if sig.variadic {
-                0
-            } else {
-                sig.floats().fold(0, |s, (k, _)| s | c.float_reg(k))
-            };
+            let inputs = ints
+                | if sig.variadic {
+                    0
+                } else {
+                    sig.floats().fold(0, |s, (k, _)| s | c.float_reg(k))
+                };
             let returns = sig.result.is_some();
             let summary = Summary {
                 writes: c.clobbered,
                 inputs,
+                // and what a variadic one takes beyond its parameters
+                maybe: if sig.variadic { c.all_ints() } else { 0 },
                 must: if returns { c.float_result() } else { 0 },
             };
             Some((a, summary, returns))
@@ -745,13 +795,13 @@ fn before(
             let g = summaries.of(s.target, c);
             after(s, live & !g.writes);
             live &= !(g.writes | c.result);
-            live |= g.inputs & c.args;
+            live |= g.reads(s, c) & c.args;
         }
         Transfer::Tail | Transfer::Branch => {
             let g = summaries.of(s.target, c);
             after(s, exit & !g.writes);
             // the caller gets what the other function does not change
-            let through = (g.inputs & c.args) | (exit & !g.writes);
+            let through = (g.reads(s, c) & c.args) | (exit & !g.writes);
             if s.transfer == Transfer::Tail {
                 live = through;
             } else {
@@ -799,12 +849,10 @@ fn summarize(prog: &Program, c: Convention) -> Summaries {
         of: HashMap::new(),
         float_results: HashSet::new(),
     };
-    if c.floats != 0 {
-        for (a, summary, returns) in import_summaries(prog, c) {
-            summaries.of.insert(a, summary);
-            if returns {
-                summaries.float_results.insert(a);
-            }
+    for (a, summary, returns) in import_summaries(prog, c) {
+        summaries.of.insert(a, summary);
+        if returns && c.floats != 0 {
+            summaries.float_results.insert(a);
         }
     }
     for (&addr, f) in &prog.functions {
@@ -829,8 +877,7 @@ fn summarize(prog: &Program, c: Convention) -> Summaries {
             addr,
             Summary {
                 writes: writes & c.clobbered,
-                inputs: 0,
-                must: 0,
+                ..Default::default()
             },
         );
         code.insert(addr, blocks);
@@ -1452,6 +1499,57 @@ fn precision(m: &str, src: bool) -> Option<&'static str> {
     of(m.get(m.len().saturating_sub(2)..)?)
 }
 
+/// For each call and jump to another function, the integer argument registers up to the last one
+/// that holds a value the function set (and not the address it calls): the arguments a callee of
+/// unknown arity may take. The arguments take the registers in order, so one set for the call
+/// means the ones before it carry arguments too, while a register that still holds what the
+/// function got on entry, past the last one set, is most likely no argument.
+fn arguments_set(blocks: &mut [Block], summaries: &Summaries, c: Convention) {
+    let ints = c.all_ints();
+    let mut preds: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (k, b) in blocks.iter().enumerate() {
+        for &t in &b.succs {
+            preds.entry(t).or_default().push(k);
+        }
+    }
+    // the argument registers that may hold a value the function set, at the end of each block
+    let mut out = vec![0 as Set; blocks.len()];
+    let start = |k: usize, out: &[Set]| {
+        let preds = preds.get(&blocks[k].start).into_iter().flatten();
+        preds.fold(0, |a, &p| a | out[p])
+    };
+    let set_by = |s: &Step, set: Set| match s.transfer {
+        Transfer::None => set | s.writes & ints,
+        _ => set & !summaries.of(s.target, c).writes,
+    };
+    loop {
+        let mut changed = false;
+        for (k, b) in blocks.iter().enumerate() {
+            let end = b.steps.iter().fold(start(k, &out), |set, s| set_by(s, set));
+            if end != out[k] {
+                out[k] = end;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let starts: Vec<Set> = (0..blocks.len()).map(|k| start(k, &out)).collect();
+    for (b, mut set) in blocks.iter_mut().zip(starts) {
+        for s in &mut b.steps {
+            if s.transfer != Transfer::None {
+                let given = set & !s.reads;
+                s.upto = match c.ints.iter().rposition(|&r| r & given != 0) {
+                    Some(last) => c.ints[..=last].iter().fold(0, |a, r| a | r),
+                    None => 0,
+                };
+            }
+            set = set_by(s, set);
+        }
+    }
+}
+
 /// The registers each call (or jump to another function) in `f` leaves as they were
 /// and that are used afterwards, by the address of the instruction. `result` is the
 /// register values are returned in.
@@ -1463,7 +1561,9 @@ pub(crate) fn kept(prog: &Program, f: &Function, abi: &Abi, result: usize) -> Ha
     }
     let c = Convention::new(abi, result);
     let summaries = shared(prog, abi, c);
-    let blocks = blocks_of(prog, f);
+    let c = Convention { maybe: true, ..c };
+    let mut blocks = blocks_of(prog, f);
+    arguments_set(&mut blocks, &summaries, c);
     let exit = summaries.exit(f.addr, c);
     let entry = liveness(&blocks, exit, &summaries, c);
     for b in &blocks {

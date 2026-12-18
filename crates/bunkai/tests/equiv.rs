@@ -173,6 +173,18 @@ const CASES: &[(&str, &str)] = &[
         "ld_trunc",
         r#"long a = rnd(), b = rnd(); CHECK(name, ld_trunc(a, b), D(ld_trunc)(a, b));"#,
     ),
+    (
+        "kept_for_import",
+        r#"memset(s1, 0, sizeof s1); memset(s2, 0, sizeof s2); CHECK(name, kept_for_import(s1, "kept"), D(kept_for_import)(s2, "kept")); CHECK(name, memcmp(s1, s2, sizeof s1), 0);"#,
+    ),
+    (
+        "kept_for_unknown",
+        r#"for (int k = 0; k < 8; k++) s1[k] = s2[k] = (char)rnd(); long n = rnd(); CHECK(name, kept_for_unknown((void *)s1, n), D(kept_for_unknown)(s2, n)); CHECK(name, memcmp(s1, s2, 8), 0);"#,
+    ),
+    (
+        "kept_for_pointer",
+        r#"long a = rnd(); CHECK(name, kept_for_pointer(a, scale), D(kept_for_pointer)(a, scale));"#,
+    ),
 ];
 
 /// Cases that every compiler and optimization level must lift and compare.

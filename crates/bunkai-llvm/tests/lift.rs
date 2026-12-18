@@ -725,6 +725,57 @@ fn aarch64_keeps_an_argument_across_a_call_that_leaves_it_alone() {
     assert!(lost.contains(&"x2".to_string()), "{lost:?}");
 }
 
+/// The catalog of prototypes, for [`lost_before_an_import`].
+fn int_imports(name: &str) -> Option<bunkai_llvm::FloatSig> {
+    let params = match name {
+        "strcpy" => vec![None, None],
+        "abort" => vec![],
+        _ => return None,
+    };
+    Some(bunkai_llvm::FloatSig {
+        params,
+        ..Default::default()
+    })
+}
+
+/// The registers the first call leaves unknown in `mov esi, 3; call first; call name; ret`, where
+/// `first` (`xor eax, eax; ret`) leaves esi alone and `name` is an import.
+fn lost_before_an_import(name: &str) -> Vec<String> {
+    let mut p = raw(&[
+        0xbe, 3, 0, 0, 0, 0xe8, 6, 0, 0, 0, 0xe8, 4, 0, 0, 0, 0xc3, 0x31, 0xc0, 0xc3, 0xc3,
+    ]);
+    p.functions.get_mut(&0x1013).unwrap().thunk_of = Some(name.into());
+    p.labels.insert(0x1013, name.into());
+    let abi = bunkai_llvm::Abi {
+        import_floats: int_imports,
+        ..bunkai_llvm::Abi::sysv()
+    };
+    let ir = bunkai_llvm::lift_abi(&p, &p.functions[&0x1000], false, &abi)
+        .unwrap()
+        .ir;
+    ir.lines()
+        .skip_while(|l| !l.contains("= call i64 @\""))
+        .skip(1)
+        .map_while(|l| l.trim().strip_prefix("store i64 undef, ptr %"))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn an_argument_kept_across_a_call_reaches_an_import() {
+    // strcpy takes rdi and rsi
+    let lost = lost_before_an_import("strcpy");
+    assert!(!lost.contains(&"rsi".to_string()), "{lost:?}");
+    assert!(lost.contains(&"rdx".to_string()), "{lost:?}");
+    // abort takes nothing
+    assert!(lost_before_an_import("abort").contains(&"rsi".to_string()));
+    // an import of unknown arity may take the registers up to the last one the caller set
+    let lost = lost_before_an_import("mystery");
+    assert!(!lost.contains(&"rsi".to_string()), "{lost:?}");
+    assert!(!lost.contains(&"rdi".to_string()), "{lost:?}");
+    assert!(lost.contains(&"rdx".to_string()), "{lost:?}");
+}
+
 #[test]
 fn a_value_stays_in_rax_across_a_call_that_does_not_write_it() {
     if !llvm() {
