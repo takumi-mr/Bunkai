@@ -1808,6 +1808,41 @@ fn a_data_object_read_with_another_width_stays_a_byte() {
 }
 
 #[test]
+fn a_global_reached_through_its_address_has_a_width_without_symbols() {
+    // stripped position-independent code: the register `lea` sets is followed into the
+    // blocks after it
+    let code = [
+        0x48, 0x8d, 0x05, 0xf9, 0x0f, 0x00, 0x00, // lea rax, [rip + 0xff9] (0x2000)
+        0x85, 0xff, // test edi, edi
+        0x74, 0x03, // je 0x100e
+        0x8b, 0x00, // mov eax, [rax]
+        0xc3, // ret
+        0xc7, 0x00, 0x01, 0x00, 0x00, 0x00, // mov dword ptr [rax], 1
+        0x31, 0xc0, // xor eax, eax
+        0xc3, // ret
+    ];
+    let p = raw(&code);
+    let ir = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap().ir;
+    assert!(ir.contains("external global i32, align 4"), "{ir}");
+}
+
+#[test]
+fn a_global_whose_address_is_passed_on_stays_a_byte() {
+    let code = [
+        0x48, 0x8d, 0x3d, 0xf9, 0x0f, 0x00, 0x00, // lea rdi, [rip + 0xff9] (0x2000)
+        0x8b, 0x07, // mov eax, [rdi]
+        0xe8, 0x02, 0x00, 0x00, 0x00, // call 0x1010: it may read it another way
+        0xc3, // ret
+        0xcc, //
+        0xc3, // 0x1010: ret
+    ];
+    let p = raw(&code);
+    let ir = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap().ir;
+    assert!(!ir.contains("external global i32"), "{ir}");
+    assert!(!ir.contains("external global i8, align"), "{ir}");
+}
+
+#[test]
 fn a_jump_through_a_pointer_once_the_frame_is_gone_is_a_tail_call() {
     let code = [
         0x48, 0x8b, 0x47, 0x08, // mov rax, [rdi + 8]
