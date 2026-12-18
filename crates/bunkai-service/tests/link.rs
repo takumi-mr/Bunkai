@@ -86,3 +86,40 @@ fn a_list_of_files_finds_libraries_without_case() {
     assert_eq!(links.len(), 2);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+fn check_chain(root: &str, import: &str, target: &str, export: &str) {
+    let dir = Path::new(SAMPLES).join("link");
+    let load = |name: &str| {
+        let path = dir.join(name);
+        bunkai_core::Binary::load(
+            &path.to_string_lossy(),
+            std::fs::read(&path).unwrap(),
+            &Default::default(),
+        )
+        .unwrap()
+    };
+    let bin = load(root);
+    let slot = bin.imports.iter().find(|i| i.name == import).unwrap().slot;
+    let links = link(&bin, &Libraries::beside(&dir.join(root)));
+    let hit = &links[&slot];
+    assert_eq!(Path::new(&hit.file), dir.join(target));
+    let leaf = load(target);
+    let symbol = leaf.exports.iter().find(|e| e.name == export).unwrap();
+    assert!(symbol.forwarder.is_none());
+    assert_eq!(hit.addr, symbol.addr);
+}
+
+#[test]
+fn pe_follows_a_renamed_forwarder() {
+    check_chain("root.dll", "answer", "leaf.dll", "leaf");
+}
+
+#[test]
+fn elf_inherits_the_roots_rpath_for_an_indirect_dependency() {
+    check_chain("libroot.so", "leaf", "second/libleaf.so", "leaf");
+}
+
+#[test]
+fn macho_follows_a_reexport_through_the_roots_rpaths() {
+    check_chain("libroot.dylib", "_leaf", "second/libleaf.dylib", "_leaf");
+}
