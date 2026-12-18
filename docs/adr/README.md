@@ -82,3 +82,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0060](0060-unpack-packed-binaries-before-analysis.md) | Unpack packed binaries before analysis | Proposed |
 | [0061](0061-deobfuscate-script-sources-before-analysis.md) | Deobfuscate script sources before analysis | Proposed |
 | [0062](0062-decompile-unresolved-indirect-jumps-with-their-observed-targets.md) | Decompile unresolved indirect jumps with their observed targets, keeping the unknown case | Accepted |
+| [0063](0063-python-scripting.md) | Expose analysis through PyO3 and run GUI Python in a worker | Accepted |

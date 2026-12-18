@@ -88,6 +88,10 @@ def frontend() -> str:
             lic = lic.get("type", "UNKNOWN")
         files = sorted(f for f in Path(meta["dir"]).iterdir() if re.match(r"(?i)(licen[sc]e|copying)", f.name))
         text = files[0].read_text("utf-8", errors="replace").strip() if files else ""
+        # The Pyodide npm archive omits the license files of both runtimes.
+        if meta["name"] == "pyodide":
+            text = (Path(__file__).parent / "pyodide.txt").read_text("utf-8").strip()
+            lic = "Pyodide and CPython"
         if not text:
             sys.exit(f"{meta['name']}: no license file found (license: {lic})")
         groups.setdefault((lic, text), []).append(f"{meta['name']} {meta['version']}")

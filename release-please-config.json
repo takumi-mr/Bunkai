@@ -47,6 +47,10 @@
         {
           "type": "generic",
           "path": "crates/bunkai-py/Cargo.toml"
+          },
+          {
+            "type": "generic",
+            "path": "crates/bunkai-python/Cargo.toml"
         },
         {
           "type": "generic",
