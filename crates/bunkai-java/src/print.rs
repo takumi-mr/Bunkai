@@ -368,7 +368,7 @@ pub(crate) fn lambda(
             let mut mentions = matches!(s, Stmt::Assign(v, _) if v == n);
             s.walk(&mut |x| {
                 x.each_expr_shallow(&mut |e| {
-                    e.walk(&mut |y| mentions |= matches!(y, Expr::Var(v) if v == n))
+                    e.walk(&mut |y| mentions |= matches!(y, Expr::Var(v) if v == n));
                 });
                 mentions |= x.defines().any(|v| v == n);
             });
@@ -388,7 +388,7 @@ pub(crate) fn lambda(
     for (k, s) in body.into_iter().enumerate() {
         match (s, locals.iter().zip(&first).find(|(_, at)| **at == Some(k))) {
             (Stmt::Assign(n, e), Some(((_, t), _))) => {
-                p.line(0, &format!("{} {n} = {};", t.c(true), expr(e, 0)), None)
+                p.line(0, &format!("{} {n} = {};", t.c(true), expr(e, 0)), None);
             }
             _ => p.stmt(s, 0),
         }

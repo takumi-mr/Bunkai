@@ -77,7 +77,7 @@ fn check_fib(name: &str, arch: &str, arg: usize, link: usize) {
 }
 #[test]
 fn rv64_fib() {
-    check_fib("hello_rv64", "riscv64", 10, 1)
+    check_fib("hello_rv64", "riscv64", 10, 1);
 }
 
 fn check_usage(name: &str, arch: &str, arg: usize) {
@@ -94,16 +94,16 @@ fn check_usage(name: &str, arch: &str, arg: usize) {
 
 #[test]
 fn rv64_main() {
-    check_usage("hello_rv64", "riscv64", 10)
+    check_usage("hello_rv64", "riscv64", 10);
 }
 
 #[test]
 fn arm64_fib() {
-    check_fib("hello_arm64", "arm64", 0, 30)
+    check_fib("hello_arm64", "arm64", 0, 30);
 }
 #[test]
 fn arm64_main() {
-    check_usage("hello_arm64", "arm64", 0)
+    check_usage("hello_arm64", "arm64", 0);
 }
 
 #[test]

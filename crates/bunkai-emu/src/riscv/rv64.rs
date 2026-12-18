@@ -110,14 +110,14 @@ impl Cpu for Rv64 {
     }
     fn set_reg(&mut self, i: usize, v: u64) {
         if (1..32).contains(&i) {
-            self.x[i] = v
+            self.x[i] = v;
         }
     }
     fn pc(&self) -> u64 {
         self.pc
     }
     fn set_pc(&mut self, pc: u64) {
-        self.pc = pc
+        self.pc = pc;
     }
     fn reset(&mut self, pc: u64, sp: u64) {
         self.x = [0; 32];

@@ -446,7 +446,7 @@ impl X64 {
         if op == 0x77 && lhs == 0 && pp == 0 {
             self.upper.fill(0);
             if wide {
-                self.xmm.fill(0)
+                self.xmm.fill(0);
             }
             return Ok(());
         }

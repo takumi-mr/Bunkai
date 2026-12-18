@@ -256,7 +256,7 @@ impl Progress {
 
     pub fn progress(&self, id: &str, done: u64, total: u64) {
         self.with_node(id, |n| {
-            n.info.progress = Some(PipelineProgress { done, total })
+            n.info.progress = Some(PipelineProgress { done, total });
         });
     }
 

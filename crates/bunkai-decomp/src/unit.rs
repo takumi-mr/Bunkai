@@ -206,8 +206,8 @@ pub fn emit(
                             named.insert(crate::ast::global_name(g));
                         }
                         _ => {}
-                    })
-                })
+                    });
+                });
             });
         }
     }

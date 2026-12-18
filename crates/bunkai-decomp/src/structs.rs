@@ -145,7 +145,7 @@ impl Uses {
         for x in found {
             match &x {
                 Expr::Deref { ty, signed, ptr } => {
-                    self.access(ptr, access_width(ty, pointer), Some(*signed))
+                    self.access(ptr, access_width(ty, pointer), Some(*signed));
                 }
                 Expr::Bin(op, a, b) => {
                     let constant_offset = matches!(op, BinOp::Add | BinOp::Sub)
@@ -286,7 +286,7 @@ pub fn facts(f: &Function, pointer: u32) -> Facts {
                         }
                     }
                 }
-            })
+            });
         });
     }
     for s in &statements {
@@ -350,7 +350,7 @@ pub fn facts(f: &Function, pointer: u32) -> Facts {
                         }
                     }
                 }
-            })
+            });
         });
         match s {
             Stmt::Assign(v, e) => {
@@ -1343,7 +1343,7 @@ pub fn frame_structs(f: &mut Function, model: &DataModel) {
                     }
                 }
                 _ => {}
-            })
+            });
         });
     }
     // an address that nothing above explains (a store, `memset`, a copy) may write
@@ -1358,7 +1358,7 @@ pub fn frame_structs(f: &mut Function, model: &DataModel) {
                     // its parts (`frame` in `frame + 0x78`) are the same address
                     cover(e, &mut covered);
                 }
-            })
+            });
         });
     }
     // two different structures for one address, or regions that overlap: none is known

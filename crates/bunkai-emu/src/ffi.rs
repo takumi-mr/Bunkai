@@ -137,7 +137,7 @@ pub extern "C" fn emu_goal(h: u32, kind: u32, addr: u64) {
             2 => Goal::Out,
             3 => Goal::To(addr),
             _ => Goal::None,
-        })
+        });
     });
 }
 
@@ -162,7 +162,7 @@ pub extern "C" fn emu_pc(h: u32) -> u64 {
 pub extern "C" fn emu_set_pc(h: u32, pc: u64) {
     with(h, |m, _| {
         m.clear_history();
-        m.cpu_mut().set_pc(pc)
+        m.cpu_mut().set_pc(pc);
     });
 }
 
@@ -204,7 +204,7 @@ pub extern "C" fn emu_reg(h: u32, index: u32) -> u64 {
 pub extern "C" fn emu_set_reg(h: u32, index: u32, value: u64) {
     with(h, |m, _| {
         m.clear_history();
-        m.cpu_mut().set_reg(index as usize, value)
+        m.cpu_mut().set_reg(index as usize, value);
     });
 }
 
@@ -251,7 +251,7 @@ pub extern "C" fn emu_watch(h: u32, addr: u64, len: u64, mode: u32) {
             len,
             read: mode & 1 != 0,
             write: mode & 2 != 0,
-        })
+        });
     });
 }
 

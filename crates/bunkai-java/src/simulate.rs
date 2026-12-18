@@ -895,10 +895,10 @@ impl Sim<'_> {
                 let slot = short(2)?;
                 match byte(1)? {
                     b @ 0x15..=0x19 => {
-                        self.load(slot, ['I', 'J', 'F', 'D', 'A'][usize::from(b - 0x15)])
+                        self.load(slot, ['I', 'J', 'F', 'D', 'A'][usize::from(b - 0x15)]);
                     }
                     b @ 0x36..=0x3a => {
-                        self.store(slot, ['I', 'J', 'F', 'D', 'A'][usize::from(b - 0x36)])?
+                        self.store(slot, ['I', 'J', 'F', 'D', 'A'][usize::from(b - 0x36)])?;
                     }
                     _ => return Err(bad("wide")),
                 }
@@ -1100,17 +1100,17 @@ impl Sim<'_> {
                     saved.push(Stmt::Assign(t.clone(), Expr::Var(v.clone())));
                     *v = t;
                 }
-            })
+            });
         };
         for (_, value) in &mut copies {
             keep(value, &mut self.vars, &mut self.stack_vars);
         }
         match exit {
             Exit::End(Stmt::Return(Some(e)) | Stmt::Throw(e)) => {
-                keep(e, &mut self.vars, &mut self.stack_vars)
+                keep(e, &mut self.vars, &mut self.stack_vars);
             }
             Exit::Branch { cond: e, .. } | Exit::Switch { value: e, .. } => {
-                keep(e, &mut self.vars, &mut self.stack_vars)
+                keep(e, &mut self.vars, &mut self.stack_vars);
             }
             _ => {}
         }

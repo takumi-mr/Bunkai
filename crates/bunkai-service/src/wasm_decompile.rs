@@ -166,7 +166,7 @@ impl Blocks {
                                 if let Expr::Var(v) = x {
                                     edge_reads.insert(v.clone());
                                 }
-                            })
+                            });
                         });
                     }
                 }
@@ -216,7 +216,7 @@ impl Blocks {
                     if let Expr::Var(v) = x {
                         names.insert(v.clone());
                     }
-                })
+                });
             });
             names.extend(s.defines().cloned());
         };
@@ -225,7 +225,7 @@ impl Blocks {
         for (_, exit) in &self.exits {
             match exit {
                 Exit::Branch { cond: e, .. } | Exit::Switch { value: e, .. } => {
-                    add(&Stmt::Expr(e.clone()))
+                    add(&Stmt::Expr(e.clone()));
                 }
                 Exit::End(s) => add(s),
                 _ => {}

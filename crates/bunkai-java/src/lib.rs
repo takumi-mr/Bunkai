@@ -265,7 +265,7 @@ fn finish(
                     if let ast::Expr::Var(v) = y {
                         used.insert(v.clone());
                     }
-                })
+                });
             });
         });
     }
@@ -383,7 +383,7 @@ fn mentions(body: &[ast::Stmt], v: &str) -> usize {
         s.walk(&mut |x| {
             n += x.defines().filter(|d| *d == v).count();
             x.each_expr_shallow(&mut |e| {
-                e.walk(&mut |y| n += usize::from(matches!(y, ast::Expr::Var(a) if a == v)))
+                e.walk(&mut |y| n += usize::from(matches!(y, ast::Expr::Var(a) if a == v)));
             });
         });
     }
@@ -456,7 +456,7 @@ fn name_catches(body: &mut [ast::Stmt]) -> HashSet<String> {
                                 if matches!(x, Expr::Name(n) if n == "exception") {
                                     *x = Expr::Name(var.clone());
                                 }
-                            })
+                            });
                         });
                     }
                 }
@@ -520,7 +520,7 @@ fn count_reads(body: &[ast::Stmt]) -> HashMap<String, usize> {
                     if let ast::Expr::Var(v) = y {
                         *reads.entry(v.clone()).or_default() += 1;
                     }
-                })
+                });
             });
         });
     }
@@ -613,7 +613,7 @@ fn fold_conditionals(
                 } else if matches!(x, Expr::Var(n) if *n == v) {
                     *x = value.clone();
                 }
-            })
+            });
         });
         body.remove(i);
     }

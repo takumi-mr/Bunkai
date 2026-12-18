@@ -80,7 +80,7 @@ fn load(path: &str, data: &[u8]) -> wasmparser::Result<Binary> {
                 }
             }
             Payload::FunctionSection(reader) => {
-                definitions = reader.into_iter().collect::<Result<_, _>>()?
+                definitions = reader.into_iter().collect::<Result<_, _>>()?;
             }
             Payload::TableSection(reader) => {
                 for table in reader {
@@ -124,7 +124,7 @@ fn load(path: &str, data: &[u8]) -> wasmparser::Result<Binary> {
                 }
             }
             Payload::ExportSection(reader) => {
-                exports = reader.into_iter().collect::<Result<_, _>>()?
+                exports = reader.into_iter().collect::<Result<_, _>>()?;
             }
             Payload::StartSection { func, .. } => start = Some(func),
             Payload::ElementSection(reader) => {

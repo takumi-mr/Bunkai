@@ -208,7 +208,7 @@ impl Deps<'_> {
                 for e in edges {
                     match &e.target {
                         Target::Func(g) => {
-                            self.internal(e, *g, &arg_labels, site, &mut result, &mut flows)
+                            self.internal(e, *g, &arg_labels, site, &mut result, &mut flows);
                         }
                         Target::External(name) => self.external(
                             name,

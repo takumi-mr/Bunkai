@@ -120,7 +120,7 @@ impl X64 {
             1u64 << (int_size * 8 - 1)
         } else {
             if rounded != value {
-                self.mxcsr |= 32
+                self.mxcsr |= 32;
             }
             rounded as i64 as u64
         }

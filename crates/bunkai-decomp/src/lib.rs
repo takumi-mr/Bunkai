@@ -71,7 +71,7 @@ pub fn undefined_vars(f: &ast::Function) -> Vec<String> {
                     if let Expr::Var(v) = y {
                         read.insert(v.clone());
                     }
-                })
+                });
             });
         });
     }

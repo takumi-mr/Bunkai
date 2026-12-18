@@ -2396,7 +2396,7 @@ mod datamodel_tests {
         // Cygwin and MSYS2: a 64-bit PE with a POSIX layer is LP64 (wchar_t stays 16 bits)
         let cyg = |dll: &'static str| {
             model("hello.exe", &move |p| {
-                p.bin.info.libraries.push(dll.to_string())
+                p.bin.info.libraries.push(dll.to_string());
             })
         };
         for dll in ["cygwin1.dll", "MSYS-2.0.dll"] {

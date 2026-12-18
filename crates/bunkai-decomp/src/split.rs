@@ -211,7 +211,7 @@ fn split_one(g: &mut Func, label: &str, conditional: bool) -> bool {
         }
         match &b.term {
             Term::CondBr(v, ..) | Term::Switch { v, .. } | Term::Ret(Some(v)) => {
-                outside.push(v.clone())
+                outside.push(v.clone());
             }
             _ => {}
         }

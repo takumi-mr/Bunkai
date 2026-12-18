@@ -310,7 +310,7 @@ fn parse_rule(name: &str, words: &[&str]) -> Result<Rule, String> {
                     .parse()
                     .ok()
                     .filter(|c| (0.0..=1.0).contains(c))
-                    .ok_or_else(|| format!("bad confidence `{v}`"))?
+                    .ok_or_else(|| format!("bad confidence `{v}`"))?;
             }
             "when" => r.when = Some(When::parse(v)?),
             _ => return Err(format!("unknown key `{k}`")),

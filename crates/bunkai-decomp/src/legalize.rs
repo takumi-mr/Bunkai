@@ -124,7 +124,7 @@ impl Pass<'_> {
             (Kind::Int(_), Kind::Ptr(_)) => self.number(e, have),
             (Kind::Ptr(_), Kind::Int(_)) if !zero(e) => cast(e, ty.clone()),
             (Kind::Ptr(a), Kind::Ptr(b)) if a != b && a != "void" && b != "void" => {
-                cast(e, ty.clone())
+                cast(e, ty.clone());
             }
             _ => {}
         }

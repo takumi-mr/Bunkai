@@ -29,6 +29,7 @@ uninlined_format_args = "warn"
 explicit_iter_loop = "warn"
 redundant_clone = "warn"
 manual_let_else = "warn"
+semicolon_if_nothing_returned = "warn"
 
 [profile.release]
 lto = "thin"

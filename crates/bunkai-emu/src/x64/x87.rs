@@ -148,7 +148,7 @@ impl X64 {
                     self.write(mem, rm, len, bits)?;
                     self.fpu.status |= flags;
                     if kind != 2 {
-                        self.fpu.pop()
+                        self.fpu.pop();
                     }
                 }
 
@@ -164,7 +164,7 @@ impl X64 {
                     };
                     self.write(mem, rm, size, value)?;
                     if kind == 3 {
-                        self.fpu.pop()
+                        self.fpu.pop();
                     }
                 }
                 (0xd8 | 0xdc | 0xda | 0xde, 2 | 3) if depth != 0 => {
@@ -235,7 +235,7 @@ impl X64 {
             }
             (0xdb, 0xe3) => self.fpu = Stack::default(),
             (0xd9, 0xe8 | 0xee) if depth < 8 => {
-                self.fpu.push(if mr == 0xe8 { 1f64.to_bits() } else { 0 })
+                self.fpu.push(if mr == 0xe8 { 1f64.to_bits() } else { 0 });
             }
             (0xd9, 0xc0..=0xc7) if depth < 8 && i < depth => self.fpu.push(st[i]),
             (0xd9, 0xc8..=0xcf) if i < depth => self.fpu.st.swap(0, i),
@@ -245,17 +245,17 @@ impl X64 {
             (0xdd, 0xd0..=0xdf) if i < depth => {
                 self.fpu.st[i] = st[0];
                 if kind == 3 {
-                    self.fpu.pop()
+                    self.fpu.pop();
                 }
             }
             (0xd8, _) if i < depth && !matches!(kind, 2 | 3) => {
-                self.fpu.st[0] = arithmetic(kind, st[0], st[i])
+                self.fpu.st[0] = arithmetic(kind, st[0], st[i]);
             }
             (0xdc | 0xde, _) if i < depth && !matches!(kind, 2 | 3) => {
                 // DC/DE put the result in ST(i). The reverse forms swap operands.
                 self.fpu.st[i] = arithmetic(kind, st[0], st[i]);
                 if d.op == 0xde {
-                    self.fpu.pop()
+                    self.fpu.pop();
                 }
             }
             _ => return Err(bad),

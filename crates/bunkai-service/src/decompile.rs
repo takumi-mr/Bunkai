@@ -519,7 +519,7 @@ impl Analysis {
             in_work_pool(|| {
                 chunk.par_iter().for_each(|f| {
                     let _ = catch_unwind(AssertUnwindSafe(|| self.module(p, f, lang)));
-                })
+                });
             });
             // The options are decided one function after the other, as they depend on
             // what was decided before; decompiling with them is independent.
@@ -617,8 +617,8 @@ fn used_results(d: &ast::Function, used: &mut HashSet<String>) {
                     {
                         used.insert(g.clone());
                     }
-                })
-            })
+                });
+            });
         });
     }
 }
@@ -707,7 +707,7 @@ pub fn finish(p: &Program, lang: &dyn Lang, mut fs: Vec<ast::Function>) -> Vec<a
                         {
                             *g = ast::global_name(n);
                         }
-                    })
+                    });
                 });
             }
         }
