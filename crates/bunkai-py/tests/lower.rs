@@ -72,7 +72,7 @@ fn imports_give_calls_their_qualified_names() {
     let x = Operand::Var(f.params[0]);
     assert_eq!(named(&cs, "os.system").args, vec![x.clone()]);
     let run = named(&cs, "subprocess.run");
-    assert_eq!(run.args, vec![x.clone()]);
+    assert_eq!(run.args, vec![x]);
     assert_eq!(
         run.kwargs,
         vec![("shell".to_string(), Operand::Const(Const::Bool(true)))]

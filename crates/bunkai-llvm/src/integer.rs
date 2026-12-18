@@ -1424,10 +1424,7 @@ impl Lifter<'_> {
                 b,
             } => {
                 let total = dst.bits;
-                let br = match b {
-                    Value::Reg(r) => r,
-                    _ => return,
-                };
+                let Value::Reg(br) = b else { return };
                 let mut acc: Option<String> = None;
                 for lane in 0..lanes {
                     let la = self.simd_get_lane(a, lane_bits, lane, regs);

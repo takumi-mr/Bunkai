@@ -729,9 +729,9 @@ fn resolve(p: &Program, s: &str, lang: &dyn bunkai_lang::Lang) -> Result<u64> {
 
 fn main() -> Result<()> {
     // behave like a normal CLI when piped into `head` etc.
-    // no safe API sets a signal disposition; the call has no preconditions here
     #[cfg(unix)]
     #[allow(unsafe_code)]
+    // SAFETY: no safe API sets a signal disposition; the call has no preconditions here
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }

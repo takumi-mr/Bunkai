@@ -493,9 +493,8 @@ impl Analysis {
                 plain: HashMap::new(),
             }));
         }
-        let b = match &mut *phase {
-            Phase::Building(b) => b,
-            _ => return Advance::Done,
+        let Phase::Building(b) = &mut *phase else {
+            return Advance::Done;
         };
         let total = b.addrs.len();
         if b.next < total {

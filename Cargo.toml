@@ -23,6 +23,12 @@ perf = { level = "warn", priority = -1 }
 # leftovers that should not be committed
 dbg_macro = "warn"
 todo = "warn"
+# stricter lints, added one group at a time (TODO.md): these have no hits left
+undocumented_unsafe_blocks = "warn"
+uninlined_format_args = "warn"
+explicit_iter_loop = "warn"
+redundant_clone = "warn"
+manual_let_else = "warn"
 
 [profile.release]
 lto = "thin"

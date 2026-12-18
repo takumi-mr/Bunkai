@@ -1095,7 +1095,7 @@ fn drop_assigns(b: &mut Vec<Stmt>, read: &HashSet<String>, changed: &mut bool) {
             }
             Stmt::Expr(e) if e.is_result_of() => *changed = true,
             Stmt::Switch { value, mut cases } => {
-                for c in cases.iter_mut() {
+                for c in &mut cases {
                     drop_assigns(&mut c.body, read, changed);
                 }
                 b.push(Stmt::Switch { value, cases });
@@ -2136,7 +2136,7 @@ impl<'a> S<'a> {
                     let t = self.tmp(&d);
                     out.extend(edge_loc.or(copies[0].2).map(Stmt::Loc));
                     out.push(Stmt::Assign(t.clone(), Expr::Var(d.clone())));
-                    for (_, e, _) in copies.iter_mut() {
+                    for (_, e, _) in &mut copies {
                         e.walk_mut(&mut |x| {
                             if matches!(x, Expr::Var(v) if *v == d) {
                                 *x = Expr::Var(t.clone());

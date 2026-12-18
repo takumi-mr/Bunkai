@@ -286,6 +286,7 @@ fn unknown_architectures_are_refused() {
 #[allow(unsafe_code)]
 #[test]
 fn the_wasm_interface_round_trips() {
+    // SAFETY: the scratch buffer is plain memory of the emulator, valid for the lengths used here
     let put = |bytes: &[u8]| unsafe {
         // the scratch buffer is plain memory that the caller writes to
         std::ptr::copy_nonoverlapping(
@@ -315,6 +316,7 @@ fn the_wasm_interface_round_trips() {
     assert_eq!(ffi::emu_reg(h, 10), 42);
 
     let n = ffi::emu_reg_names(h) as usize;
+    // SAFETY: mu_reg_names returned the number of bytes it wrote to the scratch buffer
     let names = unsafe { std::slice::from_raw_parts(ffi::emu_scratch(0), n) };
     assert!(names.starts_with(b"zero\nra\nsp"));
     assert_eq!(ffi::emu_reg_count(h), 32);

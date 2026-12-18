@@ -463,7 +463,7 @@ mod tests {
             ]),
             Stmt::Label(outer.clone()),
         ];
-        let mut rewritten = body.clone();
+        let mut rewritten = body;
         let mut targets = HashSet::new();
         drop_fallthrough_gotos(&mut rewritten, &mut targets);
         assert_eq!(targets, HashSet::from([inner.clone()]));

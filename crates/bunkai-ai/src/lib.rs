@@ -153,7 +153,7 @@ pub fn label(
         let addr = item["addr"].as_str().unwrap_or_default().to_string();
         let ctx = svc.naming_context(&addr, opts.hide_symbols)?;
         let mut r = Labeled {
-            addr: addr.clone(),
+            addr,
             before: item["name"].as_str().unwrap_or_default().into(),
             symbol: ctx["symbol"].as_str().unwrap_or_default().into(),
             name: String::new(),

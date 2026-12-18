@@ -210,7 +210,7 @@ impl Linker<'_> {
                 exports,
                 forwards,
                 needed: bin.info.libraries.clone(),
-                reexports: bin.info.reexports.clone(),
+                reexports: bin.info.reexports,
                 ctx,
             }))
         })();
