@@ -2282,7 +2282,7 @@ impl Lifter<'_> {
         if last && !ended {
             match fall {
                 Some(n) if self.blocks.contains(&n) => {
-                    self.emit(format!("br label {}", Self::label(n)))
+                    self.emit(format!("br label {}", Self::label(n)));
                 }
                 _ => self.emit("unreachable"),
             }

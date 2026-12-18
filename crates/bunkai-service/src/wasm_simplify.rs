@@ -95,7 +95,7 @@ fn reads_of(s: &Stmt, var: &str) -> usize {
             if matches!(x, Expr::Var(v) if v == var) {
                 n += 1;
             }
-        })
+        });
     });
     n
 }
@@ -225,7 +225,7 @@ fn inline(stmts: &mut [Stmt], i: usize, live: u32, edge_reads: &HashSet<String>)
                 *y = e.clone();
                 done = true;
             }
-        })
+        });
     });
     done
 }
@@ -252,7 +252,7 @@ fn fold_constants(s: &mut Stmt) {
             if let Some(v) = folded {
                 *x = Expr::Int(v);
             }
-        })
+        });
     });
 }
 
@@ -280,7 +280,7 @@ fn read_tee_locals(stmts: &mut [Stmt]) {
                     if matches!(x, Expr::Var(v) if *v == temp) {
                         *x = Expr::Var(local.clone());
                     }
-                })
+                });
             });
             if defines_slot(s, k) || s.defines().any(|d| *d == local) {
                 break;

@@ -628,7 +628,7 @@ pub fn parse_module(src: &str) -> Result<Vec<Func>, String> {
         match parse_line(&line).map_err(|e| format!("{e}: `{line}`"))? {
             Item::Inst(mut i) => {
                 i.loc = loc;
-                blk.1.push(i)
+                blk.1.push(i);
             }
             Item::Term(t) => {
                 let (l, insts) = block.take().unwrap();

@@ -963,7 +963,7 @@ impl<'u, 't> Lowerer<'u, 't> {
         for k in kids(n) {
             match k.kind() {
                 "with_clause" => {
-                    items.extend(kids(k).into_iter().filter(|i| kind_of(*i, "with_item")))
+                    items.extend(kids(k).into_iter().filter(|i| kind_of(*i, "with_item")));
                 }
                 "with_item" => items.push(k),
                 _ => {}

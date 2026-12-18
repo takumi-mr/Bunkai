@@ -102,7 +102,7 @@ pub fn check(f: &Function, addr: u64, base: u64) -> Vec<Finding> {
                     {
                         check_call(name, args, &Site { f, addr, at }, &mut out);
                     }
-                })
+                });
             });
         });
     }

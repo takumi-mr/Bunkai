@@ -132,7 +132,7 @@ impl Addresses {
                             }
                         }
                     }
-                })
+                });
             });
         }
         out
@@ -189,7 +189,7 @@ fn returns_its_result(f: &Function, own: &Aggregate, a: &Addresses, callee: Call
                     if let Some((Base::Result, at)) = a.of(e) {
                         fits &= (0..=i128::from(own.size)).contains(&at);
                     }
-                })
+                });
             });
         });
     }
@@ -323,7 +323,7 @@ impl Pass<'_> {
                         found = Some((e.clone(), agg, dest.clone()));
                     }
                 }
-            })
+            });
         });
         // with another call in the statement, their order would not be kept
         let (call, agg, dest) = found.filter(|_| calls == 1)?;
@@ -338,7 +338,7 @@ impl Pass<'_> {
                 if *x == call {
                     *x = dest.clone();
                 }
-            })
+            });
         };
         match s {
             Stmt::Expr(e) if *e == call => *s = store,
@@ -445,7 +445,7 @@ fn read_variables(body: &[Stmt]) -> HashSet<String> {
                 if let Expr::Var(v) = e {
                     read.insert(v.clone());
                 }
-            })
+            });
         });
     }
     read
@@ -511,7 +511,7 @@ pub fn restore(f: &mut Function, own: Option<&Aggregate>, callee: Callee) {
                         found.push(r);
                     }
                 }
-            })
+            });
         });
     }
     // two aggregates in the same bytes: neither is a variable of its own
@@ -594,7 +594,7 @@ pub fn restore(f: &mut Function, own: Option<&Aggregate>, callee: Callee) {
                     mentioned.extend(n.strip_prefix('&').map(str::to_string));
                 }
                 _ => {}
-            })
+            });
         });
     }
     for r in &pass.regions {

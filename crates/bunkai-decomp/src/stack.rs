@@ -279,7 +279,7 @@ fn split_one(f: &mut Function, array: &str, size: u64) {
                     if let Expr::Var(v) = y {
                         read.insert(v.clone());
                     }
-                })
+                });
             });
             read.extend(x.defines().cloned());
         });

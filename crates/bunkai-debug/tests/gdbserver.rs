@@ -46,7 +46,7 @@ fn connect(port: u16) -> GdbRemote {
         match GdbRemote::connect(&format!("127.0.0.1:{port}")) {
             Ok(g) => return g,
             Err(e) if Instant::now() < deadline && e.contains("refused") => {
-                std::thread::sleep(Duration::from_millis(50))
+                std::thread::sleep(Duration::from_millis(50));
             }
             Err(e) => panic!("connect: {e}"),
         }

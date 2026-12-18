@@ -293,7 +293,7 @@ fn the_wasm_interface_round_trips() {
             bytes.as_ptr(),
             ffi::emu_scratch(bytes.len() as u32),
             bytes.len(),
-        )
+        );
     };
     put(b"riscv32");
     let h = ffi::emu_new(7);

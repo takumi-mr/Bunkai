@@ -492,7 +492,7 @@ impl X64 {
             }
             Operand::Addr(a) => {
                 mem.fetch(a, &mut [0; 8][..size])?;
-                mem.write(a, &v.to_le_bytes()[..size])?
+                mem.write(a, &v.to_le_bytes()[..size])?;
             }
         }
         Ok(())
@@ -522,13 +522,13 @@ impl X64 {
         } & mask;
         let mut f = self.r[FLAGS] & !(CF | PF | AF | ZF | SF | OF);
         if v == 0 {
-            f |= ZF
+            f |= ZF;
         }
         if v & sign != 0 {
-            f |= SF
+            f |= SF;
         }
         if (v as u8).count_ones() & 1 == 0 {
-            f |= PF
+            f |= PF;
         }
         if matches!(kind, 0 | 2 | 3 | 5 | 7) {
             let sub = matches!(kind, 3 | 5 | 7);
@@ -538,13 +538,13 @@ impl X64 {
                 v < a || (v == a && carry == 1)
             };
             if out {
-                f |= CF
+                f |= CF;
             }
             if (a ^ b ^ v) & 16 != 0 {
-                f |= AF
+                f |= AF;
             }
             if (a ^ v) & (if sub { a ^ b } else { !(a ^ b) }) & sign != 0 {
-                f |= OF
+                f |= OF;
             }
         }
         self.r[FLAGS] = f;
@@ -679,32 +679,32 @@ impl Cpu for X64 {
     }
     fn set_reg(&mut self, i: usize, v: u64) {
         if i == 93 {
-            self.fs = v
+            self.fs = v;
         } else if i == 94 {
-            self.gs = v
+            self.gs = v;
         } else if i == 91 {
-            self.fpu.control = v as u16
+            self.fpu.control = v as u16;
         } else if i == 92 {
-            self.fpu.status = v as u16 & !0x3800
+            self.fpu.status = v as u16 & !0x3800;
         } else if i == 90 {
-            self.fpu.depth = v.min(8) as usize
+            self.fpu.depth = v.min(8) as usize;
         } else if (82..90).contains(&i) {
-            self.fpu.st[i - 82] = v
+            self.fpu.st[i - 82] = v;
         } else if i >= 50 {
-            vector::set_half(&mut self.upper, i - 50, v)
+            vector::set_half(&mut self.upper, i - 50, v);
         } else if i == 49 {
-            self.mxcsr = v & 0xffff
+            self.mxcsr = v & 0xffff;
         } else if let Some(r) = self.r.get_mut(i) {
             *r = v;
         } else {
-            vector::set_half(&mut self.xmm, i - 17, v)
+            vector::set_half(&mut self.xmm, i - 17, v);
         }
     }
     fn pc(&self) -> u64 {
         self.pc
     }
     fn set_pc(&mut self, pc: u64) {
-        self.pc = pc
+        self.pc = pc;
     }
     fn reset(&mut self, pc: u64, sp: u64) {
         self.pc = pc;
@@ -898,11 +898,11 @@ impl Cpu for X64 {
                     d.byte(mem)?;
                 }
                 code @ (0xbc | 0xbd) if d.prefix != 0xf2 => {
-                    self.bit_scan(mem, &mut d, code, size)?
+                    self.bit_scan(mem, &mut d, code, size)?;
                 }
                 0xb8 if d.prefix == 0xf3 => self.bit_scan(mem, &mut d, 0xb8, size)?,
                 code @ (0xb0 | 0xb1 | 0xc0 | 0xc1) if !matches!(d.prefix, 0xf2 | 0xf3) => {
-                    self.exchange(mem, &mut d, code, size)?
+                    self.exchange(mem, &mut d, code, size)?;
                 }
                 code @ 0xc8..=0xcf if !d.word => {
                     let i = d.base(code);
@@ -922,10 +922,10 @@ impl Cpu for X64 {
                     self.packed_convert(mem, &mut d, code, pp, None)?;
                 }
                 code @ (0x2a | 0x2c | 0x2d | 0x5a) if matches!(d.prefix, 0xf2 | 0xf3) => {
-                    self.scalar_fp(mem, &mut d, code, None)?
+                    self.scalar_fp(mem, &mut d, code, None)?;
                 }
                 code @ (0x2e | 0x2f) if matches!(d.prefix, 0 | 0x66) => {
-                    self.scalar_fp(mem, &mut d, code, None)?
+                    self.scalar_fp(mem, &mut d, code, None)?;
                 }
                 0xae if d.prefix == 0 => {
                     let mr = d.byte(mem)?;
@@ -945,7 +945,7 @@ impl Cpu for X64 {
                     }
                 }
                 code @ (0x10 | 0x11 | 0x28 | 0x29 | 0x54..=0x59 | 0x5c | 0x5e) => {
-                    self.sse(mem, &mut d, code)?
+                    self.sse(mem, &mut d, code)?;
                 }
                 _ if matches!(d.prefix, 0xf2 | 0xf3) => return Err(bad),
                 5 => {
@@ -1048,7 +1048,7 @@ impl Cpu for X64 {
                 c @ 0x80..=0x8f => {
                     let off = d.disp(mem)?;
                     if self.cond(c) {
-                        d.next = d.next.wrapping_add(off)
+                        d.next = d.next.wrapping_add(off);
                     }
                 }
                 _ => return Err(bad),
@@ -1174,19 +1174,19 @@ impl Cpu for X64 {
                         let Operand::Addr(a) = rm else {
                             return Err(bad);
                         };
-                        self.write(mem, Operand::Reg(i), size, a.wrapping_sub(d.segment))?
+                        self.write(mem, Operand::Reg(i), size, a.wrapping_sub(d.segment))?;
                     }
                     0x88 | 0x89 => {
                         let v = self.read(mem, &other, size)?;
-                        self.write(mem, rm, size, v)?
+                        self.write(mem, rm, size, v)?;
                     }
                     0x8a | 0x8b => {
                         let v = self.read(mem, &rm, size)?;
-                        self.write(mem, other, size, v)?
+                        self.write(mem, other, size, v)?;
                     }
                     0xc6 | 0xc7 if ext == 0 => {
                         let v = d.immediate(mem, size)?;
-                        self.write(mem, rm, size, v)?
+                        self.write(mem, rm, size, v)?;
                     }
                     0xc6 | 0xc7 => return Err(bad),
                     _ => {

@@ -207,7 +207,7 @@ impl Arm64 {
     }
     fn put(&mut self, i: usize, v: u64) {
         if i != 31 {
-            self.r[i] = v
+            self.r[i] = v;
         }
     }
     fn arithmetic_flags(&mut self, a: u64, b: u64, res: u64, mask: u64, sub: bool) {
@@ -276,22 +276,22 @@ impl Cpu for Arm64 {
     }
     fn set_reg(&mut self, i: usize, v: u64) {
         if i == 97 {
-            self.fpcr = v & 0xc0_0000
+            self.fpcr = v & 0xc0_0000;
         } else if i == 98 {
-            self.fpsr = v & 0x0800_009f
+            self.fpsr = v & 0x0800_009f;
         } else if i == 32 {
-            self.flags = v & 0xf0000000
+            self.flags = v & 0xf0000000;
         } else if i < 32 {
-            self.r[i] = v
+            self.r[i] = v;
         } else {
-            vector::set_half(&mut self.v, i - 33, v)
+            vector::set_half(&mut self.v, i - 33, v);
         }
     }
     fn pc(&self) -> u64 {
         self.pc
     }
     fn set_pc(&mut self, pc: u64) {
-        self.pc = pc
+        self.pc = pc;
     }
     fn reset(&mut self, pc: u64, sp: u64) {
         *self = Self::default();
@@ -407,7 +407,7 @@ impl Cpu for Arm64 {
                 self.put(d, result & mask);
             }
             _ if w & 0x1f800000 == 0x13000000 => {
-                self.put(d, bitfield(w, self.x(n), self.x(d))? & mask)
+                self.put(d, bitfield(w, self.x(n), self.x(d))? & mask);
             }
             _ if w & 0x7fff_e000 == 0x5ac0_0000 => {
                 let x = self.x(n) & mask;
@@ -434,9 +434,9 @@ impl Cpu for Arm64 {
             _ if w & 0xffdf_ffc0 == 0xd51b_4400 => {
                 let reg = 97 + (w >> 5 & 1) as usize;
                 if w >> 21 & 1 != 0 {
-                    self.put(d, self.reg(reg))
+                    self.put(d, self.reg(reg));
                 } else {
-                    self.set_reg(reg, self.x(d))
+                    self.set_reg(reg, self.x(d));
                 }
             }
             _ if w & 0xbf20_8c00 == 0x0e00_0800 => self.v[d] = permute(w, self.v[n], self.v[m])?,
@@ -485,9 +485,9 @@ impl Cpu for Arm64 {
             }
             _ if w & 0xfffe_fc00 == 0x1ee6_0000 => {
                 if w & 0x10000 == 0 {
-                    self.put(d, self.v[n] as u16 as u64)
+                    self.put(d, self.v[n] as u16 as u64);
                 } else {
-                    self.v[d] = self.x(n) as u16 as u128
+                    self.v[d] = self.x(n) as u16 as u128;
                 }
             }
             _ if w & 0xffbf_fc00 == 0x1e23_c000 => {
@@ -613,10 +613,10 @@ impl Cpu for Arm64 {
                 self.v[d] = self.scalar_unary(kind, w >> 15 & 15, self.v[n] as u64);
             }
             _ if w & 0xffff_fc00 == 0x1e22_c000 => {
-                self.v[d] = vector::scalar(self.v[n] as u64, false).to_bits() as u128
+                self.v[d] = vector::scalar(self.v[n] as u64, false).to_bits() as u128;
             }
             _ if w & 0xffff_fc00 == 0x1e62_4000 => {
-                self.v[d] = (f64::from_bits(self.v[n] as u64) as f32).to_bits() as u128
+                self.v[d] = (f64::from_bits(self.v[n] as u64) as f32).to_bits() as u128;
             }
             _ if matches!(w & 0x7ffe_0000, 0x1ec2_0000 | 0x1ed8_0000) => {
                 let frac = 64 - count;
@@ -707,9 +707,9 @@ impl Cpu for Arm64 {
                 let bound = (1u128 << (width - u32::from(!unsigned))) as f64;
                 let min = if unsigned { 0.0 } else { -bound };
                 if v.is_nan() || v.trunc() < min || v.trunc() >= bound {
-                    self.fpsr |= 1
+                    self.fpsr |= 1;
                 } else if v != v.trunc() {
-                    self.fpsr |= 16
+                    self.fpsr |= 16;
                 }
                 let result = match (wide, unsigned) {
                     (true, true) => v as u64,
@@ -721,9 +721,9 @@ impl Cpu for Arm64 {
             }
             _ if matches!(w & 0xfffe_fc00, 0x1e26_0000 | 0x9e66_0000) => {
                 if w >> 16 & 1 == 0 {
-                    self.put(d, self.v[n] as u64 & mask)
+                    self.put(d, self.v[n] as u64 & mask);
                 } else {
-                    self.v[d] = (self.x(n) & mask) as u128
+                    self.v[d] = (self.x(n) & mask) as u128;
                 }
             }
             _ if matches!(
@@ -895,9 +895,9 @@ impl Cpu for Arm64 {
                     self.arithmetic_flags(a, b, res, mask, sub);
                     self.put(d, res);
                 } else if imm || extended {
-                    self.r[d] = res
+                    self.r[d] = res;
                 } else {
-                    self.put(d, res)
+                    self.put(d, res);
                 }
             }
             _ if w & 0x1f000000 == 0x0a000000 || w & 0x1f800000 == 0x12000000 => {
@@ -921,9 +921,9 @@ impl Cpu for Arm64 {
                     self.flags = ((result >> (width - 1)) << 31) | (((result == 0) as u64) << 30);
                 }
                 if immediate && w >> 29 & 3 != 3 {
-                    self.r[d] = result
+                    self.r[d] = result;
                 } else {
-                    self.put(d, result)
+                    self.put(d, result);
                 }
             }
             _ if w & 0x7fe0_0000 == 0x1b00_0000 || w & 0xff60_0000 == 0x9b20_0000 => {

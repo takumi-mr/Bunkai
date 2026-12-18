@@ -285,7 +285,7 @@ fn typed_globals(func: &mut Function, globals: &HashMap<String, u32>) {
                 if let Expr::Deref { ty, signed, ptr } = e {
                     typed(ty, ptr, *signed);
                 }
-            })
+            });
         });
     }
 }
@@ -543,7 +543,7 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
                     if let Expr::Var(v) = y {
                         used.insert(v.clone());
                     }
-                })
+                });
             });
         });
     }
@@ -1030,8 +1030,8 @@ fn remove_dead(body: &mut Vec<Stmt>) {
                         if let Expr::Var(v) = y {
                             read.insert(v.clone());
                         }
-                    })
-                })
+                    });
+                });
             });
         }
         let mut changed = false;
@@ -1118,7 +1118,7 @@ pub fn prune_labels(b: &mut Vec<Stmt>, used: &HashSet<String>) {
                 prune_labels(els, used);
             }
             Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Loop(body) => {
-                prune_labels(body, used)
+                prune_labels(body, used);
             }
             Stmt::Switch { cases, .. } => {
                 cases

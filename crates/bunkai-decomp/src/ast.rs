@@ -301,7 +301,7 @@ impl Expr {
             r |= matches!(
                 e,
                 Expr::Deref { .. } | Expr::Pointee(_) | Expr::ObjcMessage { .. }
-            ) || (matches!(e, Expr::Call { .. }) && !e.is_result_of() && !e.is_reinterpret())
+            ) || (matches!(e, Expr::Call { .. }) && !e.is_result_of() && !e.is_reinterpret());
         });
         r
     }
@@ -316,7 +316,7 @@ impl Expr {
         let mut r = false;
         self.walk(&mut |e| {
             r |= matches!(e, Expr::ObjcMessage { .. })
-                || matches!(e, Expr::Call { .. }) && !e.is_result_of()
+                || matches!(e, Expr::Call { .. }) && !e.is_result_of();
         });
         r
     }
@@ -427,7 +427,7 @@ impl Stmt {
                 f(val);
             }
             Stmt::If { cond, .. } | Stmt::While { cond, .. } | Stmt::DoWhile { cond, .. } => {
-                f(cond)
+                f(cond);
             }
             Stmt::Switch { value, .. } => f(value),
             Stmt::Synchronized { lock, .. } => f(lock),
@@ -545,10 +545,10 @@ impl Stmt {
         match self {
             Stmt::If { then, els, .. } => then.iter().chain(els).for_each(|s| s.walk(f)),
             Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Loop(body) => {
-                body.iter().for_each(|s| s.walk(f))
+                body.iter().for_each(|s| s.walk(f));
             }
             Stmt::Switch { cases, .. } => {
-                cases.iter().flat_map(|c| &c.body).for_each(|s| s.walk(f))
+                cases.iter().flat_map(|c| &c.body).for_each(|s| s.walk(f));
             }
             Stmt::Try {
                 body,
@@ -559,7 +559,7 @@ impl Stmt {
                 body.iter()
                     .chain(arms)
                     .chain(finally)
-                    .for_each(|s| s.walk(f))
+                    .for_each(|s| s.walk(f));
             }
             Stmt::Synchronized { body, .. } => body.iter().for_each(|s| s.walk(f)),
             _ => {}
