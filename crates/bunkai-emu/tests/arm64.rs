@@ -903,3 +903,61 @@ fn frint_modes_and_inexact_rewind() {
     m.back(1);
     assert_eq!((m.cpu().reg(33), m.cpu().reg(98)), (0xc000, 0));
 }
+
+#[test]
+fn scalar_minmax_nan_order_and_signed_zero() {
+    for (word, a, b, result, status) in [
+        (0x1ee24820, 0x8000, 0, 0, 0),
+        (0x1e225820, 0, 0x80000000, 0x80000000, 0),
+        (
+            0x1e626820,
+            0x7ff8000000000001,
+            3f64.to_bits(),
+            3f64.to_bits(),
+            0,
+        ),
+        (0x1e227820, 0x7fc01234, 0x7f800005, 0x7fc00005, 1),
+        (0x1e224820, 0x7fc01234, 0, 0x7fc01234, 0),
+        (0x1ee27820, 0xbc00, 0x4000, 0xbc00, 0),
+    ] {
+        let mut m = machine(&[word]);
+        m.cpu_mut().set_reg(35, a);
+        m.cpu_mut().set_reg(37, b);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!((m.cpu().reg(33), m.cpu().reg(98)), (result, status));
+    }
+}
+#[test]
+fn fcsel_uses_nzcv_without_quieting_nan() {
+    for (flags, result) in [(1 << 30, 0x7ff0000000000001), (0, 42)] {
+        let mut m = machine(&[0x1e620c20]);
+        m.cpu_mut().set_reg(32, flags);
+        m.cpu_mut().set_reg(35, 0x7ff0000000000001);
+        m.cpu_mut().set_reg(37, 42);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!((m.cpu().reg(33), m.cpu().reg(98)), (result, 0));
+    }
+}
+#[test]
+fn fused_sign_variants_and_cancellation() {
+    for (word, result) in [
+        (0x1f020c20, 10f32),
+        (0x1f028c20, -2.),
+        (0x1f220c20, -10.),
+        (0x1f228c20, 2.),
+    ] {
+        let mut m = machine(&[word]);
+        for (i, x) in [(35, 2f32), (37, 3.), (39, 4.)] {
+            m.cpu_mut().set_reg(i, x.to_bits().into());
+        }
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!(m.cpu().reg(33), u64::from(result.to_bits()));
+    }
+    let mut m = machine(&[0x1f420c20]);
+    let eps = f64::EPSILON;
+    for (i, x) in [(35, 1. + eps), (37, 1. - eps), (39, -1.)] {
+        m.cpu_mut().set_reg(i, x.to_bits());
+    }
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.cpu().reg(33), (-eps * eps).to_bits());
+}
