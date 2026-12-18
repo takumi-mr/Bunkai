@@ -13,13 +13,13 @@ export function PackageDialog() {
 
   // a component is a class of the DEX code: show its first method when that is what is open
   const show = (c: PackageComponent) => {
-    const f = funcs.find(f => f.name?.startsWith(`${c.name}.`));
-    if (!f) {
+    const first = funcs.find(f => f.name?.startsWith(`${c.name}.`));
+    if (!first) {
       showToast(t("package.noClass", { name: c.name }));
       return;
     }
     setPkgDialog(false);
-    void go(f.addr);
+    void go(first.addr);
   };
   const dexOpen = info?.arch === "dalvik";
   const flag = (label: string, value: boolean | null | undefined, badWhen: boolean) => (
