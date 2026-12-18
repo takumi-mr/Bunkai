@@ -5,6 +5,7 @@ use bunkai_decomp::structure::negate;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 
+mod exits;
 mod temps;
 
 /// Return a display version of the function, preserving the original AST.
@@ -29,6 +30,7 @@ pub fn rewrite(function: &Function) -> Cow<'_, Function> {
 fn rewrite_jumps(display: &mut Function) -> bool {
     let mut orphaned = HashSet::new();
     thread_gotos(&mut display.body, &mut orphaned);
+    exits::recover(&mut display.body, &mut orphaned);
     drop_fallthrough_gotos(&mut display.body, &mut orphaned);
     let mut uses = HashMap::new();
     for stmt in &display.body {
