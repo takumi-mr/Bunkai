@@ -2401,73 +2401,102 @@ impl Lifter<'_> {
                 self.ret();
                 return Some(true);
             }
-            "jmp" => match i.target.or_else(|| crate::through_got(self.prog, i)) {
-                Some(tg) if self.blocks.contains(&tg) => {
-                    self.emit(format!("br label {}", Self::label(tg)));
-                    return Some(true);
-                }
-                Some(tg) => {
-                    // tail call
-                    let c = self.func_ref(tg);
-                    self.call(c, Some(tg), None, true);
-                    self.finish_tail_call(tg);
-                    return Some(true);
-                }
-                None if self.imported(&ops[0], i).is_some() => {
-                    // tail call through the import table
-                    let name = self.imported(&ops[0], i)?;
-                    let c = self.import_ref(&name);
-                    self.call(c, None, Some(&name), true);
-                    if noreturn || import_never_returns(&name) {
-                        self.emit("unreachable");
-                    } else {
-                        self.ret();
+            "jmp" => {
+                match i.target.or_else(|| crate::through_got(self.prog, i)) {
+                    Some(tg) if self.blocks.contains(&tg) => {
+                        self.emit(format!("br label {}", Self::label(tg)));
+                        return Some(true);
                     }
-                    return Some(true);
+                    Some(tg) => {
+                        // tail call
+                        let c = self.func_ref(tg);
+                        self.call(c, Some(tg), None, true);
+                        self.finish_tail_call(tg);
+                        return Some(true);
+                    }
+                    None if self.imported(&ops[0], i).is_some() => {
+                        // tail call through the import table
+                        let name = self.imported(&ops[0], i)?;
+                        let c = self.import_ref(&name);
+                        self.call(c, None, Some(&name), true);
+                        if noreturn || import_never_returns(&name) {
+                            self.emit("unreachable");
+                        } else {
+                            self.ret();
+                        }
+                        return Some(true);
+                    }
+                    None if let (Some(t), Some(index)) =
+                        (self.f.jump_tables.get(&i.addr), self.table_index.take()) =>
+                    {
+                        // a `switch`: the destinations by index, anything else cannot happen
+                        let dead = self.dead_block(i.addr);
+                        let cases: Vec<String> = t
+                            .entries
+                            .iter()
+                            .enumerate()
+                            .map(|(k, e)| {
+                                let to = if self.blocks.contains(e) {
+                                    Self::label(*e)
+                                } else {
+                                    dead.clone()
+                                };
+                                format!("i64 {k}, label {to}")
+                            })
+                            .collect();
+                        self.emit(format!(
+                            "switch i64 {index}, label {dead} [ {} ]",
+                            cases.join(" ")
+                        ));
+                        return Some(true);
+                    }
+                    None if self.f.observed.contains_key(&i.addr) => {
+                        // the targets a run reached, and anything else as it was (ADR-0062)
+                        let v = self.read(&ops[0], 64, i)?;
+                        self.decls
+                            .entry("__bunkai_indirect_jump".into())
+                            .or_insert_with(|| "declare void @__bunkai_indirect_jump(i64)".into());
+                        self.decls.entry("__bunkai_observed".into()).or_insert_with(|| {
+                        "declare i64 @__bunkai_observed(i64) memory(none) nounwind willreturn"
+                            .into()
+                    });
+                        let seen = self.calc(format!("call i64 @__bunkai_observed(i64 {v})"));
+                        let unknown = format!("unknown_{:x}", i.addr);
+                        let _ = write!(
+                            self.extra,
+                            "{unknown}:\n  call void @__bunkai_indirect_jump(i64 {v})\n  unreachable\n"
+                        );
+                        let cases: Vec<String> = self.f.observed[&i.addr]
+                            .iter()
+                            .filter(|t| self.blocks.contains(t))
+                            .map(|t| format!("i64 {t}, label {}", Self::label(*t)))
+                            .collect();
+                        self.emit(format!(
+                            "switch i64 {seen}, label %{unknown} [ {} ]",
+                            cases.join(" ")
+                        ));
+                        return Some(true);
+                    }
+                    None if self.tail_call_through_pointer(i, &ops[0]) => {
+                        // the frame is gone: a tail call through a function pointer
+                        let v = self.read(&ops[0], 64, i)?;
+                        let c = self.calc(format!("inttoptr i64 {v} to ptr"));
+                        // (the block has no successor only because the destination is not known)
+                        self.call(c, None, None, true);
+                        self.ret();
+                        return Some(true);
+                    }
+                    None => {
+                        let v = self.read(&ops[0], 64, i)?;
+                        self.decls
+                            .entry("__bunkai_indirect_jump".into())
+                            .or_insert_with(|| "declare void @__bunkai_indirect_jump(i64)".into());
+                        self.emit(format!("call void @__bunkai_indirect_jump(i64 {v})"));
+                        self.emit("unreachable");
+                        return Some(true);
+                    }
                 }
-                None if let (Some(t), Some(index)) =
-                    (self.f.jump_tables.get(&i.addr), self.table_index.take()) =>
-                {
-                    // a `switch`: the destinations by index, anything else cannot happen
-                    let dead = self.dead_block(i.addr);
-                    let cases: Vec<String> = t
-                        .entries
-                        .iter()
-                        .enumerate()
-                        .map(|(k, e)| {
-                            let to = if self.blocks.contains(e) {
-                                Self::label(*e)
-                            } else {
-                                dead.clone()
-                            };
-                            format!("i64 {k}, label {to}")
-                        })
-                        .collect();
-                    self.emit(format!(
-                        "switch i64 {index}, label {dead} [ {} ]",
-                        cases.join(" ")
-                    ));
-                    return Some(true);
-                }
-                None if self.tail_call_through_pointer(i, &ops[0]) => {
-                    // the frame is gone: a tail call through a function pointer
-                    let v = self.read(&ops[0], 64, i)?;
-                    let c = self.calc(format!("inttoptr i64 {v} to ptr"));
-                    // (the block has no successor only because the destination is not known)
-                    self.call(c, None, None, true);
-                    self.ret();
-                    return Some(true);
-                }
-                None => {
-                    let v = self.read(&ops[0], 64, i)?;
-                    self.decls
-                        .entry("__bunkai_indirect_jump".into())
-                        .or_insert_with(|| "declare void @__bunkai_indirect_jump(i64)".into());
-                    self.emit(format!("call void @__bunkai_indirect_jump(i64 {v})"));
-                    self.emit("unreachable");
-                    return Some(true);
-                }
-            },
+            }
             // 128-bit moves and logic (struct copies, zeroing); y/zmm are not modelled
             "movups" | "movaps" | "movdqa" | "movdqu" | "movupd" | "movapd" | "lddqu"
             | "vmovups" | "vmovaps" | "vmovdqa" | "vmovdqu" | "vmovdqa64" | "vmovdqu64"

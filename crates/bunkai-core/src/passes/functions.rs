@@ -204,7 +204,10 @@ fn descend(
             .par_iter()
             .map_init(
                 || this.decoder(),
-                |d, &f| explore(this, d.as_deref().map_err(Clone::clone)?, f, known_ref),
+                |d, &f| {
+                    let d = d.as_deref().map_err(Clone::clone)?;
+                    explore(this, d, f, known_ref, &BTreeMap::new())
+                },
             )
             .collect();
         let mut next = Vec::new();
@@ -273,11 +276,36 @@ fn prologue_scan(p: &Program, seeds: &mut BTreeSet<u64>) {
     }
 }
 
+/// The function `addr` of `p` explored again, with `hints` (jump -> targets a run reached)
+/// as the targets of its indirect jumps that no table resolved; `None` when no hint is
+/// for one of them. Targets outside code or at the start of another function are left
+/// out. The program does not change (ADR-0062).
+pub fn with_observed(
+    p: &Program,
+    addr: u64,
+    hints: &BTreeMap<u64, BTreeSet<u64>>,
+) -> Result<Option<Function>, String> {
+    let Some(f) = p.functions.get(&addr) else {
+        return Ok(None);
+    };
+    let unresolved = f.insns().any(|i| {
+        i.flow == Flow::IndirectJump && i.targets.is_empty() && hints.contains_key(&i.addr)
+    });
+    if !unresolved {
+        return Ok(None);
+    }
+    let dec = p.decoder()?;
+    let known: HashSet<u64> = p.functions.keys().copied().collect();
+    let g = explore(p, dec.as_ref(), addr, &known, hints)?;
+    Ok((!g.observed.is_empty()).then_some(g))
+}
+
 fn explore(
     p: &Program,
     dec: &dyn CodeDecoder,
     start: u64,
     known: &HashSet<u64>,
+    hints: &BTreeMap<u64, BTreeSet<u64>>,
 ) -> Result<Function, String> {
     let bin = &p.bin;
     let mut insns: BTreeMap<u64, Insn> = BTreeMap::new();
@@ -286,6 +314,7 @@ fn explore(
     let mut leaders: BTreeSet<u64> = BTreeSet::from([start]);
     let mut calls: BTreeSet<u64> = BTreeSet::new();
     let mut jump_tables = BTreeMap::new();
+    let mut observed: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     let mut work = vec![start];
     // handlers whose protected range turned out to be part of this function
     let mut handled: HashSet<usize> = HashSet::new();
@@ -321,6 +350,20 @@ fn explore(
                 i.targets.sort_unstable();
                 i.targets.dedup();
                 jump_tables.insert(i.addr, t);
+            }
+            if i.flow == Flow::IndirectJump
+                && i.targets.is_empty()
+                && let Some(seen) = hints.get(&i.addr)
+            {
+                let taken: Vec<u64> = seen
+                    .iter()
+                    .copied()
+                    .filter(|&t| bin.is_exec(t) && (t == start || !known.contains(&t)))
+                    .collect();
+                if !taken.is_empty() {
+                    i.targets = taken.clone();
+                    observed.insert(i.addr, taken);
+                }
             }
             for (k, h) in bin.handlers.iter().enumerate().skip(first_handler) {
                 if h.start > a {
@@ -503,6 +546,7 @@ fn explore(
         calls: calls.into_iter().collect(),
         thunk_of: None,
         jump_tables,
+        observed,
     })
 }
 

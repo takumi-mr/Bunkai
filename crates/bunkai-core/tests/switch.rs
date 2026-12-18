@@ -496,3 +496,42 @@ fn a_table_base_written_on_the_way_is_left_alone() {
     let p = hoisted(&[0x49, 0x89, 0xf4]);
     assert!(p.functions[&0x1000].jump_tables.is_empty());
 }
+
+/// A jump nothing resolves, at 0x1006, and two blocks after it that only a run finds.
+fn unresolved() -> Program {
+    let mut code = vec![
+        0x48, 0x8b, 0x07, // mov rax, [rdi]
+        0x48, 0x01, 0xf8, // add rax, rdi
+        0xff, 0xe0, // jmp rax: no table says where
+    ];
+    code.resize(0x10, 0xcc);
+    code.extend([0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3]); // 0x1010: mov eax, 1; ret
+    code.resize(0x20, 0xcc);
+    code.extend([0xb8, 0x02, 0x00, 0x00, 0x00, 0xc3]); // 0x1020: mov eax, 2; ret
+    raw(&code)
+}
+
+#[test]
+fn observed_targets_make_a_copy_with_their_blocks() {
+    let p = unresolved();
+    let hints = std::collections::BTreeMap::from([(
+        0x1006u64,
+        std::collections::BTreeSet::from([0x1010u64, 0x1020, 0xdead_0000]),
+    )]);
+    let g = p.with_observed(0x1000, &hints).unwrap().expect("a copy");
+    // what is code is taken
+    assert_eq!(g.observed[&0x1006], [0x1010, 0x1020]);
+    for t in [0x1010, 0x1020] {
+        assert!(g.blocks.iter().any(|b| b.start == t), "{:#?}", g.blocks);
+    }
+    // the program stays as the analysis left it
+    let f = &p.functions[&0x1000];
+    assert!(f.observed.is_empty());
+    assert!(!f.blocks.iter().any(|b| b.start == 0x1010));
+    // no hint for this function: no copy
+    let elsewhere = std::collections::BTreeMap::from([(
+        0x2000u64,
+        std::collections::BTreeSet::from([0x1010u64]),
+    )]);
+    assert!(p.with_observed(0x1000, &elsewhere).unwrap().is_none());
+}

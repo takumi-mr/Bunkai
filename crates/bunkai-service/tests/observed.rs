@@ -85,3 +85,47 @@ fn what_is_no_use_as_a_hint_is_ignored() {
     assert_eq!((r.added, r.ignored), (0, 2));
     assert!(svc.observed(None).unwrap().is_empty());
 }
+
+#[test]
+fn a_jump_with_observed_targets_decompiles_to_a_switch_that_keeps_it() {
+    if bunkai_llvm::opt::backend().is_none() {
+        eprintln!("LLVM not available: skipping");
+        return;
+    }
+    let mut code = vec![
+        0x48, 0x8b, 0x07, // mov rax, [rdi]
+        0x48, 0x01, 0xf8, // add rax, rdi
+        0xff, 0xe0, // jmp rax: no table says where
+    ];
+    code.resize(0x10, 0xcc);
+    code.extend([0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3]); // 0x1010: mov eax, 1; ret
+    code.resize(0x20, 0xcc);
+    code.extend([0xb8, 0x02, 0x00, 0x00, 0x00, 0xc3]); // 0x1020: mov eax, 2; ret
+    let svc = Service::new();
+    let raw = RawOptions {
+        arch: Some("x86_64".into()),
+        base: Some("0x1000".into()),
+        big_endian: false,
+    };
+    svc.open_bytes("jump.bin", code, &raw).unwrap();
+    let before = svc.decompile("0x1000").unwrap().c;
+    assert!(!before.contains("__bunkai_observed"), "{before}");
+
+    svc.record_observed(&[(0x1006, 0x1010), (0x1006, 0x1020)])
+        .unwrap();
+    let c = svc.decompile("0x1000").unwrap().c;
+    assert!(c.contains("switch (__bunkai_observed("), "{c}");
+    // each target a run reached is a case, with the code there
+    for case in ["case 0x1010:", "= 1;", "case 0x1020:", "= 2;"] {
+        assert!(c.contains(case), "{case} in {c}");
+    }
+    // what no run reached still jumps
+    assert!(
+        c.contains("default:") && c.contains("__bunkai_indirect_jump("),
+        "{c}"
+    );
+
+    // without the hints, the output is as it was
+    svc.clear_observed(None).unwrap();
+    assert_eq!(svc.decompile("0x1000").unwrap().c, before);
+}
