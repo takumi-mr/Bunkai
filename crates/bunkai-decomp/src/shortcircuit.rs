@@ -16,7 +16,7 @@
 //! between the two tests (source markers aside), so that `b` is evaluated exactly
 //! when it was before.
 //!
-//! When the C text is printed, [`merge_assigned`] also takes one assignment between
+//! When the C text is printed, [`merge_assigned`] also takes an assignment and its copies between
 //! the tests into the second one: `if (a) goto L; v = e; if (v == 0) goto L;` is
 //! `if (a || (v = e) == 0)`. It runs on a copy, so the analyses never see an
 //! assignment inside an expression.
@@ -58,6 +58,43 @@ struct Gotos {
     assign: bool,
 }
 
+struct Assignment {
+    first: usize,
+    last: usize,
+    name: String,
+    value: Expr,
+}
+
+impl Assignment {
+    fn fold_test(&self, test: Expr) -> Option<Expr> {
+        if self.first != self.last {
+            // A sibling read of an earlier destination could be evaluated before
+            // the nested assignment. Restrict the test to pure scalar expressions.
+            let mut safe = true;
+            test.walk(&mut |x| match x {
+                Expr::Var(v) => {
+                    let mut e = &self.value;
+                    while let Expr::Assign(name, rhs) = e {
+                        safe &= v != name;
+                        e = rhs;
+                    }
+                }
+                Expr::Bin(..) | Expr::Un(..) | Expr::Cast { .. } | Expr::Bool(_) | Expr::Int(_) => {
+                }
+                _ => safe = false,
+            });
+            if !safe {
+                return None;
+            }
+        }
+        fold(&self.name, &self.value, test)
+    }
+
+    fn remove(self, list: &mut Vec<Stmt>) {
+        list.drain(self.first..=self.last);
+    }
+}
+
 impl Gotos {
     fn once(&self, l: &str) -> bool {
         self.gotos.get(l) == Some(&1)
@@ -68,15 +105,45 @@ impl Gotos {
         (from..list.len()).find(|&j| !self.quiet(&list[j]))
     }
 
-    /// `v = e;` at `k`, when an assignment may come between the tests: the variable,
-    /// the value, and the statement after it.
-    fn assignment(&self, list: &[Stmt], k: usize) -> Option<(String, Expr, usize)> {
-        match &list[k] {
-            Stmt::Assign(v, e) if self.assign => {
-                Some((v.clone(), e.clone(), self.next(list, k + 1)?))
-            }
-            _ => None,
+    /// Keep every conversion and every write in `w = (v = e)`. Never cross
+    /// a location marker, label or unrelated statement while extending a chain.
+    fn assignment(&self, list: &[Stmt], k: usize) -> Option<Assignment> {
+        if !self.assign {
+            return None;
         }
+        let Stmt::Assign(v, e) = &list[k] else {
+            return None;
+        };
+        let mut set = Assignment {
+            first: k,
+            last: k,
+            name: v.clone(),
+            value: e.clone(),
+        };
+        const MAX_ASSIGNMENTS: usize = 8;
+        while set.last - k + 1 < MAX_ASSIGNMENTS
+            && let Some(Stmt::Assign(dst, Expr::Var(src))) = list.get(set.last + 1)
+            && *src == set.name
+        {
+            if list[k..=set.last]
+                .iter()
+                .any(|s| matches!(s, Stmt::Assign(v, _) if v == dst))
+            {
+                return None;
+            }
+            set.value = Expr::Assign(set.name, Box::new(set.value));
+            set.name = dst.clone();
+            set.last += 1;
+        }
+        // Moving a chain with its own location would leave that marker on
+        // an unrelated statement. Only absorb unmarked chains and tests.
+        if set.first != set.last
+            && (matches!(list[..k].last(), Some(Stmt::Loc(_)))
+                || !matches!(list.get(set.last + 1), Some(Stmt::If { .. })))
+        {
+            return None;
+        }
+        Some(set)
     }
 
     /// A statement that does nothing: a source marker, or a label no `goto` leads to.
@@ -122,11 +189,12 @@ impl Gotos {
     /// With [`Gotos::assign`], `v = e; if (b) goto l;` gives `b` with the assignment in it.
     fn take_goto_test(&self, list: &mut Vec<Stmt>, l: &str) -> Option<Expr> {
         let k = self.next(list, 0)?;
-        if let Some((v, e, j)) = self.assignment(list, k) {
+        if let Some(set) = self.assignment(list, k) {
+            let j = self.next(list, set.last + 1)?;
             let (b, to) = self.goto_test(&list[j])?;
-            let b = fold(&v, &e, b).filter(|_| to == l)?;
+            let b = set.fold_test(b).filter(|_| to == l)?;
             list.remove(j);
-            list.remove(k);
+            set.remove(list);
             return Some(b);
         }
         let (b, to) = self.goto_test(&list[k])?;
@@ -173,21 +241,23 @@ fn rewrite(list: &mut Vec<Stmt>, g: &Gotos) -> bool {
             break;
         };
         let set = g.assignment(list, j);
-        if let Some((.., after)) = &set {
-            j = *after;
+        if let Some(set) = &set {
+            let Some(after) = g.next(list, set.last + 1) else {
+                break;
+            };
+            j = after;
         }
         // `if (a) goto L; if (b) goto L;`
         if let Some((b, to)) = g.jump_test(&list[j])
             && to == l
             && let Some(b) = match &set {
-                Some((v, e, _)) => fold(v, e, b),
+                Some(set) => set.fold_test(b),
                 None => Some(b),
             }
         {
             list.remove(j);
-            if set.is_some() {
-                let k = g.next(list, i + 1).unwrap_or(i + 1);
-                list.remove(k);
+            if let Some(set) = set {
+                set.remove(list);
             }
             if let Stmt::If { cond, .. } = &mut list[i] {
                 *cond = or(a, b);
@@ -204,7 +274,7 @@ fn rewrite(list: &mut Vec<Stmt>, g: &Gotos) -> bool {
             continue;
         };
         let Some(b) = (match &set {
-            Some((v, e, _)) => fold(v, e, cond.clone()),
+            Some(set) => set.fold_test(cond.clone()),
             None => Some(cond.clone()),
         }) else {
             i += 1;
@@ -220,10 +290,8 @@ fn rewrite(list: &mut Vec<Stmt>, g: &Gotos) -> bool {
             i += 1;
             continue;
         }
-        if set.is_some() {
-            // the assignment comes right after the test that is taken away
-            let k = g.next(list, i + 1).unwrap_or(i + 1);
-            list.remove(k);
+        if let Some(set) = set {
+            set.remove(list);
         }
         list.remove(i);
         changed = true;
@@ -524,6 +592,115 @@ mod tests {
                 call("y"),
             ]
         );
+    }
+
+    #[test]
+    fn copy_chain_keeps_all_writes_and_evaluates_the_source_once() {
+        let mut body = vec![
+            goto_if("a", "L"),
+            assign(
+                "u",
+                Expr::Call {
+                    callee: Box::new(Expr::Name("read_one".into())),
+                    args: vec![],
+                },
+            ),
+            assign("v", v("u")),
+            assign("w", v("v")),
+            goto_if_zero("w", "L"),
+            call("x"),
+            Stmt::Label("L".into()),
+            call("y"),
+        ];
+        let original = body.clone();
+        merge(&mut body);
+        assert_eq!(body, original);
+        merge_assigned(&mut body);
+        assert_eq!(body.len(), 4);
+        assert_eq!(
+            crate::ast::expr(&joined_cond(&body), 0),
+            "a || (w = v = u = read_one()) == 0"
+        );
+        assert_eq!(body[1..], original[5..]);
+    }
+
+    #[test]
+    fn copy_chains_in_and_before_branches() {
+        let mut nested = vec![Stmt::If {
+            cond: v("a"),
+            then: vec![Stmt::Label("L".into()), call("y")],
+            els: vec![
+                assign("v", load("p")),
+                assign("w", v("v")),
+                goto_if_zero("w", "L"),
+                call("x"),
+            ],
+        }];
+        merge_assigned(&mut nested);
+        assert_eq!(
+            crate::ast::expr(&joined_cond(&nested), 0),
+            "a || (w = v = *(int64_t *)p) == 0"
+        );
+        assert!(matches!(&nested[0], Stmt::If { els, .. } if els == &[call("x")]));
+        let mut before = vec![
+            goto_if("a", "L"),
+            assign("v", load("p")),
+            assign("w", v("v")),
+            Stmt::If {
+                cond: is_zero(v("w")),
+                then: vec![call("x")],
+                els: vec![Stmt::Label("L".into()), call("y")],
+            },
+        ];
+        merge_assigned(&mut before);
+        assert_eq!(before.len(), 1);
+        assert_eq!(
+            crate::ast::expr(&joined_cond(&before), 0),
+            "!a && (w = v = *(int64_t *)p) == 0"
+        );
+    }
+
+    #[test]
+    fn leaves_interfering_and_conditional_copies_alone() {
+        let original = vec![
+            goto_if("a", "L"),
+            assign("v", load("p")),
+            assign("w", v("v")),
+            goto_if_zero("w", "L"),
+        ];
+        for i in 1..=3 {
+            let mut body = original.clone();
+            body.insert(i, Stmt::Loc(42));
+            let before = body.clone();
+            merge_assigned(&mut body);
+            assert_eq!(body, before);
+        }
+        for barrier in [
+            call("side_effect"),
+            assign("q", v("r")),
+            assign("v", v("v")),
+        ] {
+            let mut body = original.clone();
+            body.insert(2, barrier);
+            let before = body.clone();
+            merge_assigned(&mut body);
+            assert_eq!(body, before);
+        }
+        for test in [
+            Expr::bin(BinOp::Eq, v("w"), v("v")),
+            and(v("c"), v("w")),
+            is_zero(load("w")),
+        ] {
+            let mut body = original.clone();
+            body[3] = Stmt::If {
+                cond: test,
+                then: vec![Stmt::Goto("L".into())],
+                els: vec![],
+            };
+            let before = body.clone();
+            merge_assigned(&mut body);
+            assert_eq!(body, before);
+        }
     }
 
     #[test]
