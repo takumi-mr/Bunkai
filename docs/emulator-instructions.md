@@ -151,7 +151,8 @@
 | 整数 SIMD：テスト | PTEST、VPTEST、VTESTPS、VTESTPD | ✅ | ZF と CF だけを設定する |
 | 整数 SIMD：その他 | PALIGNR、PCMPESTR / PCMPISTR | ❌ | |
 | 制御 | LDMXCSR、STMXCSR | ✅ | |
-| SSE3 以降 | HADDPS、ADDSUBPS、MOVDDUP ほか、SSE4.1 の ROUND、BLEND など | △ | `0F 38` は PSHUFB、PCMPEQQ、PCMPGTQ、PMULLD だけ ✅。それ以外は ❌ |
+| SSE4.1 丸め | ROUNDPS、ROUNDPD、ROUNDSS、ROUNDSD | △ | 即値・MXCSR の丸め、DAZ、無効演算・精度フラグに対応。例外トラップは ❌ |
+| SSE3 以降 | HADDPS、ADDSUBPS、MOVDDUP ほか、SSE4.1 の BLEND など | △ | `0F 38` は PSHUFB、PCMPEQQ、PCMPGTQ、PMULLD だけ ✅。それ以外は ❌ |
 
 ### AVX / AVX2
 
