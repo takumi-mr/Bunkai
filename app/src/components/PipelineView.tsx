@@ -2,42 +2,18 @@ import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../api";
 import { layoutGraph } from "../graph/layout";
+import { usePipeline } from "../hooks";
 import { useStore } from "../store";
-import type { PipelineNode, PipelineState } from "../types";
+import type { PipelineNode } from "../types";
 
 const W = 156;
 const H = 54;
 const GAP_ROW = 14;
 const GAP_COL = 34;
-const POLL_MS = 250;
 
 /** 1234 → "1.2 s", 56 → "56 ms" */
-export function duration(ms: number): string {
+function duration(ms: number): string {
   return ms >= 1000 ? `${(ms / 1000).toFixed(ms >= 10000 ? 0 : 1)} s` : `${ms} ms`;
-}
-
-/** the state of the analysis pipeline, polled while `active` */
-export function usePipeline(active: boolean): PipelineState | null {
-  const [state, setState] = useState<PipelineState | null>(null);
-  useEffect(() => {
-    let alive = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const tick = async () => {
-      try {
-        const s = await api.pipeline();
-        if (alive) setState(s);
-      } catch {
-        // the server may be busy; the next poll tries again
-      }
-      if (alive && active) timer = setTimeout(tick, POLL_MS);
-    };
-    tick();
-    return () => {
-      alive = false;
-      clearTimeout(timer);
-    };
-  }, [active]);
-  return state;
 }
 
 function Graph({ nodes }: { nodes: PipelineNode[] }) {
@@ -143,12 +119,10 @@ export function PipelineOverlay() {
   const { busy, pipelineOpen, setPipelineOpen } = useStore();
   const shown = !!busy || pipelineOpen;
   const state = usePipeline(shown);
-  const [asked, setAsked] = useState(false);
-  useEffect(() => {
-    if (!busy) setAsked(false);
-  }, [busy]);
+  const [askedFor, setAskedFor] = useState<string | null>(null);
   if (!shown) return null;
 
+  const asked = busy !== null && askedFor === busy;
   const running = !!state?.busy;
   const cancelling = asked || !!state?.cancelling;
   const total = state?.nodes.reduce((s, n) => s + (n.elapsed_ms ?? 0), 0) ?? 0;
@@ -164,8 +138,8 @@ export function PipelineOverlay() {
             disabled={cancelling}
             title={t("pipeline.cancelTitle")}
             onClick={() => {
-              setAsked(true);
-              api.cancelPipeline().catch(() => setAsked(false));
+              setAskedFor(busy);
+              api.cancelPipeline().catch(() => setAskedFor(null));
             }}
           >
             {t(cancelling ? "pipeline.cancelling" : "pipeline.cancel")}
