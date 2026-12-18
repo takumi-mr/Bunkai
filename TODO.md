@@ -146,15 +146,15 @@
 - [ ] 🟢 既知の関数のポインタ戻り値以外を手がかりにしたフィールド型、構造体の配列、固定長配列の復元
 - [ ] 🟢 データモデルの判定の残り：Cygwin / MSYS2 は `cygwin1.dll` / `msys-2.0.dll` の import で判定するが、実物の PE で確認していない（Cygwin 環境がない）。`.comment` のコンパイラは `bunkai info` に出すだけで、判定には使っていない（x32 以外の `-mabi` の例外は ELF クラスで足りる。他に使い道が見つかれば足す）
 - [ ] 🟢 カタログの拡充：プロトタイプの残り（C++ 標準ライブラリ、Windows API の残り、macOS の `$INODE64` 付きの名前、Objective-C / Swift のランタイムの精査）、対象 OS による絞り込み、カタログ一覧の CLI / API / GUI 表示
-  - 申し送り：`va_list` を取る関数は `void *` で書き、可変長にしない（引数は呼び出し側のレジスタではなく `va_list` の指す先にある）。同じ名前を 2 つのファイルに書くと後の方が黙って勝つので、`names_are_declared_once` が重複を弾く。macOS の `darwin.txt` は実機の Mach-O で確認していない（名前は `libSystem` の公開シンボルから書いた）
+  - 申し送り：`va_list` を取る関数は `void *` で書き、可変長にしない（引数は呼び出し側のレジスタではなく `va_list` の指す先にある）。同じ名前を 2 つのファイルに書くと後の方が黙って勝つので、`names_are_declared_once` が重複を弾く
 - [ ] 🟡 型ライブラリ：`struct stat` や `FILE`、Windows の構造体の定義（フィールドの名前・型・オフセット）をカタログに持ち、`p->field_8` を `st->st_size` のように表示する
   - 申し送り：版ごとの管理は入った（`catalog/types/` に 1 ファイル 1 版、`catalog.rs` の `find_struct` が `library` / `arch` / `version` で選ぶ。版を指定しないと同じ arch で最新の版、指定した版がなければ別の版から推定しない）。
-  - 申し送り：`stat` / `fstat` / `lstat` の引数（`struct stat *`）から構造体に名前を当てる。対象は `DataModel.layouts` が決まるバイナリだけ（ELF・x86-64・`libc.so.6` に動的リンク）。静的リンクのバイナリや他の arch では当てない。OS は見ていない（ELF の OS ABI を読んでいないので、FreeBSD の x86-64 でも当たりうる。オフセットの照合で、構造体にない位置の読み書きがあれば当てない）。
+  - 申し送り：`stat` / `fstat` / `lstat` の引数（`struct stat *`）から構造体に名前を当てる。対象は `DataModel.layouts` が決まるバイナリだけ。構造体にないオフセットの読み書きがあれば当てない
   - 申し送り：呼び出しに渡すバッファがスタックフレームのローカル変数（`struct stat st;`）のときは、`frame_structs`（`structs.rs`）が `struct stat stat_buf;` と `stat_buf.st_size` に書き換える。ポインタ変数（`v = frame` のように別名を作った形）に入れた場合は、これまでのポインタの経路になる。バッファへの書き込み・別の関数への受け渡し・フィールド全体でない読み出しがあれば書き換えない。
   - 申し送り：実測したもの：glibc x86-64（2.28・2.39、gcc）、glibc aarch64（2.27・2.31・2.36・2.39、クロスコンパイラを qemu-user で実行）、musl x86-64（1.2.5、Alpine 3.20 の gcc）。musl aarch64 は実行せず、Alpine の aarch64 ヘッダーの `struct stat` をコンパイル時の定数として読んだ。`docker:regress` は `stat` を呼ぶ gcc 製の ELF（x86-64 glibc・aarch64 glibc・x86-64 musl）を含めて、失敗 0・未定義変数 0。musl aarch64 のバイナリは作っていない。そのバイナリは `samples/` に入れていない
   - 申し送り：版の判定が入った。ELF の `DT_VERNEED` から `Binary.symbol_versions`（`GLIBC_2.34` など）を読み、最も新しい `GLIBC_x.y` を `DataModel.layouts` の `version` にする（`decompile::glibc_version`）。カタログの各ファイルは `@since`（その版から有効。次のファイルが引き継ぐまで続く）を持ち、`find_struct` は版に対して有効なファイルを選ぶ。`@since` より古い版しか分からない場合は当てない
   - 申し送り：シンボルの版は「その版以降でリンクした」という下限で、実際にリンクした版ではない。`GLIBC_2.2.5` だけを要求するバイナリ（古い版でビルドしたもの）は `@since 2.28` に届かず、名前が付かない。x86-64 の `struct stat` は 2.28 と 2.39 で同じだと実測したが、それより古い版は確認していない。静的リンクのバイナリは版を判定できない（`.rodata` の `glibc 2.xx` のような文字列は読んでいない）
-  - 残り：macOS（Mach-O）の版。実機がないので入れていない。XNU の `struct stat`（`stat$INODE64`、144 バイト）を実機の `offsetof` で測って `catalog/types/` に足し、`layouts_for` に Mach-O（`libSystem.B.dylib`・arm64 と x86-64）を加える。Docker では測れない
+  - 残り：Darwin の arm64 は macOS SDK 15.5 の Clang のレコード配置と Mach-O の import で確認した。Apple Silicon での実行は未確認。Intel の旧 inode 形式は対象外
   - 残り：musl の版は判定できない（シンボルの版がない）ので、常にカタログで最新の musl を使う。musl 1.2.5 だけ実測した。RISC-V・32 ビットなど他の arch も入れていない
   - 残り：`FILE` は不透明な型として扱う。構造体の名前は、同じ名前の変数が複数あるときは `stat_2` のように付く
 

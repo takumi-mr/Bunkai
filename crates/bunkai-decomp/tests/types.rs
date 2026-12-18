@@ -503,6 +503,31 @@ fn a_library_buffer_takes_the_catalog_field_names() {
 }
 
 #[test]
+fn darwin_stat_uses_the_inode64_layout_only_for_matching_imports() {
+    for (arch, symbol) in [("x86_64", "_stat$INODE64"), ("arm64", "_stat")] {
+        let model = DataModel {
+            layouts: Some(Layouts::new("darwin", arch)),
+            ..DataModel::LP64
+        };
+        let ir = PROBE
+            .replace("@stat", &format!("@{symbol}"))
+            .replace(", 24", ", 16")
+            .replace(", 48", ", 96");
+        let out = recovered(&ir, &model);
+        assert!(
+            out.contains("->st_uid") && out.contains("->st_size"),
+            "{out}"
+        );
+        let other = if arch == "arm64" { "x86_64" } else { "arm64" };
+        let wrong = DataModel {
+            layouts: Some(Layouts::new("darwin", other)),
+            ..model
+        };
+        assert!(!recovered(&ir, &wrong).contains("->st_size"));
+    }
+}
+
+#[test]
 fn each_architecture_and_library_has_its_own_layout() {
     // the same offsets name other fields on AArch64: 24 is `st_uid` there, `st_mode` on x86-64
     let name_at_24 = |library, arch| {
@@ -579,6 +604,22 @@ fn glibc() -> DataModel {
         layouts: Some(Layouts::new("glibc", "x86_64")),
         ..DataModel::LP64
     }
+}
+
+#[test]
+fn darwin_frame_reads_use_the_padded_device_field_and_size() {
+    let model = DataModel {
+        layouts: Some(Layouts::new("darwin", "x86_64")),
+        ..DataModel::LP64
+    };
+    let ir = FRAME_PROBE
+        .replace("@stat", "@_stat_INODE64")
+        .replace(", 72", ", 120");
+    let out = recovered(&ir, &model);
+    assert!(out.contains("stat_buf.st_rdev"), "{out}");
+    assert!(out.contains("stat_buf.st_size"), "{out}");
+    let legacy = ir.replace("_stat_INODE64", "_stat");
+    assert!(!recovered(&legacy, &model).contains("stat_buf"));
 }
 
 #[test]
