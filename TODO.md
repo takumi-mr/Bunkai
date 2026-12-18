@@ -337,7 +337,7 @@
   - [ ] `release.yml` を `workflow_dispatch` で一度動かす：Windows の LLVM キャッシュ、`ubuntu-22.04` と arm ランナーでの apt.llvm.org の LLVM 18、PATH を空にした逆コンパイルの確認、アーティファクトの `THIRD_PARTY_LICENSES.md`
   - [ ] macOS のジョブを戻すときは Homebrew の `llvm@18` を使う。第三者ライセンスの macOS 向けも確かめる
   - [ ] サイズの削減：静的リンクで Linux は 44.6 → 104.1 MB、Windows の CLI は 91 MB。使う部品だけのリンクを試す
-  - [ ] 第三者ライセンスをデスクトップアプリの About 画面から見えるようにする。依存の更新の PR は `task licenses` が必要（CI の `licenses:check` が見る）
+  - [ ] 依存の更新の PR は `task licenses` が必要（CI の `licenses:check` が見る）
   - [ ] リポジトリに `LICENSE`（Apache-2.0 の全文）がない。`Cargo.toml` は Apache-2.0 としている
 - [ ] 🟢 macOS の署名と公証、Windows の署名
 - [ ] 🟡 lint のルールを厳しくする（別タスク）。`[workspace.lints]`（ルートの `Cargo.toml`）に `clippy::pedantic` の一部（例：`unwrap_used` / `expect_used` は解析エンジンの入力処理から、`cast_*` は命令のデコードを除く）、`undocumented_unsafe_blocks`、rustc の `unreachable_pub` などを 1 つずつ足す。申し送り：まだ入れておらず、どれだけ指摘が出るかは未確認。1 ルールごとに PR を分け、指摘が多いものは `allow` を明示して段階的に外す。フロントは oxlint に `typescript` / `react` のルールを足す余地がある。

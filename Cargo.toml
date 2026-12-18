@@ -5,7 +5,7 @@ members = ["crates/bunkai-core", "crates/bunkai-service", "crates/bunkai", "app/
 [workspace.package]
 version = "0.3.0" # x-release-please-version
 edition = "2024"
-license = "Apache-2.0"
+license = "MIT OR Apache-2.0"
 
 [workspace.lints.rust]
 # no unsafe by default; the few places that need it opt out with a reason (`#[allow(unsafe_code)]`)

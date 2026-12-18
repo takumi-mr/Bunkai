@@ -30,6 +30,7 @@ export const en = {
     importFailed: "import failed",
     language: "Display language",
     settings: "Settings",
+    about: "About",
   },
   python: {
     run: "Run",
@@ -165,6 +166,13 @@ export const en = {
     open: "Open workspace…",
     recent: "Recent",
     failed: "failed: {{message}}",
+  },
+  about: {
+    title: "About Bunkai",
+    tagline: "A binary analysis platform: disassembly, decompilation, emulation and vulnerability scanning.",
+    license: "License",
+    licenseNote: "Choose either the MIT License or the Apache License 2.0.",
+    thirdParty: "Third-party licenses",
   },
   settings: {
     title: "Settings",

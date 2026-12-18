@@ -242,3 +242,5 @@ header button.on { border-color: var(--acc); color: var(--acc); }
 .python-output pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: 5px 0; font: inherit; }
 .python-output pre + pre { border-top: 1px solid var(--line); }
 .python-output .error { color: var(--red); }
+.card.about h2 { display: flex; align-items: center; gap: 8px; }
+.card.about .notices { white-space: pre-wrap; font-family: var(--mono); font-size: 11px; max-height: 50vh; overflow: auto; background: var(--bg); padding: 8px; border: 1px solid var(--line); }

@@ -17,6 +17,7 @@ export function Header() {
     setOpenDialog,
     setWorkspaceDialog,
     setSettingsDialog,
+    setAboutDialog,
     setWorkspace,
     loadAll,
     setBusy,
@@ -186,6 +187,9 @@ export function Header() {
       <button onClick={() => showToast(t("header.help"), 6000)}>?</button>
       <button title={t("settings.title")} aria-label={t("settings.title")} onClick={() => setSettingsDialog(true)}>
         {t("header.settings")}
+      </button>
+      <button title={t("about.title")} aria-label={t("about.title")} onClick={() => setAboutDialog(true)}>
+        {t("header.about")}
       </button>
       <select
         value={i18n.language}

@@ -31,6 +31,7 @@ export const ja: typeof en = {
     importFailed: "読み込みに失敗しました",
     language: "表示言語",
     settings: "設定",
+    about: "情報",
   },
   python: {
     run: "実行",
@@ -166,6 +167,13 @@ export const ja: typeof en = {
     open: "ワークスペースを開く…",
     recent: "最近使ったもの",
     failed: "失敗：{{message}}",
+  },
+  about: {
+    title: "Bunkai について",
+    tagline: "逆アセンブル・デコンパイル・エミュレーション・脆弱性検出を備えたバイナリ解析プラットフォーム",
+    license: "ライセンス",
+    licenseNote: "MIT License と Apache License 2.0 のどちらかを選べます。",
+    thirdParty: "サードパーティのライセンス",
   },
   settings: {
     title: "設定",
