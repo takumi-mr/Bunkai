@@ -165,6 +165,14 @@ const CASES: &[(&str, &str)] = &[
         "widen",
         r#"long a = rnd(), b = rnd(); CHECK(name, widen(a, b), D(widen)(a, b));"#,
     ),
+    (
+        "bits",
+        r#"long a = it % 7 ? rnd() : 0, b = it % 5 ? rnd() : 0; CHECK(name, bits(a, b), D(bits)(a, b));"#,
+    ),
+    (
+        "ld_trunc",
+        r#"long a = rnd(), b = rnd(); CHECK(name, ld_trunc(a, b), D(ld_trunc)(a, b));"#,
+    ),
 ];
 
 /// Cases that every compiler and optimization level must lift and compare.
@@ -275,7 +283,17 @@ const CROSS_SKIPPED: &[(&str, usize)] = &[("aarch64", 12), ("riscv64", 4)];
 
 /// Differences that are known (see TODO.md): CPU, optimization, function.
 /// `walk` has instructions that are not lifted, so what it changes is unknown.
-const KNOWN: &[(&str, &str, &str)] = &[("aarch64", "-O2", "walk_twice")];
+/// `ld_trunc`: AArch64 and RISC-V `long double` is 128 bits wide, computed by libgcc
+/// (`__divtf3`), and its values are not passed to and from those calls.
+const KNOWN: &[(&str, &str, &str)] = &[
+    ("aarch64", "-O2", "walk_twice"),
+    ("aarch64", "-O0", "ld_trunc"),
+    ("aarch64", "-O1", "ld_trunc"),
+    ("aarch64", "-O2", "ld_trunc"),
+    ("riscv64", "-O0", "ld_trunc"),
+    ("riscv64", "-O1", "ld_trunc"),
+    ("riscv64", "-O2", "ld_trunc"),
+];
 
 fn available(tool: &str) -> bool {
     Command::new(tool)
