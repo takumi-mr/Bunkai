@@ -87,7 +87,7 @@ join:
 }
 
 #[test]
-fn while_loop() {
+fn while_loop_with_an_induction_variable_prints_as_for() {
     let out = c(r#"
 define i64 @len(i64 %arg_rdi) {
 entry:
@@ -107,7 +107,10 @@ done:
 }
 "#);
     println!("{out}");
-    assert!(out.contains("while"), "{out}");
+    assert!(
+        out.contains("for (v1 = 0; *(uint8_t *)(rdi + v1) != 0; v1 = v1 + 1)"),
+        "{out}"
+    );
     assert!(!out.contains("goto"), "{out}");
 }
 

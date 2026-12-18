@@ -1,9 +1,11 @@
 //! Readability passes over the decompiled AST, before rendering source and its address map.
 
-use bunkai_decomp::ast::{Function, Stmt};
+use bunkai_decomp::ast::{BinOp, Expr, Function, Stmt};
 use bunkai_decomp::structure::negate;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, hash_map::Entry};
+
+mod temps;
 
 /// Return a display version of the function, preserving the original AST.
 pub fn rewrite(function: &Function) -> Cow<'_, Function> {
@@ -12,17 +14,35 @@ pub fn rewrite(function: &Function) -> Cow<'_, Function> {
         stmt.walk(&mut |stmt| found |= matches!(stmt, Stmt::Goto(_)));
         found
     });
-    if !has_goto {
+    let candidates = temps::candidates(function);
+    if !has_goto && candidates.is_empty() {
         return Cow::Borrowed(function);
     }
     let mut display = function.clone();
+    let inlined = !candidates.is_empty() && temps::inline(&mut display, &candidates);
+    if (has_goto && rewrite_jumps(&mut display)) || inlined {
+        return Cow::Owned(display);
+    }
+    Cow::Borrowed(function)
+}
+
+fn rewrite_jumps(display: &mut Function) -> bool {
     let mut orphaned = HashSet::new();
     thread_gotos(&mut display.body, &mut orphaned);
     drop_fallthrough_gotos(&mut display.body, &mut orphaned);
+    let mut uses = HashMap::new();
+    for stmt in &display.body {
+        stmt.walk(&mut |s| {
+            if let Stmt::Goto(label) = s {
+                *uses.entry(label.clone()).or_insert(0usize) += 1;
+            }
+        });
+    }
+    structure_branches(&mut display.body, &uses, &mut orphaned);
     structure_forward_gotos(&mut display.body, &mut orphaned);
     structure_backward_gotos(&mut display.body, &mut orphaned);
     if orphaned.is_empty() {
-        return Cow::Borrowed(function);
+        return false;
     }
 
     // Labels are function-scoped, so a jump from any nested list keeps its target alive.
@@ -36,7 +56,7 @@ pub fn rewrite(function: &Function) -> Cow<'_, Function> {
     if !orphaned.is_empty() {
         drop_orphaned_labels(&mut display.body, &orphaned);
     }
-    Cow::Owned(display)
+    true
 }
 
 fn thread_gotos(body: &mut [Stmt], replaced: &mut HashSet<String>) {
@@ -143,6 +163,97 @@ fn drop_fallthrough_gotos(body: &mut Vec<Stmt>, targets: &mut HashSet<String>) {
     body.reverse();
 }
 
+fn guard_target(stmt: &Stmt) -> Option<&str> {
+    if let Stmt::If { then, els, .. } = stmt
+        && els.is_empty()
+        && let Some(Stmt::Goto(label)) = then.last()
+        && is_jump_to(then, label)
+    {
+        return Some(label);
+    }
+    None
+}
+
+/// Match `A; goto end; other: B; end:` after a guard. Only the guard can
+/// enter 'other'. Keep the join in place for jumps from elsewhere.
+fn diamond(rest: &[Stmt], other: &str) -> Option<(usize, usize, usize)> {
+    let edge = rest.iter().position(has_jump_or_label)?;
+    let Stmt::Goto(end) = &rest[edge] else {
+        return None;
+    };
+    let arm = edge
+        + 1
+        + rest[edge + 1..]
+            .iter()
+            .position(|s| !matches!(s, Stmt::Loc(_)))?;
+    if !matches!(&rest[arm], Stmt::Label(l) if l == other) {
+        return None;
+    }
+    let join = arm + 1 + rest[arm + 1..].iter().position(has_jump_or_label)?;
+    if !matches!(&rest[join], Stmt::Label(l) if l == end) {
+        return None;
+    }
+    let a = rest[..edge]
+        .iter()
+        .rposition(|s| !matches!(s, Stmt::Loc(_)))?
+        + 1;
+    let b = rest[arm + 1..join]
+        .iter()
+        .rposition(|s| !matches!(s, Stmt::Loc(_)))?
+        + 1;
+    Some((a, arm + 1 - a, b))
+}
+
+fn has_jump_or_label(stmt: &Stmt) -> bool {
+    let mut found = false;
+    stmt.walk(&mut |s| found |= matches!(s, Stmt::Label(_) | Stmt::Goto(_)));
+    found
+}
+
+fn structure_branches(
+    body: &mut Vec<Stmt>,
+    uses: &HashMap<String, usize>,
+    removed: &mut HashSet<String>,
+) {
+    for stmt in &mut *body {
+        for block in stmt.blocks_mut() {
+            structure_branches(block, uses, removed);
+        }
+    }
+    let mut input = std::mem::take(body).into_iter();
+    while let Some(mut stmt) = input.next() {
+        if let Some(target) = guard_target(&stmt) {
+            let target = target.to_owned();
+            let Stmt::If { cond, then, els } = &mut stmt else {
+                unreachable!()
+            };
+            // Bound expression depth. A separate condition location needs its own line.
+            let mut count = 1;
+            while count < 16 && input.as_slice().first().and_then(guard_target) == Some(&target) {
+                let Some(Stmt::If { cond: rhs, .. }) = input.next() else {
+                    unreachable!()
+                };
+                *cond = Expr::bin(BinOp::LOr, std::mem::replace(cond, Expr::Bool(false)), rhs);
+                count += 1;
+                removed.insert(target.clone());
+            }
+            if uses.get(&target) == Some(&count)
+                && let Some((a, skip, b)) = diamond(input.as_slice(), &target)
+            {
+                *els = input.by_ref().take(a).collect();
+                for s in input.by_ref().take(skip) {
+                    if let Stmt::Goto(join) = s {
+                        removed.insert(join);
+                    }
+                }
+                *then = input.by_ref().take(b).collect();
+                removed.insert(target);
+            }
+        }
+        body.push(stmt);
+    }
+}
+
 fn structure_forward_gotos(body: &mut Vec<Stmt>, removed_targets: &mut HashSet<String>) {
     let mut out = Vec::with_capacity(body.len());
     let mut destination: Option<(String, usize)> = None;
@@ -203,6 +314,22 @@ fn is_jump_to(body: &[Stmt], label: &str) -> bool {
         if target == label && markers.iter().all(|stmt| matches!(stmt, Stmt::Loc(_))))
 }
 
+// A switch binds break, but continue still refers to the enclosing loop.
+fn blocks_loop(stmt: &mut Stmt, in_switch: bool) -> bool {
+    match stmt {
+        Stmt::Goto(_) | Stmt::Label(_) | Stmt::Continue => true,
+        Stmt::Break => !in_switch,
+        Stmt::Loop(_) | Stmt::While { .. } | Stmt::DoWhile { .. } => has_jump_or_label(stmt),
+        _ => {
+            let in_switch = in_switch || matches!(stmt, Stmt::Switch { .. });
+            stmt.blocks_mut()
+                .into_iter()
+                .flatten()
+                .any(|s| blocks_loop(s, in_switch))
+        }
+    }
+}
+
 fn structure_backward_gotos(body: &mut Vec<Stmt>, removed_targets: &mut HashSet<String>) {
     let mut out = Vec::with_capacity(body.len());
     let mut entry: Option<(String, usize)> = None;
@@ -230,17 +357,9 @@ fn structure_backward_gotos(body: &mut Vec<Stmt>, removed_targets: &mut HashSet<
                     body: out.split_off(start),
                 }
             }
-            stmt => {
-                if entry.is_some() {
-                    stmt.walk(&mut |s| {
-                        // A new loop could capture a break or continue from the enclosing scope.
-                        if matches!(
-                            s,
-                            Stmt::Label(_) | Stmt::Goto(_) | Stmt::Break | Stmt::Continue
-                        ) {
-                            entry = None;
-                        }
-                    });
+            mut stmt => {
+                if entry.is_some() && blocks_loop(&mut stmt, false) {
+                    entry = None;
                 }
                 stmt
             }

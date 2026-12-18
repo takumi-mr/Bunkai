@@ -836,9 +836,37 @@ fn pad(out: &mut String, ind: usize) {
     }
 }
 
-fn block(out: &mut String, body: &[Stmt], ind: usize) {
-    for (i, s) in body.iter().enumerate() {
-        stmt(out, s, ind, i + 1 == body.len());
+fn block(out: &mut String, mut body: &[Stmt], ind: usize) {
+    while let Some((first, rest)) = body.split_first() {
+        if let Some((index, start)) = crate::loops::counted(body)
+            && let Stmt::Assign(v, init) = first
+            && let Stmt::While { cond, body: inner } = &body[index]
+            && let Some((Stmt::Assign(_, step), prefix)) = inner.split_last()
+        {
+            // A mapped header needs one line per instruction location.
+            pad(out, ind);
+            let _ = write!(out, "for ({v} = {};", expr(init, 0));
+            let separator = |out: &mut String, markers: &[Stmt]| {
+                if index > 1 || start < prefix.len() {
+                    out.push('\n');
+                    block(out, markers, ind + 1);
+                    pad(out, ind + 1);
+                } else {
+                    out.push(' ');
+                }
+            };
+            separator(out, &body[1..index]);
+            let _ = write!(out, "{};", expr(cond, 0));
+            separator(out, &prefix[start..]);
+            let _ = writeln!(out, "{v} = {}) {{", expr(step, 0));
+            block(out, &prefix[..start], ind + 1);
+            pad(out, ind);
+            out.push_str("}\n");
+            body = &body[index + 1..];
+        } else {
+            stmt(out, first, ind, rest.is_empty());
+            body = rest;
+        }
     }
 }
 
