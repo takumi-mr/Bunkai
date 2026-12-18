@@ -89,7 +89,8 @@
 | FP スカラー：比較 | FCMP、FCMPE、FCCMP、FCCMPE | ✅ | |
 | FP スカラー：変換 | FCVT（半精度 ↔ 単精度 ↔ 倍精度）、SCVTF、UCVTF、FCVTZS、FCVTZU（固定小数点を含む） | △ | 半精度では FCVTAS / FCVTMS / FCVTNS / FCVTPS 系の丸め指定も実行する。それ以外の丸めモードは ❌ |
 | FP スカラー：転送 | FMOV（汎用レジスタ ↔ FP レジスタ） | ✅ | |
-| FP スカラー：その他 | FMOV（レジスタ間・即値）、FABS、FNEG、FSQRT、FMADD / FMSUB / FNMADD / FNMSUB、FMAX、FMIN、FRINT*、FCSEL | △ | 半精度の FMADD 系・FSQRT だけ ✅。単精度・倍精度は ❌ |
+| FP スカラー：その他 | FMOV（レジスタ間・即値）、FABS、FNEG、FSQRT、FRINTN/P/M/Z/A/X/I | △ | FRINTX/I は FPCR を参照。単精度・倍精度の平方根は最近接丸めのみ |
+| FP スカラー：積和・選択 | FMADD / FMSUB / FNMADD / FNMSUB、FMAX、FMIN、FCSEL | △ | 半精度の積和のみ ✅ |
 | FP / SIMD ロード・ストア | LDR / STR、LDUR / STUR（B、H、S、D、Q レジスタ。レジスタオフセットとプリ / ポストインデックスを含む） | ✅ | ペアとリテラルは上表を参照。LD1 / ST1 ほかは ❌ |
 | NEON：FP 演算 | FADD、FSUB、FMUL、FDIV（ベクトル、単精度・倍精度・半精度） | ✅ | |
 | NEON：FP 比較 | FCMEQ、FCMGE、FCMGT、FACGE、FACGT、ゼロとの比較 | ✅ | |

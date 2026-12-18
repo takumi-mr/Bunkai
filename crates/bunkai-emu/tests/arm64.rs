@@ -851,3 +851,55 @@ fn simd_pair_rewinds_all_32_bytes_and_faults_atomically() {
         assert_eq!([31, 37].map(|i| m.cpu().reg(i)), [sp, 456]);
     }
 }
+
+#[test]
+fn scalar_unary_signs_special_values_and_immediates() {
+    for (word, input, expected, status) in [
+        (0x1eee1000, 0, 0x3c00, 0),
+        (0x1e301000, 0, 0xc0000000, 0),
+        (0x1e6c1000, 0, 0.5f64.to_bits(), 0),
+        (0x1e204020, u64::MAX, 0xffffffff, 0),
+        (0x1e60c020, 0xfff0000000000001, 0x7ff0000000000001, 0),
+        (0x1ee14020, 0, 0x8000, 0),
+        (0x1e61c020, 9f64.to_bits(), 3f64.to_bits(), 0),
+        (0x1e21c020, 0x80000000, 0x80000000, 0),
+        (0x1e21c020, 0xbf800000, 0x7fc00000, 1),
+        (0x1e21c020, 0x7f800005, 0x7fc00005, 1),
+    ] {
+        let mut m = machine(&[word]);
+        m.cpu_mut().set_reg(34, 123);
+        m.cpu_mut().set_reg(35, input);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!(
+            (m.cpu().reg(33), m.cpu().reg(34), m.cpu().reg(98)),
+            (expected, 0, status),
+            "{word:x}"
+        );
+    }
+}
+#[test]
+fn frint_modes_and_inexact_rewind() {
+    for (word, result) in [
+        (0x1e244020, -2f32),
+        (0x1e24c020, -2.),
+        (0x1e254020, -3.),
+        (0x1e25c020, -2.),
+        (0x1e264020, -3.),
+    ] {
+        let mut m = machine(&[word]);
+        m.cpu_mut().set_reg(35, (-2.5f32).to_bits().into());
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!(m.cpu().reg(33), u64::from(result.to_bits()));
+    }
+    let mut m = machine(&[0x1ee7c020, 0x1e674020]);
+    m.set_history(2);
+    m.cpu_mut().set_reg(97, 2 << 22);
+    m.cpu_mut().set_reg(35, 0xbe00);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!((m.cpu().reg(33), m.cpu().reg(98)), (0xc000, 0));
+    m.cpu_mut().set_reg(35, 1.9f64.to_bits());
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!((m.cpu().reg(33), m.cpu().reg(98)), (1f64.to_bits(), 16));
+    m.back(1);
+    assert_eq!((m.cpu().reg(33), m.cpu().reg(98)), (0xc000, 0));
+}
