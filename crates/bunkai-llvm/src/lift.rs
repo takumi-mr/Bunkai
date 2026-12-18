@@ -2076,6 +2076,36 @@ impl Lifter<'_> {
             self.ret();
         }
     }
+    /// An indirect `jmp` is a tail call when the stack is as it was on entry (the return
+    /// address on top, as before a `ret`) and the destination is no entry of a table:
+    /// neither indexed (`jmp [idx*8 + table]`) nor made by adding a table base to a
+    /// register (`add rax, rdx; jmp rax`), the shapes of a `switch` no table was found for.
+    fn tail_call_through_pointer(&self, i: &Insn, op: &Operand) -> bool {
+        if self.st.rsp != Some(0) || self.go_stack.is_some() {
+            return false;
+        }
+        match op {
+            Operand::Mem(m) => m.index.is_none(),
+            Operand::Reg(r) => {
+                let previous = self
+                    .f
+                    .blocks
+                    .iter()
+                    .flat_map(|b| b.insns.windows(2))
+                    .find(|w| w[1].addr == i.addr)
+                    .map(|w| &w[0]);
+                !previous.is_some_and(|p| {
+                    p.mnemonic == "add"
+                        && split(&p.op_str)
+                            .first()
+                            .and_then(|o| parse(o))
+                            .is_some_and(|o| matches!(o, Operand::Reg(d) if d.id == r.id))
+                })
+            }
+            Operand::Imm(_) => false,
+        }
+    }
+
     fn dead_block(&mut self, a: u64) -> String {
         let name = format!("dead_{a:x}_{}", self.tmp);
         let _ = write!(self.extra, "{name}:\n  unreachable\n");
@@ -2417,6 +2447,15 @@ impl Lifter<'_> {
                         "switch i64 {index}, label {dead} [ {} ]",
                         cases.join(" ")
                     ));
+                    return Some(true);
+                }
+                None if self.tail_call_through_pointer(i, &ops[0]) => {
+                    // the frame is gone: a tail call through a function pointer
+                    let v = self.read(&ops[0], 64, i)?;
+                    let c = self.calc(format!("inttoptr i64 {v} to ptr"));
+                    // (the block has no successor only because the destination is not known)
+                    self.call(c, None, None, true);
+                    self.ret();
                     return Some(true);
                 }
                 None => {

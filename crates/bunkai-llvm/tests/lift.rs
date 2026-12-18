@@ -1806,3 +1806,31 @@ fn a_data_object_read_with_another_width_stays_a_byte() {
     assert!(ir.contains("external global i8"), "{ir}");
     assert!(!ir.contains("external global i8, align"), "{ir}");
 }
+
+#[test]
+fn a_jump_through_a_pointer_once_the_frame_is_gone_is_a_tail_call() {
+    let code = [
+        0x48, 0x8b, 0x47, 0x08, // mov rax, [rdi + 8]
+        0xff, 0xe0, // jmp rax
+    ];
+    let p = raw(&code);
+    let ir = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap().ir;
+    assert!(!ir.contains("__bunkai_indirect_jump"), "{ir}");
+    // a call of the loaded address, then a return of what it returns
+    assert!(ir.contains("= call i64 %t6("), "{ir}");
+    assert!(ir.contains("ret i64"), "{ir}");
+}
+
+#[test]
+fn a_jump_with_the_frame_in_place_or_into_a_table_stays_a_jump() {
+    for code in [
+        // push rbx; mov rax, [rdi]; jmp rax: something is still on the stack
+        &[0x53, 0x48, 0x8b, 0x07, 0xff, 0xe0][..],
+        // add rax, rdx; jmp rax: an entry of a table nothing bounds
+        &[0x48, 0x01, 0xd0, 0xff, 0xe0][..],
+    ] {
+        let p = raw(code);
+        let ir = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap().ir;
+        assert!(ir.contains("call void @__bunkai_indirect_jump"), "{ir}");
+    }
+}
