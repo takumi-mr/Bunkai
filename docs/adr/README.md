@@ -85,3 +85,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0063](0063-python-scripting.md) | Expose analysis through PyO3 and run GUI Python in a worker | Accepted |
 | [0064](0064-dual-license-under-mit-or-apache-2.md) | Dual-license the project under MIT OR Apache-2.0 | Accepted |
 | [0065](0065-lift-system-calls-by-the-convention-of-the-os.md) | Lift system calls by the convention of the OS the binary is for | Accepted |
+| [0066](0066-lift-bsd-and-darwin-system-calls-from-one-linux-shaped-call.md) | Lift BSD and Darwin system calls from one Linux-shaped call | Accepted |

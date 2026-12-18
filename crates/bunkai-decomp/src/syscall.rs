@@ -1,4 +1,4 @@
-//! Names of Linux system calls by number, for the calls the lifter makes of them
+//! Names of system calls by number, for the calls the lifter makes of them
 //! (`__bunkai_syscall(number, ...)`, printed as `raw_syscall(SYS_write, ...)`).
 
 use std::collections::HashMap;
@@ -11,6 +11,14 @@ pub enum Table {
     LinuxX86_64,
     /// the generic table of AArch64 and 64-bit RISC-V (`<asm-generic/unistd.h>`)
     LinuxGeneric,
+    /// 32-bit RISC-V: the generic table with 64-bit offsets and times (`fcntl64`, `mmap2`)
+    LinuxRiscV32,
+    /// FreeBSD, the same on every architecture
+    FreeBsd,
+    /// Darwin on AArch64 (the number as `<sys/syscall.h>` gives it)
+    Darwin,
+    /// Darwin on x86-64, where the number carries its class in bits 24 and up (2 for the BSD calls)
+    DarwinX86_64,
 }
 
 fn parse(text: &'static str) -> HashMap<i128, &'static str> {
@@ -27,12 +35,29 @@ fn parse(text: &'static str) -> HashMap<i128, &'static str> {
 pub fn name(table: Table, n: i128) -> Option<&'static str> {
     static X86_64: OnceLock<HashMap<i128, &'static str>> = OnceLock::new();
     static GENERIC: OnceLock<HashMap<i128, &'static str>> = OnceLock::new();
+    static RISCV32: OnceLock<HashMap<i128, &'static str>> = OnceLock::new();
+    static FREEBSD: OnceLock<HashMap<i128, &'static str>> = OnceLock::new();
+    static DARWIN: OnceLock<HashMap<i128, &'static str>> = OnceLock::new();
+    let n = match table {
+        Table::DarwinX86_64 if n >> 24 == 2 => n & 0xff_ffff,
+        Table::DarwinX86_64 => return None,
+        _ => n,
+    };
     let t = match table {
         Table::LinuxX86_64 => {
             X86_64.get_or_init(|| parse(include_str!("../catalog/syscalls/linux-x86_64.txt")))
         }
         Table::LinuxGeneric => {
             GENERIC.get_or_init(|| parse(include_str!("../catalog/syscalls/linux-generic.txt")))
+        }
+        Table::LinuxRiscV32 => {
+            RISCV32.get_or_init(|| parse(include_str!("../catalog/syscalls/linux-riscv32.txt")))
+        }
+        Table::FreeBsd => {
+            FREEBSD.get_or_init(|| parse(include_str!("../catalog/syscalls/freebsd.txt")))
+        }
+        Table::Darwin | Table::DarwinX86_64 => {
+            DARWIN.get_or_init(|| parse(include_str!("../catalog/syscalls/darwin.txt")))
         }
     };
     t.get(&n).copied()
@@ -49,5 +74,12 @@ mod tests {
         assert_eq!(name(Table::LinuxGeneric, 64), Some("write"));
         assert_eq!(name(Table::LinuxGeneric, 93), Some("exit"));
         assert_eq!(name(Table::LinuxX86_64, 100_000), None);
+        assert_eq!(name(Table::LinuxRiscV32, 222), Some("mmap2"));
+        assert_eq!(name(Table::FreeBsd, 4), Some("write"));
+        assert_eq!(name(Table::FreeBsd, 477), Some("mmap"));
+        assert_eq!(name(Table::Darwin, 4), Some("write"));
+        assert_eq!(name(Table::DarwinX86_64, 0x200_0004), Some("write"));
+        // a Mach trap
+        assert_eq!(name(Table::DarwinX86_64, 0x100_001f), None);
     }
 }

@@ -717,7 +717,7 @@ fn blocks_of(prog: &Program, f: &Function) -> Vec<Block> {
                         .iter()
                         .rposition(|n| id(n).is_some_and(|r| written & bit(r) != 0));
                     s.reads = set(&[c.number]) | last.map_or(0, |k| set(&c.args[..=k]));
-                    s.writes = set(&[c.result]) | set(c.clobbered);
+                    s.writes = c.writes().filter_map(id).fold(0, |a, r| a | bit(r));
                     s.kills = s.writes;
                 }
                 written = if s.transfer == Transfer::None {

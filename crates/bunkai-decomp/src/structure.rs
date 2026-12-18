@@ -1733,6 +1733,9 @@ impl<'a> S<'a> {
         } else if name == "__bunkai_syscall" {
             name = "raw_syscall".into();
             self.syscall_args(&mut a);
+        } else if name == "__bunkai_syscall_second" {
+            // the second result register of the system call that returned the argument
+            name = "raw_syscall_second".into();
         } else {
             // the floating-point arguments come last, as many as the callee takes (or stand at
             // their positions)

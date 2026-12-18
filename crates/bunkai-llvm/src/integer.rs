@@ -1653,12 +1653,14 @@ impl Lifter<'_> {
         }
         if let Some(c) = crate::syscall::convention(self.prog, i) {
             self.syscall(c);
-            // the result register holds something else now
-            if let Some(r) = regs.names.iter().position(|n| *n == c.result) {
-                if let Some(slot) = stack.get_mut(r) {
-                    *slot = None;
+            // the registers it writes hold something else now
+            for w in c.writes() {
+                if let Some(r) = regs.names.iter().position(|n| *n == w) {
+                    if let Some(slot) = stack.get_mut(r) {
+                        *slot = None;
+                    }
+                    known.remove(&(r as u8));
                 }
-                known.remove(&(r as u8));
             }
             return false;
         }
