@@ -769,6 +769,13 @@ pub fn expr(e: &Expr, min: u8) -> String {
             format!("{} {} {}", expr(a, p), op.sym(), expr(b, p + 1))
         }
         Expr::Cast { ty, signed, e } => match &**e {
+            // a constant of a wider type says so with its suffix: `1L << n`, `0x4aUL >> n`
+            Expr::Int(v)
+                if *v >= 0
+                    && let Some(suffix) = literal_suffix(ty, *signed) =>
+            {
+                format!("{}{suffix}", expr(e, 14))
+            }
             // converting what is read to the same width: read it as that type
             Expr::Deref { ty: read, ptr, .. }
                 if matches!((ty, read), (Ty::Int(a), Ty::Int(b)) if a == b)
@@ -945,6 +952,17 @@ fn stmt(out: &mut String, s: &Stmt, ind: usize, last: bool) {
             line(out, "}".into());
         }
     }
+}
+
+/// The suffix that gives a constant the type `ty` (`L` for `long`), if C has one.
+fn literal_suffix(ty: &Ty, signed: bool) -> Option<&'static str> {
+    Some(match ty.c(signed).as_str() {
+        "long" => "L",
+        "unsigned long" => "UL",
+        "long long" => "LL",
+        "unsigned long long" => "ULL",
+        _ => return None,
+    })
 }
 
 fn print_if(out: &mut String, cond: &Expr, then: &[Stmt], els: &[Stmt], ind: usize) {
