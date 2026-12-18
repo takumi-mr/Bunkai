@@ -36,6 +36,10 @@ pub struct Function {
     /// the indirect jumps that are `switch` tables, by the address of the jump
     #[serde(default)]
     pub jump_tables: BTreeMap<u64, crate::disasm::JumpTable>,
+    /// the indirect jumps given the targets a run reached, by the address of the jump:
+    /// only in a copy made for decompiling ([`Program::with_observed`], ADR-0062)
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub observed: BTreeMap<u64, Vec<u64>>,
 }
 
 impl Function {
@@ -519,6 +523,17 @@ impl Program {
     }
 
     // ------------------------------------------------------------ queries
+
+    /// A copy of the function at `addr` whose unresolved indirect jumps have the targets
+    /// a run reached (`hints`: jump -> targets), for decompiling; `None` when no hint is
+    /// for one of them. The program does not change (ADR-0062).
+    pub fn with_observed(
+        &self,
+        addr: u64,
+        hints: &BTreeMap<u64, std::collections::BTreeSet<u64>>,
+    ) -> Result<Option<Function>, String> {
+        crate::passes::functions::with_observed(self, addr, hints)
+    }
 
     pub fn function_containing(&self, addr: u64) -> Option<&Function> {
         if let Some(f) = self.functions.get(&addr) {

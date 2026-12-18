@@ -81,3 +81,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0059](0059-run-ci-on-the-crates-a-change-can-affect.md) | Run CI on the crates a change can affect | Accepted |
 | [0060](0060-unpack-packed-binaries-before-analysis.md) | Unpack packed binaries before analysis | Proposed |
 | [0061](0061-deobfuscate-script-sources-before-analysis.md) | Deobfuscate script sources before analysis | Proposed |
+| [0062](0062-decompile-unresolved-indirect-jumps-with-their-observed-targets.md) | Decompile unresolved indirect jumps with their observed targets, keeping the unknown case | Accepted |

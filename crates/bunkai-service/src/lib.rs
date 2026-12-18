@@ -1662,13 +1662,25 @@ impl Service {
                     .cloned()
                     .or_else(|| s.provisional(a).map(|g| g.name.clone()))
             };
+            // the targets runs reached, at the jumps the analysis left unresolved (ADR-0062)
+            let observed = s
+                .prog
+                .with_observed(f.addr, &s.ann.observed)
+                .map_err(decompile_failed)?;
             let decompile::Rendered {
                 functions: fs,
                 structs: _,
                 text: c,
                 lines,
-            } = decompile::render(&s.prog, f, lang, style, &renamed, &s.ann.structs)
-                .map_err(decompile_failed)?;
+            } = decompile::render(
+                &s.prog,
+                observed.as_ref().unwrap_or(f),
+                lang,
+                style,
+                &renamed,
+                &s.ann.structs,
+            )
+            .map_err(decompile_failed)?;
             let java = decompile::is_java(&s.prog);
             // identifiers in the output that are functions of this binary
             let words: BTreeSet<&str> = c

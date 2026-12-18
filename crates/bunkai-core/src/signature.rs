@@ -124,6 +124,7 @@ mod tests {
             calls: vec![callee],
             thunk_of: None,
             jump_tables: Default::default(),
+            observed: Default::default(),
         }
     }
 

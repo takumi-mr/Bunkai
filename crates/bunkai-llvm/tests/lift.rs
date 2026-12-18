@@ -1834,3 +1834,31 @@ fn a_jump_with_the_frame_in_place_or_into_a_table_stays_a_jump() {
         assert!(ir.contains("call void @__bunkai_indirect_jump"), "{ir}");
     }
 }
+
+#[test]
+fn observed_targets_are_a_switch_that_keeps_the_jump() {
+    let mut code = vec![
+        0x48, 0x8b, 0x07, // mov rax, [rdi]
+        0x48, 0x01, 0xf8, // add rax, rdi
+        0xff, 0xe0, // jmp rax: no table says where
+    ];
+    code.resize(0x10, 0xcc);
+    code.extend([0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3]); // 0x1010: mov eax, 1; ret
+    code.resize(0x20, 0xcc);
+    code.extend([0xb8, 0x02, 0x00, 0x00, 0x00, 0xc3]); // 0x1020: mov eax, 2; ret
+    let p = raw(&code);
+    let hints = std::collections::BTreeMap::from([(
+        0x1006u64,
+        std::collections::BTreeSet::from([0x1010u64, 0x1020]),
+    )]);
+    let g = p.with_observed(0x1000, &hints).unwrap().unwrap();
+    let ir = bunkai_llvm::lift(&p, &g).unwrap().ir;
+    assert!(ir.contains("call i64 @__bunkai_observed("), "{ir}");
+    assert!(
+        ir.contains("i64 4112, label %bb_1010") && ir.contains("i64 4128, label %bb_1020"),
+        "{ir}"
+    );
+    // anything else jumps as before
+    assert!(ir.contains("unknown_1006:"), "{ir}");
+    assert!(ir.contains("call void @__bunkai_indirect_jump"), "{ir}");
+}
