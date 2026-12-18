@@ -80,7 +80,9 @@ struct Stack {
     r11: Option<i64>,
 }
 
-/// Stack height at the start of every block.
+/// Stack height at the start of every block. Where paths of different heights meet (a loop
+/// that moves `rsp`, as the probes of a buffer of a size known only at run time do), the height
+/// is not known.
 fn stack_heights(f: &Function) -> HashMap<u64, Stack> {
     let index: HashMap<u64, usize> = f
         .blocks
@@ -112,9 +114,19 @@ fn stack_heights(f: &Function) -> HashMap<u64, Stack> {
             st = step(st, i);
         }
         for succ in &b.succs {
-            if index.contains_key(succ) && !at.contains_key(succ) {
-                at.insert(*succ, st);
-                work.push(*succ);
+            if !index.contains_key(succ) {
+                continue;
+            }
+            match at.get_mut(succ) {
+                None => {
+                    at.insert(*succ, st);
+                    work.push(*succ);
+                }
+                Some(old) if old.rsp.is_some() && old.rsp != st.rsp => {
+                    old.rsp = None;
+                    work.push(*succ);
+                }
+                Some(_) => {}
             }
         }
     }
@@ -431,6 +443,9 @@ struct Lifter<'a> {
     probes: BTreeSet<u64>,
     /// slots `push`ed in the current block since the last call
     pushed: BTreeSet<i64>,
+    /// the height of the stack is not known somewhere (`sub rsp, rdx` allocates a variable size):
+    /// `%rsp` then holds its value
+    dynamic_rsp: bool,
     /// see [`call_cleanup`]
     cleanup: HashMap<u64, i64>,
     /// [`clobber::float_sig`] of the functions of the binary asked about so far
@@ -1157,6 +1172,47 @@ impl Lifter<'_> {
                 let y = self.calc(format!("fneg x86_fp80 {x}"));
                 self.put_st(0, &y);
             }
+            // the control word: its rounding control decides how `fistp` converts
+            "fnstcw" | "fstcw" => {
+                let v = self.calc("load i16, ptr %fpcw");
+                self.write(mem.as_ref()?, &v, 16, i)?;
+            }
+            "fldcw" => {
+                let v = self.read(mem.as_ref()?, 16, i)?;
+                self.emit(format!("store i16 {v}, ptr %fpcw"));
+            }
+            "fist" | "fistp" | "fisttp" => {
+                let op = mem.as_ref()?;
+                let w = width_of(op);
+                if !matches!(w, 16 | 32 | 64) {
+                    return None;
+                }
+                let x = self.st(0);
+                let r = if m == "fisttp" {
+                    x
+                } else {
+                    // 0: to nearest, 1: down, 2: up, 3: toward zero
+                    let cw = self.calc("load i16, ptr %fpcw");
+                    let rc = self.calc(format!("lshr i16 {cw}, 10"));
+                    let rc = self.calc(format!("and i16 {rc}, 3"));
+                    let mut r = String::new();
+                    for (k, f) in ["rint", "floor", "ceil", "trunc"].iter().enumerate().rev() {
+                        self.decls
+                            .entry(format!("llvm.{f}.f80"))
+                            .or_insert_with(|| format!("declare x86_fp80 @llvm.{f}.f80(x86_fp80)"));
+                        let v = self.calc(format!("call x86_fp80 @llvm.{f}.f80(x86_fp80 {x})"));
+                        r = if k == 3 {
+                            v
+                        } else {
+                            let is = self.calc(format!("icmp eq i16 {rc}, {k}"));
+                            self.calc(format!("select i1 {is}, x86_fp80 {v}, x86_fp80 {r}"))
+                        };
+                    }
+                    r
+                };
+                let v = self.calc(format!("fptosi x86_fp80 {r} to i{w}"));
+                self.write(op, &v, w, i)?;
+            }
             _ => return None,
         }
         if m.ends_with('p') || matches!(m, "fcompi" | "fucompi") {
@@ -1500,6 +1556,10 @@ impl Lifter<'_> {
         if r.id >= XMM {
             return self.calc(format!("load i128, ptr %xmm{}", r.id - XMM));
         }
+        if r.id == RSP && self.st.rsp.is_none() && self.dynamic_rsp {
+            let v = self.calc("load i64, ptr %rsp");
+            return self.narrow(v, r);
+        }
         if r.id == RSP || (r.id == RBP && self.st.rbp.is_some()) {
             let off = if r.id == RSP {
                 self.st.rsp
@@ -1526,7 +1586,11 @@ impl Lifter<'_> {
     }
     fn write_reg(&mut self, r: Reg, v: &str) {
         if r.id == RSP {
-            return; // tracked statically
+            // tracked statically, and kept as a value where the height becomes unknown
+            if self.dynamic_rsp && r.bits == 64 {
+                self.emit(format!("store i64 {v}, ptr %rsp"));
+            }
+            return;
         }
         if r.id >= XMM {
             self.emit(format!("store i128 {v}, ptr %xmm{}", r.id - XMM));
@@ -1584,6 +1648,12 @@ impl Lifter<'_> {
             VAR0 + 2 * id as u64
         ));
     }
+    /// Keep `%rsp` at the height known here, for the paths on which it is not known.
+    fn mirror_rsp(&mut self, h: i64) {
+        let p = self.stack_ptr(h);
+        let v = self.calc(format!("ptrtoint ptr {p} to i64"));
+        self.emit(format!("store i64 {v}, ptr %rsp"));
+    }
     fn stack_ptr(&mut self, off: i64) -> String {
         let idx = off - self.frame_low;
         self.calc(format!("getelementptr inbounds i8, ptr %frame, i64 {idx}"))
@@ -1591,14 +1661,20 @@ impl Lifter<'_> {
     /// Pointer for a memory operand. `None` when it cannot be lifted.
     fn address(&mut self, m: &Mem, i: &Insn) -> Option<String> {
         if m.seg.is_some() {
-            // fs:[0x28] etc: thread-local data, modelled as an opaque pure address
-            if m.base.is_none() && m.index.is_none() {
-                self.decls.entry("__bunkai_tls".into()).or_insert_with(|| {
-                    "declare ptr @__bunkai_tls(i64) memory(none) nounwind willreturn".into()
-                });
-                return Some(self.calc(format!("call ptr @__bunkai_tls(i64 {})", m.disp)));
+            // fs:[0x28], fs:[rax] etc: thread-local data, modelled as an opaque pure address of
+            // its offset (initial-exec TLS reads the offset from the GOT into a register)
+            if m.base.is_some_and(|b| b.id == RIP || b.id == RSP) {
+                return None;
             }
-            return None;
+            let off = if m.base.is_none() && m.index.is_none() {
+                m.disp.to_string()
+            } else {
+                self.sum(m)?
+            };
+            self.decls.entry("__bunkai_tls".into()).or_insert_with(|| {
+                "declare ptr @__bunkai_tls(i64) memory(none) nounwind willreturn".into()
+            });
+            return Some(self.calc(format!("call ptr @__bunkai_tls(i64 {off})")));
         }
         let base = m.base.map(|b| b.id);
         if base == Some(RIP) {
@@ -1616,13 +1692,19 @@ impl Lifter<'_> {
             if let Some(o) = off {
                 return Some(self.stack_ptr(o + m.disp));
             }
-            if base == Some(RSP) {
+            if base == Some(RSP) && !self.dynamic_rsp {
                 return None;
             }
         }
         if base.is_none() && m.index.is_none() {
             return Some(self.global(m.disp as u64));
         }
+        let a = self.sum(m)?;
+        Some(self.calc(format!("inttoptr i64 {a} to ptr")))
+    }
+
+    /// The base, the scaled index and the displacement of a memory operand, added up.
+    fn sum(&mut self, m: &Mem) -> Option<String> {
         let mut sum: Option<String> = None;
         if let Some(b) = m.base {
             sum = Some(self.read_reg(Reg { bits: 64, ..b }));
@@ -1643,7 +1725,7 @@ impl Lifter<'_> {
         if m.disp != 0 {
             a = self.calc(format!("add i64 {a}, {}", m.disp));
         }
-        Some(self.calc(format!("inttoptr i64 {a} to ptr")))
+        Some(a)
     }
 
     fn read(&mut self, op: &Operand, bits: u32, i: &Insn) -> Option<String> {
@@ -2162,7 +2244,15 @@ impl Lifter<'_> {
                 false
             }
         };
+        let before = self.st.rsp;
         self.st = step(self.st, i);
+        if self.dynamic_rsp
+            && !ended
+            && self.st.rsp != before
+            && let Some(h) = self.st.rsp
+        {
+            self.mirror_rsp(h);
+        }
         if last && !ended {
             match fall {
                 Some(n) if self.blocks.contains(&n) => {
@@ -2237,13 +2327,30 @@ impl Lifter<'_> {
                 } else {
                     v
                 };
-                if !matches!(ops[0], Operand::Reg(r) if r.id == RSP) {
+                if !matches!(ops[0], Operand::Reg(r) if r.id == RSP) || self.dynamic_rsp {
                     self.write(&ops[0], &v, w, i)?;
                 }
             }
             "add" | "sub" | "and" | "or" | "xor" | "cmp" | "test" => {
-                if matches!(ops[0], Operand::Reg(r) if r.id == RSP) {
-                    return Some(false); // stack adjustment, tracked statically
+                // `cmp rsp, rdx` / `test` only read it: their flags are lifted as any other
+                if matches!(ops[0], Operand::Reg(r) if r.id == RSP) && !matches!(m, "cmp" | "test")
+                {
+                    // a stack adjustment, tracked statically; one of a size not known (`sub rsp,
+                    // rdx` for `alloca`) leaves the height to `%rsp`
+                    if self.dynamic_rsp
+                        && matches!(m, "add" | "sub" | "and")
+                        && (self.st.rsp.is_none() || step(self.st, i).rsp.is_none())
+                    {
+                        let a = self.read_reg(Reg {
+                            id: RSP,
+                            bits: 64,
+                            shift: 0,
+                        });
+                        let b = self.read(&ops[1], 64, i)?;
+                        let r = self.calc(format!("{m} i64 {a}, {b}"));
+                        self.emit(format!("store i64 {r}, ptr %rsp"));
+                    }
+                    return Some(false);
                 }
                 let (mut a, mut b) = (self.read(&ops[0], w, i)?, self.read(&ops[1], w, i)?);
                 // `xor eax, eax` / `sub eax, eax` set a register to 0 whatever it held (even undefined)
@@ -2348,6 +2455,35 @@ impl Lifter<'_> {
                     },
                     &s,
                 );
+            }
+            "push" if self.st.rsp.is_none() && self.dynamic_rsp => {
+                let v = self.read(&ops[0], 64, i)?;
+                let sp = self.read_reg(Reg {
+                    id: RSP,
+                    bits: 64,
+                    shift: 0,
+                });
+                let sp = self.calc(format!("sub i64 {sp}, 8"));
+                self.emit(format!("store i64 {sp}, ptr %rsp"));
+                let p = self.calc(format!("inttoptr i64 {sp} to ptr"));
+                self.emit(format!("store i64 {v}, ptr {p}"));
+            }
+            "pop" if self.st.rsp.is_none() && self.dynamic_rsp => {
+                let sp = self.read_reg(Reg {
+                    id: RSP,
+                    bits: 64,
+                    shift: 0,
+                });
+                let p = self.calc(format!("inttoptr i64 {sp} to ptr"));
+                let v = self.calc(format!("load i64, ptr {p}"));
+                let up = self.calc(format!("add i64 {sp}, 8"));
+                self.emit(format!("store i64 {up}, ptr %rsp"));
+                if let Operand::Reg(r) = ops[0]
+                    && r.id == RBP
+                {
+                    self.st.rbp = None;
+                }
+                self.write(&ops[0], &v, 64, i)?;
             }
             "push" => {
                 let v = self.read(&ops[0], 64, i)?;
@@ -2619,13 +2755,80 @@ impl Lifter<'_> {
                 self.write(&ops[0], &b, w, i)?;
                 self.write(&ops[1], &a, w, i)?;
             }
-            "bt" => {
+            "bt" | "bts" | "btr" | "btc" => {
+                // with memory and a register, the bit number reaches past the operand
+                if matches!((&ops[0], &ops[1]), (Operand::Mem(_), Operand::Reg(_))) {
+                    return None;
+                }
                 let a = self.read(&ops[0], w, i)?;
                 let n = self.read(&ops[1], w, i)?;
                 let n = self.calc(format!("and {t} {n}, {}", w - 1));
                 let x = self.calc(format!("lshr {t} {a}, {n}"));
                 let c = self.calc(format!("trunc {t} {x} to i1"));
                 self.emit(format!("store i1 {c}, ptr %cf"));
+                if m != "bt" {
+                    let bit = self.calc(format!("shl {t} 1, {n}"));
+                    let r = match m {
+                        "bts" => self.calc(format!("or {t} {a}, {bit}")),
+                        "btc" => self.calc(format!("xor {t} {a}, {bit}")),
+                        _ => {
+                            let keep = self.calc(format!("xor {t} {bit}, -1"));
+                            self.calc(format!("and {t} {a}, {keep}"))
+                        }
+                    };
+                    self.write(&ops[0], &r, w, i)?;
+                }
+                self.flags = None;
+            }
+            "bsf" | "bsr" | "tzcnt" | "lzcnt" | "popcnt" if w >= 16 => {
+                let src = self.read(&ops[1], w, i)?;
+                let zero = self.calc(format!("icmp eq {t} {src}, 0"));
+                let f = match m {
+                    "bsf" | "tzcnt" => "cttz",
+                    "bsr" | "lzcnt" => "ctlz",
+                    _ => "ctpop",
+                };
+                let r = if f == "ctpop" {
+                    self.decls
+                        .entry(format!("llvm.ctpop.{t}"))
+                        .or_insert_with(|| format!("declare {t} @llvm.ctpop.{t}({t})"));
+                    self.calc(format!("call {t} @llvm.ctpop.{t}({t} {src})"))
+                } else {
+                    self.decls
+                        .entry(format!("llvm.{f}.{t}"))
+                        .or_insert_with(|| format!("declare {t} @llvm.{f}.{t}({t}, i1)"));
+                    // `bsf` / `bsr` leave the destination as it was when the source is 0;
+                    // `tzcnt` / `lzcnt` give the width
+                    let poison = m.starts_with('b');
+                    self.calc(format!("call {t} @llvm.{f}.{t}({t} {src}, i1 {poison})"))
+                };
+                let r = match m {
+                    "bsr" => {
+                        let top = self.calc(format!("sub {t} {}, {r}", w - 1));
+                        let old = self.read(&ops[0], w, i)?;
+                        self.calc(format!("select i1 {zero}, {t} {old}, {t} {top}"))
+                    }
+                    "bsf" => {
+                        let old = self.read(&ops[0], w, i)?;
+                        self.calc(format!("select i1 {zero}, {t} {old}, {t} {r}"))
+                    }
+                    _ => r,
+                };
+                self.write(&ops[0], &r, w, i)?;
+                match m {
+                    "tzcnt" | "lzcnt" => {
+                        let z = self.calc(format!("icmp eq {t} {r}, 0"));
+                        self.emit(format!("store i1 {z}, ptr %zf"));
+                        self.emit(format!("store i1 {zero}, ptr %cf"));
+                    }
+                    "popcnt" => {
+                        self.emit(format!("store i1 {zero}, ptr %zf"));
+                        for f in ["cf", "of", "sf"] {
+                            self.emit(format!("store i1 false, ptr %{f}"));
+                        }
+                    }
+                    _ => self.emit(format!("store i1 {zero}, ptr %zf")),
+                }
                 self.flags = None;
             }
             "mul" | "div" | "idiv" | "imul" if ops.len() == 1 && w == 8 => {
@@ -2889,6 +3092,8 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         go_stack,
         probes: stack_probes(f),
         pushed: BTreeSet::new(),
+        dynamic_rsp: with_stack(f, &heights)
+            .any(|(st, i)| st.rsp.is_none() || step(st, i).rsp.is_none()),
         cleanup: call_cleanup(f),
         float_sigs: HashMap::new(),
     };
@@ -2935,6 +3140,16 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
     );
     let _ = writeln!(head, "entry:");
     let _ = writeln!(head, "  %frame = alloca [{} x i8], align 16", lf.frame_size);
+    if lf.dynamic_rsp {
+        let _ = writeln!(head, "  %rsp = alloca i64");
+        let _ = writeln!(
+            head,
+            "  %entry_sp = getelementptr inbounds i8, ptr %frame, i64 {}",
+            -lf.frame_low
+        );
+        let _ = writeln!(head, "  %init_rsp = ptrtoint ptr %entry_sp to i64");
+        let _ = writeln!(head, "  store i64 %init_rsp, ptr %rsp");
+    }
     for r in GPRS {
         if r != "rsp" {
             let _ = writeln!(head, "  %{r} = alloca i64");
@@ -2948,6 +3163,9 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         for k in 0..8 {
             let _ = writeln!(head, "  %st{k} = alloca x86_fp80");
         }
+        // the control word `finit` sets: to nearest, every exception masked
+        let _ = writeln!(head, "  %fpcw = alloca i16");
+        let _ = writeln!(head, "  store i16 895, ptr %fpcw");
     }
     for k in 0..16 {
         let _ = writeln!(head, "  %xmm{k} = alloca i128");
@@ -3033,6 +3251,11 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         lf.outgoing.clear();
         lf.pushed.clear();
         lf.st = heights.get(&b.start).copied().unwrap_or_default();
+        if lf.dynamic_rsp
+            && let Some(h) = lf.st.rsp
+        {
+            lf.mirror_rsp(h);
+        }
         let n = b.insns.len();
         // fallthrough: the block that starts where this one ends
         let fall = b
