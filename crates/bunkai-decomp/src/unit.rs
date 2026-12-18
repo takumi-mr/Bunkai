@@ -39,6 +39,19 @@ const TYPEDEFS: &[(&str, &str)] = &[
 
 /// The definition of an operation of LLVM the output writes as a call (`smin_i32`).
 fn intrinsic(name: &str) -> Option<String> {
+    if name == "raw_syscall" {
+        // what the kernel returns: an error as `-errno`, where `syscall` returns -1
+        return Some(
+            [
+                "#include <errno.h>",
+                "#include <sys/syscall.h>",
+                "#include <unistd.h>",
+                "static inline long raw_syscall7(long n, long a, long b, long c, long d, long e, long f, ...) { long r = syscall(n, a, b, c, d, e, f); return r == -1 ? -errno : r; }",
+                "#define raw_syscall(...) raw_syscall7(__VA_ARGS__, 0, 0, 0, 0, 0, 0)",
+            ]
+            .join("\n"),
+        );
+    }
     let (op, width) = name.rsplit_once("_i")?;
     let bits: u32 = width
         .parse()

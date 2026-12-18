@@ -905,6 +905,29 @@ impl Lifter<'_> {
         format!("@\"{n}\"")
     }
 
+    /// A system call (see [`crate::syscall`]): its result is what `__bunkai_syscall` returns for
+    /// the number and the arguments, and the other registers it changes are unknown.
+    fn syscall(&mut self, c: &crate::syscall::Convention) {
+        let word = self.word();
+        let mut args = vec![];
+        for r in std::iter::once(c.number).chain(c.args) {
+            let v = self.calc(format!("load {word}, ptr %{r}"));
+            args.push(format!("{word} {v}"));
+        }
+        let params = vec![word.as_str(); args.len()].join(", ");
+        self.decls
+            .entry("__bunkai_syscall".into())
+            .or_insert_with(|| format!("declare {word} @__bunkai_syscall({params})"));
+        let r = self.calc(format!(
+            "call {word} @__bunkai_syscall({})",
+            args.join(", ")
+        ));
+        self.emit(format!("store {word} {r}, ptr %{}", c.result));
+        for reg in c.clobbered {
+            self.emit(format!("store {word} undef, ptr %{reg}"));
+        }
+    }
+
     fn unlifted(&mut self, i: &Insn) {
         self.unlifted += 1;
         self.unlifted_mn.push(i.mnemonic.clone());
@@ -2228,6 +2251,9 @@ impl Lifter<'_> {
             });
         }
         let ok = if self.probes.contains(&i.addr) {
+            Some(false)
+        } else if let Some(c) = crate::syscall::convention(self.prog, i) {
+            self.syscall(c);
             Some(false)
         } else if m.starts_with('f') {
             self.x87(m, i).map(|_| false)

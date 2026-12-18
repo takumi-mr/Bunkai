@@ -1651,6 +1651,17 @@ impl Lifter<'_> {
             let v = self.int_value(Value::Reg(Reg { id, bits }), 64, regs);
             self.table_index = Some(v);
         }
+        if let Some(c) = crate::syscall::convention(self.prog, i) {
+            self.syscall(c);
+            // the result register holds something else now
+            if let Some(r) = regs.names.iter().position(|n| *n == c.result) {
+                if let Some(slot) = stack.get_mut(r) {
+                    *slot = None;
+                }
+                known.remove(&(r as u8));
+            }
+            return false;
+        }
         let Some(sem) = sem else {
             self.unlifted(i);
             if self.prog.bin.info.arch == Arch::Arm64 {

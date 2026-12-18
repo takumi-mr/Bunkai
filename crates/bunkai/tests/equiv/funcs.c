@@ -120,3 +120,22 @@ F long seven(void) { return 7; }
 F long kept_for_import(char *dst, const char *src) { long k = seven(); strcpy(dst, src); return k + (unsigned char)dst[1]; }
 F long kept_for_unknown(unsigned char *s, long n) { long k = seven(); memfrob(s, 4); return k + s[0] + n; }
 F long kept_for_pointer(long a, long (*fp)(long, long)) { long k = seven(); return fp(a, k) + 1; }
+
+// Linux system calls made directly: `getpid`, and `close` of a descriptor that is not open, which
+// returns -EBADF; and arguments kept across a function that makes one
+#if defined(__x86_64__)
+#define SYSCALL1(n, x) ({ long r_; __asm__ volatile("syscall" : "=a"(r_) : "a"((long)(n)), "D"((long)(x)) : "rcx", "r11", "memory"); r_; })
+#define NR_GETPID 39
+#define NR_CLOSE 3
+#elif defined(__aarch64__)
+#define SYSCALL1(n, x) ({ register long n_ __asm__("x8") = (n); register long a_ __asm__("x0") = (x); __asm__ volatile("svc #0" : "+r"(a_) : "r"(n_) : "memory"); a_; })
+#define NR_GETPID 172
+#define NR_CLOSE 57
+#else
+#define SYSCALL1(n, x) ({ register long n_ __asm__("a7") = (n); register long a_ __asm__("a0") = (x); __asm__ volatile("ecall" : "+r"(a_) : "r"(n_) : "memory"); a_; })
+#define NR_GETPID 172
+#define NR_CLOSE 57
+#endif
+F long sys_pid(void) { return SYSCALL1(NR_GETPID, 0) > 0; }
+F long sys_close(long fd) { return SYSCALL1(NR_CLOSE, fd | 0x40000000); }
+F long kept_over_syscall(long a, long b) { long p = sys_pid(); return a * 3 + b + p; }

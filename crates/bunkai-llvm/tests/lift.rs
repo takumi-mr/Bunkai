@@ -776,6 +776,48 @@ fn an_argument_kept_across_a_call_reaches_an_import() {
     assert!(lost.contains(&"rdx".to_string()), "{lost:?}");
 }
 
+/// The IR of the function at 0x1000 of `code`, as an ELF file of the OS ABI `os_abi`.
+fn lifted_elf(arch: Arch, code: &[u8], os_abi: u8) -> String {
+    let mut p = raw_arch(arch, code);
+    p.bin.info.format = bunkai_core::Format::Elf;
+    p.bin.toolchain.os_abi = Some(os_abi);
+    bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap().ir
+}
+
+#[test]
+fn linux_system_calls_return_their_result_and_change_only_what_the_kernel_does() {
+    // mov eax, 39; syscall; ret
+    let x86 = [0xb8, 39, 0, 0, 0, 0x0f, 0x05, 0xc3];
+    let ir = lifted_elf(Arch::X86_64, &x86, 3);
+    assert!(ir.contains("call i64 @__bunkai_syscall(i64 %"), "{ir}");
+    assert!(ir.contains("store i64 undef, ptr %rcx"), "{ir}");
+    assert!(ir.contains("store i64 undef, ptr %r11"), "{ir}");
+    assert!(!ir.contains("__bunkai_unlifted"), "{ir}");
+    // FreeBSD returns an error in the carry flag: the instruction stays unknown
+    let ir = lifted_elf(Arch::X86_64, &x86, 9);
+    assert!(ir.contains("__bunkai_unlifted"), "{ir}");
+    assert!(!ir.contains("__bunkai_syscall"), "{ir}");
+
+    // mov x8, #172; svc #0; ret
+    let words: [u32; 3] = [0xd280_1588, 0xd400_0001, 0xd65f_03c0];
+    let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let ir = lifted_elf(Arch::Arm64, &code, 0);
+    assert!(ir.contains("call i64 @__bunkai_syscall(i64 %"), "{ir}");
+    assert!(ir.contains("ptr %x0"), "{ir}");
+    assert!(!ir.contains("__bunkai_unlifted"), "{ir}");
+
+    // li a7, 172; ecall; ret
+    let words: [u32; 3] = [0x0ac0_0893, 0x0000_0073, 0x0000_8067];
+    let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let ir = lifted_elf(Arch::RiscV64, &code, 0);
+    assert!(ir.contains("call i64 @__bunkai_syscall(i64 %"), "{ir}");
+    assert!(!ir.contains("__bunkai_unlifted"), "{ir}");
+    if llvm() {
+        let opt = bunkai_llvm::optimize(&ir).unwrap();
+        assert!(opt.contains("@__bunkai_syscall(i64 172"), "{opt}");
+    }
+}
+
 #[test]
 fn a_value_stays_in_rax_across_a_call_that_does_not_write_it() {
     if !llvm() {
