@@ -11,6 +11,46 @@ fn round_mode(value: f64, mode: u64) -> f64 {
 }
 
 impl X64 {
+    pub(super) fn sse_blend(
+        &mut self,
+        mem: &mut Memory,
+        d: &mut Decoder,
+        op: u8,
+    ) -> Result<(), Trap> {
+        let bits = match op {
+            0x0c | 0x14 => 32,
+            0x0d | 0x15 => 64,
+            0x0e => 16,
+            0x10 => 8,
+            _ => unreachable!(),
+        };
+        let immediate = op < 0x10;
+        let mr = d.byte(mem)?;
+        let reg = (mr >> 3 & 7 | (d.rex & 4) << 1) as usize;
+        let rm = d.operand(mem, &self.r, mr, u64::from(immediate))?;
+        // Read the implicit mask before overwriting a possible XMM0 destination.
+        let control = if immediate {
+            u128::from(d.byte(mem)?)
+        } else {
+            self.xmm[0]
+        };
+        let src = self.vector_source(mem, rm, 16)?;
+        let source = u128::from_le_bytes(src[..16].try_into().unwrap());
+        let mut mask = 0;
+        for lane in 0..128 / bits {
+            let bit = if immediate {
+                lane
+            } else {
+                (lane + 1) * bits - 1
+            };
+            if control & (1 << bit) != 0 {
+                mask |= vector::low(bits) << (bits * lane);
+            }
+        }
+        self.xmm[reg] = (self.xmm[reg] & !mask) | (source & mask);
+        Ok(())
+    }
+
     pub(super) fn sse_round(
         &mut self,
         mem: &mut Memory,

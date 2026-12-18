@@ -861,6 +861,14 @@ impl Cpu for X64 {
             }
             0x0f => match d.byte(mem)? {
                 0xc2 => self.fp_compare(mem, &mut d, None)?,
+                0x3a if d.prefix == 0x66 && matches!(d.peek(mem)?, 0x0c..=0x0e) => {
+                    let op = d.byte(mem)?;
+                    self.sse_blend(mem, &mut d, op)?;
+                }
+                0x38 if d.prefix == 0x66 && matches!(d.peek(mem)?, 0x10 | 0x14 | 0x15) => {
+                    let op = d.byte(mem)?;
+                    self.sse_blend(mem, &mut d, op)?;
+                }
                 0x3a if d.prefix == 0x66 && matches!(d.peek(mem)?, 0x08..=0x0b) => {
                     let op = d.byte(mem)?;
                     self.sse_round(mem, &mut d, op)?;
