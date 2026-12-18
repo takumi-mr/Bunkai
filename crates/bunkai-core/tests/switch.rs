@@ -456,3 +456,43 @@ fn conditional_default_returns_before_frame_setup() {
         [0x1024, 0x1028]
     );
 }
+
+/// `lea r12, [rip + table]` set before a loop, far from the jump; `between` comes after
+/// it, then 30 bytes of `nop`s and the dispatch of three cases.
+fn hoisted(between: &[u8]) -> Program {
+    let mut code = vec![0x4c, 0x8d, 0x25, 0xf9, 0x00, 0x00, 0x00]; // lea r12, [rip + 0xf9] (0x1100)
+    code.extend(between);
+    code.resize(0x25, 0x90); // nop
+    code.extend([
+        0x83, 0xff, 0x02, // cmp edi, 2
+        0x77, 0x09, // ja 0x1033
+        0x49, 0x63, 0x04, 0xbc, // movsxd rax, dword ptr [r12 + rdi*4]
+        0x4c, 0x01, 0xe0, // add rax, r12
+        0xff, 0xe0, // jmp rax
+    ]);
+    code.resize(0x33, 0xcc);
+    code.extend([0xc3; 4]);
+    code.resize(0x100, 0xcc);
+    for t in [0x1034i32, 0x1035, 0x1036] {
+        code.extend((t - 0x1100).to_le_bytes());
+    }
+    raw(&code)
+}
+
+#[test]
+fn a_table_base_set_before_a_loop_is_found() {
+    let p = hoisted(&[]);
+    let f = &p.functions[&0x1000];
+    assert_eq!(f.jump_tables[&0x1031].entries, [0x1034, 0x1035, 0x1036]);
+    assert_eq!(
+        dispatch(f).insns.last().unwrap().targets,
+        [0x1034, 0x1035, 0x1036]
+    );
+}
+
+#[test]
+fn a_table_base_written_on_the_way_is_left_alone() {
+    // mov r12, rsi
+    let p = hoisted(&[0x49, 0x89, 0xf4]);
+    assert!(p.functions[&0x1000].jump_tables.is_empty());
+}
