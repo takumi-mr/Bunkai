@@ -613,3 +613,43 @@ fn a_table_base_is_followed_along_the_paths_to_the_jump() {
     let p = prologue_base(true);
     assert!(p.functions[&0x1000].jump_tables.is_empty());
 }
+
+#[test]
+fn a_byte_compare_is_carried_to_the_index_it_makes() {
+    // signed char cases -9..-1: the branch leaves for the default below 0xf7, so it
+    // bounds nothing by itself; `lea` and `movzx` make the index 0..9 from it
+    let code = [
+        0x40, 0x80, 0xff, 0xf7, // cmp dil, 0xf7
+        0x72, 0x16, // jb 0x101c
+        0x8d, 0x47, 0x09, // lea eax, [rdi + 9]
+        0x0f, 0xb6, 0xc0, // movzx eax, al
+        0x48, 0x8d, 0x15, 0x2d, 0x00, 0x00, 0x00, // lea rdx, [rip + 0x2d] (0x1040)
+        0x48, 0x63, 0x04, 0x82, // movsxd rax, dword ptr [rdx + rax*4]
+        0x48, 0x01, 0xd0, // add rax, rdx
+        0xff, 0xe0, // jmp rax
+        0xc3, // the default
+        0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, // nine cases
+    ];
+    let p = with_table(&code, 0x101d, 9);
+    let t = &p.functions[&0x1000].jump_tables[&0x101a];
+    assert_eq!(t.entries, (0x101d..0x1026).collect::<Vec<u64>>());
+}
+
+#[test]
+fn a_compare_in_another_block_of_a_value_read_again_bounds_the_table() {
+    let code = [
+        0x83, 0x7f, 0x04, 0x02, // cmp dword ptr [rdi + 4], 2
+        0x77, 0x02, // ja 0x1008
+        0xeb, 0x04, // jmp 0x100c
+        0xc3, // the default
+        0xc3, 0xc3, 0xc3, // three cases
+        0x8b, 0x47, 0x04, // mov eax, dword ptr [rdi + 4]
+        0x48, 0x8d, 0x15, 0x2a, 0x00, 0x00, 0x00, // lea rdx, [rip + 0x2a] (0x1040)
+        0x48, 0x63, 0x04, 0x82, // movsxd rax, dword ptr [rdx + rax*4]
+        0x48, 0x01, 0xd0, // add rax, rdx
+        0xff, 0xe0, // jmp rax
+    ];
+    let p = with_table(&code, 0x1009, 3);
+    let t = &p.functions[&0x1000].jump_tables[&0x101d];
+    assert_eq!(t.entries, [0x1009, 0x100a, 0x100b]);
+}
