@@ -79,3 +79,75 @@ impl Arm64 {
         }
     }
 }
+
+pub(super) fn mask(kind: u32) -> u128 {
+    (1u128 << layout(kind).0) - 1
+}
+impl Arm64 {
+    pub(super) fn scalar_extreme(&mut self, kind: u32, op: u32, a: u128, b: u128) -> u128 {
+        let (a, b) = (a & mask(kind), b & mask(kind));
+        let (x, y) = (value(kind, a as u64), value(kind, b as u64));
+        let quiet = 1u128 << (layout(kind).1 - 1);
+        // Signaling NaNs take priority even for the numeric variants.
+        for (v, raw) in [(x, a), (y, b)] {
+            if v.is_nan() && raw & quiet == 0 {
+                self.fpsr |= 1;
+                return raw | quiet;
+            }
+        }
+        if x.is_nan() || y.is_nan() {
+            return if op & 2 != 0 && x.is_nan() != y.is_nan() {
+                if x.is_nan() { b } else { a }
+            } else if x.is_nan() {
+                a
+            } else {
+                b
+            };
+        }
+        let min = op & 1 != 0;
+        if x == y {
+            // The sign of zero breaks ties.
+            if min { a | b } else { a & b }
+        } else if (x < y) == min {
+            a
+        } else {
+            b
+        }
+    }
+
+    pub(super) fn scalar_fma(&mut self, kind: u32, x: u64, y: u64, z: u64) -> u128 {
+        let (a, b, c) = (value(kind, x), value(kind, y), value(kind, z));
+        let quiet = 1u64 << (layout(kind).1 - 1);
+        let invalid = (a == 0. && b.is_infinite()) || (b == 0. && a.is_infinite());
+        // A64 processes the addend first, with signaling NaNs before quiet ones.
+        let operands = [(c, z), (a, x), (b, y)];
+        for (v, raw) in operands {
+            if v.is_nan() && raw & quiet == 0 {
+                self.fpsr |= 1;
+                return u128::from(raw | quiet) & mask(kind);
+            }
+        }
+        if !invalid {
+            for (v, raw) in operands {
+                if v.is_nan() {
+                    return u128::from(raw) & mask(kind);
+                }
+            }
+        }
+        // Preserve a single rounding at the selected precision.
+        let bits = if kind == 0 {
+            u64::from((a as f32).mul_add(b as f32, c as f32).to_bits())
+        } else {
+            a.mul_add(b, c).to_bits()
+        };
+        if value(kind, bits).is_nan() {
+            self.fpsr |= 1;
+            return if kind == 0 {
+                0x7fc00000
+            } else {
+                0x7ff8000000000000
+            };
+        }
+        bits.into()
+    }
+}

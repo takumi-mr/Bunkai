@@ -519,6 +519,25 @@ impl Cpu for Arm64 {
                 }
                 self.v[d] = result;
             }
+            _ if w & 0xff20_0c00 == 0x1e20_0c00 && kind != 2 => {
+                let source = if self.cond(w >> 12 & 15) { n } else { m };
+                self.v[d] = self.v[source] & scalar::mask(kind);
+            }
+            _ if w & 0xff20_cc00 == 0x1e20_4800 && kind != 2 => {
+                self.v[d] = self.scalar_extreme(kind, w >> 12 & 3, self.v[n], self.v[m]);
+            }
+            _ if w & 0xff80_0000 == 0x1f00_0000 => {
+                let a = (w >> 10 & 31) as usize;
+                let sign = if kind == 0 { 31 } else { 63 };
+                let neg_a = u64::from(w >> 21 & 1);
+                let neg_p = neg_a ^ u64::from(w >> 15 & 1);
+                self.v[d] = self.scalar_fma(
+                    kind,
+                    self.v[n] as u64 ^ (neg_p << sign),
+                    self.v[m] as u64,
+                    self.v[a] as u64 ^ (neg_a << sign),
+                );
+            }
             _ if w & 0xffc0_0000 == 0x1fc0_0000 => {
                 let a = (w >> 10 & 31) as usize;
                 let negate_addend = (w >> 21 & 1) as u16;
