@@ -1,15 +1,79 @@
 //! Shared SSE and VEX conversions, including operations that change vector length.
 use super::*;
 
+fn round_mode(value: f64, mode: u64) -> f64 {
+    match mode {
+        0 => value.round_ties_even(),
+        1 => value.floor(),
+        2 => value.ceil(),
+        _ => value.trunc(),
+    }
+}
+
 impl X64 {
+    pub(super) fn sse_round(
+        &mut self,
+        mem: &mut Memory,
+        d: &mut Decoder,
+        op: u8,
+    ) -> Result<(), Trap> {
+        let mr = d.byte(mem)?;
+        let reg = (mr >> 3 & 7 | (d.rex & 4) << 1) as usize;
+        let rm = d.operand(mem, &self.r, mr, 1)?;
+        let imm = d.byte(mem)?;
+        let mode = if imm & 4 != 0 {
+            self.mxcsr >> 13 & 3
+        } else {
+            u64::from(imm & 3)
+        };
+        let bits = if op & 1 == 0 { 32 } else { 64 };
+        let width = if op & 2 == 0 { 128 } else { bits };
+        let src = self.vector_source(mem, rm, width / 8)?;
+        let input = u128::from_le_bytes(src[..16].try_into().unwrap());
+        let mut out = self.xmm[reg] & !vector::low(width);
+        for shift in (0..width).step_by(bits) {
+            let raw = ((input >> shift) & vector::low(bits)) as u64;
+            let lane = self.round_lane(raw, bits, mode, imm & 8 != 0);
+            out |= u128::from(lane) << shift;
+        }
+        self.xmm[reg] = out;
+        Ok(())
+    }
+
+    fn round_lane(&mut self, raw: u64, bits: usize, mode: u64, suppress: bool) -> u64 {
+        let frac = if bits == 32 { 23 } else { 52 };
+        let sign = 1u64 << (bits - 1);
+        let magnitude = raw & !sign;
+        if magnitude > sign - (1 << frac) {
+            let quiet = 1 << (frac - 1);
+            if raw & quiet == 0 {
+                self.mxcsr |= 1;
+            }
+            return raw | quiet;
+        }
+        // Denormals-are-zero preserves the sign and does not raise precision.
+        if self.mxcsr & 64 != 0 && magnitude < 1 << frac {
+            return raw & sign;
+        }
+        let value = if bits == 32 {
+            f32::from_bits(raw as u32) as f64
+        } else {
+            f64::from_bits(raw)
+        };
+        let result = round_mode(value, mode);
+        if !suppress && result != value {
+            self.mxcsr |= 32;
+        }
+        if bits == 32 {
+            u64::from((result as f32).to_bits())
+        } else {
+            result.to_bits()
+        }
+    }
+
     pub(super) fn fp_integer(&mut self, value: f64, int_size: usize, truncate: bool) -> u64 {
         let mode = if truncate { 3 } else { self.mxcsr >> 13 & 3 };
-        let rounded = match mode {
-            0 => value.round_ties_even(),
-            1 => value.floor(),
-            2 => value.ceil(),
-            _ => value.trunc(),
-        };
+        let rounded = round_mode(value, mode);
         let limit = (1u64 << (int_size * 8 - 1)) as f64;
         if !(-limit..limit).contains(&rounded) {
             self.mxcsr |= 1;
