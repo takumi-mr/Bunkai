@@ -4,7 +4,9 @@
 //! Two shapes are recognised, both guarded by a compare of the index against a constant:
 //!
 //! - entries relative to the table (gcc, clang; the table is read-only data):
-//!   `lea base, [rip + table]; movsxd r, dword ptr [base + idx*4]; add r, base; jmp r`
+//!   `lea base, [rip + table]; movsxd r, dword ptr [base + idx*4]; add r, base; jmp r`.
+//!   In a loop the compiler sets `base` once, before it: the `lea` is looked for further
+//!   back, as long as nothing between writes `base`.
 //! - entries that are addresses (older or 32-bit code): `jmp [idx*8 + table]`
 
 use crate::disasm::{Insn, JumpTable, last_operand_value};
@@ -13,6 +15,8 @@ use std::collections::BTreeMap;
 
 /// How far back from the jump the pattern is looked for.
 const WINDOW: usize = 24;
+/// How far back the `lea` of a table base set before a loop is looked for.
+const FAR: usize = 2048;
 /// The most entries a table is believed to have.
 const MAX_ENTRIES: u64 = 4096;
 
@@ -69,6 +73,58 @@ fn bound(window: &[&Insn]) -> Option<u64> {
     })
 }
 
+/// The 64-bit register `r` is part of (`r12` for `r12d`, `rax` for `al`).
+fn family(r: &str) -> String {
+    if let Some(n) = r.strip_prefix('r')
+        && let Some(d) = n.find(|c: char| !c.is_ascii_digit())
+        && d > 0
+    {
+        return format!("r{}", &n[..d]);
+    }
+    if r.starts_with('r') {
+        return r.to_string();
+    }
+    let core = r.trim_start_matches('e');
+    let core = match core {
+        "al" | "ah" | "ax" => "ax",
+        "bl" | "bh" | "bx" => "bx",
+        "cl" | "ch" | "cx" => "cx",
+        "dl" | "dh" | "dx" => "dx",
+        "sil" | "si" => "si",
+        "dil" | "di" => "di",
+        "bpl" | "bp" => "bp",
+        "spl" | "sp" => "sp",
+        other => other,
+    };
+    format!("r{core}")
+}
+
+/// The address a `lea base, [rip + table]` before `load` sets `base` to, when no
+/// instruction between them writes `base` (a call clobbers the registers it may use).
+fn hoisted_base(before: &BTreeMap<u64, Insn>, load: &Insn, base: &str) -> Option<u64> {
+    let base = family(base);
+    let saved = matches!(base.as_str(), "rbx" | "rbp" | "r12" | "r13" | "r14" | "r15");
+    for (_, i) in before.range(..load.addr).rev().take(FAR) {
+        let ops = operands(i);
+        let first = ops.first().map(|o| family(o));
+        if i.mnemonic == "lea" && first.as_deref() == Some(base.as_str()) {
+            return i.mem_ref;
+        }
+        let reads_only = matches!(
+            i.mnemonic.as_str(),
+            "cmp" | "test" | "push" | "bt" | "jmp" | "nop"
+        ) || i.mnemonic.starts_with('j');
+        let writes = !reads_only && first.as_deref() == Some(base.as_str());
+        // `xchg` writes both of its operands
+        let swaps = i.mnemonic == "xchg" && ops.iter().any(|o| family(o) == base);
+        let clobbers = i.mnemonic == "call" && !saved;
+        if writes || swaps || clobbers {
+            return None;
+        }
+    }
+    None
+}
+
 fn is_exec_all(bin: &Binary, targets: &[u64]) -> bool {
     !targets.is_empty() && targets.iter().all(|&t| bin.is_exec(t))
 }
@@ -108,7 +164,7 @@ pub fn jump_table(
             .collect::<Option<Vec<u64>>>()?;
         (jump.addr, entries)
     } else if is_register(target) {
-        relative_table(bin, &window, target)?
+        relative_table(bin, before, &window, target)?
     } else {
         return None;
     };
@@ -122,7 +178,12 @@ pub fn jump_table(
 
 /// `jmp reg` after `add reg, base` of a value loaded from `[base + idx*4]`, with
 /// `base` pointing at the table.
-fn relative_table(bin: &Binary, window: &[&Insn], reg: &str) -> Option<(u64, Vec<u64>)> {
+fn relative_table(
+    bin: &Binary,
+    before: &BTreeMap<u64, Insn>,
+    window: &[&Insn],
+    reg: &str,
+) -> Option<(u64, Vec<u64>)> {
     let (add, base) = window.iter().enumerate().find_map(|(k, i)| {
         let ops = operands(i);
         (i.mnemonic == "add" && ops.len() == 2 && ops[0] == reg && is_register(ops[1]))
@@ -137,13 +198,12 @@ fn relative_table(bin: &Binary, window: &[&Insn], reg: &str) -> Option<(u64, Vec
                 && ops[0] == reg
                 && base_scaled(ops[1]) == Some((base.as_str(), 4))
         })?;
-    let lea = load
-        + 1
-        + window[load + 1..]
-            .iter()
-            .position(|i| i.mnemonic == "lea" && operands(i).first() == Some(&base.as_str()))?;
-    let table = window[lea].mem_ref?;
-    let n = bound(&window[lea + 1..])?;
+    let sets_base = |i: &Insn| i.mnemonic == "lea" && operands(i).first() == Some(&base.as_str());
+    let table = match window[load + 1..].iter().position(|i| sets_base(i)) {
+        Some(k) => window[load + 1 + k].mem_ref?,
+        None => hoisted_base(before, window[load], &base)?,
+    };
+    let n = bound(&window[load + 1..])?;
     let entries = (0..n)
         .map(|k| {
             let b = bin.read(table + k * 4, 4)?;
