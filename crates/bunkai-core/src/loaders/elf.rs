@@ -109,6 +109,17 @@ fn comment_compilers(e: &elf::Elf, data: &[u8]) -> Vec<String> {
     out
 }
 
+/// The OS ABI that the owners of an ELF file's notes stand for: the BSDs name themselves in a note
+/// (`.note.openbsd.ident`, `.note.netbsd.ident`, `.note.tag`).
+fn os_abi_of_notes<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<u8> {
+    names.into_iter().find_map(|n| match n {
+        "NetBSD" => Some(2),
+        "FreeBSD" => Some(9),
+        "OpenBSD" => Some(12),
+        _ => None,
+    })
+}
+
 fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
     use elf::header::*;
     use elf::section_header::*;
@@ -149,6 +160,19 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
         .map(str::to_string)
         .collect();
     b.toolchain.os_abi = Some(e.header.e_ident[EI_OSABI]);
+    if b.toolchain.os_abi == Some(ELFOSABI_NONE) {
+        // OpenBSD and NetBSD leave the OS ABI at System V, like Linux, and say who they are in a
+        // note instead
+        let notes = e
+            .iter_note_headers(data)
+            .into_iter()
+            .chain(e.iter_note_sections(data, None))
+            .flatten()
+            .filter_map(Result::ok);
+        if let Some(abi) = os_abi_of_notes(notes.map(|n| n.name)) {
+            b.toolchain.os_abi = Some(abi);
+        }
+    }
     b.toolchain.compilers = comment_compilers(e, data);
     if let Some(needs) = &e.verneed {
         let mut versions = vec![];
@@ -458,4 +482,16 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
         }
     }
     b
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_bsd_names_itself_in_a_note() {
+        use super::os_abi_of_notes;
+        assert_eq!(os_abi_of_notes(["GNU", "OpenBSD"]), Some(12));
+        assert_eq!(os_abi_of_notes(["NetBSD"]), Some(2));
+        assert_eq!(os_abi_of_notes(["FreeBSD"]), Some(9));
+        assert_eq!(os_abi_of_notes(["GNU", "Go"]), None);
+    }
 }

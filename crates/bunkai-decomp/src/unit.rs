@@ -52,6 +52,10 @@ fn intrinsic(name: &str) -> Option<String> {
             .join("\n"),
         );
     }
+    if name == "raw_syscall_second" {
+        // `syscall` does not give the second result register (rdx of `pipe` on FreeBSD)
+        return Some("#define raw_syscall_second(r) 0L".into());
+    }
     let (op, width) = name.rsplit_once("_i")?;
     let bits: u32 = width
         .parse()

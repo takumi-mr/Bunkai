@@ -97,6 +97,27 @@ impl Analysis {
     }
 }
 
+/// The table that names the numbers of the system calls of the binary's system.
+fn syscall_table(p: &Program) -> Option<bunkai_decomp::syscall::Table> {
+    use bunkai_decomp::syscall::Table;
+    let arch = p.bin.info.arch;
+    match p.bin.info.format {
+        Format::Elf if p.bin.toolchain.is_linux_elf() => match arch {
+            Arch::X86_64 => Some(Table::LinuxX86_64),
+            Arch::Arm64 | Arch::RiscV64 => Some(Table::LinuxGeneric),
+            Arch::RiscV32 => Some(Table::LinuxRiscV32),
+            _ => None,
+        },
+        Format::Elf if p.bin.toolchain.os_abi == Some(9) => Some(Table::FreeBsd),
+        Format::MachO => match arch {
+            Arch::X86_64 => Some(Table::DarwinX86_64),
+            Arch::Arm64 => Some(Table::Darwin),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Options for the structurer: string literals by global name, argument counts of callees.
 pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
     let analysis = analysis(p, lang);
@@ -129,15 +150,8 @@ pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
             (p.bin.info.arch, p.bin.info.format),
             (Arch::RiscV32 | Arch::RiscV64, _) | (Arch::Arm64, Format::Pe)
         );
-    // the numbers of the system calls the lifter makes (Linux only; see `bunkai_llvm`)
-    if p.bin.info.format == Format::Elf && p.bin.toolchain.is_linux_elf() {
-        use bunkai_decomp::syscall::Table;
-        o.syscalls = match p.bin.info.arch {
-            Arch::X86_64 => Some(Table::LinuxX86_64),
-            Arch::Arm64 | Arch::RiscV64 => Some(Table::LinuxGeneric),
-            _ => None,
-        };
-    }
+    // the numbers of the system calls the lifter makes (see `bunkai_llvm`)
+    o.syscalls = syscall_table(p);
     let ar = Arities {
         p,
         lang,

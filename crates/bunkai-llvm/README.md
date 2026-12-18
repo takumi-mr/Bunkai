@@ -20,10 +20,12 @@ LLVM の最適化で一時的な読み書きを減らして、計算式や分岐
   - 呼び出し規約が「壊れうる」とするレジスタは、呼び出し後は `undef` にします。構造化の引数の絞り込みは、この `undef` を前提にしています。
   - 例外：呼び出し先が一度も書かず、呼び出し元がその後に読む（後続の呼び出しの引数としての利用を含む）レジスタは値を残します。GCC の `-fipa-ra`（`-O2` で有効）や MSVC のリンク時最適化が、この形のコードを作ります。戻り値のレジスタも同じです。
   - 呼び出し先が書くレジスタと引数として読むレジスタは、バイナリ全体を一度だけ解析して `Program::artifacts` に共有します。インポートとポインタ経由の呼び出しは、規約どおりすべて壊すとみなします。
-  - システムコール（[ADR-0065](../../docs/adr/0065-lift-system-calls-by-the-convention-of-the-os.md)、`syscall.rs`）
+  - システムコール（[ADR-0065](../../docs/adr/0065-lift-system-calls-by-the-convention-of-the-os.md)・[ADR-0066](../../docs/adr/0066-lift-bsd-and-darwin-system-calls-from-one-linux-shaped-call.md)、`syscall.rs`）
     - Linux の ELF では、`syscall` / `svc #0` / `ecall` を `__bunkai_syscall(番号, 引数 6 つ)` の呼び出しにリフトし、結果を rax / x0 / a0 に入れます。x86-64 では rcx と r11 を `undef` にします。
     - 要約では、システムコールが書くのはこれらのレジスタだけとし、番号と、同じブロックで設定した最後の引数レジスタまでを読むとみなします。
-    - Linux 以外では、規約（戻り値やエラーの返し方）が違うので、未リフトのままにし、すべて壊すとみなします。
+    - FreeBSD（x86-64 / AArch64 / RISC-V）、NetBSD と OpenBSD（x86-64）、Darwin（x86-64 / AArch64 の `svc #0x80`）も、それぞれの規約で同じ `__bunkai_syscall` にします。`__bunkai_syscall` は Linux と同じく失敗を `-errno` で返すものとし、BSD の形（エラー番号とキャリーフラグ。FreeBSD の RISC-V は t0）はその結果から作ります。2 つ目の戻り値（rdx / x1 / a1）は `__bunkai_syscall_second(結果)` で読みます（デコンパイラは `raw_syscall_second(v)` と表示します）。
+    - `exit` / `exit_group` の番号なら `unreachable` に分岐します。番号が定数なら、そこでコードが終わります。
+    - OS は、Mach-O なら Darwin、ELF なら OS ABI で決めます（OS ABI が 0 でも、`OpenBSD` / `NetBSD` / `FreeBSD` のノートがあればその OS。`bunkai-core` のローダーが判定します）。規約が分からない OS では、未リフトのままにし、すべて壊すとみなします。
   - 引数として読むレジスタ
     - インポートは、デコンパイラのプロトタイプのカタログ（`Abi::import_floats`）にあれば、その引数のレジスタを読むとみなします（`strcpy` は rdi と rsi）。可変長引数の関数は、それに加えて次の項目と同じ扱いにします。
     - カタログにないインポートとポインタ経由の呼び出しは、引数の数が分かりません。そこで、整数の引数レジスタのうち、その関数が値を入れた最後のもの（入口の値のままでないもの。呼び先のアドレスを入れたレジスタは除く）までを読みうるとみなします。引数は順にレジスタを使うので、後ろの 1 つを設定していれば前のものも引数です。

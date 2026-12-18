@@ -227,7 +227,8 @@ pub struct BinaryInfo {
 /// system's structures.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Toolchain {
-    /// `e_ident[EI_OSABI]` of an ELF file (0 System V, 3 GNU/Linux, 9 FreeBSD, ...)
+    /// `e_ident[EI_OSABI]` of an ELF file (0 System V, 3 GNU/Linux, 9 FreeBSD, ...); for a System
+    /// V file whose note names a BSD (OpenBSD and NetBSD leave it at 0), that BSD's
     pub os_abi: Option<u8>,
     /// the compilers that the `.comment` section of an ELF file names, one string each
     /// (`GCC: (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0`)

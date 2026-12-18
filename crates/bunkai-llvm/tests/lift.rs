@@ -793,8 +793,8 @@ fn linux_system_calls_return_their_result_and_change_only_what_the_kernel_does()
     assert!(ir.contains("store i64 undef, ptr %rcx"), "{ir}");
     assert!(ir.contains("store i64 undef, ptr %r11"), "{ir}");
     assert!(!ir.contains("__bunkai_unlifted"), "{ir}");
-    // FreeBSD returns an error in the carry flag: the instruction stays unknown
-    let ir = lifted_elf(Arch::X86_64, &x86, 9);
+    // a system whose convention is not known (Solaris): the instruction stays unknown
+    let ir = lifted_elf(Arch::X86_64, &x86, 6);
     assert!(ir.contains("__bunkai_unlifted"), "{ir}");
     assert!(!ir.contains("__bunkai_syscall"), "{ir}");
 
@@ -816,6 +816,63 @@ fn linux_system_calls_return_their_result_and_change_only_what_the_kernel_does()
         let opt = bunkai_llvm::optimize(&ir).unwrap();
         assert!(opt.contains("@__bunkai_syscall(i64 172"), "{opt}");
     }
+}
+
+#[test]
+fn bsd_system_calls_say_they_failed_in_the_carry_flag_and_return_a_second_result() {
+    // FreeBSD: mov eax, 42 (pipe); syscall; ret
+    let ir = lifted_elf(Arch::X86_64, &[0xb8, 42, 0, 0, 0, 0x0f, 0x05, 0xc3], 9);
+    assert!(ir.contains("call i64 @__bunkai_syscall(i64 %"), "{ir}");
+    assert!(ir.contains("ptr %cf"), "{ir}");
+    assert!(ir.contains("@__bunkai_syscall_second("), "{ir}");
+    assert!(ir.contains("ptr %rdx"), "{ir}");
+    assert!(!ir.contains("__bunkai_unlifted"), "{ir}");
+    // NetBSD and OpenBSD say who they are in a note only; their OS ABI is what the note says
+    assert!(!lifted_elf(Arch::X86_64, &[0x0f, 0x05, 0xc3], 12).contains("__bunkai_unlifted"));
+
+    // Darwin: mov x16, #4; svc #0x80; ret
+    let words: [u32; 3] = [0xd280_0090, 0xd400_1001, 0xd65f_03c0];
+    let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let mut p = raw_arch(Arch::Arm64, &code);
+    p.bin.info.format = bunkai_core::Format::MachO;
+    let ir = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap().ir;
+    assert!(ir.contains("call i64 @__bunkai_syscall(i64 %"), "{ir}");
+    assert!(ir.contains("ptr %x16"), "{ir}");
+    assert!(ir.contains("ptr %cf"), "{ir}");
+    assert!(!ir.contains("__bunkai_unlifted"), "{ir}");
+
+    // FreeBSD on RISC-V: li t0, 20 (getpid); ecall; ret. t0 says whether it failed
+    let words: [u32; 3] = [0x0140_0293, 0x0000_0073, 0x0000_8067];
+    let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let ir = lifted_elf(Arch::RiscV64, &code, 9);
+    assert!(ir.contains("call i64 @__bunkai_syscall(i64 %"), "{ir}");
+    assert!(!ir.contains("__bunkai_unlifted"), "{ir}");
+    if llvm() {
+        let opt = bunkai_llvm::optimize(&ir).unwrap();
+        assert!(opt.contains("@__bunkai_syscall(i64 20"), "{opt}");
+    }
+}
+
+#[test]
+fn exit_group_does_not_return() {
+    if !llvm() {
+        return;
+    }
+    // mov eax, 231; syscall; ret
+    let ir = lifted_elf(Arch::X86_64, &[0xb8, 231, 0, 0, 0, 0x0f, 0x05, 0xc3], 3);
+    let opt = bunkai_llvm::optimize(&ir).unwrap();
+    assert!(opt.contains("@__bunkai_syscall(i64 231"), "{opt}");
+    assert!(opt.contains("unreachable"), "{opt}");
+    assert!(!opt.contains("ret i64"), "{opt}");
+    // mov eax, 39; syscall; ret: getpid returns
+    let ir = lifted_elf(Arch::X86_64, &[0xb8, 39, 0, 0, 0, 0x0f, 0x05, 0xc3], 3);
+    let opt = bunkai_llvm::optimize(&ir).unwrap();
+    assert!(!opt.contains("unreachable"), "{opt}");
+    // li a7, 94; ecall; ret
+    let words: [u32; 3] = [0x05e0_0893, 0x0000_0073, 0x0000_8067];
+    let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let opt = bunkai_llvm::optimize(&lifted_elf(Arch::RiscV64, &code, 0)).unwrap();
+    assert!(opt.contains("unreachable"), "{opt}");
 }
 
 #[test]

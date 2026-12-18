@@ -922,9 +922,55 @@ impl Lifter<'_> {
             "call {word} @__bunkai_syscall({})",
             args.join(", ")
         ));
-        self.emit(format!("store {word} {r}, ptr %{}", c.result));
+        use crate::syscall::Failure;
+        if matches!(c.failure, Failure::Negative) {
+            self.emit(format!("store {word} {r}, ptr %{}", c.result));
+        } else {
+            // the call returns `-errno` on failure; the BSDs return the error number and say so
+            // in the carry flag (or a register)
+            let failed = self.calc(format!("icmp ugt {word} {r}, -4096"));
+            let errno = self.calc(format!("sub {word} 0, {r}"));
+            let v = self.calc(format!("select i1 {failed}, {word} {errno}, {word} {r}"));
+            self.emit(format!("store {word} {v}, ptr %{}", c.result));
+            match c.failure {
+                Failure::Register(reg) => {
+                    let f = self.calc(format!("zext i1 {failed} to {word}"));
+                    self.emit(format!("store {word} {f}, ptr %{reg}"));
+                }
+                _ => {
+                    self.flags = None;
+                    self.emit(format!("store i1 {failed}, ptr %cf"));
+                }
+            }
+        }
+        if let Some(second) = c.second {
+            self.decls
+                .entry("__bunkai_syscall_second".into())
+                .or_insert_with(|| {
+                    format!("declare {word} @__bunkai_syscall_second({word}) readnone nounwind willreturn")
+                });
+            let v = self.calc(format!("call {word} @__bunkai_syscall_second({word} {r})"));
+            self.emit(format!("store {word} {v}, ptr %{second}"));
+        }
         for reg in c.clobbered {
             self.emit(format!("store {word} undef, ptr %{reg}"));
+        }
+        // `exit` and `exit_group` do not come back: past the call the number was neither, so a
+        // constant one ends the code here
+        if !c.exits.is_empty() {
+            let n = args[0].split_once(' ').map_or("", |(_, v)| v).to_string();
+            let mut exits = vec![];
+            for e in c.exits {
+                exits.push(self.calc(format!("icmp eq {word} {n}, {e}")));
+            }
+            let mut exit = exits[0].clone();
+            for e in &exits[1..] {
+                exit = self.calc(format!("or i1 {exit}, {e}"));
+            }
+            let dead = self.dead_block(self.cur.unwrap_or_default());
+            let back = format!("syscall_back_{}", self.tmp);
+            self.emit(format!("br i1 {exit}, label {dead}, label %{back}"));
+            let _ = writeln!(self.out, "{back}:");
         }
     }
 
