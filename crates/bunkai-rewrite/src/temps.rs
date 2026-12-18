@@ -72,38 +72,82 @@ fn fold(
         for block in s.blocks_mut() {
             fold(block, candidates, types, removed);
         }
-        // A Loc between the two statements is a boundary: both lines must survive.
-        if let Some(Stmt::Assign(v, value)) = out.last()
-            && candidates.contains(v.as_str())
-            && let Some(&ty) = types.get(v.as_str())
-            && match value {
-                Expr::Var(src) => types.get(src.as_str()) == Some(&ty),
-                Expr::Cast {
-                    ty: dest, signed, ..
-                } => dest == ty && (*signed || matches!(ty, Ty::UInt(_))),
-                _ => false,
-            }
-            && let Stmt::Assign(_, use_expr)
-            | Stmt::Return(Some(use_expr))
-            | Stmt::If { cond: use_expr, .. } = &mut s
-            && simple(value)
-            && simple(use_expr)
-        {
-            let mut used = false;
-            use_expr.walk_mut(&mut |e| {
-                if matches!(e, Expr::Var(n) if n == v) {
-                    *e = value.clone();
-                    used = true;
-                }
-            });
-            if used {
-                removed.insert(v.clone());
-                out.pop();
-            }
+        if let Stmt::Assign(_, e) | Stmt::Return(Some(e)) | Stmt::If { cond: e, .. } = &mut s {
+            substitute(&mut out, e, candidates, types, removed);
         }
         out.push(s);
     }
     *body = out;
+}
+
+fn substitute(
+    out: &mut Vec<Stmt>,
+    expr: &mut Expr,
+    candidates: &HashSet<&str>,
+    types: &HashMap<&str, &Ty>,
+    removed: &mut HashSet<String>,
+) {
+    if !simple(expr) {
+        return;
+    }
+    // Bound both the search and the cost of removing a definition from the tail.
+    let mut changed = HashSet::new();
+    for i in (out.len().saturating_sub(16)..out.len()).rev() {
+        let Stmt::Assign(v, value) = &out[i] else {
+            break;
+        };
+        if !simple(value) {
+            break;
+        }
+        let mut reads = false;
+        expr.walk(&mut |e| reads |= matches!(e, Expr::Var(name) if name == v));
+        let mut invalidated = false;
+        value.walk(&mut |e| {
+            invalidated |= matches!(e, Expr::Var(name) if changed.contains(name));
+        });
+        // Never transfer a definition's marker to an unrelated statement.
+        let mapped = i > 0 && matches!(out[i - 1], Stmt::Loc(_));
+        if reads
+            && candidates.contains(v.as_str())
+            && !invalidated
+            && (!mapped || i + 1 == out.len())
+            && types
+                .get(v.as_str())
+                .is_some_and(|ty| same_type(value, ty, types))
+        {
+            expr.walk_mut(&mut |e| {
+                if matches!(e, Expr::Var(name) if name == v) {
+                    *e = value.clone();
+                }
+            });
+            removed.insert(v.clone());
+            out.remove(i);
+            if !simple(expr) {
+                break;
+            }
+        } else {
+            changed.insert(v.clone());
+        }
+    }
+}
+
+fn same_type(value: &Expr, ty: &Ty, types: &HashMap<&str, &Ty>) -> bool {
+    use bunkai_decomp::ast::BinOp::*;
+    match value {
+        Expr::Var(src) => types.get(src.as_str()) == Some(&ty),
+        Expr::Cast {
+            ty: dest, signed, ..
+        } => dest == ty && (*signed || matches!(ty, Ty::UInt(_))),
+        // Smaller integers undergo promotion. Keep their assignment's truncation.
+        Expr::Bin(Add | Sub | Mul | And | Or | Xor, lhs, rhs)
+            if matches!(ty, Ty::Int(32 | 64) | Ty::UInt(32 | 64)) =>
+        {
+            matches!(&**lhs, Expr::Var(v) if types.get(v.as_str()) == Some(&ty))
+                && (matches!(&**rhs, Expr::Var(v) if types.get(v.as_str()) == Some(&ty))
+                    || matches!(&**rhs, Expr::Int(n) if i32::try_from(*n).is_ok()))
+        }
+        _ => false,
+    }
 }
 
 // Exclude address-taking, effects, and conditional or potentially trapping evaluation.

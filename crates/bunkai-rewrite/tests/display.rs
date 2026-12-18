@@ -182,6 +182,45 @@ fn folds_only_adjacent_single_use_values_with_the_same_type() {
     assert!(matches!(rewrite(&f), Cow::Borrowed(_)));
 }
 
+#[test]
+fn expands_across_independent_assignments_only() {
+    let mut f = function(vec![
+        Stmt::Assign("v1".into(), Expr::bin(BinOp::Add, var("n"), Expr::Int(1))),
+        Stmt::Assign("i".into(), Expr::Int(2)),
+        Stmt::Return(Some(Expr::bin(BinOp::Mul, var("v1"), var("i")))),
+    ]);
+    f.locals.push(("v1".into(), Ty::Int(32)));
+    let display = rewrite(&f);
+    assert!(display.to_c().contains("return (n + 1) * i;"));
+    assert_eq!(display.locals, f.locals[..1]);
+    for barrier in [
+        Stmt::Assign("n".into(), Expr::Int(0)),
+        Stmt::Assign(
+            "i".into(),
+            Expr::Call {
+                callee: Box::new(Expr::Name("read".into())),
+                args: vec![],
+            },
+        ),
+        Stmt::Store {
+            ty: Ty::Int(32),
+            ptr: var("n"),
+            val: Expr::Int(0),
+        },
+        Stmt::Loc(7),
+        Stmt::Label("entry".into()),
+    ] {
+        let mut g = f.clone();
+        g.body.insert(1, barrier);
+        assert!(matches!(rewrite(&g), Cow::Borrowed(_)));
+    }
+    f.body.insert(0, Stmt::Loc(8));
+    assert_eq!(mapped(&rewrite(&f)), mapped(&f));
+    f.body.remove(0);
+    f.locals[1].1 = Ty::Int(8);
+    assert!(matches!(rewrite(&f), Cow::Borrowed(_)));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn compiled_display_preserves_branch_result_writes_and_call_order() {
