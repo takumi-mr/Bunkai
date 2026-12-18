@@ -4,8 +4,8 @@
     "title": "Bunkai API",
     "description": "The HTTP API the UI talks to, and its OpenAPI description",
     "license": {
-      "name": "Apache-2.0",
-      "identifier": "Apache-2.0"
+      "name": "MIT OR Apache-2.0",
+      "identifier": "MIT OR Apache-2.0"
     },
     "version": "1"
   },
