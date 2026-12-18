@@ -134,7 +134,6 @@ pub fn scan_apk(data: &[u8]) -> Result<Vec<LibraryReport>, Unsupported> {
         .filter(|e| e.kind == EntryKind::NativeLib)
         .map(|e| {
             let result = android::extract(data, &e.name)
-                .map_err(|m| m.to_string())
                 .and_then(|bytes| scan(&bytes).map_err(|m| m.to_string()));
             let (report, error) = match result {
                 Ok(r) => (Some(r), None),

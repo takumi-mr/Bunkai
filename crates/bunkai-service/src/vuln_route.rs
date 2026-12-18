@@ -619,7 +619,7 @@ mod program_tests {
         // a CWE that only the rules for decompiled code give: the IR is never lifted
         let seed = ProgramScan {
             cwe: Some(337),
-            ..with.clone()
+            ..with
         };
         assert_eq!(stages(&p, &seed), ["recovered-scan", "report"]);
         // and without them, no rule gives it

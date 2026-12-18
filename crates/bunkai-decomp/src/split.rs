@@ -541,7 +541,7 @@ fn split_region(g: &mut Func, label: &str) -> bool {
             if let Some(v) = term_value(&mut copy.term) {
                 rename(v);
             }
-            for l in labels.iter() {
+            for l in &labels {
                 retarget(&mut copy.term, l, &relabel(l));
             }
             g.blocks.push(copy);

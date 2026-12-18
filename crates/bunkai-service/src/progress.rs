@@ -78,7 +78,7 @@ impl Drop for Job {
                 )
             });
             if !stopped {
-                for n in g.nodes.iter_mut() {
+                for n in &mut g.nodes {
                     if n.info.status == PipelineStatus::Pending {
                         n.info.status = PipelineStatus::Skipped;
                     }
@@ -264,7 +264,7 @@ impl Progress {
     pub fn fail(&self, error: &str) {
         let cancelled = error == CANCELLED;
         let mut g = self.lock();
-        for n in g.nodes.iter_mut() {
+        for n in &mut g.nodes {
             match n.info.status {
                 PipelineStatus::Running => {
                     n.info.status = if cancelled {

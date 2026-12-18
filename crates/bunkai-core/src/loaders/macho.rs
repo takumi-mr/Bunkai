@@ -192,7 +192,7 @@ fn load_macho(path: &str, m: &mach::MachO, data: &[u8]) -> Binary {
                 _ => (b.info.base + e.offset, None),
             };
             b.exports.push(Export {
-                name: e.name.clone(),
+                name: e.name,
                 addr,
                 forwarder,
             });

@@ -265,7 +265,7 @@ pub(crate) fn character(v: i128) -> Expr {
         Some('\t') => "'\\t'".into(),
         Some('\r') => "'\\r'".into(),
         Some(c) if !c.is_control() => format!("'{c}'"),
-        _ => format!("'\\u{:04x}'", v),
+        _ => format!("'\\u{v:04x}'"),
     })
 }
 

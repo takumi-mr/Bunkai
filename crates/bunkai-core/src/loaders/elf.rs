@@ -152,7 +152,7 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
     b.toolchain.compilers = comment_compilers(e, data);
     if let Some(needs) = &e.verneed {
         let mut versions = vec![];
-        for need in needs.iter() {
+        for need in needs {
             for aux in (&need).into_iter() {
                 if let Some(name) = e.dynstrtab.get_at(aux.vna_name) {
                     versions.push(name.to_string());
@@ -252,7 +252,7 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
 
     let modes = std::cell::RefCell::new(Vec::<(u64, bool)>::new());
     let push_syms = |syms: &elf::Symtab, strtab: &goblin::strtab::Strtab, out: &mut Vec<Symbol>| {
-        for s in syms.iter() {
+        for s in syms {
             if s.st_shndx == 0 || s.st_shndx >= 0xff00 {
                 continue;
             }
@@ -301,7 +301,7 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
     push_syms(&e.dynsyms, &e.dynstrtab, &mut syms);
     // Defined dynamic functions and objects with public visibility.
     let mut seen = std::collections::HashSet::new();
-    for d in e.dynsyms.iter() {
+    for d in &e.dynsyms {
         let function = matches!(d.st_type(), elf::sym::STT_FUNC | elf::sym::STT_GNU_IFUNC);
         let object = d.st_type() == elf::sym::STT_OBJECT;
         if d.st_shndx == 0
@@ -437,7 +437,7 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
             else {
                 continue;
             };
-            for r in rs.iter() {
+            for r in rs {
                 let Some(sym) = e.syms.get(r.r_sym) else {
                     continue;
                 };

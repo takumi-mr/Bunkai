@@ -558,7 +558,7 @@ impl Machine {
             "strtol" | "strtoul" | "strtoll" | "strtoull" => {
                 let s = self.string(x)?;
                 let mut base = z as u32;
-                let t: Vec<u8> = s.clone();
+                let t: Vec<u8> = s;
                 let mut i = t.iter().take_while(|b| b.is_ascii_whitespace()).count();
                 let neg = t.get(i) == Some(&b'-');
                 if matches!(t.get(i), Some(b'-' | b'+')) {
