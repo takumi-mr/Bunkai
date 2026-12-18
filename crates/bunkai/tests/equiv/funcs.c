@@ -96,3 +96,18 @@ F double fp_calls(double v) { return fp_scale(v, 2.5) + fp_mix(2, 1.5f, 3, 0.5f)
 F double fp_root(double x, double y) { return sqrt(x * x + y * y) + ldexp(x, 3); }
 F float fp_rootf(float x) { return sqrtf(fabsf(x)) * 2.0f; }
 F int fp_format(char *out, double x, long n) { return snprintf(out, 64, "%.3f|%ld|%g", x, n, x * 0.5); }
+
+// Bit tests, scans and counts (`bts` / `btr` / `btc`, `bsr`, `tzcnt`, a 64-bit population count)
+F long bits(unsigned long a, unsigned long b) {
+    unsigned long x = a ^ (1UL << (b & 63));
+    x |= 1UL << ((b >> 8) & 63);
+    x &= ~(1UL << ((b >> 16) & 63));
+    long hi = a ? 63 - __builtin_clzl(a) : -1;
+    long lo = b ? __builtin_ctzl(b) : 64;
+    long c = 0;
+    for (unsigned long t = a; t; t &= t - 1) c++;
+    return (long)x + hi * 3 + lo * 5 + c * 7 + ((a >> (b & 63)) & 1);
+}
+
+// `long double` to an integer: the x87 control word is set to truncate around `fistp`
+F long ld_trunc(long a, long b) { long double x = (long double)a / (long double)((b & 0xffff) | 1); return (long)x + (int)(x * x / (long double)(a | 1)); }

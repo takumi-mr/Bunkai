@@ -1897,3 +1897,58 @@ fn observed_targets_are_a_switch_that_keeps_the_jump() {
     assert!(ir.contains("unknown_1006:"), "{ir}");
     assert!(ir.contains("call void @__bunkai_indirect_jump"), "{ir}");
 }
+
+#[test]
+fn a_thread_local_read_at_an_offset_in_a_register_is_lifted() {
+    // mov rax, rdi; mov rax, qword ptr fs:[rax]; ret: initial-exec TLS reads its offset first
+    let p = raw(&[0x48, 0x89, 0xf8, 0x64, 0x48, 0x8b, 0x00, 0xc3]);
+    let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+    assert_eq!(l.unlifted, 0, "{}", l.ir);
+    assert!(l.ir.contains("call ptr @__bunkai_tls(i64 %"), "{}", l.ir);
+}
+
+#[test]
+fn the_stack_below_a_buffer_of_a_size_known_at_run_time_is_lifted() {
+    let p = raw(&[
+        0x55, // push rbp
+        0x48, 0x89, 0xe5, // mov rbp, rsp
+        0x48, 0x29, 0xfc, // sub rsp, rdi
+        0x48, 0x89, 0xe0, // mov rax, rsp
+        0xc6, 0x04, 0x24, 0x01, // mov byte ptr [rsp], 1
+        0xc9, // leave
+        0xc3, // ret
+    ]);
+    let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+    assert_eq!(l.unlifted, 0, "{}", l.ir);
+    // rsp is the frame's address less rdi: what `mov rax, rsp` reads, and where the byte goes
+    assert!(
+        l.ir.contains("store i64 %") && l.ir.contains("ptr %rsp"),
+        "{}",
+        l.ir
+    );
+    assert!(l.ir.contains("load i64, ptr %rsp"), "{}", l.ir);
+}
+
+#[test]
+fn bit_tests_scans_and_counts_are_lifted() {
+    let p = raw(&[
+        0x48, 0x0f, 0xba, 0xfe, 0x3f, // btc rsi, 0x3f
+        0x48, 0x0f, 0xab, 0xf8, // bts rax, rdi
+        0x48, 0x0f, 0xb3, 0xf0, // btr rax, rsi
+        0x48, 0x0f, 0xbd, 0xcf, // bsr rcx, rdi
+        0xf3, 0x48, 0x0f, 0xbc, 0xd6, // tzcnt rdx, rsi
+        0xc3, // ret
+    ]);
+    let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+    assert_eq!(l.unlifted, 0, "{}", l.ir);
+    assert!(
+        l.ir.contains("@llvm.ctlz.i64(i64 %") && l.ir.contains("i1 true)"),
+        "{}",
+        l.ir
+    );
+    assert!(
+        l.ir.contains("@llvm.cttz.i64(i64 %") && l.ir.contains("i1 false)"),
+        "{}",
+        l.ir
+    );
+}

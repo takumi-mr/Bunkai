@@ -88,7 +88,9 @@
 
 ### リフト
 
-- [ ] 🟡 x87 の制御語（`fnstcw` / `fldcw`）と `fistp` に対応する。ls で使われる丸めモードの変更を整数変換に反映する。
+- [ ] 🟡 x86-64 の未対応命令の残り：SSE のパックした整数・倍精度の演算（`punpck*`・`paddd`・`pcmpgt*`・`packuswb`・`mulpd`・`unpcklpd` など。tar 39 命令、python3.12 438 命令）、`fnstsw`
+  - 申し送り：`fs:[reg]`（initial-exec の TLS）・`bts` / `btr` / `btc`・`bsf` / `bsr` / `tzcnt` / `lzcnt` / `popcnt`・x87 の制御語と `fistp`・大きさが実行時に決まるスタックの確保に対応して、未リフト命令は bash 8 → 0、ls 31 → 0、find 15 → 0、tar 48 → 39、python3.12 1,869 → 438
+- [ ] 🟢 AArch64 の `cnt`（ベクトルの population count。`-O2` の `__builtin_popcountl`）と、AArch64 / RISC-V の 128 ビットの `long double`（libgcc の `__divtf3` などとの間で q / 整数レジスタの組で受け渡す値を渡さない）。差分テストの `bits` / `ld_trunc` が既知の差分・スキップになっている
 - [ ] 🟡 グローバル変数の型を広げる：今は x86-64 で、1 つの整数の幅でだけ読み書きされるものに限る（[globals.rs](crates/bunkai-llvm/src/globals.rs)）
   - AArch64 / RISC-V（`adrp` + `ldr` のようにアドレスを組み立てる形）
   - ポインタ（`load ptr` で読まれる 64 ビットのもの）と浮動小数点（`movsd` など）
@@ -107,7 +109,7 @@
   - Microsoft x64 の 5 個目以降の浮動小数点の引数（スタックで渡す）は、整数の引数のまま。MSVC での確認は手作業（`cl` は CI にない）
   - RISC-V で浮動小数点レジスタが尽きた後（9 個目から）は整数レジスタで渡す。soft-float の ABI（LP64）は fa レジスタを使わないので、浮動小数点の引数を持たない（ELF ヘッダの `EF_RISCV_FLOAT_ABI` を見ていない）
 - [ ] 🟢 IR の段階で引数と戻り値の数を絞る（今は 6 引数・戻り値 i64 のまま。デコンパイラが `arity_in`・`trim_args`・戻り値の判定で絞っている）。`bunkai lift` の出力と、IR を読む脆弱性の検出器が使う
-- [ ] 🟢 MSVC の `_alloca`（`and rax, -16; call __chkstk; sub rsp, rax`）の後は、スタックの高さが分からない。大きさが定数でない確保を、`%frame` とは別の領域として扱う
+- [ ] 🟢 大きさが実行時に決まるスタックの確保（`sub rsp, rdx`、MSVC の `_alloca`）の後は `rsp` を `%rsp` の値として追うが、確保した領域は `%frame` の下にあるので、`--standalone` の C を再コンパイルすると呼び出しが領域を壊す。別の領域（`alloca`）にすると、プローブのループが比べる `rsp - size`（確保の前に計算する）と合わなくなる。MSVC のバイナリでは未確認
 - [ ] 🟢 未対応の命令を含む呼び出し先でも、書くレジスタを特定する（今はすべて壊すとみなすので、AArch64 の `-O2` で呼び出し後の値が失われることがある）
 - [ ] 🟢 呼び出し後に残ったレジスタを、インポートやポインタ経由の呼び出しの引数にも数える（今は引数の個数が分からないので数えず、値が失われることがある）
 - [ ] 🟢 GOT 経由の呼び出しの解決を広げる：レジスタに読み込んでから呼ぶ形（`mov r12, [rip+..]` → `call r12`）、AArch64 / RISC-V、`DT_RELR` の再配置、逆アセンブル・xref・コールグラフへの反映、GOT からしか参照されない関数の発見（strip 済み）
