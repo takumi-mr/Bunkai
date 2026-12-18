@@ -78,8 +78,37 @@ fn declaration(name: &str) -> Option<&'static Decl> {
         .copied()
 }
 
+// Mach-O adds one underscore. The printer may have sanitized '$' to '_'.
+pub(crate) fn darwin_stat(name: &str) -> Option<(&'static str, &'static str)> {
+    let n = name.strip_prefix('_')?;
+    let (base, arch) = match n
+        .strip_suffix("$INODE64")
+        .or_else(|| n.strip_suffix("_INODE64"))
+    {
+        Some(base) => (base, "x86_64"),
+        None => (n, "arm64"),
+    };
+    let base = match base {
+        "stat" => "stat",
+        "fstat" => "fstat",
+        "lstat" => "lstat",
+        _ => return None,
+    };
+    Some((base, arch))
+}
+
 /// The prototype of a library function, with integer types of the given data model.
 pub fn lookup(name: &str, m: &DataModel) -> Option<Proto> {
+    let name = if let Some(layouts) = m.layouts.filter(|l| l.library == "darwin") {
+        match darwin_stat(name) {
+            Some((base, arch)) if arch == layouts.arch => base,
+            // The legacy Intel stat ABI uses a different buffer.
+            Some(_) => return None,
+            None => name.strip_prefix('_').unwrap_or(name),
+        }
+    } else {
+        name
+    };
     let d = declaration(name)?;
     Some(Proto {
         ret: resolve(d.ret, m),
@@ -198,6 +227,28 @@ mod tests {
         assert!(lookup("open", &m).unwrap().variadic);
         assert_eq!(lookup("abort", &m).unwrap().params.len(), 0);
         assert!(lookup("not_a_libc_function", &m).is_none());
+    }
+
+    #[test]
+    fn darwin_imports_keep_c_underscores_and_distinguish_inode_widths() {
+        let model = DataModel {
+            layouts: Some(crate::datamodel::Layouts::new("darwin", "x86_64")),
+            ..DataModel::LP64
+        };
+        let darwin = catalog::libraries()
+            .iter()
+            .find(|l| l.name == "darwin")
+            .unwrap();
+        for d in &darwin.protos {
+            let name = d.name;
+            let p = lookup(&format!("_{name}"), &model).unwrap();
+            assert_eq!(p.params.len(), d.params.len(), "{name}");
+        }
+        for name in ["_stat$INODE64", "_lstat_INODE64", "_fstat$INODE64"] {
+            assert_eq!(lookup(name, &model).unwrap().params.len(), 2);
+            assert!(lookup(name, &DataModel::LP64).is_none());
+        }
+        assert!(lookup("_stat", &model).is_none());
     }
 
     #[test]

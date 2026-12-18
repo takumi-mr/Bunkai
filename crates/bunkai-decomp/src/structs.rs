@@ -529,11 +529,37 @@ impl Sets {
     }
 }
 
+// Pointer facts are collected before the target layout is available.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StructHint {
+    Catalog(&'static str),
+    DarwinStat(&'static str),
+}
+
+impl StructHint {
+    fn param(name: &str, index: usize) -> Option<Self> {
+        if let Some((base, arch)) = proto::darwin_stat(name) {
+            proto::struct_param(base, index)?;
+            return Some(Self::DarwinStat(arch));
+        }
+        proto::struct_param(name, index).map(Self::Catalog)
+    }
+
+    fn tag(self, layouts: crate::datamodel::Layouts) -> Option<&'static str> {
+        match self {
+            Self::Catalog(tag) => Some(tag),
+            Self::DarwinStat(arch) => {
+                (layouts.library == "darwin" && arch == layouts.arch).then_some("stat")
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Class {
     layout: Layout,
     /// the catalog structure that a library function takes a pointer to (`stat`)
-    hint: Option<&'static str>,
+    hint: Option<StructHint>,
     /// offset of a pointer field -> the structure it points to
     links: BTreeMap<u64, usize>,
     pointer_fields: BTreeMap<u64, Ty>,
@@ -711,14 +737,14 @@ fn solve_inner(
     }
 
     // a pointer that a library function takes as a structure of its own (`stat`'s buffer)
-    let mut hints: HashMap<usize, Option<&'static str>> = HashMap::new();
+    let mut hints: HashMap<usize, Option<StructHint>> = HashMap::new();
     for (addr, f) in &functions {
         let b = base[addr].0;
         for (name, i, from) in &f.args {
             let (Source::Group(g), None) = (from, resolve(name)) else {
                 continue;
             };
-            let Some(tag) = proto::struct_param(name, *i) else {
+            let Some(tag) = StructHint::param(name, *i) else {
                 continue;
             };
             let root = sets.find(b + g);
@@ -914,7 +940,7 @@ impl Table {
             layouts.library,
             Some(layouts.arch),
             layouts.version_text().as_deref(),
-            class.hint?,
+            class.hint?.tag(layouts)?,
         )?;
         class
             .layout
@@ -1295,7 +1321,8 @@ pub fn frame_structs(f: &mut Function, model: &DataModel) {
                     };
                     for (i, a) in args.iter().enumerate() {
                         if let Some((v, k)) = frame_address(a, &frames)
-                            && let Some(tag) = proto::struct_param(name, i)
+                            && let Some(tag) =
+                                StructHint::param(name, i).and_then(|h| h.tag(layouts))
                             && let Some(def) = catalog::find_struct(
                                 layouts.library,
                                 Some(layouts.arch),

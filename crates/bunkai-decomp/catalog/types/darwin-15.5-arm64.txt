@@ -1,0 +1,28 @@
+@name darwin
+@version 15.5
+@description Darwin stat with 64-bit inode numbers, macOS SDK 15.5 (arm64)
+@os macos
+@arch arm64
+
+// Xcode clang 17: offsetof on Intel, record layout dump on arm64.
+// Use the SDK widths and signedness so the printer can resolve typedefs.
+struct stat 144
+0 st_dev : int32_t
+4 st_mode : uint16_t
+6 st_nlink : uint16_t
+8 st_ino : uint64_t
+16 st_uid : uint32_t
+20 st_gid : uint32_t
+24 st_rdev : int32_t
+28 __pad0 : uint32_t
+32 st_atimespec : struct timespec
+48 st_mtimespec : struct timespec
+64 st_ctimespec : struct timespec
+80 st_birthtimespec : struct timespec
+96 st_size : int64_t
+104 st_blocks : int64_t
+112 st_blksize : int32_t
+116 st_flags : uint32_t
+120 st_gen : uint32_t
+124 st_lspare : int32_t
+128 st_qspare : int64_t[2]

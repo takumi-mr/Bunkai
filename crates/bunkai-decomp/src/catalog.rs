@@ -188,7 +188,9 @@ pub fn parse_sigs(text: &str) -> SigLibrary {
     lib
 }
 
-const TYPES: [&str; 4] = [
+const TYPES: [&str; 6] = [
+    include_str!("../catalog/types/darwin-15.5-x86_64.txt"),
+    include_str!("../catalog/types/darwin-15.5-arm64.txt"),
     include_str!("../catalog/types/glibc-2.39-x86_64.txt"),
     include_str!("../catalog/types/glibc-2.39-arm64.txt"),
     include_str!("../catalog/types/musl-1.2.5-x86_64.txt"),
@@ -473,6 +475,8 @@ mod tests {
     fn struct_stat_of_every_build_of_the_catalog() {
         // (library, arch, size, offset of st_mode, offset of st_size)
         for (library, arch, size, mode, st_size) in [
+            ("darwin", "x86_64", 144, 4, 96),
+            ("darwin", "arm64", 144, 4, 96),
             ("glibc", "x86_64", 144, 24, 48),
             ("musl", "x86_64", 144, 24, 48),
             ("glibc", "arm64", 128, 16, 48),

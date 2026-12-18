@@ -764,7 +764,7 @@ pub fn glibc_version(symbol_versions: &[String]) -> Option<(u16, u16, u16)> {
 }
 
 /// The catalog layouts that a binary uses, from the C library it is linked with.
-/// Only a dynamically linked ELF says which one: `libc.so.6` is glibc (in the version
+/// Mach-O names libSystem. On ELF, `libc.so.6` is glibc (in the version
 /// that its symbol versions call for), `libc.musl-<arch>.so.1` is musl (which has no
 /// symbol versions, so the newest build of the catalog is taken).
 pub fn layouts_for(
@@ -774,14 +774,25 @@ pub fn layouts_for(
     symbol_versions: &[String],
 ) -> Option<Layouts> {
     use bunkai_core::{Arch, Format};
-    if format != Format::Elf {
-        return None;
-    }
     let arch = match arch {
         Arch::X86_64 => "x86_64",
         Arch::Arm64 => "arm64",
         _ => return None,
     };
+    if format == Format::MachO {
+        return libraries
+            .iter()
+            .any(|l| {
+                matches!(
+                    l.as_str(),
+                    "/usr/lib/libSystem.B.dylib" | "libSystem.B.dylib"
+                )
+            })
+            .then(|| Layouts::new("darwin", arch));
+    }
+    if format != Format::Elf {
+        return None;
+    }
     if libraries.iter().any(|l| l == "libc.so.6") {
         Some(Layouts::new("glibc", arch).with_version(glibc_version(symbol_versions)))
     } else if libraries.iter().any(|l| l.starts_with("libc.musl-")) {
@@ -825,7 +836,7 @@ pub fn model_for(p: &Program) -> DataModel {
         },
         _ => DataModel::ILP32,
     };
-    let layouts = if p.bin.toolchain.is_linux_elf() {
+    let layouts = if i.format == Format::MachO || p.bin.toolchain.is_linux_elf() {
         layouts_for(i.format, i.arch, &i.libraries, &p.bin.symbol_versions)
     } else {
         None
@@ -1295,6 +1306,15 @@ mod version_tests {
             layouts_for(Format::Elf, Arch::Arm64, &musl, &[]),
             Some(Layouts::new("musl", "arm64"))
         );
+        let system = needs(&["/usr/lib/libSystem.B.dylib"]);
+        for (arch, name) in [(Arch::Arm64, "arm64"), (Arch::X86_64, "x86_64")] {
+            assert_eq!(
+                layouts_for(Format::MachO, arch, &system, &[]),
+                Some(Layouts::new("darwin", name))
+            );
+        }
+        assert_eq!(layouts_for(Format::MachO, Arch::Arm, &system, &[]), None);
+        assert_eq!(layouts_for(Format::Elf, Arch::Arm64, &system, &[]), None);
         // no C library named (a static binary), another architecture, another format
         assert_eq!(layouts_for(Format::Elf, Arch::X86_64, &[], &v), None);
         assert_eq!(layouts_for(Format::Elf, Arch::Arm, &glibc, &v), None);
