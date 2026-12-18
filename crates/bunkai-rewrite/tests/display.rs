@@ -221,6 +221,79 @@ fn expands_across_independent_assignments_only() {
     assert!(matches!(rewrite(&f), Cow::Borrowed(_)));
 }
 
+#[test]
+fn switch_exits_become_breaks_only_in_their_own_scope() {
+    let f = function(vec![
+        switch(Stmt::If {
+            cond: var("n"),
+            then: vec![Stmt::Loc(5), Stmt::Goto("done".into())],
+            els: vec![Stmt::Loop(vec![Stmt::Goto("done".into())])],
+        }),
+        Stmt::Loc(6),
+        Stmt::Label("done".into()),
+        Stmt::Loc(7),
+        Stmt::Return(Some(var("n"))),
+    ]);
+    let display = rewrite(&f);
+    assert_eq!(mapped(&display)[0], ("break;".into(), 5));
+    assert_eq!(display.to_c().matches("goto ").count(), 1);
+    assert!(display.to_c().contains("done:"));
+    let mut blocked = f.clone();
+    blocked
+        .body
+        .insert(1, Stmt::Assign("i".into(), Expr::Int(2)));
+    assert!(matches!(rewrite(&blocked), Cow::Borrowed(_)));
+}
+
+#[test]
+fn loop_exit_and_external_label_references_are_preserved() {
+    let f = function(vec![
+        Stmt::While {
+            cond: var("n"),
+            body: vec![guard(var("i"), "exit")],
+        },
+        Stmt::Label("exit".into()),
+        Stmt::Return(Some(var("n"))),
+    ]);
+    let display = rewrite(&f);
+    assert!(display.to_c().contains("break;"));
+    assert!(!display.to_c().contains("goto"));
+}
+
+#[test]
+fn moves_only_the_shared_suffix_out_of_either_arm() {
+    for reverse in [false, true] {
+        let mut then = vec![
+            Stmt::Loc(1),
+            Stmt::Assign("i".into(), Expr::Int(1)),
+            Stmt::Loc(2),
+            Stmt::Goto("tail".into()),
+        ];
+        let mut els = vec![
+            Stmt::Loc(3),
+            Stmt::Assign("i".into(), Expr::Int(2)),
+            Stmt::Loc(4),
+            Stmt::Label("tail".into()),
+            Stmt::Loc(5),
+            Stmt::Return(Some(var("i"))),
+        ];
+        if reverse {
+            std::mem::swap(&mut then, &mut els);
+        }
+        let f = function(vec![Stmt::If {
+            cond: var("n"),
+            then,
+            els,
+        }]);
+        let display = rewrite(&f);
+        assert!(
+            matches!(&display.body[..], [Stmt::If {then, els, ..}, Stmt::Loc(5), Stmt::Return(_)] if then.len() == 2 && els.len() == 2)
+        );
+        assert_eq!(mapped(&display).last(), Some(&("return i;".into(), 5)));
+        assert_eq!(display.to_c().matches("return ").count(), 1);
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn compiled_display_preserves_branch_result_writes_and_call_order() {

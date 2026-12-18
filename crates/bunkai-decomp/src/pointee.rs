@@ -33,19 +33,24 @@ struct Uses {
     set_to: HashMap<String, Vec<Expr>>,
     /// variables used in any other way
     other: HashSet<String>,
+    additions: HashSet<String>,
 }
 
 impl Uses {
+    fn memory(&mut self, ptr: &Expr, ty: Ty) {
+        if let Some((v, _)) = access(ptr, &ty) {
+            if matches!(ptr, Expr::Bin(..)) {
+                self.additions.insert(v.clone());
+            }
+            self.through.entry(v.clone()).or_default().push(ty);
+        } else {
+            self.expr(ptr);
+        }
+    }
+
     fn expr(&mut self, e: &Expr) {
         match e {
-            Expr::Deref { ty, signed, ptr } => match &**ptr {
-                Expr::Var(v) => self
-                    .through
-                    .entry(v.clone())
-                    .or_default()
-                    .push(read_ty(ty, *signed)),
-                p => self.expr(p),
-            },
+            Expr::Deref { ty, signed, ptr } => self.memory(ptr, read_ty(ty, *signed)),
             Expr::Bin(BinOp::Eq | BinOp::Ne, a, b)
                 if matches!(
                     (&**a, &**b),
@@ -61,15 +66,7 @@ impl Uses {
     fn stmt(&mut self, s: &Stmt) {
         match s {
             Stmt::Store { ty, ptr, val } => {
-                match ptr {
-                    // what a store prints as (see `ast::stmt`)
-                    Expr::Var(v) => self
-                        .through
-                        .entry(v.clone())
-                        .or_default()
-                        .push(read_ty(ty, ty.bits() > 8)),
-                    p => self.expr(p),
-                }
+                self.memory(ptr, read_ty(ty, ty.bits() > 8));
                 self.expr(val);
             }
             Stmt::Assign(v, e) => {
@@ -127,7 +124,7 @@ pub fn declare(f: &mut Function) {
         s.walk(&mut |x| uses.stmt(x));
     }
     // variable -> the type read through it as `*v`
-    let mut pointee: HashMap<String, Ty> = HashMap::new();
+    let mut pointee = HashMap::new();
     // variable -> the pointer type it is declared with now
     let mut declared: HashMap<String, String> = HashMap::new();
     for (v, t) in f.params.iter().chain(&f.locals) {
@@ -140,12 +137,22 @@ pub fn declare(f: &mut Function) {
             // a pointer already: what is read as the type it points to
             let c = t.c(true);
             if let Some(a) = acc.iter().find(|a| pointer_to(a).is_some_and(|p| p == c)) {
-                pointee.insert(v.clone(), a.clone());
+                pointee.insert(
+                    v.clone(),
+                    Pointee {
+                        ty: a.clone(),
+                        integer_base: false,
+                    },
+                );
             }
             continue;
         }
         let local = f.locals.iter().any(|(n, _)| n == v);
-        if !local || !is_word_cast(t) || uses.other.contains(v) {
+        if !local
+            || !is_word_cast(t)
+            || uses.other.contains(v)
+            || (*t == Ty::Ptr && uses.additions.contains(v))
+        {
             continue;
         }
         if !acc.iter().all(|a| *a == acc[0]) {
@@ -159,7 +166,13 @@ pub fn declare(f: &mut Function) {
             .get(v)
             .map_or(0, |es| es.iter().filter(|e| !has_cast(e)).count());
         if acc.len() > casts {
-            pointee.insert(v.clone(), acc[0].clone());
+            pointee.insert(
+                v.clone(),
+                Pointee {
+                    ty: acc[0].clone(),
+                    integer_base: matches!(t, Ty::Int(_) | Ty::UInt(_)),
+                },
+            );
             declared.insert(v.clone(), ptr);
         }
     }
@@ -174,25 +187,57 @@ pub fn declare(f: &mut Function) {
     }
 }
 
-/// `v` if `ptr` is a variable that points to `ty`.
-fn through<'a>(ptr: &'a Expr, ty: &Ty, pointee: &HashMap<String, Ty>) -> Option<&'a String> {
-    match ptr {
-        Expr::Var(v) if pointee.get(v) == Some(ty) => Some(v),
-        _ => None,
+/// The access width must be known in bytes. PtrAdd is always byte-based;
+/// an ordinary addition is byte-based only before an integer becomes a pointer.
+fn access<'a>(ptr: &'a Expr, ty: &Ty) -> Option<(&'a String, i128)> {
+    if let Expr::Var(v) = ptr {
+        return Some((v, 0));
     }
+    let (Expr::PtrAdd(base, offset) | Expr::Bin(BinOp::Add, base, offset)) = ptr else {
+        return None;
+    };
+    let (Expr::Var(v), Expr::Int(bytes)) = (&**base, &**offset) else {
+        return None;
+    };
+    let (Ty::Int(bits @ (8 | 16 | 32 | 64)) | Ty::UInt(bits @ (8 | 16 | 32 | 64))) = ty else {
+        return None;
+    };
+    let width = i128::from(*bits / 8);
+    (bytes % width == 0).then_some((v, bytes / width))
 }
 
-fn rewrite(body: &mut [Stmt], pointee: &HashMap<String, Ty>, declared: &HashMap<String, String>) {
+struct Pointee {
+    ty: Ty,
+    integer_base: bool,
+}
+
+fn through(ptr: &Expr, ty: &Ty, pointee: &HashMap<String, Pointee>) -> Option<Expr> {
+    let (v, index) = access(ptr, ty)?;
+    let p = pointee.get(v)?;
+    if &p.ty != ty || (!p.integer_base && matches!(ptr, Expr::Bin(..))) {
+        return None;
+    }
+    let base = Box::new(Expr::Var(v.clone()));
+    Some(if index == 0 {
+        Expr::Pointee(base)
+    } else {
+        Expr::Index(base, Box::new(Expr::Int(index)))
+    })
+}
+
+fn rewrite(
+    body: &mut [Stmt],
+    pointee: &HashMap<String, Pointee>,
+    declared: &HashMap<String, String>,
+) {
     for s in body.iter_mut() {
         for b in s.blocks_mut() {
             rewrite(b, pointee, declared);
         }
         match s {
             Stmt::Store { ty, ptr, val } => {
-                if through(ptr, &read_ty(ty, ty.bits() > 8), pointee).is_some() {
-                    // a store through `&*v` prints as `*v = ..`
-                    let v = std::mem::replace(ptr, Expr::Undef);
-                    *ptr = Expr::AddrOf(Box::new(Expr::Pointee(Box::new(v))));
+                if let Some(place) = through(ptr, &read_ty(ty, ty.bits() > 8), pointee) {
+                    *ptr = Expr::AddrOf(Box::new(place));
                 } else {
                     fix(ptr, pointee);
                 }
@@ -231,13 +276,12 @@ fn rewrite(body: &mut [Stmt], pointee: &HashMap<String, Ty>, declared: &HashMap<
 }
 
 /// Reads through the pointer variables in `e`, as `*v`.
-fn fix(e: &mut Expr, pointee: &HashMap<String, Ty>) {
+fn fix(e: &mut Expr, pointee: &HashMap<String, Pointee>) {
     e.walk_mut(&mut |x| {
         if let Expr::Deref { ty, signed, ptr } = x
-            && through(ptr, &read_ty(ty, *signed), pointee).is_some()
+            && let Some(place) = through(ptr, &read_ty(ty, *signed), pointee)
         {
-            let p = std::mem::replace(&mut **ptr, Expr::Undef);
-            *x = Expr::Pointee(Box::new(p));
+            *x = place;
         }
     });
 }
