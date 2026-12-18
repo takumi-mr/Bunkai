@@ -535,3 +535,81 @@ fn observed_targets_make_a_copy_with_their_blocks() {
     )]);
     assert!(p.with_observed(0x1000, &elsewhere).unwrap().is_none());
 }
+
+/// `code` at 0x1000, padded with `int3` up to the table of `cases` entries at 0x1040,
+/// each relative to the table and pointing at the `ret`s from `first` on.
+fn with_table(code: &[u8], first: u64, cases: u64) -> Program {
+    let mut code = code.to_vec();
+    code.resize(0x40, 0xcc);
+    for t in first..first + cases {
+        code.extend(((t as i64 - 0x1040) as i32).to_le_bytes());
+    }
+    raw(&code)
+}
+
+#[test]
+fn cases_below_zero_are_shifted_up_to_it() {
+    let code = [
+        0x8d, 0x47, 0x05, // lea eax, [rdi + 5]
+        0x83, 0xff, 0xfb, // cmp edi, -5
+        0x72, 0x10, // jb 0x1018
+        0x48, 0x8d, 0x15, 0x31, 0x00, 0x00, 0x00, // lea rdx, [rip + 0x31] (0x1040)
+        0x48, 0x63, 0x04, 0x82, // movsxd rax, dword ptr [rdx + rax*4]
+        0x48, 0x01, 0xd0, // add rax, rdx
+        0xff, 0xe0, // jmp rax
+        0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, // the default, then cases -5..-1
+    ];
+    let p = with_table(&code, 0x1019, 5);
+    let f = &p.functions[&0x1000];
+    assert_eq!(
+        f.jump_tables[&0x1016].entries,
+        [0x1019, 0x101a, 0x101b, 0x101c, 0x101d]
+    );
+}
+
+/// The table base is set in the prologue, and an early return pops it before the
+/// dispatch: on another path. With `bypass`, a path reaches the dispatch without it.
+fn prologue_base(bypass: bool) -> Program {
+    let code: &[u8] = if bypass {
+        &[
+            0x41, 0x54, // push r12
+            0x85, 0xff, // test edi, edi
+            0x75, 0x07, // jne 0x100d
+            0x4c, 0x8d, 0x25, 0x33, 0x00, 0x00, 0x00, // lea r12, [rip + 0x33] (0x1040)
+            0x83, 0xff, 0x02, // cmp edi, 2
+            0x77, 0x09, // ja 0x101b
+            0x49, 0x63, 0x04, 0xbc, // movsxd rax, dword ptr [r12 + rdi*4]
+            0x4c, 0x01, 0xe0, // add rax, r12
+            0xff, 0xe0, // jmp rax
+            0x41, 0x5c, 0xc3, // pop r12; ret
+            0xc3, 0xc3, 0xc3, // 0x101e: three cases
+        ]
+    } else {
+        &[
+            0x41, 0x54, // push r12
+            0x4c, 0x8d, 0x25, 0x37, 0x00, 0x00, 0x00, // lea r12, [rip + 0x37] (0x1040)
+            0x85, 0xff, // test edi, edi
+            0x75, 0x03, // jne 0x1010
+            0x41, 0x5c, 0xc3, // pop r12; ret
+            0x83, 0xff, 0x02, // cmp edi, 2
+            0x77, 0x09, // ja 0x101e
+            0x49, 0x63, 0x04, 0xbc, // movsxd rax, dword ptr [r12 + rdi*4]
+            0x4c, 0x01, 0xe0, // add rax, r12
+            0xff, 0xe0, // jmp rax
+            0x41, 0x5c, 0xc3, // pop r12; ret
+            0xc3, 0xc3, 0xc3, // 0x1021: three cases
+        ]
+    };
+    with_table(code, if bypass { 0x101e } else { 0x1021 }, 3)
+}
+
+#[test]
+fn a_table_base_is_followed_along_the_paths_to_the_jump() {
+    let p = prologue_base(false);
+    assert_eq!(
+        p.functions[&0x1000].jump_tables[&0x101c].entries,
+        [0x1021, 0x1022, 0x1023]
+    );
+    let p = prologue_base(true);
+    assert!(p.functions[&0x1000].jump_tables.is_empty());
+}

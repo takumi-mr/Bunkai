@@ -5,17 +5,18 @@
 //!
 //! - entries relative to the table (gcc, clang; the table is read-only data):
 //!   `lea base, [rip + table]; movsxd r, dword ptr [base + idx*4]; add r, base; jmp r`.
-//!   In a loop the compiler sets `base` once, before it: the `lea` is looked for further
-//!   back, as long as nothing between writes `base`.
+//!   The `lea` is looked for along the paths that lead to the load: in a loop the
+//!   compiler sets `base` once, before it, and an early return between them may pop it.
 //! - entries that are addresses (older or 32-bit code): `jmp [idx*8 + table]`
 
-use crate::disasm::{Insn, JumpTable, last_operand_value};
+use crate::disasm::{Flow, Insn, JumpTable, last_operand_value};
 use crate::loader::{Arch, Binary};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How far back from the jump the pattern is looked for.
 const WINDOW: usize = 24;
-/// How far back the `lea` of a table base set before a loop is looked for.
+/// How many instructions on the paths back from the load are searched for the `lea` of
+/// the table base.
 const FAR: usize = 2048;
 /// The most entries a table is believed to have.
 const MAX_ENTRIES: u64 = 4096;
@@ -54,14 +55,20 @@ fn absolute_scaled(mem: &str) -> Option<(u32, u64)> {
 /// The number of cases that the compare-and-branch before the jump lets through.
 ///
 /// `cmp idx, N` then `ja out` lets `0..=N` through; `jae out` lets `0..N`.
+///
+/// Cases that start below zero are shifted up to it: `lea idx, [x + K]` before
+/// `cmp x, -K; jb out` lets `x` from `-K` to `-1` through, so `idx` is `0..K`.
 fn bound(window: &[&Insn]) -> Option<u64> {
     // window is nearest-first: a conditional jump, then (older) its compare
-    window.windows(2).find_map(|w| {
+    window.windows(2).enumerate().find_map(|(k, w)| {
         let (jcc, cmp) = (w[0], w[1]);
         if !cmp.mnemonic.starts_with("cmp") {
             return None;
         }
         let n = last_operand_value(&cmp.op_str)?;
+        if n < 0 {
+            return shifted_bound(&window[k + 2..], jcc, cmp, n);
+        }
         let inclusive = match jcc.mnemonic.as_str() {
             "ja" | "jnbe" | "jbe" | "jna" => 1,
             "jae" | "jnb" | "jb" | "jnae" | "jc" | "jnc" => 0,
@@ -70,6 +77,32 @@ fn bound(window: &[&Insn]) -> Option<u64> {
         u64::try_from(n + inclusive)
             .ok()
             .filter(|&n| (1..=MAX_ENTRIES).contains(&n))
+    })
+}
+
+/// The cases of `cmp x, n; jb out` with `n` below zero, when one of the few instructions
+/// before the compare (`older`, nearest first) is `lea idx, [x + -n]`.
+fn shifted_bound(older: &[&Insn], jcc: &Insn, cmp: &Insn, n: i128) -> Option<u64> {
+    if !matches!(jcc.mnemonic.as_str(), "jb" | "jnae" | "jc") {
+        return None;
+    }
+    let x = family(operands(cmp).first()?);
+    let k = u64::try_from(-n)
+        .ok()
+        .filter(|k| (1..=MAX_ENTRIES).contains(k))?;
+    older.iter().take(4).find_map(|i| {
+        let ops = operands(i);
+        if i.mnemonic != "lea" || ops.len() != 2 {
+            return None;
+        }
+        let inner = ops[1].split_once('[')?.1.split_once(']')?.0;
+        let (reg, disp) = inner.split_once('+')?;
+        let disp = disp.trim();
+        let disp = match disp.strip_prefix("0x") {
+            Some(h) => u64::from_str_radix(h, 16).ok()?,
+            None => disp.parse().ok()?,
+        };
+        (family(reg.trim()) == x && disp == k).then_some(k)
     })
 }
 
@@ -99,16 +132,56 @@ fn family(r: &str) -> String {
     format!("r{core}")
 }
 
-/// The address a `lea base, [rip + table]` before `load` sets `base` to, when no
-/// instruction between them writes `base` (a call clobbers the registers it may use).
-fn hoisted_base(before: &BTreeMap<u64, Insn>, load: &Insn, base: &str) -> Option<u64> {
+/// The address that a `lea base, [rip + table]` before `load` sets `base` to: every path
+/// that leads back from `load`, through the instructions decoded so far, has to meet
+/// the same `lea`, and none may write `base` on the way (a call clobbers the registers
+/// it may use). Paths are followed rather than addresses, so that a write on another
+/// path, such as the `pop` of an epilogue placed between them, does not count.
+fn table_base(before: &BTreeMap<u64, Insn>, load: &Insn, base: &str) -> Option<u64> {
     let base = family(base);
     let saved = matches!(base.as_str(), "rbx" | "rbp" | "r12" | "r13" | "r14" | "r15");
-    for (_, i) in before.range(..load.addr).rev().take(FAR) {
+    let mut jumps_to: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    for i in before.values() {
+        if matches!(i.flow, Flow::Jump | Flow::CondJump)
+            && let Some(t) = i.target
+        {
+            jumps_to.entry(t).or_default().push(i.addr);
+        }
+        for &t in &i.targets {
+            jumps_to.entry(t).or_default().push(i.addr);
+        }
+    }
+    let preds = |a: u64| {
+        let fall = before
+            .range(..a)
+            .next_back()
+            .filter(|(_, p)| p.end() == a && p.flow.falls_through())
+            .map(|(&p, _)| p);
+        fall.into_iter()
+            .chain(jumps_to.get(&a).into_iter().flatten().copied())
+    };
+    let mut found = None;
+    let mut seen = BTreeSet::new();
+    let mut work: Vec<u64> = preds(load.addr).collect();
+    if work.is_empty() {
+        return None;
+    }
+    while let Some(a) = work.pop() {
+        if !seen.insert(a) {
+            continue;
+        }
+        if seen.len() > FAR {
+            return None;
+        }
+        let i = &before[&a];
         let ops = operands(i);
         let first = ops.first().map(|o| family(o));
         if i.mnemonic == "lea" && first.as_deref() == Some(base.as_str()) {
-            return i.mem_ref;
+            if found.is_some_and(|f| Some(f) != i.mem_ref) {
+                return None;
+            }
+            found = Some(i.mem_ref?);
+            continue;
         }
         let reads_only = matches!(
             i.mnemonic.as_str(),
@@ -121,8 +194,14 @@ fn hoisted_base(before: &BTreeMap<u64, Insn>, load: &Insn, base: &str) -> Option
         if writes || swaps || clobbers {
             return None;
         }
+        let before_this = work.len();
+        work.extend(preds(a));
+        // the entry, or code not decoded yet: what `base` holds there is unknown
+        if work.len() == before_this {
+            return None;
+        }
     }
-    None
+    found
 }
 
 fn is_exec_all(bin: &Binary, targets: &[u64]) -> bool {
@@ -198,11 +277,7 @@ fn relative_table(
                 && ops[0] == reg
                 && base_scaled(ops[1]) == Some((base.as_str(), 4))
         })?;
-    let sets_base = |i: &Insn| i.mnemonic == "lea" && operands(i).first() == Some(&base.as_str());
-    let table = match window[load + 1..].iter().position(|i| sets_base(i)) {
-        Some(k) => window[load + 1 + k].mem_ref?,
-        None => hoisted_base(before, window[load], &base)?,
-    };
+    let table = table_base(before, window[load], &base)?;
     let n = bound(&window[load + 1..])?;
     let entries = (0..n)
         .map(|k| {
