@@ -6561,24 +6561,24 @@ limitations under the License.
 ### Apache License 2.0
 
 Used by:
-- bunkai-app 0.2.0
-- bunkai 0.2.0
-- bunkai-ai 0.2.0
-- bunkai-api 0.2.0
-- bunkai-core 0.2.0
-- bunkai-debug 0.2.0
-- bunkai-decomp 0.2.0
-- bunkai-emu 0.2.0
-- bunkai-flow 0.2.0
-- bunkai-java 0.2.0
-- bunkai-lang 0.2.0
-- bunkai-llvm 0.2.0
-- bunkai-mcp 0.2.0
-- bunkai-py 0.2.0
-- bunkai-python 0.2.0
-- bunkai-rewrite 0.2.0
-- bunkai-service 0.2.0
-- bunkai-vuln 0.2.0
+- bunkai-app 0.3.0
+- bunkai 0.3.0
+- bunkai-ai 0.3.0
+- bunkai-api 0.3.0
+- bunkai-core 0.3.0
+- bunkai-debug 0.3.0
+- bunkai-decomp 0.3.0
+- bunkai-emu 0.3.0
+- bunkai-flow 0.3.0
+- bunkai-java 0.3.0
+- bunkai-lang 0.3.0
+- bunkai-llvm 0.3.0
+- bunkai-mcp 0.3.0
+- bunkai-py 0.3.0
+- bunkai-python 0.3.0
+- bunkai-rewrite 0.3.0
+- bunkai-service 0.3.0
+- bunkai-vuln 0.3.0
 - allocator-api2 0.2.22 <https://github.com/zakarumych/allocator-api2>
 - anyhow 1.0.105 <https://github.com/dtolnay/anyhow>
 - async-trait 0.1.92 <https://github.com/dtolnay/async-trait>

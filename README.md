@@ -334,3 +334,7 @@ React の UI は 1 つのコードで、デスクトップ版とブラウザ版�
 ## ロードマップ
 
 今後やることは [TODO.md](TODO.md) で管理しています。設計上の決定とその理由は [docs/adr/](docs/adr/README.md) にあります。
+
+## ライセンス
+
+[MIT License](LICENSE-MIT) と [Apache License 2.0](LICENSE-APACHE) のデュアルライセンスです。どちらか好きな方を選べます（[ADR-0064](docs/adr/0064-dual-license-under-mit-or-apache-2.md)）。同梱する依存ライブラリのライセンスは [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) にあり、デスクトップ版 / ブラウザ版の「情報」画面からも読めます。
