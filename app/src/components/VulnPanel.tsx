@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../api";
+import { usePipeline } from "../hooks";
 import { useStore } from "../store";
-import { usePipeline } from "./PipelineView";
 import type { VulnFinding, VulnSeverity } from "../types";
 import { big } from "../util";
 
@@ -26,9 +26,6 @@ export function VulnPanel() {
   const state = usePipeline(vulnsBusy);
   const step = state?.nodes.find(n => n.id === "scan");
   const pct = step?.progress?.total ? Math.floor((100 * step.progress.done) / step.progress.total) : null;
-  useEffect(() => {
-    if (!vulnsBusy) setStopping(false);
-  }, [vulnsBusy]);
 
   const cwes = useMemo(
     () =>
@@ -73,7 +70,14 @@ export function VulnPanel() {
   return (
     <>
       <div className="vbar">
-        <button disabled={vulnsBusy} title={t("vulns.scanTitle")} onClick={() => void scanVulns()}>
+        <button
+          disabled={vulnsBusy}
+          title={t("vulns.scanTitle")}
+          onClick={() => {
+            setStopping(false);
+            void scanVulns().finally(() => setStopping(false));
+          }}
+        >
           {vulnsBusy
             ? pct != null
               ? t("vulns.scanningAt", { pct, done: step?.progress?.done, total: step?.progress?.total })

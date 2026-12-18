@@ -12,7 +12,9 @@ export function usePanZoom(initial: () => View, resetKey: unknown) {
   const [view, setView] = useState<View>({ x: 0, y: 0, k: 1 });
   const drag = useRef<{ x: number; y: number } | null>(null);
   const init = useRef(initial);
-  init.current = initial;
+  useEffect(() => {
+    init.current = initial;
+  });
 
   useEffect(() => {
     setView(init.current());

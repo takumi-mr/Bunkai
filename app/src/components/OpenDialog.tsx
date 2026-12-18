@@ -1,35 +1,11 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { api, isTauri } from "../api";
-import i18n from "../i18n";
+import { isTauri } from "../api";
+import { useOpener } from "../hooks";
 import { useStore } from "../store";
 import type { RawOptions } from "../types";
 
 const ARCHES = ["x86", "x86_64", "arm", "thumb", "arm64", "mips", "mips64", "ppc", "ppc64", "riscv32", "riscv64"];
-
-export function useOpener() {
-  const { loadAll, showToast, setBusy, setWorkspace } = useStore();
-  return async (src: { path: string } | { file: File }, raw: RawOptions = {}) => {
-    const name = "path" in src ? src.path.split(/[\\/]/).pop() : src.file.name;
-    setBusy(i18n.t("open.analyzing", { name }));
-    try {
-      if ("path" in src && useStore.getState().workspace) {
-        // the file is copied into the workspace, where its libraries are looked for
-        setWorkspace(await api.addToWorkspace(src.path, raw));
-        showToast(i18n.t("open.added", { name }));
-      } else {
-        const r = "path" in src ? await api.openPath(src.path, raw) : await api.openFile(src.file, raw);
-        showToast(i18n.t("open.opened", { name, count: r.functions }));
-      }
-      await loadAll();
-    } catch (e) {
-      const message = (e as Error).message;
-      showToast(i18n.t(message === "cancelled" ? "open.cancelled" : "open.failed", { message, name }), 5000);
-    } finally {
-      setBusy(null);
-    }
-  };
-}
 
 export function OpenDialog() {
   const { t } = useTranslation();

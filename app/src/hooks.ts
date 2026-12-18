@@ -1,0 +1,55 @@
+import { useEffect, useState } from "react";
+import { api } from "./api";
+import i18n from "./i18n";
+import { useStore } from "./store";
+import type { PipelineState, RawOptions } from "./types";
+
+const POLL_MS = 250;
+
+export function useOpener() {
+  const { loadAll, showToast, setBusy, setWorkspace } = useStore();
+  return async (src: { path: string } | { file: File }, raw: RawOptions = {}) => {
+    const name = "path" in src ? src.path.split(/[\\/]/).pop() : src.file.name;
+    setBusy(i18n.t("open.analyzing", { name }));
+    try {
+      if ("path" in src && useStore.getState().workspace) {
+        // the file is copied into the workspace, where its libraries are looked for
+        setWorkspace(await api.addToWorkspace(src.path, raw));
+        showToast(i18n.t("open.added", { name }));
+      } else {
+        const r = "path" in src ? await api.openPath(src.path, raw) : await api.openFile(src.file, raw);
+        showToast(i18n.t("open.opened", { name, count: r.functions }));
+      }
+      await loadAll();
+    } catch (e) {
+      const message = (e as Error).message;
+      showToast(i18n.t(message === "cancelled" ? "open.cancelled" : "open.failed", { message, name }), 5000);
+    } finally {
+      setBusy(null);
+    }
+  };
+}
+
+/** the state of the analysis pipeline, polled while `active` */
+export function usePipeline(active: boolean): PipelineState | null {
+  const [state, setState] = useState<PipelineState | null>(null);
+  useEffect(() => {
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = async () => {
+      try {
+        const s = await api.pipeline();
+        if (alive) setState(s);
+      } catch {
+        // the server may be busy; the next poll tries again
+      }
+      if (alive && active) timer = setTimeout(tick, POLL_MS);
+    };
+    tick();
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [active]);
+  return state;
+}

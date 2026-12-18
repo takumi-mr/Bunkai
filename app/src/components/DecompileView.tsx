@@ -214,30 +214,28 @@ function Line({ text, d, go, rename, editStruct }: LineProps) {
 export function DecompileView() {
   const { t } = useTranslation();
   const { func, rev, cur, go, select, showToast, renameVar, editStruct, addStructField } = useStore();
-  const [d, setD] = useState<Decompiled | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const seq = useRef(0);
+  const addr = func && !func.thunk ? func.addr : null;
+  const key = addr ? `${addr}:${rev}` : null;
+  const [res, setRes] = useState<{ key: string; d: Decompiled | null; err: string | null } | null>(null);
+  const d = key && res?.key === key ? res.d : null;
+  const err = key && res?.key === key ? res.err : null;
+  const busy = key !== null && res?.key !== key;
 
   useEffect(() => {
-    if (!func) return;
-    setD(null);
-    setErr(null);
-    if (func.thunk) return;
-    const n = ++seq.current;
-    setBusy(true);
+    if (!addr || !key) return;
+    let alive = true;
     api
-      .decompile(func.addr)
+      .decompile(addr)
       .then(r => {
-        if (n === seq.current) setD(r);
+        if (alive) setRes({ key, d: r, err: null });
       })
       .catch(e => {
-        if (n === seq.current) setErr((e as Error).message);
-      })
-      .finally(() => {
-        if (n === seq.current) setBusy(false);
+        if (alive) setRes({ key, d: null, err: (e as Error).message });
       });
-  }, [func?.addr, rev]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => {
+      alive = false;
+    };
+  }, [addr, key]);
 
   const lines = useMemo(() => (d ? d.c.replace(/\n+$/, "").split("\n") : []), [d]);
 
