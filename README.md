@@ -176,6 +176,19 @@ claude mcp add bunkai -- /path/to/bunkai mcp --allow-hw --deny debug_write_memor
 | `↑` `↓` | 行の移動 |
 | `F7` / `F8` / `F9` | エミュレータのステップ / 一時停止 / 実行 |
 
+### Python スクリプト
+
+GUI の中央にある **Python** タブでコードを編集して「実行」または Ctrl / ⌘ + Enter を押します。初回に同梱の Pyodide を読み込みます。Python のインストールや外部サーバーへの接続は不要です。
+
+```python
+for f in db.functions()[:10]:
+    print(f["addr"], f["name"])
+```
+
+実行のたびに解析結果を読み取り専用のスナップショットとして渡します。`db.info()`、`db.functions()`、`db.symbols()`、`db.strings()` に加え、`db.here` は選択アドレス、`db.current()` は選択中の関数です。選択がなければ `None` です。最後の式の値は `_` で参照できます。出力の消去では変数は残り、停止・リセットやファイルの切り替えで消えます。スクリプトはブラウザの通信機能を使えるため、信頼できるものだけを実行してください。
+
+手元の CPython からは `python -m pip install ./crates/bunkai-python` で [PyO3 拡張](crates/bunkai-python/README.md)を導入できます。`from bunkai import Analysis` で読み込み、`db = Analysis("samples/hello_x64.elf")` とすると上の例を実行できます。こちらでは関数単位の取得、相互参照、デコンパイル、名前・コメントの保存もできます。
+
 ### エミュレータ
 
 ヘッダの `エミュレータ`（`Emulator`）で、リスティングの下にパネルを開きます。プログラムを読み込んで開始位置から実行し、ステップ（`F7`）・実行（`F9`）・一時停止（`F8`）で進めます。
@@ -299,6 +312,7 @@ crates/
   bunkai-decomp/       最適化後の IR から AST（構造化）と疑似 C を作る（LLVM にも解析エンジンにも依存しない）
   bunkai-rewrite/      表示直前の AST を、命令アドレスとの対応を保ちながら読みやすくする
   bunkai-flow/         言語に依存しない解析の土台：解析 IR、CFG（支配木・ループ）、データフローの枠組み
+  bunkai-python/       Python スクリプト用の PyO3 拡張
   bunkai-py/           Python のソースを解析 IR に変換する（tree-sitter で構文解析）
   bunkai/              CLI + ブラウザ版のサーバ。app/dist を埋め込む
 app/                   フロントエンド（bun + Vite + React + TypeScript + zustand）

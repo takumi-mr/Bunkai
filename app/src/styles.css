@@ -228,3 +228,17 @@ header button.on { border-color: var(--acc); color: var(--acc); }
 .files { list-style: none; margin: 6px 0 0; padding: 0; max-height: 220px; overflow: auto; }
 .files li { display: flex; gap: 8px; align-items: center; padding: 3px 0; }
 .files li > span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.python-console { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; }
+.python-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 7px 10px; background: var(--bg2); }
+.python-actions button:disabled { opacity: .55; cursor: default; }
+.python-actions .python-run { background: var(--acc); color: var(--bg); font-weight: 600; padding-inline: 16px; }
+.python-actions [role=status] { color: var(--mn); }
+.python-hint { color: var(--addr); font-size: 12px; padding: 6px 10px; overflow-wrap: anywhere; }
+.python-console textarea, .python-output { padding: 10px 12px; font: 13px/1.6 var(--mono); background: var(--bg); color: var(--fg); border: 0; min-height: 90px; }
+.python-console textarea { resize: none; flex: 1; tab-size: 4; border-block: 1px solid var(--line); }
+.python-console textarea:focus { outline: 1px solid var(--acc); outline-offset: -1px; }
+.python-output { flex: 1; overflow: auto; }
+.python-output pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: 5px 0; font: inherit; }
+.python-output pre + pre { border-top: 1px solid var(--line); }
+.python-output .error { color: var(--red); }

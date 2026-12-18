@@ -9,6 +9,7 @@ import { Inspector } from "./components/Inspector";
 import { DecompileView } from "./components/DecompileView";
 import { EmuPanel } from "./components/EmuPanel";
 import { useEmu } from "./emu/store";
+import { PythonConsole } from "./components/PythonConsole";
 import { Listing } from "./components/Listing";
 import { OpenDialog, useOpener } from "./components/OpenDialog";
 import { PackageDialog } from "./components/PackageDialog";
@@ -20,7 +21,7 @@ import { SymbolPanel } from "./components/SymbolPanel";
 import { findInsn } from "./insn";
 import { useStore, type CenterTab } from "./store";
 
-const CTABS: CenterTab[] = ["listing", "decompile", "graph", "callgraph", "hex"];
+const CTABS: CenterTab[] = ["listing", "decompile", "graph", "callgraph", "hex", "python"];
 
 function Splitter({ onDrag }: { onDrag: (x: number) => void }) {
   return (
@@ -98,7 +99,12 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const st = useStore.getState();
-      if ((e.target as HTMLElement).tagName === "INPUT" || st.prompt) return;
+      if (
+        (e.target instanceof Element &&
+          e.target.closest("input, textarea, select, [contenteditable], .python-console")) ||
+        st.prompt
+      )
+        return;
       const k = e.key;
       // emulator: F7 step (Shift: back), Shift+F9 back to a breakpoint, F10 step over, F11 step out, F8 pause, F9 run
       if ((k === "F7" || k === "F8" || k === "F9" || k === "F10" || k === "F11") && useEmu.getState().open) {
@@ -169,6 +175,7 @@ export default function App() {
           {s.ctab === "graph" && <FunctionGraph />}
           {s.ctab === "callgraph" && <CallGraph />}
           {s.ctab === "hex" && <HexView />}
+          <PythonConsole active={s.ctab === "python"} />
           {emuOpen && <EmuPanel />}
         </section>
         <Splitter onDrag={x => setRw(Math.max(160, window.innerWidth - x))} />

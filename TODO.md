@@ -33,10 +33,6 @@
 - [ ] 🟡 Rust で書くプラグインのテンプレートとサンプル（例：独自 VM のバイトコード用アーキテクチャ）
 - [ ] 🟢 プラグインの性能測定（組み込み実装との比較）
 
-### スクリプト
-
-- [ ] 🟢 Python（pyo3）のスクリプト API と、GUI のスクリプトコンソール
-
 ## AI ネイティブ（自律解析・デバッグ）
 
 入口は `bunkai mcp` です（[ADR-0011](docs/adr/0011-mcp-server-for-agents-with-hardware-tools-opt-in.md)）。エージェントは解析と実行を行き来しながら仮説を検証し、結果を名前やコメントとして残します。AI が付けた名前は仮のラベルとして扱います（[ADR-0012](docs/adr/0012-ai-names-as-provisional-labels.md)）。

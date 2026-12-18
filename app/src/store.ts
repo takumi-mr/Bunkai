@@ -16,7 +16,7 @@ import type {
 import { hex } from "./util";
 
 export type LeftTab = "functions" | "imports" | "exports" | "strings" | "sections" | "vulns" | "protections";
-export type CenterTab = "listing" | "decompile" | "graph" | "callgraph" | "hex";
+export type CenterTab = "listing" | "decompile" | "graph" | "callgraph" | "hex" | "python";
 
 interface PromptState {
   title: string;
@@ -26,6 +26,7 @@ interface PromptState {
 }
 
 interface State {
+  session: number;
   info: Info | null;
   funcs: FuncSummary[];
   syms: Symbols | null;
@@ -92,6 +93,7 @@ interface State {
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
 export const useStore = create<State>((set, get) => ({
+  session: 0,
   info: null,
   funcs: [],
   syms: null,
@@ -132,6 +134,7 @@ export const useStore = create<State>((set, get) => ({
       api.package().catch(() => null),
     ]);
     set({
+      session: get().session + 1,
       info,
       pkg,
       funcs,
