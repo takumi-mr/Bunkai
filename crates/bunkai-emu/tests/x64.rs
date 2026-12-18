@@ -1537,3 +1537,100 @@ fn rorx_accounts_for_trailing_immediate_and_rejects_reserved_vvvv() {
         Stop::Illegal
     );
 }
+
+#[test]
+fn roundps_and_roundpd_set_sticky_flags_and_rewind() {
+    let mut m = machine(&[0x66, 0x0f, 0x3a, 8, 0xc1, 0, 0x66, 0x0f, 0x3a, 9, 0xc1, 1]);
+    m.cpu_mut().set_reg(19, 0xc0200000_3fc00000);
+    m.cpu_mut().set_reg(20, 0x7f800123_80000000);
+    m.set_history(2);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.cpu().reg(17), 0xc0000000_40000000);
+    assert_eq!(m.cpu().reg(18), 0x7fc00123_80000000);
+    assert_eq!(m.cpu().reg(49), 0x1fa1);
+    m.cpu_mut().set_reg(19, (-1.1f64).to_bits());
+    m.cpu_mut().set_reg(20, 3.9f64.to_bits());
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.cpu().reg(17), (-2f64).to_bits());
+    assert_eq!(m.cpu().reg(18), 3f64.to_bits());
+    m.back(2);
+    assert_eq!(m.cpu().reg(49), 0x1f80);
+    assert_eq!(m.cpu().reg(17), 0);
+}
+#[test]
+fn round_scalar_memory_width_and_mxcsr_control() {
+    let mut m = machine(&[0x66, 0x0f, 0x3a, 10, 0, 2, 0x66, 0x0f, 0x3a, 11, 0xc1, 12]);
+    m.cpu_mut().set_reg(0, 4092);
+    m.mem.load(4092, &1.1f32.to_le_bytes()).unwrap();
+    m.cpu_mut().set_reg(17, u64::MAX);
+    m.cpu_mut().set_reg(18, 99);
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.cpu().reg(17), 0xffffffff40000000);
+    m.cpu_mut().set_reg(49, 0x3f80);
+    m.cpu_mut().set_reg(19, (-1.1f64).to_bits());
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.cpu().reg(17), (-2f64).to_bits());
+    assert_eq!(m.cpu().reg(18), 99);
+    assert_eq!(m.cpu().reg(49), 0x3f80);
+}
+#[test]
+fn roundss_daz_and_precision_suppression_do_not_mask_invalid() {
+    for (input, output, flags) in [
+        (0x80000001, 0x80000000, 0),
+        (0x7f801234, 0x7fc01234, 1),
+        (0xbfc00000, 0xbf800000, 0),
+    ] {
+        let mut m = machine(&[0x66, 0x0f, 0x3a, 10, 0xc1, 11]);
+        m.cpu_mut().set_reg(49, 0x1fc0);
+        m.cpu_mut().set_reg(19, input);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!((m.cpu().reg(17), m.cpu().reg(49)), (output, 0x1fc0 | flags));
+    }
+}
+
+#[test]
+fn blend_immediates_select_whole_lanes_and_preserve_upper_ymm() {
+    for (op, imm, lo, hi) in [
+        (12, 0xf5, 0xffffffff, 0xffffffff),
+        (13, 2, 0, u64::MAX),
+        (14, 0x55, 0xffff0000ffff, 0xffff0000ffff),
+    ] {
+        let mut m = machine(&[0x66, 0x0f, 0x3a, op, 0xc1, imm]);
+        m.set_history(1);
+        for reg in [19, 20] {
+            m.cpu_mut().set_reg(reg, u64::MAX);
+        }
+        m.cpu_mut().set_reg(50, 42);
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!(
+            (m.cpu().reg(17), m.cpu().reg(18), m.cpu().reg(50)),
+            (lo, hi, 42)
+        );
+        m.back(1);
+        assert_eq!((m.cpu().reg(17), m.cpu().reg(18)), (0, 0));
+    }
+}
+#[test]
+fn blend_variable_masks_use_only_sign_bits_including_aliased_xmm0() {
+    for (op, mr, dst, lo, hi) in [
+        (0x10, 0xd1, 21, 0xff000000ff000000, 0xff00000000),
+        (0x14, 0xc1, 17, u64::MAX, 0x0000008000000001),
+        (0x15, 0xd1, 21, u64::MAX, 0),
+    ] {
+        let mut m = machine(&[0x66, 0x0f, 0x38, op, mr]);
+        m.cpu_mut().set_reg(17, 0x800000008000007f);
+        m.cpu_mut().set_reg(18, 0x0000008000000001);
+        for reg in [19, 20] {
+            m.cpu_mut().set_reg(reg, u64::MAX);
+        }
+        assert_eq!(m.run(1), Stop::Limit);
+        assert_eq!((m.cpu().reg(dst), m.cpu().reg(dst + 1)), (lo, hi), "{op:x}");
+    }
+}
+#[test]
+fn blendpd_rip_relative_counts_trailing_control_byte() {
+    let mut m = machine(&[0x66, 0x0f, 0x3a, 13, 5, 6, 0, 0, 0, 3]);
+    m.mem.load(16, &1234u128.to_le_bytes()).unwrap();
+    assert_eq!(m.run(1), Stop::Limit);
+    assert_eq!(m.cpu().reg(17), 1234);
+}
