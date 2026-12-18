@@ -702,6 +702,30 @@ fn blocks_of(prog: &Program, f: &Function) -> Vec<Block> {
                     })
                     .collect(),
             };
+            // a system call reads its number and changes what its convention says. How many
+            // arguments it takes depends on the number: it reads the argument registers up to the
+            // last one the block sets for it (a register the function got on entry and passes on
+            // would otherwise look like an input of every function that makes a system call)
+            let names = regs.map_or(&operand::GPRS[..], |r| r.names);
+            let id = |n: &str| names.iter().position(|x| *x == n);
+            let set = |regs: &[&str]| regs.iter().filter_map(|n| id(n)).fold(0, |a, r| a | bit(r));
+            let mut written: Set = 0;
+            for (i, s) in b.insns.iter().zip(&mut steps) {
+                if let Some(c) = crate::syscall::convention(prog, i) {
+                    let last = c
+                        .args
+                        .iter()
+                        .rposition(|n| id(n).is_some_and(|r| written & bit(r) != 0));
+                    s.reads = set(&[c.number]) | last.map_or(0, |k| set(&c.args[..=k]));
+                    s.writes = set(&[c.result]) | set(c.clobbered);
+                    s.kills = s.writes;
+                }
+                written = if s.transfer == Transfer::None {
+                    written | s.kills
+                } else {
+                    0
+                };
+            }
             // code that goes somewhere the analysis does not follow may do anything
             if let (Some(i), Some(s)) = (b.insns.last(), steps.last_mut())
                 && b.succs.is_empty()

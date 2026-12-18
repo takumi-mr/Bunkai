@@ -13,6 +13,7 @@ pub mod globals;
 pub mod lift;
 pub mod operand;
 pub mod opt;
+mod syscall;
 
 use bunkai_core::disasm::{Flow, Insn};
 use bunkai_core::{AnalysisPass, PluginInfo, PluginKind, PluginRegistry, Program};

@@ -181,6 +181,15 @@ const CASES: &[(&str, &str)] = &[
         "kept_for_unknown",
         r#"for (int k = 0; k < 8; k++) s1[k] = s2[k] = (char)rnd(); long n = rnd(); CHECK(name, kept_for_unknown((void *)s1, n), D(kept_for_unknown)(s2, n)); CHECK(name, memcmp(s1, s2, 8), 0);"#,
     ),
+    ("sys_pid", r#"CHECK(name, sys_pid(), D(sys_pid)());"#),
+    (
+        "sys_close",
+        r#"long fd = rnd() & 0xffff; CHECK(name, sys_close(fd), D(sys_close)(fd));"#,
+    ),
+    (
+        "kept_over_syscall",
+        r#"long a = rnd(), b = rnd(); CHECK(name, kept_over_syscall(a, b), D(kept_over_syscall)(a, b));"#,
+    ),
     (
         "kept_for_pointer",
         r#"long a = rnd(); CHECK(name, kept_for_pointer(a, scale), D(kept_for_pointer)(a, scale));"#,

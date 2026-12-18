@@ -27,6 +27,7 @@ pub mod stack;
 pub mod structs;
 pub mod structure;
 pub mod structurize;
+pub mod syscall;
 pub mod tail;
 pub mod unit;
 

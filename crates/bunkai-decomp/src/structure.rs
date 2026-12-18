@@ -56,6 +56,8 @@ pub struct Options {
     /// rcx or xmm0, rdx or xmm1, ...): the floating-point parameters and arguments stand at their
     /// positions instead of after the integer ones (see `bunkai_llvm::Abi::positional`)
     pub positional_floats: bool,
+    /// the table that names the numbers of system calls (Linux)
+    pub syscalls: Option<crate::syscall::Table>,
 }
 
 /// What `arity_in` needs to know about the world around a function.
@@ -1728,6 +1730,9 @@ impl<'a> S<'a> {
             name = format!("__{r}");
         } else if name.starts_with("llvm.") {
             name = intrinsic(&name, &mut a);
+        } else if name == "__bunkai_syscall" {
+            name = "raw_syscall".into();
+            self.syscall_args(&mut a);
         } else {
             // the floating-point arguments come last, as many as the callee takes (or stand at
             // their positions)
@@ -1776,6 +1781,24 @@ impl<'a> S<'a> {
         Expr::Call {
             callee: Box::new(Expr::Global(ast_name(&name))),
             args: a,
+        }
+    }
+
+    /// The number of a system call by its name (`SYS_write`), and as many arguments as the library
+    /// function of the same name takes (`write`: three), or else as many as were set.
+    fn syscall_args(&self, a: &mut Vec<Expr>) {
+        let called = match (self.o.syscalls, a.first()) {
+            (Some(t), Some(Expr::Int(n))) => crate::syscall::name(t, *n),
+            _ => None,
+        };
+        let Some(called) = called else {
+            self.trim_args(a);
+            return;
+        };
+        a[0] = Expr::Name(format!("SYS_{called}"));
+        match proto::lookup(called, &self.model) {
+            Some(p) if !p.variadic => a.truncate(1 + p.params.len()),
+            _ => self.trim_args(a),
         }
     }
 
