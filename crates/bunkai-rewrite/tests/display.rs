@@ -1,0 +1,228 @@
+use bunkai_decomp::ast::{BinOp, Case, Expr, Function, Stmt, Ty};
+use bunkai_rewrite::rewrite;
+use std::borrow::Cow;
+
+fn function(body: Vec<Stmt>) -> Function {
+    Function {
+        name: "before".into(),
+        ret: Ty::Int(32),
+        params: vec![("n".into(), Ty::Int(32))],
+        locals: vec![("i".into(), Ty::Int(32))],
+        slots: vec![],
+        structs: vec![],
+        body,
+    }
+}
+
+fn var(name: &str) -> Expr {
+    Expr::Var(name.into())
+}
+
+fn guard(cond: Expr, label: &str) -> Stmt {
+    Stmt::If {
+        cond,
+        then: vec![Stmt::Goto(label.into())],
+        els: vec![],
+    }
+}
+
+fn switch(edge: Stmt) -> Stmt {
+    Stmt::Switch {
+        value: var("n"),
+        cases: vec![Case {
+            values: vec![1],
+            default: false,
+            body: vec![edge],
+        }],
+    }
+}
+
+fn branch() -> Function {
+    let probe = |bit| Expr::Call {
+        callee: Box::new(Expr::Name("probe".into())),
+        args: vec![var("n"), Expr::Int(bit)],
+    };
+    let store = |v| Stmt::Store {
+        ty: Ty::Int(32),
+        ptr: Expr::AddrOf(Box::new(Expr::Name("memory".into()))),
+        val: Expr::Int(v),
+    };
+    function(vec![
+        Stmt::Loc(1),
+        guard(probe(1), "hit"),
+        guard(probe(2), "hit"),
+        Stmt::Loc(2),
+        store(10),
+        Stmt::Loc(3),
+        Stmt::Goto("done".into()),
+        Stmt::Loc(4),
+        Stmt::Label("hit".into()),
+        Stmt::Loc(5),
+        store(20),
+        Stmt::Loc(6),
+        Stmt::Label("done".into()),
+        Stmt::Loc(7),
+        Stmt::Return(Some(Expr::Name("memory".into()))),
+    ])
+}
+
+fn mapped(f: &Function) -> Vec<(String, u32)> {
+    let (text, map) = f.to_c_mapped();
+    assert_eq!(text.lines().count(), map.len());
+    text.lines()
+        .zip(map)
+        .filter_map(|(line, loc)| Some((line.trim().into(), loc?)))
+        .collect()
+}
+
+#[test]
+fn short_circuit_diamond_preserves_locations_and_external_entries() {
+    let mut f = branch();
+    let display = rewrite(&f);
+    assert_eq!(
+        mapped(&display),
+        vec![
+            ("if (probe(n, 1) || probe(n, 2)) {".into(), 1),
+            ("memory = 0x14;".into(), 5),
+            ("memory = 0xa;".into(), 2),
+            ("return memory;".into(), 7),
+        ]
+    );
+    assert!(!display.to_c().contains("goto"));
+    assert!(f.to_c().contains("goto"));
+    f.body.push(switch(Stmt::Goto("hit".into())));
+    assert!(rewrite(&f).to_c().contains("hit:"));
+}
+
+#[test]
+fn only_captures_edges_owned_by_nested_scopes() {
+    for (stmt, safe) in [
+        (switch(Stmt::Break), true),
+        (switch(Stmt::Continue), false),
+        (Stmt::Loop(vec![Stmt::Continue]), true),
+        (Stmt::Break, false),
+    ] {
+        let f = function(vec![Stmt::Loop(vec![
+            Stmt::Label("head".into()),
+            stmt,
+            guard(var("n"), "head"),
+        ])]);
+        assert_eq!(matches!(rewrite(&f), Cow::Owned(_)), safe);
+    }
+}
+
+fn counted(work: Stmt) -> Function {
+    function(vec![
+        Stmt::Loc(1),
+        Stmt::Assign("i".into(), Expr::Int(0)),
+        Stmt::Loc(2),
+        Stmt::While {
+            cond: Expr::bin(BinOp::Ne, var("i"), var("n")),
+            body: vec![
+                Stmt::Loc(3),
+                work,
+                Stmt::Loc(4),
+                Stmt::Assign("i".into(), Expr::bin(BinOp::Add, var("i"), Expr::Int(1))),
+            ],
+        },
+        Stmt::Return(Some(var("i"))),
+    ])
+}
+
+#[test]
+fn for_header_keeps_all_three_locations_and_respects_continue() {
+    let lines = mapped(&counted(switch(Stmt::Break)));
+    assert_eq!(
+        lines,
+        vec![
+            ("for (i = 0;".into(), 1),
+            ("i != n;".into(), 2),
+            ("i = i + 1) {".into(), 4),
+            ("switch (n) {".into(), 3),
+        ]
+    );
+    assert!(counted(switch(Stmt::Continue)).to_c().contains("while ("));
+    assert!(
+        counted(Stmt::Loop(vec![Stmt::Continue]))
+            .to_c()
+            .contains("for (")
+    );
+}
+
+#[test]
+fn folds_only_adjacent_single_use_values_with_the_same_type() {
+    let mut f = function(vec![
+        Stmt::Loc(8),
+        Stmt::Assign("v1".into(), var("n")),
+        Stmt::Return(Some(Expr::bin(BinOp::Add, var("v1"), Expr::Int(1)))),
+    ]);
+    f.locals = vec![("v1".into(), Ty::Int(32))];
+    assert_eq!(mapped(&rewrite(&f)), vec![("return n + 1;".into(), 8)]);
+    assert!(rewrite(&f).locals.is_empty());
+    assert_eq!(f.locals.len(), 1);
+    for barrier in [
+        Stmt::Loc(9),
+        Stmt::Expr(var("v1")),
+        Stmt::Label("other".into()),
+    ] {
+        let mut g = f.clone();
+        g.body.insert(2, barrier);
+        assert!(matches!(rewrite(&g), Cow::Borrowed(_)));
+    }
+    f.locals[0].1 = Ty::Int(8);
+    assert!(matches!(rewrite(&f), Cow::Borrowed(_)));
+    f.locals[0].1 = Ty::Int(32);
+    f.body[1] = Stmt::Assign(
+        "v1".into(),
+        Expr::Call {
+            callee: Box::new(Expr::Name("read".into())),
+            args: vec![],
+        },
+    );
+    assert!(matches!(rewrite(&f), Cow::Borrowed(_)));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn compiled_display_preserves_branch_result_writes_and_call_order() {
+    use std::{fs, process::Command};
+    let f = branch();
+    let mut after = rewrite(&f).into_owned();
+    after.name = "after".into();
+    let dir = std::env::temp_dir().join(format!("bunkai-display-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let source = format!(
+        r#"
+#include <stdint.h>
+static int memory, trace;
+int probe(int n, int bit) {{ trace = 10 * trace + bit; return n & bit; }}
+{}
+{}
+int main(void) {{
+    for (int n = 0; n < 4; n++) {{
+        memory = trace = 0;
+        int result = before(n), written = memory, calls = trace;
+        memory = trace = 0;
+        if (after(n) != result || written != memory || calls != trace) return 1;
+    }}
+    return 0;
+}}
+"#,
+        f.to_c(),
+        after.to_c()
+    );
+    fs::write(dir.join("check.c"), &source).unwrap();
+    let result = Command::new("cc")
+        .current_dir(&dir)
+        .args(["check.c", "-o", "check"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{source}\n{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let status = Command::new(dir.join("check")).status().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(status.success(), "{source}");
+}

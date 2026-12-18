@@ -85,6 +85,38 @@ fn break_test(s: &Stmt) -> Option<Expr> {
     }
 }
 
+/// Recognize an induction variable without moving the update across a continue.
+/// Return the while index and the start of the update (including its markers).
+pub(crate) fn counted(list: &[Stmt]) -> Option<(usize, usize)> {
+    let Stmt::Assign(name, _) = list.first()? else {
+        return None;
+    };
+    let index = 1 + list[1..].iter().position(|s| !matches!(s, Stmt::Loc(_)))?;
+    let Stmt::While { cond, body } = &list[index] else {
+        return None;
+    };
+    let (
+        Stmt::Assign(dst, Expr::Bin(crate::ast::BinOp::Add | crate::ast::BinOp::Sub, lhs, _)),
+        prefix,
+    ) = body.split_last()?
+    else {
+        return None;
+    };
+    if dst != name || !matches!(lhs.as_ref(), Expr::Var(v) if v == name) {
+        return None;
+    }
+    let mut tested = false;
+    cond.walk(&mut |e| tested |= matches!(e, Expr::Var(v) if v == name));
+    if !tested || continues(prefix) {
+        return None;
+    }
+    let start = prefix
+        .iter()
+        .rposition(|s| !matches!(s, Stmt::Loc(_)))
+        .map_or(0, |i| i + 1);
+    Some((index, start))
+}
+
 /// A `continue` in `list` that belongs to the loop around it.
 fn continues(list: &[Stmt]) -> bool {
     list.iter().any(|s| match s {
