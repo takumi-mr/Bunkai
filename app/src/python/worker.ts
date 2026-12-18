@@ -1,11 +1,12 @@
 import setup from "./console.py?raw";
+import type * as PyodideModule from "pyodide";
 import type { PyodideAPI } from "pyodide";
 
 let runtime: PyodideAPI | undefined;
 
 async function run(indexURL: string, code: string, snapshot: unknown) {
   if (!runtime) {
-    const loader: typeof import("pyodide") = await import(/* @vite-ignore */ indexURL + "pyodide.mjs");
+    const loader: typeof PyodideModule = await import(/* @vite-ignore */ indexURL + "pyodide.mjs");
     const py = await loader.loadPyodide({ indexURL, stdin: () => null });
     py.runPython(setup);
     runtime = py;

@@ -5,8 +5,8 @@ import type { Func, Insn } from "./types";
 export function targetName(ins: Insn, f: Func | null): string | null {
   if (!ins.t) return null;
   if (ins.tn) return ins.tp ? ins.tn + "?" : ins.tn;
-  const b = f?.blocks.find(b => b.start === ins.t);
-  if (b) return b.insns[0].lbl || "loc_" + ins.t.slice(2);
+  const blk = f?.blocks.find(b => b.start === ins.t);
+  if (blk) return blk.insns[0].lbl || "loc_" + ins.t.slice(2);
   return null;
 }
 
