@@ -1,5 +1,6 @@
 //! Little-endian A64 integer and SIMD subset.
 mod half;
+mod scalar;
 mod transfer;
 use crate::vector::{self, Op};
 use crate::{Cpu, Fault, Flow, Memory, Trap};
@@ -582,6 +583,15 @@ impl Cpu for Arm64 {
                     result |= u128::from(self.half_sqrt((self.v[n] >> i) as u16)) << i;
                 }
                 self.v[d] = result;
+            }
+            _ if w & 0xff20_1fe0 == 0x1e20_1000 && kind != 2 => {
+                self.v[d] = scalar::immediate(kind, (w >> 13) as u8);
+            }
+            _ if w & 0xff38_7c00 == 0x1e20_4000
+                && kind != 2
+                && matches!(w >> 15 & 15, 0..=3 | 8..=12 | 14..=15) =>
+            {
+                self.v[d] = self.scalar_unary(kind, w >> 15 & 15, self.v[n] as u64);
             }
             _ if w & 0xffff_fc00 == 0x1e22_c000 => {
                 self.v[d] = vector::scalar(self.v[n] as u64, false).to_bits() as u128
