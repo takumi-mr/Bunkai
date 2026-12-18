@@ -535,3 +535,121 @@ fn observed_targets_make_a_copy_with_their_blocks() {
     )]);
     assert!(p.with_observed(0x1000, &elsewhere).unwrap().is_none());
 }
+
+/// `code` at 0x1000, padded with `int3` up to the table of `cases` entries at 0x1040,
+/// each relative to the table and pointing at the `ret`s from `first` on.
+fn with_table(code: &[u8], first: u64, cases: u64) -> Program {
+    let mut code = code.to_vec();
+    code.resize(0x40, 0xcc);
+    for t in first..first + cases {
+        code.extend(((t as i64 - 0x1040) as i32).to_le_bytes());
+    }
+    raw(&code)
+}
+
+#[test]
+fn cases_below_zero_are_shifted_up_to_it() {
+    let code = [
+        0x8d, 0x47, 0x05, // lea eax, [rdi + 5]
+        0x83, 0xff, 0xfb, // cmp edi, -5
+        0x72, 0x10, // jb 0x1018
+        0x48, 0x8d, 0x15, 0x31, 0x00, 0x00, 0x00, // lea rdx, [rip + 0x31] (0x1040)
+        0x48, 0x63, 0x04, 0x82, // movsxd rax, dword ptr [rdx + rax*4]
+        0x48, 0x01, 0xd0, // add rax, rdx
+        0xff, 0xe0, // jmp rax
+        0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, // the default, then cases -5..-1
+    ];
+    let p = with_table(&code, 0x1019, 5);
+    let f = &p.functions[&0x1000];
+    assert_eq!(
+        f.jump_tables[&0x1016].entries,
+        [0x1019, 0x101a, 0x101b, 0x101c, 0x101d]
+    );
+}
+
+/// The table base is set in the prologue, and an early return pops it before the
+/// dispatch: on another path. With `bypass`, a path reaches the dispatch without it.
+fn prologue_base(bypass: bool) -> Program {
+    let code: &[u8] = if bypass {
+        &[
+            0x41, 0x54, // push r12
+            0x85, 0xff, // test edi, edi
+            0x75, 0x07, // jne 0x100d
+            0x4c, 0x8d, 0x25, 0x33, 0x00, 0x00, 0x00, // lea r12, [rip + 0x33] (0x1040)
+            0x83, 0xff, 0x02, // cmp edi, 2
+            0x77, 0x09, // ja 0x101b
+            0x49, 0x63, 0x04, 0xbc, // movsxd rax, dword ptr [r12 + rdi*4]
+            0x4c, 0x01, 0xe0, // add rax, r12
+            0xff, 0xe0, // jmp rax
+            0x41, 0x5c, 0xc3, // pop r12; ret
+            0xc3, 0xc3, 0xc3, // 0x101e: three cases
+        ]
+    } else {
+        &[
+            0x41, 0x54, // push r12
+            0x4c, 0x8d, 0x25, 0x37, 0x00, 0x00, 0x00, // lea r12, [rip + 0x37] (0x1040)
+            0x85, 0xff, // test edi, edi
+            0x75, 0x03, // jne 0x1010
+            0x41, 0x5c, 0xc3, // pop r12; ret
+            0x83, 0xff, 0x02, // cmp edi, 2
+            0x77, 0x09, // ja 0x101e
+            0x49, 0x63, 0x04, 0xbc, // movsxd rax, dword ptr [r12 + rdi*4]
+            0x4c, 0x01, 0xe0, // add rax, r12
+            0xff, 0xe0, // jmp rax
+            0x41, 0x5c, 0xc3, // pop r12; ret
+            0xc3, 0xc3, 0xc3, // 0x1021: three cases
+        ]
+    };
+    with_table(code, if bypass { 0x101e } else { 0x1021 }, 3)
+}
+
+#[test]
+fn a_table_base_is_followed_along_the_paths_to_the_jump() {
+    let p = prologue_base(false);
+    assert_eq!(
+        p.functions[&0x1000].jump_tables[&0x101c].entries,
+        [0x1021, 0x1022, 0x1023]
+    );
+    let p = prologue_base(true);
+    assert!(p.functions[&0x1000].jump_tables.is_empty());
+}
+
+#[test]
+fn a_byte_compare_is_carried_to_the_index_it_makes() {
+    // signed char cases -9..-1: the branch leaves for the default below 0xf7, so it
+    // bounds nothing by itself; `lea` and `movzx` make the index 0..9 from it
+    let code = [
+        0x40, 0x80, 0xff, 0xf7, // cmp dil, 0xf7
+        0x72, 0x16, // jb 0x101c
+        0x8d, 0x47, 0x09, // lea eax, [rdi + 9]
+        0x0f, 0xb6, 0xc0, // movzx eax, al
+        0x48, 0x8d, 0x15, 0x2d, 0x00, 0x00, 0x00, // lea rdx, [rip + 0x2d] (0x1040)
+        0x48, 0x63, 0x04, 0x82, // movsxd rax, dword ptr [rdx + rax*4]
+        0x48, 0x01, 0xd0, // add rax, rdx
+        0xff, 0xe0, // jmp rax
+        0xc3, // the default
+        0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, 0xc3, // nine cases
+    ];
+    let p = with_table(&code, 0x101d, 9);
+    let t = &p.functions[&0x1000].jump_tables[&0x101a];
+    assert_eq!(t.entries, (0x101d..0x1026).collect::<Vec<u64>>());
+}
+
+#[test]
+fn a_compare_in_another_block_of_a_value_read_again_bounds_the_table() {
+    let code = [
+        0x83, 0x7f, 0x04, 0x02, // cmp dword ptr [rdi + 4], 2
+        0x77, 0x02, // ja 0x1008
+        0xeb, 0x04, // jmp 0x100c
+        0xc3, // the default
+        0xc3, 0xc3, 0xc3, // three cases
+        0x8b, 0x47, 0x04, // mov eax, dword ptr [rdi + 4]
+        0x48, 0x8d, 0x15, 0x2a, 0x00, 0x00, 0x00, // lea rdx, [rip + 0x2a] (0x1040)
+        0x48, 0x63, 0x04, 0x82, // movsxd rax, dword ptr [rdx + rax*4]
+        0x48, 0x01, 0xd0, // add rax, rdx
+        0xff, 0xe0, // jmp rax
+    ];
+    let p = with_table(&code, 0x1009, 3);
+    let t = &p.functions[&0x1000].jump_tables[&0x101d];
+    assert_eq!(t.entries, [0x1009, 0x100a, 0x100b]);
+}
