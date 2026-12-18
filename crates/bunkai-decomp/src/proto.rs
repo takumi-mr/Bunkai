@@ -117,8 +117,8 @@ pub fn lookup(name: &str, m: &DataModel) -> Option<Proto> {
     })
 }
 
-/// The floating-point parameters of a function and its floating-point result, as `double` /
-/// `float`.
+/// The parameters of a function, which of them are floating-point ones, and its floating-point
+/// result, as `double` / `float`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FloatTypes {
     /// by the position of the argument, `None` for one that is not floating-point (`ldexp`:
@@ -130,9 +130,9 @@ pub struct FloatTypes {
 }
 
 /// The floating-point parameters and result of a library function, for the lifter (see
-/// `bunkai_llvm::Abi::import_floats`): `sqrt` takes a `double` and returns one. `None` for a
-/// function with neither (unless it is variadic, and may get them as arguments), and for one with a
-/// `long double`, which travels on the x87 stack.
+/// `bunkai_llvm::Abi::import_floats`): `sqrt` takes a `double` and returns one, `strcpy` two
+/// parameters that are not floating-point ones. `None` for a function the catalog does not know,
+/// and for one with a `long double`, which travels on the x87 stack.
 pub fn float_types(name: &str) -> Option<FloatTypes> {
     let d = declaration(name)?;
     let class = |t: &str| match t.trim() {
@@ -143,11 +143,15 @@ pub fn float_types(name: &str) -> Option<FloatTypes> {
     if d.ret.contains("long double") || d.params.iter().any(|p| p.contains("long double")) {
         return None;
     }
-    let params: Vec<Option<&'static str>> = d.params.iter().map(|p| class(p)).collect();
-    let result = class(d.ret);
-    (params.iter().any(Option::is_some) || result.is_some() || d.variadic).then_some(FloatTypes {
+    let params: Vec<Option<&'static str>> = d
+        .params
+        .iter()
+        .filter(|p| p.trim() != "void")
+        .map(|p| class(p))
+        .collect();
+    Some(FloatTypes {
         params,
-        result,
+        result: class(d.ret),
         variadic: d.variadic,
     })
 }
@@ -326,7 +330,16 @@ mod tests {
         for name in ["printf", "__printf_chk", "__snprintf_chk"] {
             assert!(float_types(name).unwrap().variadic, "{name}");
         }
-        assert_eq!(float_types("strlen"), None);
+        // the integer parameters count too, for the registers a call reads
+        assert_eq!(
+            float_types("strcpy"),
+            Some(FloatTypes {
+                params: vec![None, None],
+                ..Default::default()
+            })
+        );
+        assert_eq!(float_types("abort").map(|t| t.params), Some(vec![]));
+        assert_eq!(float_types("no_such_function"), None);
     }
 
     #[test]

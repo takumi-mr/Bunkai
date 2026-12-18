@@ -26,7 +26,8 @@ pub struct Abi {
     pub float_args: Vec<usize>,
     /// the floating-point parameters and result of an imported function, by name (`sqrt`: one
     /// `double` in, one out), from a catalog of library prototypes. Its `params` go by the
-    /// position of the argument (`ldexp`: `[Some("double"), None]`); see [`Abi::import_sig`]
+    /// position of the argument (`ldexp`: `[Some("double"), None]`) and list the integer ones too,
+    /// which tells the registers a call reads (`strcpy`: `[None, None]`); see [`Abi::import_sig`]
     pub import_floats: fn(&str) -> Option<FloatSig>,
     /// runtime helpers that preserve general registers except the returned slice (index 0 receives
     /// the call return value; any remaining indices receive `undef`)

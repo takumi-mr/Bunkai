@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #define F __attribute__((noinline))
 
 struct node { int id; unsigned flags; long weight; struct node *next; short small; unsigned char tag; };
@@ -111,3 +112,11 @@ F long bits(unsigned long a, unsigned long b) {
 
 // `long double` to an integer: the x87 control word is set to truncate around `fistp`
 F long ld_trunc(long a, long b) { long double x = (long double)a / (long double)((b & 0xffff) | 1); return (long)x + (int)(x * x / (long double)(a | 1)); }
+
+// Arguments a caller keeps in their registers across a callee that leaves them alone (`-fipa-ra`),
+// for an import the catalog knows, one it does not, and a function pointer
+void *memfrob(void *s, size_t n);
+F long seven(void) { return 7; }
+F long kept_for_import(char *dst, const char *src) { long k = seven(); strcpy(dst, src); return k + (unsigned char)dst[1]; }
+F long kept_for_unknown(unsigned char *s, long n) { long k = seven(); memfrob(s, 4); return k + s[0] + n; }
+F long kept_for_pointer(long a, long (*fp)(long, long)) { long k = seven(); return fp(a, k) + 1; }
