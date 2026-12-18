@@ -1764,3 +1764,45 @@ fn aarch64_variadic_calls_pass_the_vector_registers_set_for_them() {
         bunkai_llvm::optimize(&l.ir).unwrap();
     }
 }
+
+/// x86-64 code at 0x1000 with a data object `counter` of `size` bytes at 0x2000.
+fn with_object(code: &[u8], size: u64) -> Program {
+    let opts = LoadOptions {
+        raw_arch: Some(Arch::X86_64),
+        raw_base: 0x1000,
+        raw_big_endian: false,
+    };
+    let mut bin = Binary::load("test", code.to_vec(), &opts).unwrap();
+    bin.symbols.push(bunkai_core::loader::Symbol {
+        name: "counter".into(),
+        addr: 0x2000,
+        size,
+        kind: bunkai_core::loader::SymbolKind::Object,
+    });
+    Program::analyze(bin).unwrap()
+}
+
+#[test]
+fn a_data_object_whose_address_is_taken_has_the_width_of_its_symbol() {
+    // position-independent code reaches a global through its address
+    let code = [
+        0x48, 0x8d, 0x05, 0xf9, 0x0f, 0x00, 0x00, // lea rax, [rip + 0xff9] (0x2000)
+        0x8b, 0x00, // mov eax, [rax]
+        0xc3, // ret
+    ];
+    let p = with_object(&code, 4);
+    let ir = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap().ir;
+    assert!(ir.contains("external global i32, align 4"), "{ir}");
+}
+
+#[test]
+fn a_data_object_read_with_another_width_stays_a_byte() {
+    let code = [
+        0x48, 0x8b, 0x05, 0xf9, 0x0f, 0x00, 0x00, // mov rax, [rip + 0xff9] (0x2000)
+        0xc3, // ret
+    ];
+    let p = with_object(&code, 4);
+    let ir = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap().ir;
+    assert!(ir.contains("external global i8"), "{ir}");
+    assert!(!ir.contains("external global i8, align"), "{ir}");
+}

@@ -7,15 +7,25 @@
 //! passed to a callee), one read with two widths or through the floating-point units, and one
 //! another access reaches into.
 //!
+//! The symbol table can say more: a data object of 1, 2, 4 or 8 bytes is a variable of that width
+//! even when its address is taken, as nothing past it is the same object. Position-independent
+//! code takes the address of nearly every global (`lea rax, [rip + g]`, then `mov eax, [rax]`),
+//! so most globals are known this way, also on the architectures not analysed here. Such a
+//! global stays a byte when the code reads or writes it whole with another width, or when an
+//! access reaches into it; a global the symbol table gives another size (a structure, an array)
+//! stays a byte as well.
+//!
 //! The declaration of a global with a known width carries its alignment
 //! (`external global i8, align 1`): that is how the decompiler, which reads the IR LLVM printed
 //! again, tells a known byte from a global of unknown type.
 //!
-//! Only x86-64 is analysed: its instructions name the address they access (`[rip + ..]`).
+//! Only the instructions of x86-64 are analysed: they name the address they access
+//! (`[rip + ..]`).
 
 use crate::operand::{Operand, RIP, XMM, parse, split};
+use bunkai_core::loader::SymbolKind;
 use bunkai_core::{Arch, Program};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 /// Global address -> its width in bits, for the globals that have a single one.
@@ -24,7 +34,7 @@ pub type Widths = HashMap<u64, u32>;
 #[derive(Clone, Copy, PartialEq)]
 enum Use {
     Width(u32),
-    /// its address is taken, it is read with two widths, or not as an integer
+    /// it is read with two widths, or not as an integer
     Other,
 }
 
@@ -35,10 +45,63 @@ pub fn widths(prog: &Program) -> Arc<Widths> {
 }
 
 fn analyse(prog: &Program) -> Widths {
-    if prog.bin.info.arch != Arch::X86_64 {
-        return Widths::new();
-    }
     let mut uses: BTreeMap<u64, Use> = BTreeMap::new();
+    // addresses taken (`lea`, an immediate), not accessed there
+    let mut addressed: BTreeSet<u64> = BTreeSet::new();
+    if prog.bin.info.arch == Arch::X86_64 {
+        accesses(prog, &mut uses, &mut addressed);
+    }
+    let strings: HashSet<u64> = prog.strings.iter().map(|s| s.addr).collect();
+    let plain = |a: u64| !strings.contains(&a) && !prog.functions.contains_key(&a);
+    // the width each global is declared with, before the overlaps are looked at
+    let mut chosen: BTreeMap<u64, u32> = uses
+        .iter()
+        .filter(|(a, _)| !addressed.contains(a))
+        .filter_map(|(&a, &u)| match u {
+            Use::Width(bits) => Some((a, bits)),
+            Use::Other => None,
+        })
+        .collect();
+    for s in &prog.bin.symbols {
+        if s.kind != SymbolKind::Object || s.size == 0 {
+            continue;
+        }
+        let bits = s.size * 8;
+        // an object of another size: a structure or an array, or the access reaches past it
+        if !matches!(bits, 8 | 16 | 32 | 64) {
+            chosen.remove(&s.addr);
+            continue;
+        }
+        let bits = bits as u32;
+        match uses.get(&s.addr) {
+            None => {}
+            Some(Use::Width(w)) if *w == bits => {}
+            Some(_) => {
+                chosen.remove(&s.addr);
+                continue;
+            }
+        }
+        chosen.insert(s.addr, bits);
+    }
+    // an access that reaches into another one: a structure or an array
+    let points: BTreeSet<u64> = uses.keys().chain(&addressed).copied().collect();
+    let mut widths = Widths::new();
+    // the end of the furthest-reaching access before the one looked at
+    let mut reach = 0u64;
+    for (&a, &bits) in &chosen {
+        let end = a + u64::from(bits / 8);
+        let inside = points.range(a + 1..end).next().is_some();
+        let overlapped = reach > a || inside;
+        reach = reach.max(end);
+        if !overlapped && plain(a) {
+            widths.insert(a, bits);
+        }
+    }
+    widths
+}
+
+/// How the instructions read and write each address they name.
+fn accesses(prog: &Program, uses: &mut BTreeMap<u64, Use>, addressed: &mut BTreeSet<u64>) {
     let mut note = |a: u64, u: Use| {
         uses.entry(a)
             .and_modify(|old| {
@@ -74,35 +137,25 @@ fn analyse(prog: &Program) -> Widths {
                     || ops
                         .iter()
                         .any(|o| o.is_none() || matches!(o, Some(Operand::Reg(r)) if r.id >= XMM));
+                if i.mnemonic == "lea" {
+                    addressed.insert(a);
+                    continue;
+                }
                 let u = match m.size {
-                    1 | 2 | 4 | 8 if i.mnemonic != "lea" && !float => Use::Width(m.size * 8),
+                    1 | 2 | 4 | 8 if !float => Use::Width(m.size * 8),
                     _ => Use::Other,
                 };
                 note(a, u);
             }
-            // an address in an immediate (`mov edi, 0x404040`) or an operand the parser does not
-            // know
+            // an address in an immediate (`mov edi, 0x404040`), or an operand the parser does
+            // not know
             if !accessed && let Some(a) = i.mem_ref {
-                note(a, Use::Other);
+                if ops.iter().all(Option::is_some) {
+                    addressed.insert(a);
+                } else {
+                    note(a, Use::Other);
+                }
             }
         }
     }
-    // an access that reaches into another one: a structure or an array
-    let strings: HashSet<u64> = prog.strings.iter().map(|s| s.addr).collect();
-    let starts: Vec<(u64, Use)> = uses.into_iter().collect();
-    let mut widths = Widths::new();
-    // the end of the furthest-reaching access before the one looked at
-    let mut reach = 0u64;
-    for (k, &(a, u)) in starts.iter().enumerate() {
-        let Use::Width(bits) = u else {
-            continue;
-        };
-        let end = a + u64::from(bits / 8);
-        let overlapped = reach > a || starts.get(k + 1).is_some_and(|&(next, _)| next < end);
-        reach = reach.max(end);
-        if !overlapped && !strings.contains(&a) && !prog.functions.contains_key(&a) {
-            widths.insert(a, bits);
-        }
-    }
-    widths
 }
