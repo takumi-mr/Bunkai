@@ -66,12 +66,12 @@ export function FunctionGraph() {
           {func.blocks.flatMap(b => {
             const a = byId.get(b.start)!;
             const seen = b.observed.map(s => {
-              const t = byId.get(s);
-              if (!t) return null;
+              const dst = byId.get(s);
+              if (!dst) return null;
               const x1 = X.get(a.id)! + a.w / 2,
                 y1 = Y.get(a.id)! + a.h;
-              const x2 = X.get(t.id)! + t.w / 2,
-                y2 = Y.get(t.id)!;
+              const x2 = X.get(dst.id)! + dst.w / 2,
+                y2 = Y.get(dst.id)!;
               return (
                 <path
                   key={"o" + a.id + s}
@@ -87,16 +87,16 @@ export function FunctionGraph() {
             return [
               ...seen,
               ...[...b.succs, ...b.handlers].map((s, idx) => {
-                const t = byId.get(s);
+                const dst = byId.get(s);
                 const caught = idx >= b.succs.length;
-                if (!t) return null;
+                if (!dst) return null;
                 const cond = !caught && b.succs.length === 2;
                 const kind = caught ? "x" : cond ? (idx === 0 ? "t" : "f") : "u";
                 const x1 = X.get(a.id)! + a.w / 2 + (cond ? (idx === 0 ? -10 : 10) : 0),
                   y1 = Y.get(a.id)! + a.h;
-                const x2 = X.get(t.id)! + t.w / 2,
-                  y2 = Y.get(t.id)!;
-                const isBack = back.has(edgeKey(a.id, t.id)) || y2 <= y1;
+                const x2 = X.get(dst.id)! + dst.w / 2,
+                  y2 = Y.get(dst.id)!;
+                const isBack = back.has(edgeKey(a.id, dst.id)) || y2 <= y1;
                 return (
                   <path
                     key={a.id + s + idx}
