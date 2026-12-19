@@ -1,5 +1,5 @@
 use bunkai_decomp::ast::{BinOp, Case, Expr, Function, Stmt, Ty};
-use bunkai_rewrite::rewrite;
+use bunkai_rewrite::{Bytecode, rewrite, rewrite_bytecode};
 use std::borrow::Cow;
 
 fn function(body: Vec<Stmt>) -> Function {
@@ -219,6 +219,70 @@ fn expands_across_independent_assignments_only() {
     f.body.remove(0);
     f.locals[1].1 = Ty::Int(8);
     assert!(matches!(rewrite(&f), Cow::Borrowed(_)));
+}
+
+#[test]
+fn bytecode_does_not_cross_handlers_monitors_or_nested_switches() {
+    let jump = Stmt::Goto("end".into());
+    let mut f = function(vec![
+        Stmt::Loop(vec![
+            Stmt::Try {
+                body: vec![jump.clone()],
+                catches: vec![],
+                finally: vec![Stmt::Expr(var("cleanup"))],
+            },
+            Stmt::Synchronized {
+                lock: var("lock"),
+                body: vec![jump.clone()],
+            },
+            switch(jump.clone()),
+            Stmt::Loc(9),
+            jump,
+        ]),
+        Stmt::Label("end".into()),
+        Stmt::Return(None),
+    ]);
+    let mut expected = f.clone();
+    if let Stmt::Loop(body) = &mut expected.body[0] {
+        *body.last_mut().unwrap() = Stmt::Break;
+    }
+    for kind in [Bytecode::Jvm, Bytecode::Wasm] {
+        assert_eq!(*rewrite_bytecode(&f, kind), expected);
+    }
+    f.body = vec![
+        Stmt::Assign("v1".into(), var("n")),
+        Stmt::Return(Some(var("v1"))),
+    ];
+    f.locals.push(("v1".into(), Ty::Int(32)));
+    for kind in [Bytecode::Jvm, Bytecode::Wasm] {
+        assert!(matches!(rewrite_bytecode(&f, kind), Cow::Borrowed(_)));
+        assert!(matches!(
+            rewrite_bytecode(&branch(), kind),
+            Cow::Borrowed(_)
+        ));
+    }
+}
+
+#[test]
+fn jvm_keeps_handler_targets_and_persistent_locations() {
+    let mut f = function(vec![
+        switch(Stmt::Goto("loc_1".into())),
+        Stmt::Loc(7),
+        Stmt::Label("loc_1".into()),
+        Stmt::Return(None),
+    ]);
+    let jvm = rewrite_bytecode(&f, Bytecode::Jvm);
+    assert_eq!(
+        jvm.body,
+        [switch(Stmt::Break), Stmt::Loc(7), Stmt::Return(None)]
+    );
+    let wasm = rewrite_bytecode(&f, Bytecode::Wasm);
+    assert_eq!(wasm.body, [switch(Stmt::Break), Stmt::Return(None)]);
+    f.body.push(Stmt::Comment("Throwable: at loc_1".into()));
+    assert_eq!(
+        rewrite_bytecode(&f, Bytecode::Jvm).body[2],
+        Stmt::Label("loc_1".into())
+    );
 }
 
 #[test]

@@ -10,11 +10,7 @@ mod temps;
 
 /// Return a display version of the function, preserving the original AST.
 pub fn rewrite(function: &Function) -> Cow<'_, Function> {
-    let has_goto = function.body.iter().any(|stmt| {
-        let mut found = false;
-        stmt.walk(&mut |stmt| found |= matches!(stmt, Stmt::Goto(_)));
-        found
-    });
+    let has_goto = has_jumps(function);
     let candidates = temps::candidates(function);
     if !has_goto && candidates.is_empty() {
         return Cow::Borrowed(function);
@@ -25,6 +21,47 @@ pub fn rewrite(function: &Function) -> Cow<'_, Function> {
         return Cow::Owned(display);
     }
     Cow::Borrowed(function)
+}
+
+fn has_jumps(function: &Function) -> bool {
+    function.body.iter().any(|stmt| {
+        let mut found = false;
+        stmt.walk(&mut |stmt| found |= matches!(stmt, Stmt::Goto(_)));
+        found
+    })
+}
+
+/// Bytecode printers differ in how long a source location remains active.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Bytecode {
+    Jvm,
+    Wasm,
+}
+
+/// Only local control flow: no expression substitution, comparison reversal,
+/// jump threading across protected regions, or movement between switch arms.
+pub fn rewrite_bytecode(function: &Function, kind: Bytecode) -> Cow<'_, Function> {
+    if !has_jumps(function) {
+        return Cow::Borrowed(function);
+    }
+    let mut display = function.clone();
+    let mut orphaned = HashSet::new();
+    exits::recover_breaks(&mut display.body, &mut orphaned);
+    if kind == Bytecode::Wasm {
+        // JVM cleanup already handles fallthrough before exception recovery.
+        drop_fallthrough_gotos(&mut display.body, &mut orphaned);
+    }
+    // Reversing a relational comparison is not a logical complement for NaN.
+    // Negate the result, leaving the original evaluation and traps intact.
+    structure_forward_gotos(&mut display.body, &mut orphaned, |cond| {
+        Expr::Un(bunkai_decomp::ast::UnOp::LNot, Box::new(cond))
+    });
+    structure_backward_gotos(&mut display.body, &mut orphaned);
+    if orphaned.is_empty() {
+        return Cow::Borrowed(function);
+    }
+    prune(&mut display, orphaned, kind == Bytecode::Jvm);
+    Cow::Owned(display)
 }
 
 fn rewrite_jumps(display: &mut Function) -> bool {
@@ -41,24 +78,34 @@ fn rewrite_jumps(display: &mut Function) -> bool {
         });
     }
     structure_branches(&mut display.body, &uses, &mut orphaned);
-    structure_forward_gotos(&mut display.body, &mut orphaned);
+    structure_forward_gotos(&mut display.body, &mut orphaned, negate);
     structure_backward_gotos(&mut display.body, &mut orphaned);
     if orphaned.is_empty() {
         return false;
     }
+    prune(display, orphaned, false);
+    true
+}
 
+fn prune(display: &mut Function, mut orphaned: HashSet<String>, java: bool) {
     // Labels are function-scoped, so a jump from any nested list keeps its target alive.
     for stmt in &display.body {
         stmt.walk(&mut |stmt| {
             if let Stmt::Goto(target) = stmt {
                 orphaned.remove(target);
             }
+            // JVM exception recovery may refer to a handler in a comment.
+            if java
+                && let Stmt::Comment(text) = stmt
+                && let Some((_, label)) = text.rsplit_once(": at ")
+            {
+                orphaned.remove(label);
+            }
         });
     }
     if !orphaned.is_empty() {
-        drop_orphaned_labels(&mut display.body, &orphaned);
+        drop_orphaned_labels(&mut display.body, &orphaned, java);
     }
-    true
 }
 
 fn thread_gotos(body: &mut [Stmt], replaced: &mut HashSet<String>) {
@@ -256,12 +303,16 @@ fn structure_branches(
     }
 }
 
-fn structure_forward_gotos(body: &mut Vec<Stmt>, removed_targets: &mut HashSet<String>) {
+fn structure_forward_gotos(
+    body: &mut Vec<Stmt>,
+    removed_targets: &mut HashSet<String>,
+    complement: fn(Expr) -> Expr,
+) {
     let mut out = Vec::with_capacity(body.len());
     let mut destination: Option<(String, usize)> = None;
     for mut stmt in std::mem::take(body).into_iter().rev() {
         for nested in stmt.blocks_mut() {
-            structure_forward_gotos(nested, removed_targets);
+            structure_forward_gotos(nested, removed_targets, complement);
         }
         let stmt = match stmt {
             Stmt::Label(label) => {
@@ -288,7 +339,7 @@ fn structure_forward_gotos(body: &mut Vec<Stmt>, removed_targets: &mut HashSet<S
                 let mut then = out.split_off(start);
                 then.reverse();
                 Stmt::If {
-                    cond: negate(cond),
+                    cond: complement(cond),
                     then,
                     els,
                 }
@@ -371,19 +422,20 @@ fn structure_backward_gotos(body: &mut Vec<Stmt>, removed_targets: &mut HashSet<
     *body = out;
 }
 
-fn drop_orphaned_labels(body: &mut Vec<Stmt>, orphaned: &HashSet<String>) {
+fn drop_orphaned_labels(body: &mut Vec<Stmt>, orphaned: &HashSet<String>, keep_locations: bool) {
     let mut drop_location = false;
     body.reverse();
     body.retain_mut(|stmt| {
         if matches!(stmt, Stmt::Loc(_)) {
-            return !drop_location;
+            // Java locations apply until the next marker, even across labels.
+            return keep_locations || !drop_location;
         }
         drop_location = matches!(stmt, Stmt::Label(label) if orphaned.contains(label));
         if drop_location {
             return false;
         }
         for nested in stmt.blocks_mut() {
-            drop_orphaned_labels(nested, orphaned);
+            drop_orphaned_labels(nested, orphaned, keep_locations);
         }
         true
     });
@@ -513,7 +565,7 @@ mod tests {
         ];
         let original = body.clone();
         let mut targets = HashSet::new();
-        structure_forward_gotos(&mut body, &mut targets);
+        structure_forward_gotos(&mut body, &mut targets, negate);
         assert_eq!(body, original);
         assert!(targets.is_empty());
     }
