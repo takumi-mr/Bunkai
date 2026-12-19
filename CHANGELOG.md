@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.4.0](https://github.com/takumi-mr/Bunkai/compare/v0.3.0...v0.4.0) (2026-12-19)
+
+
+### Features
+
+* **app:** add an About dialog and license the project under MIT OR Apache-2.0 ([#268](https://github.com/takumi-mr/Bunkai/issues/268)) ([9d1e3da](https://github.com/takumi-mr/Bunkai/commit/9d1e3da520f4e47be8f5c61cd955504ed89c83fe))
+* **bunkai-decomp:** fold copy chains into short-circuit conditions ([#281](https://github.com/takumi-mr/Bunkai/issues/281)) ([9f2ad0b](https://github.com/takumi-mr/Bunkai/commit/9f2ad0b650677e2469a4add1152ec0872d2fae15))
+* **bunkai-decomp:** inline single-use integers across independent assignments ([#278](https://github.com/takumi-mr/Bunkai/issues/278)) ([7d3de22](https://github.com/takumi-mr/Bunkai/commit/7d3de2273d44c9d663d48da5b55a549b8144c2fd))
+* **bunkai-decomp:** print aligned constant byte offsets as array accesses ([#279](https://github.com/takumi-mr/Bunkai/issues/279)) ([47a273f](https://github.com/takumi-mr/Bunkai/commit/47a273f7781add22f06d4f305befc1747ed61bc4))
+* **bunkai-decomp:** replace exit jumps and factor shared branch tails ([#280](https://github.com/takumi-mr/Bunkai/issues/280)) ([a368c16](https://github.com/takumi-mr/Bunkai/commit/a368c166da94e21de81ab710c0b35467ec6b76e7))
+* **bunkai-decomp:** structure display branches and loops and fold single-use temporaries ([#276](https://github.com/takumi-mr/Bunkai/issues/276)) ([0c2064d](https://github.com/takumi-mr/Bunkai/commit/0c2064db38d408e5465f00f272a25233487126a1))
+* **bunkai-llvm:** lift BSD and Darwin system calls and end the code at exit ([#277](https://github.com/takumi-mr/Bunkai/issues/277)) ([955629f](https://github.com/takumi-mr/Bunkai/commit/955629faa0a251b481b8b4d104170cac23406c7c))
+* **bunkai-llvm:** lift Linux system calls by the convention of the OS ([#272](https://github.com/takumi-mr/Bunkai/issues/272)) ([de5b9cf](https://github.com/takumi-mr/Bunkai/commit/de5b9cfb3537b4c22ef7edc73e0c4baeba6bfe83))
+* **bunkai-service:** share local display rewrites with JVM and WebAssembly ([#282](https://github.com/takumi-mr/Bunkai/issues/282)) ([3166d76](https://github.com/takumi-mr/Bunkai/commit/3166d766ca8a1e62b930f0d675b2b3d086a27a64))
+
+
+### Bug Fixes
+
+* **bunkai-python:** bump the Cargo.lock version with release-please ([#269](https://github.com/takumi-mr/Bunkai/issues/269)) ([7330238](https://github.com/takumi-mr/Bunkai/commit/733023820d3a96ef3fe66291d340431dda23d5e3))
+
 ## [0.3.0](https://github.com/takumi-mr/Bunkai/compare/v0.2.0...v0.3.0) (2026-12-18)
 
 
