@@ -443,6 +443,22 @@ mod tests {
             let loc = |i: usize| Stmt::Loc(u32::try_from(addrs[i] - f.addr + 1).unwrap());
             let mut body = vec![
                 loc(0),
+                Stmt::If {
+                    cond: Expr::bin(
+                        ast::BinOp::FLt,
+                        Expr::Var("x".into()),
+                        Expr::Var("y".into()),
+                    ),
+                    then: vec![Stmt::Goto("skip".into())],
+                    els: vec![],
+                },
+                loc(1),
+                Stmt::Expr(Expr::Call {
+                    callee: Box::new(Expr::Name("effect".into())),
+                    args: vec![],
+                }),
+                Stmt::Label("skip".into()),
+                loc(0),
                 Stmt::Label("head".into()),
                 loc(1),
                 Stmt::Assign("n".into(), Expr::Int(1)),
@@ -514,6 +530,8 @@ mod tests {
                 assert!(shown.text.contains("} finally {"));
             }
             for (line, addr) in [
+                ("if (!(x < y)) {", 0),
+                ("effect();", 1),
                 ("n = 1;", 1),
                 ("} while (again);", 2),
                 ("break;", 3),

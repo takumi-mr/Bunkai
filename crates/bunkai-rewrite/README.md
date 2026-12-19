@@ -6,7 +6,7 @@
 
 `bunkai-service` の表示段階で `rewrite_bytecode` を呼び、最も内側のループや `switch` の直後へのジャンプを `break` に、同じ文リスト内の単純な後方ジャンプを `do ... while` にまとめます。WebAssembly では直後のラベルへのジャンプも取り除きます。Java はこの処理を構造化時に行い、ラベルを削除しても次の位置指定まで有効な行位置マーカーは残します。
 
-どちらも式の移動やジャンプの連鎖の短絡は行いません。解析用の AST はそのまま残し、表示用の AST から言語別に本文と行対応を生成します。Dalvik は対象外です。[ADR-0067](../../docs/adr/0067-share-local-control-flow-rewrites-with-jvm-and-wasm.md) を参照してください。
+前方ジャンプが飛び越す範囲にラベルや別のジャンプがなければ、その範囲を `if` にまとめます。浮動小数点の NaN に対しても分岐結果を保てるよう、条件全体を `!` で否定します。式の移動やジャンプの連鎖の短絡は行いません。解析用の AST はそのまま残し、表示用の AST から言語別に本文と行対応を生成します。Dalvik は対象外です。[ADR-0067](../../docs/adr/0067-share-local-control-flow-rewrites-with-jvm-and-wasm.md) を参照してください。
 
 ## ネイティブ
 

@@ -15,6 +15,8 @@ a jump across a boundary unsafe.
 Use `bunkai_rewrite::rewrite_bytecode` in the service's Java and Wasm print
 stages. Select the printer with `Bytecode::Jvm` or `Bytecode::Wasm`. Both
 recover jumps to the nearest break target and local conditional back edges.
+For a forward guard over a single-entry sequence, negate the condition as a
+whole. This preserves unordered floating-point comparisons and evaluation order.
 Wasm also removes fallthrough jumps. JVM already removes these in cleanup,
 and its locations remain active until replaced. Keep JVM location markers
 and labels referenced by exception handler comments.

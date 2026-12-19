@@ -38,7 +38,7 @@ pub enum Bytecode {
     Wasm,
 }
 
-/// Only local control flow: no expression substitution, condition inversion,
+/// Only local control flow: no expression substitution, comparison reversal,
 /// jump threading across protected regions, or movement between switch arms.
 pub fn rewrite_bytecode(function: &Function, kind: Bytecode) -> Cow<'_, Function> {
     if !has_jumps(function) {
@@ -51,6 +51,11 @@ pub fn rewrite_bytecode(function: &Function, kind: Bytecode) -> Cow<'_, Function
         // JVM cleanup already handles fallthrough before exception recovery.
         drop_fallthrough_gotos(&mut display.body, &mut orphaned);
     }
+    // Reversing a relational comparison is not a logical complement for NaN.
+    // Negate the result, leaving the original evaluation and traps intact.
+    structure_forward_gotos(&mut display.body, &mut orphaned, |cond| {
+        Expr::Un(bunkai_decomp::ast::UnOp::LNot, Box::new(cond))
+    });
     structure_backward_gotos(&mut display.body, &mut orphaned);
     if orphaned.is_empty() {
         return Cow::Borrowed(function);
@@ -73,7 +78,7 @@ fn rewrite_jumps(display: &mut Function) -> bool {
         });
     }
     structure_branches(&mut display.body, &uses, &mut orphaned);
-    structure_forward_gotos(&mut display.body, &mut orphaned);
+    structure_forward_gotos(&mut display.body, &mut orphaned, negate);
     structure_backward_gotos(&mut display.body, &mut orphaned);
     if orphaned.is_empty() {
         return false;
@@ -298,12 +303,16 @@ fn structure_branches(
     }
 }
 
-fn structure_forward_gotos(body: &mut Vec<Stmt>, removed_targets: &mut HashSet<String>) {
+fn structure_forward_gotos(
+    body: &mut Vec<Stmt>,
+    removed_targets: &mut HashSet<String>,
+    complement: fn(Expr) -> Expr,
+) {
     let mut out = Vec::with_capacity(body.len());
     let mut destination: Option<(String, usize)> = None;
     for mut stmt in std::mem::take(body).into_iter().rev() {
         for nested in stmt.blocks_mut() {
-            structure_forward_gotos(nested, removed_targets);
+            structure_forward_gotos(nested, removed_targets, complement);
         }
         let stmt = match stmt {
             Stmt::Label(label) => {
@@ -330,7 +339,7 @@ fn structure_forward_gotos(body: &mut Vec<Stmt>, removed_targets: &mut HashSet<S
                 let mut then = out.split_off(start);
                 then.reverse();
                 Stmt::If {
-                    cond: negate(cond),
+                    cond: complement(cond),
                     then,
                     els,
                 }
@@ -556,7 +565,7 @@ mod tests {
         ];
         let original = body.clone();
         let mut targets = HashSet::new();
-        structure_forward_gotos(&mut body, &mut targets);
+        structure_forward_gotos(&mut body, &mut targets, negate);
         assert_eq!(body, original);
         assert!(targets.is_empty());
     }
