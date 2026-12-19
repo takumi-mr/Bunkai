@@ -11,11 +11,15 @@
 //!
 //! [ADR-0037]: ../../../../docs/adr/0037-compose-analysis-as-typed-stages-chosen-by-language.md
 
-use super::{ParsedModule, Rendered, analysis, is_java, line_addrs, native_line_addrs, structure};
+use super::{
+    ParsedModule, Rendered, analysis, is_java, line_addrs_now, native_line_addrs, structure,
+};
 use bunkai_core::stage::{Kind, Need, Route, Stage, Store};
 use bunkai_core::{Function, Program};
 use bunkai_decomp::{TypeStyle, ast, structs};
 use bunkai_lang::Lang;
+use bunkai_rewrite::{Bytecode, rewrite_bytecode};
+use std::borrow::Cow;
 use std::sync::Arc;
 
 /// the function's optimized LLVM IR, read back ([`ParsedModule`])
@@ -89,9 +93,7 @@ impl Stage<Request<'_>> for Structure {
 
 /// the AST to pseudo-C and its line map
 struct Print {
-    /// native code gets the display rewrites ([ADR-0027]) before it is printed
-    ///
-    /// [ADR-0027]: ../../../../../docs/adr/0027-rewrite-decompiled-ast-for-display.md
+    /// Native code gets the full rewrite, Wasm only local control flow.
     native: bool,
 }
 impl Stage<Request<'_>> for Print {
@@ -109,7 +111,14 @@ impl Stage<Request<'_>> for Print {
         let (text, lines) = if self.native {
             native_line_addrs(cx.f, &ast.functions, cx.style)
         } else {
-            line_addrs(cx.f, &ast.functions, cx.style)
+            bunkai_decomp::with_style(cx.style, || {
+                line_addrs_now(
+                    cx.f,
+                    ast.functions
+                        .iter()
+                        .map(|f| rewrite_bytecode(f, Bytecode::Wasm)),
+                )
+            })
         };
         store.put(
             SOURCE,
@@ -254,7 +263,18 @@ impl Stage<Request<'_>> for JavaPrint {
     }
     fn run(&self, cx: &Request, store: &mut Store) -> Result<(), String> {
         let method = store.need::<bunkai_java::Method>(JAVA_METHOD)?;
-        let (text, lines) = bunkai_java::print(&method);
+        // Dalvik uses this printer too, but has its own exception recovery.
+        let (text, lines) = if cx.p.bin.info.arch == bunkai_core::Arch::Jvm
+            && let Cow::Owned(function) = rewrite_bytecode(&method.function, Bytecode::Jvm)
+        {
+            bunkai_java::print(&bunkai_java::Method {
+                function,
+                modifiers: method.modifiers.clone(),
+                exceptions: method.exceptions.clone(),
+            })
+        } else {
+            bunkai_java::print(&method)
+        };
         store.put(
             SOURCE,
             Rendered {
@@ -397,6 +417,119 @@ mod tests {
     }
 
     #[test]
+    fn bytecode_printers_map_rewritten_control_flow_but_keep_the_input_ast() {
+        use ast::{Expr, Stmt, Ty};
+        let wasm = program(
+            "a.wasm",
+            wat::parse_str("(module (func (param i32) local.get 0 drop local.get 0 drop nop))")
+                .unwrap(),
+        );
+        for p in [&sample("java/Hello.class"), &wasm] {
+            let jvm = p.bin.wasm.is_none();
+            let f = p
+                .functions
+                .values()
+                .find(|f| f.insns().count() >= 5)
+                .unwrap();
+            let cx = Request {
+                p,
+                f,
+                lang: bunkai_lang::select(p, None).unwrap(),
+                style: TypeStyle::Fixed,
+                edits: &[],
+                renamed: &|_| None,
+            };
+            let addrs = f.insns().map(|i| i.addr).take(5).collect::<Vec<_>>();
+            let loc = |i: usize| Stmt::Loc(u32::try_from(addrs[i] - f.addr + 1).unwrap());
+            let mut body = vec![
+                loc(0),
+                Stmt::Label("head".into()),
+                loc(1),
+                Stmt::Assign("n".into(), Expr::Int(1)),
+                loc(2),
+                Stmt::If {
+                    cond: Expr::Var("again".into()),
+                    then: vec![Stmt::Goto("head".into())],
+                    els: vec![],
+                },
+                Stmt::Loop(vec![loc(3), Stmt::Goto("done".into())]),
+                Stmt::Label("done".into()),
+                loc(4),
+                Stmt::Return(None),
+            ];
+            if jvm {
+                body = vec![Stmt::Try {
+                    body,
+                    catches: vec![],
+                    finally: vec![Stmt::Comment("cleanup".into())],
+                }];
+            } else {
+                body.splice(
+                    0..0,
+                    [
+                        loc(0),
+                        Stmt::Goto("next".into()),
+                        Stmt::Label("next".into()),
+                    ],
+                );
+            }
+            let original = ast::Function {
+                name: "example".into(),
+                ret: Ty::Void,
+                params: vec![],
+                locals: vec![],
+                slots: vec![],
+                structs: vec![],
+                body,
+            };
+            let mut store = Store::new();
+            if jvm {
+                store.put(
+                    JAVA_METHOD,
+                    bunkai_java::Method {
+                        function: original.clone(),
+                        modifiers: "public static".into(),
+                        exceptions: vec!["IOException".into()],
+                    },
+                );
+            } else {
+                store.put(
+                    AST,
+                    Ast {
+                        functions: vec![original.clone()],
+                        structs: Arc::default(),
+                    },
+                );
+            }
+            let shown = route(p).run::<Rendered>(&cx, &mut store, SOURCE).unwrap();
+            assert_eq!(shown.functions, [original]);
+            assert!(!shown.text.contains("goto"), "{}", shown.text);
+            assert_eq!(shown.text.lines().count(), shown.lines.len());
+            if jvm {
+                assert!(
+                    shown
+                        .text
+                        .contains("public static void example() throws IOException")
+                );
+                assert!(shown.text.contains("} finally {"));
+            }
+            for (line, addr) in [
+                ("n = 1;", 1),
+                ("} while (again);", 2),
+                ("break;", 3),
+                ("return;", 4),
+            ] {
+                let index = shown
+                    .text
+                    .lines()
+                    .position(|s| s.trim() == line)
+                    .unwrap_or_else(|| panic!("missing {line} in {}", shown.text));
+                assert_eq!(shown.lines[index], Some(addrs[addr]), "{}", shown.text);
+            }
+        }
+    }
+
+    #[test]
     fn the_structure_of_a_java_method_is_asked_for_without_printing_it() {
         let p = sample("java/Hello.class");
         let f = p
@@ -408,7 +541,15 @@ mod tests {
         let ast = ast(&p, f, lang, &[]).unwrap();
         assert_eq!(ast.functions.len(), 1);
         let shown = source(&p, f, lang, TypeStyle::Fixed, &|_| None, &[]).unwrap();
-        assert_eq!(shown.functions[0].name, ast.functions[0].name);
+        assert_eq!(shown.functions, ast.functions);
+        assert_eq!(shown.text.lines().count(), shown.lines.len());
+        assert!(
+            shown
+                .lines
+                .iter()
+                .flatten()
+                .all(|a| f.insns().any(|i| i.addr == *a))
+        );
         assert!(shown.text.contains("parse"), "{}", shown.text);
     }
 }

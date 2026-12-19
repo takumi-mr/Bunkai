@@ -20,8 +20,23 @@ pub(super) fn recover(body: &mut Vec<Stmt>, removed: &mut HashSet<String>) {
             out.extend(tail);
         }
     }
+    breaks(&mut out, removed);
+    *body = out;
+}
+
+/// Recover exits without moving tails across arms or exception scopes.
+pub(super) fn recover_breaks(body: &mut [Stmt], removed: &mut HashSet<String>) {
+    for stmt in &mut *body {
+        for nested in stmt.blocks_mut() {
+            recover_breaks(nested, removed);
+        }
+    }
+    breaks(body, removed);
+}
+
+fn breaks(body: &mut [Stmt], removed: &mut HashSet<String>) {
     let mut exits = HashSet::new();
-    for stmt in out.iter_mut().rev() {
+    for stmt in body.iter_mut().rev() {
         match stmt {
             Stmt::Loc(_) => continue,
             Stmt::Label(label) => {
@@ -39,7 +54,6 @@ pub(super) fn recover(body: &mut Vec<Stmt>, removed: &mut HashSet<String>) {
         }
         exits.clear();
     }
-    *body = out;
 }
 
 fn shared_tail(
