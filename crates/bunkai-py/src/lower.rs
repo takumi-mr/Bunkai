@@ -1245,17 +1245,23 @@ impl<'u, 't> Lowerer<'u, 't> {
                 self.construct(name, args, n)
             }
             "dictionary" => {
+                // an entry with a constant string for its key is like a keyword argument
                 let mut args = Vec::new();
+                let mut kwargs = Vec::new();
                 for k in kids(n) {
-                    if k.kind() == "pair" {
-                        for part in kids(k) {
-                            args.push(self.expr(part));
-                        }
-                    } else {
+                    let (Some(key), Some(value)) = (field(k, "key"), field(k, "value")) else {
                         args.push(self.expr(k));
+                        continue;
+                    };
+                    let key = self.expr(key);
+                    let value = self.expr(value);
+                    if let Operand::Const(Const::Str(s)) = key {
+                        kwargs.push((s, value));
+                    } else {
+                        args.extend([key, value]);
                     }
                 }
-                self.construct("<dict>", args, n)
+                self.construct_with("<dict>", args, kwargs, n)
             }
             "list_comprehension"
             | "set_comprehension"
@@ -1290,13 +1296,23 @@ impl<'u, 't> Lowerer<'u, 't> {
     }
 
     fn construct(&mut self, name: &str, args: Vec<Operand>, n: Node<'t>) -> Operand {
+        self.construct_with(name, args, Vec::new(), n)
+    }
+
+    fn construct_with(
+        &mut self,
+        name: &str,
+        args: Vec<Operand>,
+        kwargs: Vec<(String, Operand)>,
+        n: Node<'t>,
+    ) -> Operand {
         let t = self.temp();
         self.emit(
             StmtKind::Call {
                 dst: Some(t),
                 callee: Callee::Named(name.into()),
                 args,
-                kwargs: Vec::new(),
+                kwargs,
             },
             n,
         );

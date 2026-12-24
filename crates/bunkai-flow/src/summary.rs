@@ -15,7 +15,8 @@ use crate::callgraph::{CallGraph, CallSite, Edge, Target};
 use crate::cfg::Cfg;
 use crate::dataflow::{Analysis, Direction, Liveness, solve};
 use crate::ir::{
-    BlockId, Callee, FuncId, Function, Operand, Place, Rvalue, StmtKind, Terminator, Unit, VarId,
+    BlockId, Callee, Const, FuncId, Function, Operand, Place, Rvalue, Stmt, StmtKind, Terminator,
+    Unit, VarId,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -81,6 +82,61 @@ pub struct ProgramFlows {
 pub struct CallShape<'a> {
     pub args: &'a [Operand],
     pub kwargs: &'a [(String, Operand)],
+    /// The statements of the block before the call: what the arguments were set to.
+    pub before: &'a [Stmt],
+}
+
+/// What an argument is known to hold, from the code of the block that calls.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Known<'a> {
+    Const(&'a Const),
+    /// An outside name (`yaml.SafeLoader`).
+    Name(&'a str),
+    /// A dictionary that is written out: its entries with constant keys.
+    Dict(&'a [(String, Operand)]),
+}
+
+impl<'a> CallShape<'a> {
+    /// What `o` holds at the call, if the block says so.
+    pub fn known(&self, o: &'a Operand) -> Option<Known<'a>> {
+        let mut o = o;
+        let mut before = self.before;
+        loop {
+            let v = match o {
+                Operand::Const(c) => return Some(Known::Const(c)),
+                Operand::Var(v) => *v,
+            };
+            let i = before.iter().rposition(|s| match &s.kind {
+                StmtKind::Assign { dst, .. } => *dst == v,
+                StmtKind::Call { dst, .. } => *dst == Some(v),
+                // it was changed after it was made: what it holds is not known
+                StmtKind::Store {
+                    place: Place::Field { base, .. } | Place::Index { base, .. },
+                    ..
+                } => *base == Operand::Var(v),
+                StmtKind::Nop => false,
+            })?;
+            match &before[i].kind {
+                StmtKind::Assign {
+                    value: Rvalue::Use(a),
+                    ..
+                } => {
+                    o = a;
+                    before = &before[..i];
+                }
+                StmtKind::Assign {
+                    value: Rvalue::Global(name),
+                    ..
+                } => return Some(Known::Name(name)),
+                StmtKind::Call {
+                    callee: Callee::Named(name),
+                    kwargs,
+                    ..
+                } if name == "<dict>" => return Some(Known::Dict(kwargs)),
+                _ => return None,
+            }
+        }
+    }
 }
 
 /// What the analysis cannot know by itself: facts about outside functions.
@@ -101,6 +157,18 @@ pub trait Policy {
     /// (the `request` of a view function).
     fn param_origin(&self, _param: &str) -> Option<String> {
         None
+    }
+
+    /// A field of this name holds a value from outside, whatever object it is
+    /// read from, with this origin (the `rfile` of a request handler).
+    fn field_origin(&self, _field: &str) -> Option<String> {
+        None
+    }
+
+    /// The first argument of this function only selects what it returns, as an
+    /// index does (`table.get(key)`): it does not flow into the result.
+    fn is_lookup(&self, _callee: &str) -> bool {
+        false
     }
 }
 
@@ -156,7 +224,14 @@ impl Deps<'_> {
                         l.extend(labels_of(env, b));
                         l
                     }
-                    Rvalue::Field { base, .. } | Rvalue::Index { base, .. } => labels_of(env, base),
+                    Rvalue::Field { base, name } => {
+                        let mut l = labels_of(env, base);
+                        if let Some(o) = self.policy.field_origin(name) {
+                            l.insert(Label::Origin(o.as_str().into()));
+                        }
+                        l
+                    }
+                    Rvalue::Index { base, .. } => labels_of(env, base),
                     Rvalue::Global(name) => Labels::from([Label::Origin(name.as_str().into())]),
                 };
                 env.insert(*dst, l);
@@ -184,7 +259,11 @@ impl Deps<'_> {
                 for (name, a) in kwargs {
                     arg_labels.push((ArgPos::Kw(name.clone()), labels_of(env, a)));
                 }
-                let shape = CallShape { args, kwargs };
+                let shape = CallShape {
+                    args,
+                    kwargs,
+                    before: &self.function().block(b).stmts[..i],
+                };
                 let mut result = Labels::new();
                 let mut flows: Vec<CallFlow> = Vec::new();
                 let edges = self.graph.edges_at(self.fid, site);
@@ -257,13 +336,15 @@ impl Deps<'_> {
     ) {
         // a sanitizer hands back a clean value; the call is still recorded
         let clean = self.policy.is_sanitizer(name);
+        let lookup = self.policy.is_lookup(name);
+        let selects = |pos: &ArgPos| lookup && *pos == ArgPos::Pos(0);
         let name = self
             .policy
             .refine(name, shape)
             .unwrap_or_else(|| name.to_string());
         let name = name.as_str();
         if !clean {
-            for (_, l) in arg_labels {
+            for (_, l) in arg_labels.iter().filter(|(pos, _)| !selects(pos)) {
                 result.extend(l.iter().cloned());
             }
             result.insert(Label::Origin(name.into()));
@@ -278,7 +359,7 @@ impl Deps<'_> {
         if let Callee::Method { recv, .. } = callee {
             let mut stored = Labels::new();
             for (pos, l) in arg_labels {
-                if *pos != ArgPos::Recv {
+                if *pos != ArgPos::Recv && !selects(pos) {
                     stored.extend(l.iter().cloned());
                 }
             }

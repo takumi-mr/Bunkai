@@ -290,11 +290,12 @@
   - ソース表示に構文の色分けはない
   - [ ] プロジェクト：役割 `source`（元の場所を参照し、コピーしない）
   - 後に回したもの：フォルダのアップロード（zip）、ソースへのコメントと誤検出の印（行がずれるので、位置の持ち方を先に決める）
-- [ ] 🔴 Python の評価スイート（`samples/vuln_eval_py`、49 ケース）で分かった見逃しと誤検出を直す。今は欠陥 49 件のうち 33 件を検出し、安全な関数 73 個のうち 8 個を誤って報告する。一覧は `crates/bunkai-service/tests/vuln.rs` の `MISSED`・`FALSE_ALARMS`
-  - カタログの誤りと不足：`.search_s` のフィルタは 3 番目の引数なのに `arg=0|1` を見ている（CWE-90）。`jwt.decode(options={"verify_signature": False})` の辞書の中を見ていない（CWE-347）。`yaml.load` の `Loader=yaml.UnsafeLoader`（CWE-502）。`token` だけの名前を秘密とみなさない（CWE-338）。`hashlib.md5(usedforsecurity=False)` を報告する（CWE-327）
+- [ ] 🟡 Python の評価スイート（`samples/vuln_eval_py`、49 ケース）で分かった見逃しと誤検出を直す。今は欠陥 49 件のうち 38 件を検出し、安全な関数 73 個のうち 5 個を誤って報告する。一覧は `crates/bunkai-service/tests/vuln.rs` の `MISSED`・`FALSE_ALARMS`
   - 受け手の型が要るもの：`pathlib` の `read_text`、`requests.Session().get`、Jinja2 の `env.from_string`、`ssl` のコンテキストの `check_hostname`・`verify_mode`、`lxml` の `XMLParser(resolve_entities=False)`
-  - 入力元：ルートの引数（Flask・FastAPI）、`BaseHTTPRequestHandler` の `self.path`。カタログの `.rfile.read*` は、`self.rfile.readline()` をそのまま `os.system` に渡しても一致しない
-  - 値の検査：許可リストとの比較（`in`）、定数の辞書の `get`、`commonpath`・`urlparse().hostname` による確認
+  - 入力元：ルートの引数（Flask・FastAPI）、`BaseHTTPRequestHandler` の `self.path`（どのクラスにもある名前なので、基底クラスを見る必要がある）
+  - 値の検査：許可リストとの比較（`in`）、`commonpath`・`urlparse().hostname` による確認
+  - ほかの見逃し：秘密を作る関数の名前が秘密を指さないとき（CWE-338）、Flask のビューが返す HTML（CWE-79）、用途の違う無害化とインスタンス属性（上の項目）
+  - 申し送り：辞書のキーは追わない（`d[key] = v` のあとに `for k in d` で取り出した値）。`.get` / `.pop` の最初の引数は、受け手の型を見ずに結果へ流さないので、`session.get(url)` の応答は URL の汚染を引き継がない
   - 申し送り：ケースは採点の前に書き、結果に合わせて選んではいないが、カタログを知ったうえで書いた小さなスイートなので、数字は実際のアプリでの精度を表さない
 - [ ] 🟢 既知の脆弱性との照合（SCA）：マニフェストのパッケージとバージョンを、OSV などのデータベースと照らし合わせる。データを同梱するか、ネットワークで問い合わせるか（パッケージ名を外部に送る。オプトインにするか）を ADR で決める
 - [ ] 🟢 インストール済みの依存（`--with-deps <venv>` など）も解析する。要約をパッケージとバージョンごとにキャッシュする

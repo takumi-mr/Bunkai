@@ -117,26 +117,18 @@ const MISSED: &[&str] = &[
     "CWE22_Path_Traversal__pathlib_03 bad_page",
     "CWE295_Certificate_Validation__context_02 bad_context",
     "CWE338_Weak_PRNG__helper_02 bad_random_text",
-    "CWE338_Weak_PRNG__token_01 bad_reset_token",
-    "CWE347_Signature_Verification__jwt_01 bad_decode",
-    "CWE502_Unsafe_Deserialization__yaml_02 bad_unsafe_loader",
     "CWE78_OS_Command_Injection__attribute_05 BadJob",
     "CWE78_OS_Command_Injection__route_param_03 bad_lookup",
-    "CWE78_OS_Command_Injection__socket_menu_10 bad_whois",
     "CWE78_OS_Command_Injection__wrong_sanitizer_04 bad_html_escaped",
     "CWE79_XSS__returned_html_02 bad_echo",
     "CWE89_SQL_Injection__blind_login_10 bad_find",
-    "CWE90_LDAP_Injection__search_01 bad_search",
     "CWE918_SSRF__session_02 bad_session",
 ];
 const FALSE_ALARMS: &[&str] = &[
     "CWE22_Path_Traversal__open_checked_02 good_resolved",
-    "CWE327_Broken_Crypto__hash_01 good_cache_key",
     "CWE601_Open_Redirect__next_01 good_local_only",
     "CWE611_XXE__lxml_01 good_no_entities",
     "CWE78_OS_Command_Injection__allowlist_06 good_member",
-    "CWE78_OS_Command_Injection__allowlist_06 good_table",
-    "CWE89_SQL_Injection__order_by_03 good_sorted",
     "CWE918_SSRF__session_02 good_allowed_host",
 ];
 
