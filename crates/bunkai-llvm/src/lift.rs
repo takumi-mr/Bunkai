@@ -47,6 +47,7 @@ const XMMS: [&str; 8] = [
 pub use crate::abi::Abi;
 pub(crate) mod canary;
 mod go_stack;
+mod got;
 #[path = "integer.rs"]
 mod integer;
 mod packed;
@@ -1916,6 +1917,15 @@ impl Lifter<'_> {
                     .and_then(|_| self.constant(op, bits, i)) =>
             {
                 c
+            }
+            Operand::Mem(Mem {
+                base: Some(Reg { id: RIP, .. }),
+                seg: None,
+                ..
+            }) if bits == 64
+                && let Some(p) = i.mem_ref.and_then(|a| self.got_entry(a)) =>
+            {
+                self.calc(format!("ptrtoint ptr {p} to i64"))
             }
             Operand::Mem(m) => {
                 let p = self.address(m, i)?;

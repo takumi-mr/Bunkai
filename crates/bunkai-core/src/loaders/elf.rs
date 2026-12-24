@@ -120,6 +120,124 @@ fn os_abi_of_notes<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<u8> {
     })
 }
 
+/// The relocation types that put an address of the binary itself, and that of a symbol, in a slot.
+fn slot_relocations(arch: Arch) -> Option<(u32, [u32; 2])> {
+    use elf::reloc::*;
+    Some(match arch {
+        Arch::X86_64 => (R_X86_64_RELATIVE, [R_X86_64_GLOB_DAT, R_X86_64_64]),
+        Arch::Arm64 => (R_AARCH64_RELATIVE, [R_AARCH64_GLOB_DAT, R_AARCH64_ABS64]),
+        // there is no type of its own for the GOT
+        Arch::RiscV64 => (R_RISCV_RELATIVE, [R_RISCV_64, R_RISCV_64]),
+        _ => return None,
+    })
+}
+
+/// What the slots of the GOT hold once the program runs. Only `.got`: a pointer in `.data` can
+/// change while it does.
+fn load_got(b: &mut Binary, e: &elf::Elf, data: &[u8]) {
+    let Some((relative, symbolic)) = slot_relocations(b.info.arch) else {
+        return;
+    };
+    let Some(got) = b.sections.iter().find(|s| s.name == ".got").cloned() else {
+        return;
+    };
+    for r in e.dynrelas.iter().filter(|r| got.contains(r.r_offset)) {
+        let addend = r.r_addend.unwrap_or(0);
+        if r.r_type == relative {
+            b.got.insert(r.r_offset, addend as u64);
+        } else if symbolic.contains(&r.r_type)
+            && r.r_sym != 0
+            && let Some(sym) = e.dynsyms.get(r.r_sym)
+        {
+            if sym.st_shndx != 0 {
+                b.got
+                    .insert(r.r_offset, sym.st_value.wrapping_add_signed(addend));
+                continue;
+            }
+            // a weak one may stay without a definition: the slot is then null
+            let kind = sym.st_type();
+            let name = e.dynstrtab.get_at(sym.st_name).unwrap_or("");
+            if addend == 0
+                && !name.is_empty()
+                && sym.st_bind() == elf::sym::STB_GLOBAL
+                && matches!(kind, elf::sym::STT_FUNC | elf::sym::STT_OBJECT)
+            {
+                let import = GotImport {
+                    name: name.to_string(),
+                    function: kind == elf::sym::STT_FUNC,
+                };
+                b.got_imports.insert(r.r_offset, import);
+            }
+        }
+    }
+    for slot in packed_relocations(b, data, e) {
+        if got.contains(slot)
+            && let Some(&[target]) = words(b, data, slot, 8).as_deref()
+        {
+            b.got.entry(slot).or_insert(target);
+        }
+    }
+}
+
+/// The 64-bit words in the `size` bytes at `a`. `Binary::read` has nothing to read from yet:
+/// the binary gets its data once the loader is done.
+fn words(b: &Binary, data: &[u8], a: u64, size: u64) -> Option<Vec<u64>> {
+    let s = b.sections.iter().find(|s| s.contains(a))?;
+    let from = s.file_offset.checked_add(a - s.addr)?;
+    let bytes = data.get(from.try_into().ok()?..from.checked_add(size)?.try_into().ok()?)?;
+    let word = |w: &[u8; 8]| match b.info.endian {
+        Endian::Little => u64::from_le_bytes(*w),
+        Endian::Big => u64::from_be_bytes(*w),
+    };
+    Some(bytes.as_chunks().0.iter().map(word).collect())
+}
+
+/// The places `DT_RELR` lists: each holds an address of the binary itself, which the loader
+/// moves to where it put the binary. An even word is such a place, and an odd one has a bit for
+/// each of the 63 words that follow the last one.
+fn packed_relocations(b: &Binary, data: &[u8], e: &elf::Elf) -> Vec<u64> {
+    const DT_RELRSZ: u64 = 35;
+    const DT_RELR: u64 = 36;
+    let find = |tag: u64| {
+        let d = e.dynamic.as_ref()?;
+        d.dyns.iter().find(|x| x.d_tag == tag).map(|x| x.d_val)
+    };
+    let (Some(at), Some(size)) = (find(DT_RELR), find(DT_RELRSZ)) else {
+        return vec![];
+    };
+    if !e.is_64 {
+        return vec![];
+    }
+    unpack(words(b, data, at, size).unwrap_or_default().into_iter())
+}
+
+fn unpack(table: impl Iterator<Item = u64>) -> Vec<u64> {
+    let mut out = vec![];
+    let mut next = 0u64;
+    for word in table {
+        if word & 1 == 0 {
+            out.push(word);
+            next = word.wrapping_add(8);
+        } else {
+            let set = (0..63).filter(|k| word >> (k + 1) & 1 == 1);
+            out.extend(set.map(|k| next.wrapping_add(8 * k)));
+            next = next.wrapping_add(8 * 63);
+        }
+    }
+    out
+}
+
+#[test]
+fn packed_relocations_are_places_and_bitmaps() {
+    // 0x1000, then the 1st, the 3rd and the last of the 63 words after it, then the word that
+    // follows those, and another place
+    let table = [0x1000, 1 | 1 << 1 | 1 << 3 | 1 << 63, 0b11, 0x4000];
+    assert_eq!(
+        unpack(table.into_iter()),
+        [0x1000, 0x1008, 0x1018, 0x11f8, 0x1200, 0x4000]
+    );
+}
+
 fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
     use elf::header::*;
     use elf::section_header::*;
@@ -418,28 +536,7 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
             stub: None,
         });
     }
-    // GOT slots that lead to this binary itself. Only `.got`: a pointer in
-    // `.data` can change while the program runs.
-    if arch == Arch::X86_64
-        && let Some(got) = b.sections.iter().find(|s| s.name == ".got")
-    {
-        use elf::reloc::{R_X86_64_64, R_X86_64_GLOB_DAT, R_X86_64_RELATIVE};
-        for r in e.dynrelas.iter().filter(|r| got.contains(r.r_offset)) {
-            let addend = r.r_addend.unwrap_or(0);
-            let target = match r.r_type {
-                R_X86_64_RELATIVE => Some(addend as u64),
-                R_X86_64_GLOB_DAT | R_X86_64_64 => e
-                    .dynsyms
-                    .get(r.r_sym)
-                    .filter(|sym| r.r_sym != 0 && sym.st_shndx != 0)
-                    .map(|sym| sym.st_value.wrapping_add_signed(addend)),
-                _ => None,
-            };
-            if let Some(target) = target {
-                b.got.insert(r.r_offset, target);
-            }
-        }
-    }
+    load_got(&mut b, e, data);
     // Relocatable objects: call targets are resolved through relocations
     if relocatable {
         for (shidx, rs) in &e.shdr_relocs {

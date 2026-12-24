@@ -35,6 +35,9 @@ pub struct Options {
     pub arity: HashMap<String, usize>,
     /// address -> the string stored there (for plain integer constants that point at it)
     pub string_addrs: Arc<HashMap<u64, String>>,
+    /// address -> the text a call hands over, too short to be told from other data by itself
+    /// (`"r"`, `""`): shown where the callee takes a `const char *`
+    pub texts: HashMap<u64, String>,
     /// sizes of `int`/`long`/pointers, for library prototypes (`None`: LP64)
     pub model: Option<DataModel>,
     /// arguments handed to an indirect call, or passed on unchanged in the same register to a
@@ -1592,6 +1595,15 @@ fn drop_assigned_casts(body: &mut [Stmt], vars: &HashMap<String, Ty>) {
     }
 }
 
+/// The address a value of the IR stands for: a number, or a global named after its address.
+pub fn address(v: &Value) -> Option<u64> {
+    match v {
+        Value::Int(n) => u64::try_from(*n).ok(),
+        Value::Global(g) => u64::from_str_radix(g.strip_prefix("g_")?, 16).ok(),
+        _ => None,
+    }
+}
+
 /// printf-like functions: (name, index of the format, argument indices to drop, plain name)
 const PRINTF: &[(&str, usize, &[usize], &str)] = &[
     ("printf", 0, &[], "printf"),
@@ -1870,6 +1882,7 @@ impl<'a> S<'a> {
                 args: a,
             };
         };
+        self.texts(name, args, &mut a);
         let mut name = name.clone();
         if let Some(n) = name.strip_prefix("__bunkai_ret") {
             // another result register of a call (see `Abi::results`)
@@ -1935,6 +1948,25 @@ impl<'a> S<'a> {
         Expr::Call {
             callee: Box::new(Expr::Global(ast_name(&name))),
             args: a,
+        }
+    }
+
+    /// The short strings among the arguments `a` (`args` in the IR) of the library function `name`.
+    fn texts(&self, name: &str, args: &[Value], a: &mut [Expr]) {
+        if self.o.texts.is_empty() {
+            return;
+        }
+        let text = |v: &Value| self.o.texts.get(&address(v)?);
+        let format = PRINTF.iter().find(|p| p.0 == name).map(|p| p.1);
+        let types = proto::lookup(name, &self.model).map_or(vec![], |p| p.params);
+        for (k, (v, e)) in args.iter().zip(a).enumerate() {
+            if (format == Some(k)
+                || matches!(types.get(k), Some(Ty::Other(t)) if t == "const char *"))
+                && !matches!(e, Expr::Str(_))
+                && let Some(s) = text(v)
+            {
+                *e = Expr::Str(s.clone());
+            }
         }
     }
 

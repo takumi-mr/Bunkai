@@ -689,7 +689,8 @@ fn escape(s: &str) -> String {
             '\t' => o.push_str("\\t"),
             '\r' => o.push_str("\\r"),
             c if (c as u32) < 0x20 || c as u32 == 0x7f => {
-                let _ = write!(o, "\\x{:02x}", c as u32);
+                // `\x1b` would take in the hexadecimal digits that follow it
+                let _ = write!(o, "\\{:03o}", c as u32);
             }
             c => o.push(c),
         }

@@ -10,6 +10,8 @@ gcc -O1 -mx32 -o hello_x32.elf hello_x32.c
 # a shared library and an app that imports from it (they are linked by the loader's directory lookup)
 gcc -O1 -shared -fPIC -Wl,-soname,libgreet.so -o libgreet.so libgreet.c
 gcc -O1 -o app_dyn.elf app_dyn.c -L. -lgreet
+# slots of the GOT, relocated by DT_RELR (without relaxation, which would remove them)
+gcc -O1 -shared -fPIC -s -Wl,-Bsymbolic,-z,pack-relative-relocs,--no-relax -o got.so got.c
 # jump tables (relative entries: gcc with CET's `notrack jmp`, and clang's plain `jmp`)
 gcc -O1 -o switch_gcc.elf switch.c
 clang -O1 -o switch_clang.elf switch.c

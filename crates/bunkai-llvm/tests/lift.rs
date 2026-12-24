@@ -1008,6 +1008,7 @@ fn synthetic_go_elf(arch: Arch, code: Vec<u8>, syms: Vec<(u64, &str, u64)>) -> P
             .collect(),
         imports: vec![],
         got: Default::default(),
+        got_imports: Default::default(),
         rebases: Default::default(),
         exports: vec![],
         debug: Default::default(),
@@ -1361,6 +1362,50 @@ fn with_got_slot(code: &[u8], target: u64) -> Program {
     let mut bin = Binary::load("test", code.to_vec(), &opts).unwrap();
     bin.got.insert(0x1100, target);
     Program::analyze(bin).unwrap()
+}
+
+#[test]
+fn a_load_from_the_got_gives_the_address_the_slot_is_for() {
+    use bunkai_core::loader::GotImport;
+    let bin = |arch, code: &[u8]| {
+        let opts = LoadOptions {
+            raw_arch: Some(arch),
+            raw_base: 0x1000,
+            raw_big_endian: false,
+        };
+        Binary::load("test", code.to_vec(), &opts).unwrap()
+    };
+    let ir = |mut b: Binary, name: &str, function| {
+        let name = name.to_string();
+        b.got_imports.insert(0x1100, GotImport { name, function });
+        let p = Program::analyze(b).unwrap();
+        bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap().ir
+    };
+    let x86 = [
+        0x48, 0x8b, 0x05, 0xf9, 0, 0, 0, // mov rax, [rip + slot]
+        0x48, 0x8b, 0, 0xc3, // mov rax, [rax]; ret
+    ];
+    let arm = [
+        0x00, 0x00, 0x00, 0x90, // adrp x0, 0x1000
+        0x00, 0x80, 0x40, 0xf9, // ldr x0, [x0, #0x100]
+        0x00, 0x00, 0x40, 0xf9, // ldr x0, [x0]
+        0xc0, 0x03, 0x5f, 0xd6, // ret
+    ];
+    for (arch, code) in [(Arch::X86_64, &x86[..]), (Arch::Arm64, &arm[..])] {
+        let var = ir(bin(arch, code), "stdout", false);
+        assert!(var.contains("ptrtoint ptr @\"stdout\" to i64"), "{var}");
+        assert!(
+            var.contains("@\"stdout\" = external global i64, align 8"),
+            "{var}"
+        );
+        assert!(!var.contains("g_1100"), "{var}");
+        let function = ir(bin(arch, code), "free", true);
+        assert!(function.contains("declare i64 @\"free\"("), "{function}");
+        assert!(
+            function.contains("ptrtoint ptr @\"free\" to i64"),
+            "{function}"
+        );
+    }
 }
 
 #[test]

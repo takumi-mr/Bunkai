@@ -296,6 +296,14 @@ pub fn os_abi_name(abi: u8) -> String {
     .into()
 }
 
+/// What a slot of the GOT is for (see [`Binary::got_imports`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GotImport {
+    pub name: String,
+    /// a function, and not a variable
+    pub function: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct Binary {
     pub info: BinaryInfo,
@@ -312,6 +320,8 @@ pub struct Binary {
     /// GOT slots that the dynamic loader fills with an address of this binary:
     /// slot address -> that address (PIE calls its own functions through them)
     pub got: std::collections::BTreeMap<u64, u64>,
+    /// GOT slots that the dynamic loader fills with an address in another file
+    pub got_imports: std::collections::BTreeMap<u64, GotImport>,
     /// On-disk chained pointers resolved to their unslid addresses.
     pub rebases: std::collections::BTreeMap<u64, u64>,
     pub exports: Vec<Export>,
