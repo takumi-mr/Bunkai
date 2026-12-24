@@ -12,8 +12,8 @@ mod lower;
 use crate::{Finding, IrContext, StepKind, TraceStep};
 use bunkai_core::{Program, XrefKind};
 use bunkai_flow::{
-    CallFlow, CallGraph, Catalog, Edge, Effect, FuncId, Label, Policy, ProgramFlows, ScopeId,
-    ScopeKind, SymbolKind, Target, Unit, analyze_with_policy,
+    ANYWHERE, CallFlow, CallGraph, Catalog, Edge, Effect, FuncId, Label, Labels, Policy,
+    ProgramFlows, ScopeId, ScopeKind, SymbolKind, Target, Unit, analyze_with_policy,
 };
 use lower::{Goes, Lowered, UNKNOWN};
 use std::collections::{HashMap, HashSet};
@@ -51,6 +51,15 @@ impl Policy for Flagged {
 
     fn effects(&self, callee: &str) -> Option<&[Effect]> {
         catalog().effects(callee)
+    }
+
+    fn origin<'a>(&self, callee: &'a str) -> &'a str {
+        // any other value is as unknown as the next one
+        if catalog().is_source(callee) {
+            callee
+        } else {
+            UNKNOWN
+        }
     }
 
     fn is_watched(&self, callee: &str) -> bool {
@@ -115,8 +124,9 @@ impl Taint {
 /// What is known about the value that reaches a call.
 #[derive(Debug, Clone, PartialEq)]
 enum Verdict {
-    /// From outside: the origin, and the calls that pass it on (caller's function, address).
-    Reached(String, Vec<(FuncId, u64)>),
+    /// From outside: the origin, the calls that pass it on (caller's function, address), and the
+    /// global variable it was kept in.
+    Reached(String, Vec<(FuncId, u64)>, Option<i64>),
     Harmless {
         /// it took the callers of the function to know
         callers: bool,
@@ -157,8 +167,29 @@ fn needed(pieces: Vec<Piece>, flagged: Vec<u64>) -> Vec<Piece> {
         }
         seen
     };
-    let above = closure(flagged, &callers);
-    let all = closure(above.into_iter().collect(), &callees);
+    let with_callers = |from: Vec<u64>| {
+        let above = closure(from, &callers);
+        closure(above.into_iter().collect(), &callees)
+    };
+    let mut all = with_callers(flagged);
+    // and those that write the global variables that these read
+    loop {
+        let read: HashSet<i64> = pieces
+            .iter()
+            .filter(|p| all.contains(&p.addr))
+            .flat_map(|p| p.lowered.globals.iter().copied())
+            .collect();
+        let more: Vec<u64> = pieces
+            .iter()
+            .filter(|p| !all.contains(&p.addr))
+            .filter(|p| p.lowered.globals.iter().any(|g| read.contains(g)))
+            .map(|p| p.addr)
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        all.extend(with_callers(more));
+    }
     pieces
         .into_iter()
         .filter(|p| all.contains(&p.addr))
@@ -167,26 +198,41 @@ fn needed(pieces: Vec<Piece>, flagged: Vec<u64>) -> Vec<Piece> {
 
 /// The functions that may be called in ways that are not in the call graph: exported ones, and
 /// those whose address the code or the data holds.
-fn open_functions(prog: &Program) -> HashSet<u64> {
+fn open_functions(prog: &Program, pointed_at: &HashSet<u64>) -> HashSet<u64> {
     let mut open: HashSet<u64> = prog.bin.exports.iter().map(|e| e.addr).collect();
     for (to, refs) in &prog.xrefs_to {
         if refs.iter().any(|x| x.kind == XrefKind::Data) {
             open.insert(*to);
         }
     }
+    open.extend(pointed_at);
+    open
+}
+
+/// The addresses of functions and data that the data of the program holds.
+fn pointers(prog: &Program) -> HashSet<u64> {
+    let mut out = HashSet::new();
     let word = if prog.bin.info.bits == 32 { 4 } else { 8 };
     for s in prog.bin.sections.iter().filter(|s| !s.exec) {
         let mut at = s.addr.next_multiple_of(word);
         while at + word <= s.addr.saturating_add(s.file_size) {
             if let Some(p) = prog.bin.read_ptr(at)
-                && prog.functions.contains_key(&p)
+                && (prog.functions.contains_key(&p) || prog.xrefs_to.contains_key(&p))
             {
-                open.insert(p);
+                out.insert(p);
             }
             at += word;
         }
     }
-    open
+    out
+}
+
+/// What is known about the contents of a global variable.
+#[derive(Debug, Clone, PartialEq)]
+enum Global {
+    Input(String),
+    Constants,
+    Unknown,
 }
 
 struct Whole<'a> {
@@ -199,6 +245,10 @@ struct Whole<'a> {
     /// functions that code outside the program, or through a pointer, may call as well
     open: HashSet<u64>,
     measured: HashSet<u64>,
+    /// addresses that the data of the program holds
+    pointed_at: HashSet<u64>,
+    /// the writes to the global data, with the function that makes them
+    writes: Vec<(FuncId, i64, i64, Labels)>,
 }
 
 impl<'a> Whole<'a> {
@@ -245,14 +295,75 @@ impl<'a> Whole<'a> {
             unit.add_function(p.lowered.function);
         }
         let flows = analyze_with_policy(&unit, &graph, policy);
+        let writes = flows
+            .flows
+            .iter()
+            .enumerate()
+            .flat_map(|(i, f)| {
+                let of = FuncId(i as u32);
+                f.shared
+                    .iter()
+                    .map(move |(a, b, l)| (of, *a, *b, l.clone()))
+            })
+            .collect();
+        let pointed_at = pointers(prog);
         Whole {
-            open: open_functions(prog),
+            open: open_functions(prog, &pointed_at),
+            pointed_at,
+            writes,
             prog,
             addrs,
             flows,
             callers,
             sites,
             measured,
+        }
+    }
+
+    /// What the functions of the program put into the global variable at `at`, at any time.
+    fn global(&self, at: i64) -> Global {
+        if Label::Shared(at) == ANYWHERE {
+            return Global::Unknown;
+        }
+        let mut seen = HashSet::from([at]);
+        let mut work = vec![at];
+        let mut unknown = false;
+        while let Some(at) = work.pop() {
+            // the data that the file came with may be changed through a pointer to it
+            unknown |= self.pointed_at.contains(&at.cast_unsigned());
+            let mut written = false;
+            // a string may have been put together from pieces
+            let holds = |(_, from, to, _): &&(FuncId, i64, i64, Labels)| {
+                *from < at.saturating_add(4) && *to > at
+            };
+            for (func, _, _, labels) in self.writes.iter().filter(holds) {
+                written = true;
+                for l in labels {
+                    match l {
+                        Label::Origin(o) if catalog().is_source(o) => {
+                            return Global::Input(o.to_string());
+                        }
+                        l if *l == ANYWHERE => unknown = true,
+                        Label::Shared(other) => {
+                            if seen.insert(*other) {
+                                work.push(*other);
+                            }
+                        }
+                        // the callers are in the list themselves, with what they pass
+                        Label::Param(_) | Label::Value(_) | Label::Field(..) => {
+                            unknown |= !self.callers.contains_key(func)
+                                || self.open.contains(&self.addrs[func.index()]);
+                        }
+                        Label::Origin(_) | Label::Held(_) | Label::HeldShared => unknown = true,
+                    }
+                }
+            }
+            unknown |= !written;
+        }
+        if unknown {
+            Global::Unknown
+        } else {
+            Global::Constants
         }
     }
 
@@ -276,7 +387,7 @@ impl<'a> Whole<'a> {
         };
         let sink = sink.callee.clone();
         match self.follow(&f.rule, &sink, func, None, &mut HashSet::new()) {
-            Verdict::Reached(origin, calls) => {
+            Verdict::Reached(origin, calls, global) => {
                 // a copy whose source is measured first may well be safe
                 if f.rule == "unbounded-copy" && self.measured.contains(&addr) {
                     return;
@@ -300,6 +411,14 @@ impl<'a> Whole<'a> {
                         None => "an argument of the program".into(),
                     },
                 }];
+                path.extend(global.map(|at| TraceStep {
+                    kind: StepKind::Propagate,
+                    addr: None,
+                    func: None,
+                    func_name: None,
+                    ir: None,
+                    note: format!("kept in the global data at 0x{at:x}"),
+                }));
                 path.extend(calls.into_iter().map(|(g, at)| {
                     TraceStep {
                         kind: StepKind::Call,
@@ -353,6 +472,7 @@ impl<'a> Whole<'a> {
         let mut params = false;
         let mut unknown = false;
         let mut found = false;
+        let mut global = false;
         let is_here = |c: &&CallFlow| c.callee == sink && c.via == via;
         for c in self.flows.flows[func.index()].calls.iter().filter(is_here) {
             for (pos, labels) in &c.args {
@@ -362,9 +482,17 @@ impl<'a> Whole<'a> {
                 found = true;
                 for l in labels {
                     match l {
-                        Label::Param(_) => params = true,
+                        Label::Param(_) | Label::Value(_) | Label::Field(..) => params = true,
+                        Label::Shared(at) => match self.global(*at) {
+                            Global::Input(origin) => {
+                                return Verdict::Reached(origin, vec![], Some(*at));
+                            }
+                            Global::Constants => global = true,
+                            Global::Unknown => unknown = true,
+                        },
+                        Label::Held(_) | Label::HeldShared => unknown = true,
                         Label::Origin(o) if catalog().is_source(o) => {
-                            return Verdict::Reached(o.to_string(), vec![]);
+                            return Verdict::Reached(o.to_string(), vec![], None);
                         }
                         Label::Origin(_) => unknown = true,
                     }
@@ -376,7 +504,7 @@ impl<'a> Whole<'a> {
                 Verdict::Unknown
             } else {
                 Verdict::Harmless {
-                    callers: via.is_some(),
+                    callers: global || via.is_some(),
                 }
             };
         }
@@ -385,14 +513,14 @@ impl<'a> Whole<'a> {
         unknown |= callers.is_empty() || self.open.contains(&self.addrs[func.index()]);
         for &c in callers {
             match self.follow(rule, sink, c, Some(func), seen) {
-                Verdict::Reached(origin, mut calls) => {
+                Verdict::Reached(origin, mut calls, global) => {
                     let site = self.flows.flows[c.index()]
                         .calls
                         .iter()
                         .find(|f| f.callee == sink && f.via == Some(func))
                         .and_then(|f| self.sites.get(&(c, f.site)));
                     calls.push((c, site.copied().unwrap_or(0)));
-                    return Verdict::Reached(origin, calls);
+                    return Verdict::Reached(origin, calls, global);
                 }
                 Verdict::Harmless { .. } => {}
                 Verdict::Unknown => unknown = true,

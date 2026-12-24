@@ -51,28 +51,54 @@ pub trait Analysis {
 pub struct Solution<F> {
     pub before: Vec<F>,
     pub after: Vec<F>,
+    /// Forward only: what an exception carries to the handler of a block.
+    raised: Vec<F>,
 }
 
 pub fn solve<A: Analysis>(a: &A, f: &Function, cfg: &Cfg) -> Solution<A::Fact> {
+    let bottom = Solution {
+        before: vec![a.bottom(); cfg.len()],
+        after: vec![a.bottom(); cfg.len()],
+        raised: vec![a.bottom(); cfg.len()],
+    };
+    solve_from(a, f, cfg, bottom, |_| true)
+}
+
+/// Like [`solve`], but goes on from a solution that was right before the
+/// analysis learned more. Facts only grow, so the result is the same. Only the
+/// blocks that are `due`, whose own effect may be another one now, and what
+/// follows from them is looked at.
+pub fn solve_from<A: Analysis>(
+    a: &A,
+    f: &Function,
+    cfg: &Cfg,
+    start: Solution<A::Fact>,
+    due: impl Fn(BlockId) -> bool,
+) -> Solution<A::Fact> {
     let n = cfg.len();
-    let mut before = vec![a.bottom(); n];
-    let mut after = vec![a.bottom(); n];
-    // Forward only: the fact an exception carries to the handler of a block.
-    let mut raised = vec![a.bottom(); n];
+    let Solution {
+        mut before,
+        mut after,
+        mut raised,
+    } = start;
     let forward = A::DIRECTION == Direction::Forward;
     let order: Vec<BlockId> = if forward {
         cfg.rpo().to_vec()
     } else {
         cfg.rpo().iter().rev().copied().collect()
     };
-    // The first block of the order that has something to do goes next: what it
-    // changes reaches the blocks after it before they are looked at again.
+    // The next block of the order that has something to do goes next, and what
+    // comes before it waits for the next round: a loop with many ways back to
+    // its head is not started again for each of them.
     let mut rank = vec![0; n];
     for (i, b) in order.iter().enumerate() {
         rank[b.index()] = i;
     }
-    let mut work: BTreeSet<usize> = (0..order.len()).collect();
-    while let Some(i) = work.pop_first() {
+    let mut work: BTreeSet<usize> = (0..order.len()).filter(|i| due(order[*i])).collect();
+    let mut at = 0;
+    while let Some(i) = work.range(at..).next().or(work.first()).copied() {
+        work.remove(&i);
+        at = i + 1;
         let b = order[i];
         let mut changed = false;
         if forward {
@@ -136,7 +162,11 @@ pub fn solve<A: Analysis>(a: &A, f: &Function, cfg: &Cfg) -> Solution<A::Fact> {
             }
         }
     }
-    Solution { before, after }
+    Solution {
+        before,
+        after,
+        raised,
+    }
 }
 
 /// Which variables may be read later: a backward may-analysis.

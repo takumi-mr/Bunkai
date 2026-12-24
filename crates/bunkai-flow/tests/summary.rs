@@ -182,7 +182,7 @@ fn summaries_follow_parameters_through_calls() {
     assert_eq!(r.summaries[wrap.index()].returns, Labels::from([lbl(0)]));
     assert_eq!(
         r.summaries[run.index()].param_sinks,
-        BTreeSet::from([(0, "os.system".to_string(), ArgPos::Pos(0))])
+        BTreeSet::from([(lbl(0), "os.system".to_string(), ArgPos::Pos(0))])
     );
 }
 
@@ -388,8 +388,8 @@ fn containers_absorb_what_is_stored_in_them() {
     assert_eq!(
         r.summaries[f.index()].param_sinks,
         BTreeSet::from([
-            (0, ".append".to_string(), ArgPos::Pos(0)),
-            (0, "sink".to_string(), ArgPos::Pos(0)),
+            (lbl(0), ".append".to_string(), ArgPos::Pos(0)),
+            (lbl(0), "sink".to_string(), ArgPos::Pos(0)),
         ])
     );
 }
@@ -414,7 +414,10 @@ fn with_memory(b: &mut Body, name: &str, n: usize, at: &[(u32, VarId)]) -> VarId
             .map(|&(arg, var)| MemRef {
                 arg,
                 var,
-                whole: true,
+                from: 0,
+                to: END,
+                exact: true,
+                only: true,
             })
             .collect();
     }
@@ -497,8 +500,8 @@ fn a_caller_sees_what_a_function_wrote_through_its_parameter() {
     assert_eq!(commands(&u, &g), [Labels::from([origin("read")])]);
     let r = analyze_with_policy(&u.unit, &g, &Catalog::parse(C).unwrap());
     assert_eq!(
-        r.summaries[copy.index()].param_outs[&0],
-        Labels::from([lbl(1)])
+        r.summaries[copy.index()].param_outs[&0].read(0, 1, true),
+        Labels::from([Label::Field(1, 0)])
     );
 }
 
@@ -514,7 +517,12 @@ fn a_loop_brings_a_later_value_to_an_earlier_read() {
         b.cur = body;
         b.f.block_mut(body).stmts.push(Stmt::new(StmtKind::Assign {
             dst: x,
-            value: Rvalue::Use(v(late)),
+            value: Rvalue::Load {
+                mem: late,
+                from: 0,
+                to: END,
+                exact: true,
+            },
         }));
         b.named("system", vec![v(x)]);
         with_memory(b, "read", 2, &[(1, late)]);
@@ -526,6 +534,90 @@ fn a_loop_brings_a_later_value_to_an_earlier_read() {
     assert_eq!(
         commands(&u, &CallGraph::new(1)),
         [Labels::from([origin("read")])]
+    );
+}
+
+/// The fields behind a parameter and the variables that functions share are told apart by offset.
+#[test]
+fn fields_and_shared_memory_are_told_apart() {
+    let mut u = U::new();
+    let place = |mem, from| Place::Memory {
+        mem,
+        from,
+        to: from + 8,
+        replace: true,
+    };
+    let load = |mem, from| Rvalue::Load {
+        mem,
+        from,
+        to: from + 8,
+        exact: true,
+    };
+    // fill(s) { s->user = read(); s->cmd = 1; global = s->user }
+    let fill = u.func("fill", &["s"], |b| {
+        let (mem, all) = (b.u.var("*s"), b.u.var("globals"));
+        b.f.pointees.push((mem, 0));
+        b.f.shared = Some(all);
+        let input = b.named("input", vec![]);
+        for (to, value) in [
+            (place(mem, 0), v(input)),
+            (place(mem, 8), Operand::Const(Const::Int(1))),
+            (place(all, 64), v(input)),
+        ] {
+            b.f.block_mut(b.cur)
+                .stmts
+                .push(Stmt::new(StmtKind::Store { place: to, value }));
+        }
+    });
+    // run(s) { system(s->user); system(s->cmd); system(global) }
+    let run = u.func("run", &["s"], |b| {
+        let (mem, all) = (b.u.var("*s"), b.u.var("globals"));
+        b.f.pointees.push((mem, 0));
+        b.f.shared = Some(all);
+        for (mem, at) in [(mem, 0), (mem, 8), (all, 64)] {
+            let x = b.u.var("$x");
+            b.f.block_mut(b.cur).stmts.push(Stmt::new(StmtKind::Assign {
+                dst: x,
+                value: load(mem, at),
+            }));
+            b.named("system", vec![v(x)]);
+        }
+    });
+    let f = u.func("f", &[], |b| {
+        let s = b.u.var("s");
+        with_memory(b, "fill", 1, &[(0, s)]);
+        with_memory(b, "run", 1, &[(0, s)]);
+    });
+    let mut g = CallGraph::new(3);
+    for (stmt, callee) in [(0, fill), (1, run)] {
+        let site = CallSite {
+            block: Function::ENTRY,
+            stmt,
+        };
+        g.add(Edge::direct(f, site, Target::Func(callee)));
+    }
+    let input = Labels::from([origin("input")]);
+    let r = analyze_with_policy(&u.unit, &g, &Catalog::parse(C).unwrap());
+    let here: Vec<Labels> = r.flows[run.index()]
+        .calls
+        .iter()
+        .map(|c| c.args[0].1.clone())
+        .collect();
+    let field = |k| Labels::from([Label::Field(0, k)]);
+    assert_eq!(
+        here,
+        [field(0), field(8), Labels::from([Label::Shared(64)])]
+    );
+    // the caller knows what is in each field
+    let there: Vec<Labels> = r.flows[f.index()]
+        .calls
+        .iter()
+        .map(|c| c.args[0].1.clone())
+        .collect();
+    assert_eq!(there, [input.clone(), Labels::new()]);
+    assert_eq!(
+        r.flows[fill.index()].shared,
+        BTreeSet::from([(64, 72, input)])
     );
 }
 
@@ -542,4 +634,100 @@ fn a_flow_entry_that_is_not_understood_names_its_line() {
             "{bad}"
         );
     }
+}
+
+/// `fill(p) { *p = input(); fill(p + 8) }`: each round would find one more field.
+#[test]
+fn a_recursion_that_moves_along_a_buffer_reaches_its_end() {
+    let mut u = U::new();
+    let fill = u.func("fill", &["p"], |b| {
+        let mem = b.u.var("*p");
+        b.f.pointees.push((mem, 0));
+        let input = b.named("input", vec![]);
+        let store = StmtKind::Store {
+            place: Place::Memory {
+                mem,
+                from: 0,
+                to: 8,
+                replace: true,
+            },
+            value: v(input),
+        };
+        b.f.block_mut(b.cur).stmts.push(Stmt::new(store));
+        let next = b.p(0);
+        b.f.block_mut(b.cur).stmts.push(Stmt::new(StmtKind::Call {
+            dst: None,
+            callee: Callee::Named("fill".into()),
+            args: vec![next],
+            kwargs: vec![],
+            refs: vec![MemRef {
+                arg: 0,
+                var: mem,
+                from: 8,
+                to: END,
+                exact: true,
+                only: true,
+            }],
+        }));
+    });
+    let mut g = CallGraph::new(1);
+    let site = CallSite {
+        block: Function::ENTRY,
+        stmt: 2,
+    };
+    g.add(Edge::direct(fill, site, Target::Func(fill)));
+    let r = analyze_with_policy(&u.unit, &g, &Catalog::parse(C).unwrap());
+    let after = &r.summaries[fill.index()].param_outs[&0];
+    let input = origin("input");
+    for at in [0, 8, 8 * 1000] {
+        assert!(after.read(at, at + 8, true).contains(&input), "{at}");
+    }
+    assert!(!after.read(-8, 0, true).contains(&input));
+}
+
+/// A value that may come from very many places comes from "somewhere".
+#[test]
+fn a_value_from_many_places_does_not_name_them() {
+    let sources = |n: i64| {
+        let mut u = U::new();
+        let f = u.func("f", &["s"], |b| {
+            let (mem, all) = (b.u.var("*s"), b.u.var("globals"));
+            b.f.pointees.push((mem, 0));
+            b.f.shared = Some(all);
+            let mut sum = Operand::Const(Const::Int(0));
+            for (mem, at) in (0..n).flat_map(|i| [(mem, i * 8), (all, i * 8)]) {
+                let (x, y) = (b.u.var("$x"), b.u.var("$y"));
+                let value = Rvalue::Load {
+                    mem,
+                    from: at,
+                    to: at + 8,
+                    exact: true,
+                };
+                let add = Rvalue::Binary {
+                    op: "+".into(),
+                    a: sum,
+                    b: v(x),
+                };
+                for (dst, value) in [(x, value), (y, add)] {
+                    b.f.block_mut(b.cur)
+                        .stmts
+                        .push(Stmt::new(StmtKind::Assign { dst, value }));
+                }
+                sum = v(y);
+            }
+            b.named("system", vec![sum]);
+        });
+        let g = CallGraph::new(1);
+        let r = analyze_with_policy(&u.unit, &g, &Catalog::parse(C).unwrap());
+        r.flows[f.index()].calls[0].args[0].1.clone()
+    };
+    let few = sources(2);
+    let all = [
+        Label::Field(0, 0),
+        Label::Field(0, 8),
+        Label::Shared(0),
+        Label::Shared(8),
+    ];
+    assert_eq!(few, Labels::from(all));
+    assert_eq!(sources(100), Labels::from([Label::Param(0), ANYWHERE]));
 }

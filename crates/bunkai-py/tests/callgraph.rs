@@ -34,8 +34,8 @@ fn ids(l: &Lowered, name: &str) -> Vec<FuncId> {
         .collect()
 }
 
-fn sink(i: u32, callee: &str, pos: ArgPos) -> (u32, String, ArgPos) {
-    (i, callee.to_string(), pos)
+fn sink(i: u32, callee: &str, pos: ArgPos) -> (Label, String, ArgPos) {
+    (Label::Param(i), callee.to_string(), pos)
 }
 
 #[test]

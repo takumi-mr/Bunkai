@@ -3,21 +3,24 @@
 
 pub mod callgraph;
 pub mod cfg;
+pub mod contents;
 pub mod dataflow;
 pub mod ir;
 pub mod packages;
 pub mod scope;
+mod sparse;
 pub mod summary;
 pub mod taint;
 
 pub use callgraph::{CallGraph, CallSite, Edge, Target};
 pub use cfg::{Cfg, Dominators, Loop, Loops, PostDom, PostDominators};
+pub use contents::{Contents, END, START};
 pub use dataflow::{Analysis, Direction, Liveness, LivenessExcept, Solution, solve};
 pub use ir::*;
 pub use packages::{Declared, Packages, Range, Verdict, Version};
 pub use scope::{LexicalScopes, PythonScopes, ScopeRules};
 pub use summary::{
-    ArgPos, CallFlow, CallShape, Effect, EffectFrom, FunctionFlows, Label, Labels, NoPolicy,
-    Policy, ProgramFlows, Summary, analyze, analyze_with_policy,
+    ANYWHERE, ArgPos, CallFlow, CallShape, Effect, EffectFrom, FunctionFlows, Label, Labels,
+    NoPolicy, Policy, ProgramFlows, Summary, analyze, analyze_with_policy,
 };
 pub use taint::{Catalog, RuleInfo, Severity, TaintFinding, scan};

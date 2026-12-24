@@ -147,26 +147,55 @@ pub enum Rvalue {
         base: Operand,
         index: Operand,
     },
+    /// A read of the memory `mem` in `from..to`.
+    Load {
+        mem: VarId,
+        from: i64,
+        to: i64,
+        /// The read is at `from`, not anywhere in the range.
+        exact: bool,
+    },
 }
 
 /// The target of a store through a container.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Place {
-    Field { base: Operand, name: String },
-    Index { base: Operand, index: Operand },
+    Field {
+        base: Operand,
+        name: String,
+    },
+    Index {
+        base: Operand,
+        index: Operand,
+    },
+    /// The memory `mem` in `from..to`.
+    Memory {
+        mem: VarId,
+        from: i64,
+        to: i64,
+        /// The range holds the value and nothing else afterwards.
+        replace: bool,
+    },
 }
 
 /// Memory that an argument of a call points at. A front end of a language with
-/// pointers names each piece of memory it can tell apart with a variable: the
-/// variable holds what the memory holds, not its address.
+/// pointers names each piece of memory it can tell apart with a variable (the
+/// stack frame, what a parameter points at): the variable holds what the
+/// memory holds, by byte offset, not its address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemRef {
     /// The position of the argument.
     pub arg: u32,
     pub var: VarId,
-    /// The argument points at the start of this memory and nowhere else, so
-    /// that writing a new string there replaces what it held.
-    pub whole: bool,
+    /// Where the argument points.
+    pub from: i64,
+    /// Where the next object begins, as far as the front end can tell.
+    pub to: i64,
+    /// The argument points at `from`, not anywhere in the range.
+    pub exact: bool,
+    /// It points at `from` and nowhere else, so that writing there replaces
+    /// what the memory held.
+    pub only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -223,6 +252,7 @@ impl Stmt {
         match &self.kind {
             StmtKind::Assign { value, .. } => match value {
                 Rvalue::Global(_) => {}
+                Rvalue::Load { mem, .. } => out.push(*mem),
                 Rvalue::Use(a) | Rvalue::Unary { a, .. } => push_var(a, out),
                 Rvalue::Binary { a, b, .. } => {
                     push_var(a, out);
@@ -236,6 +266,7 @@ impl Stmt {
             },
             StmtKind::Store { place, value } => {
                 match place {
+                    Place::Memory { mem, .. } => out.push(*mem),
                     Place::Field { base, .. } => push_var(base, out),
                     Place::Index { base, index } => {
                         push_var(base, out);
@@ -340,6 +371,8 @@ pub struct Function {
     /// The memory that parameters point at when the function is called: the
     /// variable that holds it (see [`MemRef`]), and the parameter's index.
     pub pointees: Vec<(VarId, u32)>,
+    /// The memory that all functions share (global variables), by address.
+    pub shared: Option<VarId>,
     pub blocks: Vec<Block>,
     pub span: Option<Span>,
     /// The symbol that names this function in the enclosing scope, if it has
@@ -378,6 +411,7 @@ impl Function {
             symbol: None,
             inputs: Vec::new(),
             pointees: Vec::new(),
+            shared: None,
             bases: Vec::new(),
         }
     }

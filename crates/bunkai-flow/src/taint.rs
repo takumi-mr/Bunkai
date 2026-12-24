@@ -651,7 +651,7 @@ pub fn scan(unit: &Unit, flows: &ProgramFlows, catalog: &Catalog) -> Vec<TaintFi
                     }
                     let came_from = |list: &[Pattern], l: &Label| match l {
                         Label::Origin(o) => list.iter().any(|p| p.matches(split_tag(o).0)),
-                        Label::Param(_) => false,
+                        _ => false,
                     };
                     if labels.iter().any(|l| came_from(&rule.unless, l)) {
                         continue;

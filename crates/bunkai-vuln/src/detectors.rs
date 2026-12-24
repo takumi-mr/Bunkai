@@ -545,7 +545,7 @@ const MIN_OBJECT: i64 = 8;
 
 /// How a call's length is known.
 #[derive(Clone, Copy)]
-enum Len {
+pub(crate) enum Len {
     /// the NUL-terminated constant at this argument, and its terminator
     CString(usize),
     /// a constant at this argument
@@ -557,7 +557,7 @@ enum Len {
 }
 
 /// (callee, index of the destination, the length)
-const WRITES: &[(&str, usize, Len)] = &[
+pub(crate) const WRITES: &[(&str, usize, Len)] = &[
     ("strcpy", 0, Len::CString(1)),
     ("stpcpy", 0, Len::CString(1)),
     ("sprintf", 0, Len::Format(1)),
@@ -572,7 +572,7 @@ const WRITES: &[(&str, usize, Len)] = &[
 ];
 
 /// How many bytes a call writes, when the arguments say.
-fn write_len(ctx: &IrContext<'_>, len: Len, args: &[Value]) -> Option<u64> {
+pub(crate) fn write_len(ctx: &IrContext<'_>, len: Len, args: &[Value]) -> Option<u64> {
     match len {
         Len::CString(i) => args
             .get(i)
