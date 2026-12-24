@@ -20,6 +20,17 @@ static double fp_input(int it) {
     return ((int)(rnd() & 0xffff) - 0x8000) / 128.0;
 }
 
+#ifdef __x86_64__
+static __m128i v1[24], v2[24], in[7];
+#define VEC_INPUT do { \
+    long *l_ = (long *)in; float *f_ = (float *)(in + 2); double *d_ = (double *)(in + 4); \
+    for (int k = 0; k < 4; k++) l_[k] = it % 3 ? rnd() : (k > 1 ? l_[k - 2] ^ (rnd() & 0xff) : rnd()); \
+    for (int k = 0; k < 8; k++) f_[k] = k > 3 && it % 5 == 0 ? f_[k - 4] : (float)fp_input(it + k); \
+    for (int k = 0; k < 6; k++) d_[k] = k > 1 && it % 5 == 0 ? d_[k - 2] : fp_input(it + k); \
+    if (it % 17 == 0) f_[1] = d_[0] = __builtin_nan(""); \
+    memset(v1, 0, sizeof v1); memset(v2, 0, sizeof v2); } while (0)
+#endif
+
 static int failed;
 #define CHECK(name, a, b) do { long lhs_ = (long)(a), rhs_ = (long)(b); if (lhs_ != rhs_) { if (bad++ == 0) printf("DIFF %-12s original %ld, recompiled %ld\n", name, lhs_, rhs_); } } while (0)
 #define TEST(name, ...) do { int bad = 0; for (int it = 0; it < 3000; it++) { __VA_ARGS__ } if (bad) failed++; else printf("same %s\n", name); } while (0)

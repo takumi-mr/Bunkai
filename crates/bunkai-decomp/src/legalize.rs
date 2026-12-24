@@ -106,6 +106,13 @@ fn cast(e: &mut Expr, ty: Ty) {
     };
 }
 
+/// The least `int` where a value of 64 bits goes: `-0x80000000` is an `unsigned int` in C.
+fn long_minimum(e: &mut Expr) {
+    if *e == Expr::Int(-0x8000_0000) {
+        *e = Expr::Name(format!("-0x80000000{}", crate::ast::long_suffix()));
+    }
+}
+
 impl Pass<'_> {
     /// `(long)p`
     fn number(&self, e: &mut Expr, have: &Kind) {
@@ -120,6 +127,9 @@ impl Pass<'_> {
 
     /// Make `e` (of kind `have`) fit where a `want` of type `ty` goes.
     fn coerce(&self, e: &mut Expr, have: &Kind, want: &Kind, ty: &Ty) {
+        if *want == Kind::Int(64) {
+            long_minimum(e);
+        }
         match (want, have) {
             (Kind::Int(_), Kind::Ptr(_)) => self.number(e, have),
             (Kind::Ptr(_), Kind::Int(_)) if !zero(e) => cast(e, ty.clone()),
@@ -320,6 +330,12 @@ impl Pass<'_> {
             Kind::Int(n) => *n,
             _ => pointer,
         };
+        if x == Kind::Int(64) {
+            long_minimum(b);
+        }
+        if y == Kind::Int(64) {
+            long_minimum(a);
+        }
         match op {
             LAnd | LOr => Kind::Int(1),
             Eq | Ne | SLt | SLe | SGt | SGe | ULt | ULe | UGt | UGe | FLt | FLe | FGt | FGe => {

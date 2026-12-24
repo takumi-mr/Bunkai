@@ -56,12 +56,19 @@ fn intrinsic(name: &str) -> Option<String> {
         // `syscall` does not give the second result register (rdx of `pipe` on FreeBSD)
         return Some("#define raw_syscall_second(r) 0L".into());
     }
+    if let Some(d) = crate::vector::definition(name) {
+        return Some(d);
+    }
     let (op, width) = name.rsplit_once("_i")?;
     let bits: u32 = width
         .parse()
         .ok()
-        .filter(|b| matches!(b, 8 | 16 | 32 | 64))?;
-    let (s, u) = (format!("int{bits}_t"), format!("uint{bits}_t"));
+        .filter(|b| matches!(b, 8 | 16 | 32 | 64 | 128))?;
+    let (s, u) = if bits == 128 {
+        ("__int128".to_string(), "unsigned __int128".to_string())
+    } else {
+        (format!("int{bits}_t"), format!("uint{bits}_t"))
+    };
     let two = |t: &str, body: &str| format!("static inline {t} {name}({t} a, {t} b) {{ {body} }}");
     let one = |body: String| format!("static inline {u} {name}({u} a) {{ {body} }}");
     let low = bits - 1;

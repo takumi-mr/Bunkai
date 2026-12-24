@@ -109,6 +109,9 @@ pub fn lookup(name: &str, m: &DataModel) -> Option<Proto> {
     } else {
         name
     };
+    if let Some(p) = crate::vector::prototype(name) {
+        return Some(p);
+    }
     let d = declaration(name)?;
     Some(Proto {
         ret: resolve(d.ret, m),

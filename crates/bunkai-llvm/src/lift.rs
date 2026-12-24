@@ -48,6 +48,7 @@ pub use crate::abi::Abi;
 mod go_stack;
 #[path = "integer.rs"]
 mod integer;
+mod packed;
 /// Bytes above the entry rsp kept in the frame (return address, stack arguments).
 const ABOVE: i64 = 64;
 /// Most stack arguments modelled; accesses further up are not taken for parameters.
@@ -415,6 +416,8 @@ struct Lifter<'a> {
     frame_low: i64,
     st: Stack,
     flags: Option<Flags>,
+    /// the parity flag is read somewhere: only then is it computed
+    uses_parity: bool,
     unlifted: usize,
     unlifted_mn: Vec<String>,
     /// blocks synthesized for conditional tail calls
@@ -1019,6 +1022,11 @@ impl Lifter<'_> {
             16 => i16::from_le_bytes(bytes.try_into().ok()?).to_string(),
             32 => i32::from_le_bytes(bytes.try_into().ok()?).to_string(),
             64 => i64::from_le_bytes(bytes.try_into().ok()?).to_string(),
+            80 => {
+                let mut full = [0; 16];
+                full[..10].copy_from_slice(bytes);
+                i128::from_le_bytes(full).to_string()
+            }
             128 => i128::from_le_bytes(bytes.try_into().ok()?).to_string(),
             _ => return None,
         })
@@ -1052,86 +1060,46 @@ impl Lifter<'_> {
         self.emit("store i1 false, ptr %of");
         self.flags = Some(Flags::Comis);
     }
-    // Keep packed operations in the same i128 representation as the XMM slots.
-    fn lane(&mut self, x: &str, n: u32, w: u32) -> String {
-        let v = if n == 0 {
-            x.to_owned()
-        } else {
-            self.calc(format!("lshr i128 {x}, {}", n * w))
-        };
-        self.calc(format!("trunc i128 {v} to i{w}"))
-    }
-
-    fn packed(&mut self, m: &str, ops: &[Operand], i: &Insn) -> Option<()> {
-        let (dst, args) = ops.split_first()?;
-        if !matches!(dst,Operand::Reg(r) if r.id>=XMM && r.bits==128) {
-            return None;
-        }
-        let (args, imm) = match args.split_last()? {
-            (Operand::Imm(n), rest) => (rest, *n as u8 as u32),
-            _ if matches!(m, "pshufd" | "psrldq" | "shufpd") => return None,
-            _ => (args, 0),
-        };
-        if m == "psrldq" {
-            let src = match args {
-                [] => dst,
-                [src] => src,
-                _ => return None,
-            };
-            let a = self.read(src, 128, i)?;
-            let v = if imm >= 16 {
-                "0".into()
-            } else {
-                self.calc(format!("lshr i128 {a}, {}", imm * 8))
-            };
-            return self.write(dst, &v, 128, i);
-        }
-        let (a, b) = match args {
-            [b] => (dst, b),
-            [a, b] => (a, b),
-            _ => return None,
-        };
-        let b = self.read(b, 128, i)?;
-        let a = if m == "pshufd" {
-            b.clone()
-        } else {
-            self.read(a, 128, i)?
-        };
-        let w = if matches!(m, "paddq" | "psubq" | "shufpd") {
-            64
-        } else {
-            32
-        };
-        let mut result = String::from("0");
-        for n in 0..128 / w {
-            let lane = match m {
-                "pshufd" => self.lane(&b, (imm >> (2 * n)) & 3, w),
-                "shufpd" => self.lane(if n == 0 { &a } else { &b }, (imm >> n) & 1, w),
-                "punpckldq" => self.lane(if n % 2 == 0 { &a } else { &b }, n / 2, w),
-                _ => {
-                    let x = self.lane(&a, n, w);
-                    let y = self.lane(&b, n, w);
-                    if matches!(m, "paddq" | "psubq") {
-                        let op = if m == "paddq" { "add" } else { "sub" };
-                        self.calc(format!("{op} i64 {x}, {y}"))
-                    } else {
-                        let eq = self.calc(format!("icmp eq i32 {x}, {y}"));
-                        self.calc(format!("sext i1 {eq} to i32"))
-                    }
-                }
-            };
-            let v = self.calc(format!("zext i{w} {lane} to i128"));
-            let v = self.calc(format!("shl i128 {v}, {}", n * w));
-            result = self.calc(format!("or i128 {result}, {v}"));
-        }
-        self.write(dst, &result, 128, i)
-    }
-
     fn st(&mut self, k: usize) -> String {
         self.calc(format!("load x86_fp80, ptr %st{k}"))
     }
     fn put_st(&mut self, k: usize, v: &str) {
         self.emit(format!("store x86_fp80 {v}, ptr %st{k}"));
+    }
+
+    fn push_st(&mut self, v: &str) {
+        for k in (1..8).rev() {
+            let x = self.st(k - 1);
+            self.put_st(k, &x);
+        }
+        self.put_st(0, v);
+    }
+    fn pop_st(&mut self) {
+        for k in 0..7 {
+            let x = self.st(k + 1);
+            self.put_st(k, &x);
+        }
+        self.put_st(7, "undef");
+    }
+
+    /// A pure function of the x87 (or C library) that has no operation in LLVM.
+    fn x87_call(&mut self, name: &str, ret: &str, args: &[&str]) -> String {
+        self.decls.entry(name.into()).or_insert_with(|| {
+            format!(
+                "declare {ret} @{name}({}) memory(none) nounwind willreturn",
+                vec!["x86_fp80"; args.len()].join(", ")
+            )
+        });
+        let args: Vec<String> = args.iter().map(|a| format!("x86_fp80 {a}")).collect();
+        self.calc(format!("call {ret} @{name}({})", args.join(", ")))
+    }
+    /// `llvm.<f>.f80`
+    fn x87_function(&mut self, f: &str, x: &str) -> String {
+        let name = format!("llvm.{f}.f80");
+        self.decls
+            .entry(name.clone())
+            .or_insert_with(|| format!("declare x86_fp80 @{name}(x86_fp80)"));
+        self.calc(format!("call x86_fp80 @{name}(x86_fp80 {x})"))
     }
 
     // Logical slots survive block boundaries and become SSA values after mem2reg.
@@ -1155,7 +1123,10 @@ impl Lifter<'_> {
         let read = |lf: &mut Self| -> Option<String> {
             if let Some(op) = &mem {
                 let w = width_of(op);
-                let v = lf.read(op, w, i)?;
+                let v = match lf.constant(op, w, i) {
+                    Some(c) => c,
+                    None => lf.read(op, w, i)?,
+                };
                 if m == "fild" {
                     return Some(lf.calc(format!("sitofp i{w} {v} to x86_fp80")));
                 }
@@ -1176,17 +1147,19 @@ impl Lifter<'_> {
             }
         };
         match m {
-            "fld" | "fild" | "fld1" | "fldz" => {
+            "fld" | "fild" | "fld1" | "fldz" | "fldpi" | "fldl2e" | "fldl2t" | "fldlg2"
+            | "fldln2" => {
                 let v = match m {
                     "fld1" => "0xK3FFF8000000000000000".into(),
                     "fldz" => "0xK00000000000000000000".into(),
+                    "fldpi" => "0xK4000C90FDAA22168C235".into(),
+                    "fldl2e" => "0xK3FFFB8AA3B295C17F0BC".into(),
+                    "fldl2t" => "0xK4000D49A784BCD1B8AFE".into(),
+                    "fldlg2" => "0xK3FFD9A209A84FBCFF799".into(),
+                    "fldln2" => "0xK3FFEB17217F7D1CF79AC".into(),
                     _ => read(self)?,
                 };
-                for k in (1..8).rev() {
-                    let x = self.st(k - 1);
-                    self.put_st(k, &x);
-                }
-                self.put_st(0, &v);
+                self.push_st(&v);
             }
             "fst" | "fstp" => {
                 let x = self.st(0);
@@ -1241,6 +1214,145 @@ impl Lifter<'_> {
                 let y = self.calc(format!("fneg x86_fp80 {x}"));
                 self.put_st(0, &y);
             }
+            "fabs" | "fsqrt" | "frndint" | "fsin" | "fcos" => {
+                let x = self.st(0);
+                let y = self.x87_function(
+                    match m {
+                        "frndint" => "rint",
+                        "fabs" => "fabs",
+                        _ => &m[1..],
+                    },
+                    &x,
+                );
+                self.put_st(0, &y);
+                if matches!(m, "fsin" | "fcos") {
+                    // C2 clear: the operand was in range
+                    self.emit("store i16 0, ptr %fpsw");
+                }
+            }
+            "fsincos" | "fptan" => {
+                let x = self.st(0);
+                let (y, pushed) = if m == "fptan" {
+                    let y = self.x87_call("tanl", "x86_fp80", &[&x]);
+                    (y, "0xK3FFF8000000000000000".to_string())
+                } else {
+                    (self.x87_function("sin", &x), self.x87_function("cos", &x))
+                };
+                self.put_st(0, &y);
+                self.push_st(&pushed);
+                self.emit("store i16 0, ptr %fpsw");
+            }
+            "fpatan" | "fyl2x" | "fyl2xp1" => {
+                let (x, y) = (self.st(0), self.st(1));
+                let v = if m == "fpatan" {
+                    self.x87_call("atan2l", "x86_fp80", &[&y, &x])
+                } else {
+                    let x = if m == "fyl2x" {
+                        x
+                    } else {
+                        self.calc(format!("fadd x86_fp80 {x}, 0xK3FFF8000000000000000"))
+                    };
+                    let l = self.x87_function("log2", &x);
+                    self.calc(format!("fmul x86_fp80 {y}, {l}"))
+                };
+                self.pop_st();
+                self.put_st(0, &v);
+            }
+            "f2xm1" => {
+                let x = self.st(0);
+                let v = self.x87_function("exp2", &x);
+                let v = self.calc(format!("fsub x86_fp80 {v}, 0xK3FFF8000000000000000"));
+                self.put_st(0, &v);
+            }
+            "fscale" => {
+                let (x, y) = (self.st(0), self.st(1));
+                let n = self.x87_function("trunc", &y);
+                let p = self.x87_function("exp2", &n);
+                let v = self.calc(format!("fmul x86_fp80 {x}, {p}"));
+                self.put_st(0, &v);
+            }
+            "fprem" | "fprem1" => {
+                let (x, y) = (self.st(0), self.st(1));
+                let v = if m == "fprem" {
+                    self.calc(format!("frem x86_fp80 {x}, {y}"))
+                } else {
+                    self.x87_call("remainderl", "x86_fp80", &[&x, &y])
+                };
+                // C2 clear: the reduction is complete; the others have bits of the quotient
+                let q = self.x87_call("__x87_quotient_bits", "i16", &[&x, &y]);
+                let q = self.calc(format!("and i16 {q}, 17152"));
+                self.emit(format!("store i16 {q}, ptr %fpsw"));
+                self.put_st(0, &v);
+            }
+            "fcmovb" | "fcmove" | "fcmovbe" | "fcmovu" | "fcmovnb" | "fcmovne" | "fcmovnbe"
+            | "fcmovnu" => {
+                let c = self.cond(match &m[5..] {
+                    "u" => "p",
+                    "nu" => "np",
+                    cc => cc,
+                });
+                let (x, y) = (self.st(0), self.st(index(last?)?));
+                let v = self.calc(format!("select i1 {c}, x86_fp80 {y}, x86_fp80 {x}"));
+                self.put_st(0, &v);
+            }
+            // comparisons that leave their result in the status word: C0 = below, C2 =
+            // unordered, C3 = equal
+            "fcom" | "fcomp" | "fcompp" | "fucom" | "fucomp" | "fucompp" | "ftst" | "ficom"
+            | "ficomp" => {
+                let x = self.st(0);
+                let y = match m {
+                    "ftst" => "0xK00000000000000000000".into(),
+                    "ficom" | "ficomp" => {
+                        let op = mem.as_ref()?;
+                        let w = width_of(op);
+                        let v = self.read(op, w, i)?;
+                        self.calc(format!("sitofp i{w} {v} to x86_fp80"))
+                    }
+                    _ if last.is_none() => self.st(1),
+                    _ => read(self)?,
+                };
+                let mut word = String::from("0");
+                for (pred, bit) in [("ult", 0x100), ("uno", 0x400), ("ueq", 0x4000)] {
+                    let c = self.calc(format!("fcmp {pred} x86_fp80 {x}, {y}"));
+                    let c = self.calc(format!("select i1 {c}, i16 {bit}, i16 0"));
+                    word = self.calc(format!("or i16 {word}, {c}"));
+                }
+                self.emit(format!("store i16 {word}, ptr %fpsw"));
+                if m.ends_with("pp") {
+                    self.pop_st();
+                }
+            }
+            "fxam" => {
+                let x = self.st(0);
+                let v = self.x87_call("__x87_fxam", "i16", &[&x]);
+                self.emit(format!("store i16 {v}, ptr %fpsw"));
+            }
+            "fnstsw" | "fstsw" => {
+                let compares = |i: &Insn| {
+                    [
+                        "fcom", "fucom", "ficom", "ftst", "fxam", "fprem", "fsin", "fcos", "fptan",
+                    ]
+                    .iter()
+                    .any(|p| i.mnemonic.starts_with(p))
+                        && !i.mnemonic.ends_with('i')
+                };
+                let f = self.f;
+                let v = if f.blocks.iter().flat_map(|b| &b.insns).any(compares) {
+                    self.calc("load i16, ptr %fpsw")
+                } else {
+                    // the exceptions raised so far, which are not modelled
+                    self.decls
+                        .entry("__x87_status".into())
+                        .or_insert_with(|| "declare i16 @__x87_status()".into());
+                    self.calc("call i16 @__x87_status()")
+                };
+                self.write(&parse(last?)?, &v, 16, i)?;
+            }
+            "fnclex" | "fclex" | "fnop" | "ffree" | "fwait" => return Some(()),
+            "fninit" | "finit" => {
+                self.emit("store i16 895, ptr %fpcw");
+                self.emit("store i16 0, ptr %fpsw");
+            }
             // the control word: its rounding control decides how `fistp` converts
             "fnstcw" | "fstcw" => {
                 let v = self.calc("load i16, ptr %fpcw");
@@ -1285,11 +1397,7 @@ impl Lifter<'_> {
             _ => return None,
         }
         if m.ends_with('p') || matches!(m, "fcompi" | "fucompi") {
-            for k in 0..7 {
-                let x = self.st(k + 1);
-                self.put_st(k, &x);
-            }
-            self.put_st(7, "undef");
+            self.pop_st();
         }
         Some(())
     }
@@ -1350,9 +1458,6 @@ impl Lifter<'_> {
             })());
         }
         match base {
-            "punpckldq" | "pshufd" | "paddq" | "psubq" | "pcmpeqd" | "psrldq" | "shufpd" => {
-                Some(self.packed(base, ops, i))
-            }
             "comiss" | "comisd" | "ucomiss" | "ucomisd" => Some((|| {
                 if ops.len() != 2 || !is_xmm(&ops[0]) {
                     return None;
@@ -1380,37 +1485,6 @@ impl Lifter<'_> {
                 let f = self.calc(format!("sitofp i{iw} {v} to {fty}"));
                 let f = self.calc(format!("bitcast {fty} {f} to i{bits}"));
                 self.put_scalar(&ops[0], &upper, &f, bits, i)
-            })()),
-            // packed int32 -> float / double: `cvtdq2ps xmm0, xmm0` after `movd xmm0, ecx`
-            "cvtdq2ps" | "cvtdq2pd" => Some((|| {
-                if vex || ops.len() != 2 || !is_xmm(&ops[0]) {
-                    return None;
-                }
-                let (lanes, w, to) = if base == "cvtdq2ps" {
-                    (4, 32, "float")
-                } else {
-                    (2, 64, "double")
-                };
-                let src = if is_xmm(&ops[1]) {
-                    self.read(&ops[1], 128, i)?
-                } else {
-                    let v = self.read(&ops[1], 32 * lanes, i)?;
-                    if lanes == 4 {
-                        v
-                    } else {
-                        self.calc(format!("zext i64 {v} to i128"))
-                    }
-                };
-                let mut result = String::from("0");
-                for n in 0..lanes {
-                    let x = self.lane(&src, n, 32);
-                    let f = self.calc(format!("sitofp i32 {x} to {to}"));
-                    let f = self.calc(format!("bitcast {to} {f} to i{w}"));
-                    let v = self.calc(format!("zext i{w} {f} to i128"));
-                    let v = self.calc(format!("shl i128 {v}, {}", n * w));
-                    result = self.calc(format!("or i128 {result}, {v}"));
-                }
-                self.write(&ops[0], &result, 128, i)
             })()),
             // Assume the default MXCSR rounding mode for non-truncating conversions.
             "cvtss2si" | "cvtsd2si" | "cvttss2si" | "cvttsd2si" => Some((|| {
@@ -1455,58 +1529,55 @@ impl Lifter<'_> {
                 self.put_scalar(&ops[0], &upper, &r, to.0, i)
             })()),
             // 64-bit halves
-            "punpcklqdq" | "punpckhqdq" | "movhlps" | "movlhps" | "movhps" | "movlps"
-            | "movhpd" | "movlpd" => Some((|| {
-                if vex || ops.len() != 2 {
-                    return None;
-                }
-                let half = |lf: &mut Self, v: &str, hi: bool| {
-                    let s = if hi {
-                        lf.calc(format!("lshr i128 {v}, 64"))
+            "movhlps" | "movlhps" | "movhps" | "movlps" | "movhpd" | "movlpd" if !vex => {
+                Some((|| {
+                    if ops.len() != 2 {
+                        return None;
+                    }
+                    let half = |lf: &mut Self, v: &str, hi: bool| {
+                        let s = if hi {
+                            lf.calc(format!("lshr i128 {v}, 64"))
+                        } else {
+                            v.to_string()
+                        };
+                        lf.calc(format!("and i128 {s}, {}", u64::MAX))
+                    };
+                    if is_xmm(&ops[0]) {
+                        let d = self.read(&ops[0], 128, i)?;
+                        let (s64, into_high, from_high) = match base {
+                            "movlhps" => (self.read(&ops[1], 128, i)?, true, false),
+                            "movhlps" => (self.read(&ops[1], 128, i)?, false, true),
+                            "movhps" | "movhpd" => (self.read(&ops[1], 64, i)?, true, false),
+                            _ => (self.read(&ops[1], 64, i)?, false, false),
+                        };
+                        // movhps / movlps move 64 bits from memory; the others take a whole register or 128 bits
+                        let mem = matches!(base, "movhps" | "movhpd" | "movlps" | "movlpd");
+                        let s = if mem {
+                            self.calc(format!("zext i64 {s64} to i128"))
+                        } else {
+                            half(self, &s64, from_high)
+                        };
+                        let (keep, put) = if into_high {
+                            (
+                                half(self, &d, false),
+                                self.calc(format!("shl i128 {s}, 64")),
+                            )
+                        } else {
+                            let hi = self.calc(format!("lshr i128 {d}, 64"));
+                            (self.calc(format!("shl i128 {hi}, 64")), s)
+                        };
+                        let r = self.calc(format!("or i128 {keep}, {put}"));
+                        self.write(&ops[0], &r, 128, i)
                     } else {
-                        v.to_string()
-                    };
-                    lf.calc(format!("and i128 {s}, {}", u64::MAX))
-                };
-                if is_xmm(&ops[0]) {
-                    let d = self.read(&ops[0], 128, i)?;
-                    let (s64, into_high, from_high) = match base {
-                        "punpcklqdq" | "movlhps" => (self.read(&ops[1], 128, i)?, true, false),
-                        "punpckhqdq" => (self.read(&ops[1], 128, i)?, true, true),
-                        "movhlps" => (self.read(&ops[1], 128, i)?, false, true),
-                        "movhps" | "movhpd" => (self.read(&ops[1], 64, i)?, true, false),
-                        _ => (self.read(&ops[1], 64, i)?, false, false),
-                    };
-                    // movhps / movlps move 64 bits from memory; the others take a whole register or 128 bits
-                    let mem = matches!(base, "movhps" | "movhpd" | "movlps" | "movlpd");
-                    let s = if mem {
-                        self.calc(format!("zext i64 {s64} to i128"))
-                    } else {
-                        half(self, &s64, from_high)
-                    };
-                    // punpckhqdq keeps the high half of the destination as the low half
-                    let (keep, put) = if base == "punpckhqdq" {
-                        (half(self, &d, true), self.calc(format!("shl i128 {s}, 64")))
-                    } else if into_high {
-                        (
-                            half(self, &d, false),
-                            self.calc(format!("shl i128 {s}, 64")),
-                        )
-                    } else {
-                        let hi = self.calc(format!("lshr i128 {d}, 64"));
-                        (self.calc(format!("shl i128 {hi}, 64")), s)
-                    };
-                    let r = self.calc(format!("or i128 {keep}, {put}"));
-                    self.write(&ops[0], &r, 128, i)
-                } else {
-                    // movhps / movlps to memory
-                    let s = self.read(&ops[1], 128, i)?;
-                    let hi = matches!(base, "movhps" | "movhpd");
-                    let v = half(self, &s, hi);
-                    let v = self.calc(format!("trunc i128 {v} to i64"));
-                    self.write(&ops[0], &v, 64, i)
-                }
-            })()),
+                        // movhps / movlps to memory
+                        let s = self.read(&ops[1], 128, i)?;
+                        let hi = matches!(base, "movhps" | "movhpd");
+                        let v = half(self, &s, hi);
+                        let v = self.calc(format!("trunc i128 {v} to i64"));
+                        self.write(&ops[0], &v, 64, i)
+                    }
+                })())
+            }
             _ => None,
         }
     }
@@ -1927,6 +1998,12 @@ impl Lifter<'_> {
         };
         self.emit(format!("store i1 {zf}, ptr %zf"));
         self.emit(format!("store i1 {sf}, ptr %sf"));
+        if self.uses_parity
+            && let Flags::Sub { ty, r, .. } | Flags::Logic { ty, r } | Flags::Result { ty, r } = &fl
+        {
+            let pf = self.parity(ty, r);
+            self.emit(format!("store i1 {pf}, ptr %pf"));
+        }
         if let Some(cf) = cf {
             self.emit(format!("store i1 {cf}, ptr %cf"));
         }
@@ -1934,6 +2011,154 @@ impl Lifter<'_> {
             self.emit(format!("store i1 {of}, ptr %of"));
         }
         self.flags = Some(fl);
+    }
+
+    /// `lock add [m], v` and the like: a read-modify-write of memory that other threads see as one.
+    fn locked(&mut self, m: &str, ops: &[Operand], w: u32, i: &Insn) -> Option<()> {
+        let Some(Operand::Mem(mem)) = ops.first() else {
+            return None;
+        };
+        if matches!(m, "xadd" | "cmpxchg" | "cmpxchg8b" | "cmpxchg16b") {
+            return self.exchange(m, ops, w, i);
+        }
+        let t = ty(w);
+        let bit = matches!(m, "bts" | "btr" | "btc");
+        let v = match (m, ops.get(1)) {
+            ("inc", _) => "1".into(),
+            ("dec" | "not", _) => "-1".into(),
+            // with a register, the bit number reaches past the operand
+            (_, Some(Operand::Imm(n))) if bit => (n & i64::from(w - 1)).to_string(),
+            (_, Some(o)) if !bit => self.read(o, w, i)?,
+            _ => return None,
+        };
+        let operand = match m {
+            "bts" | "btc" => self.calc(format!("shl {t} 1, {v}")),
+            "btr" => {
+                let b = self.calc(format!("shl {t} 1, {v}"));
+                self.calc(format!("xor {t} {b}, -1"))
+            }
+            _ => v.clone(),
+        };
+        let op = match m {
+            "add" | "inc" | "dec" => "add",
+            "sub" => "sub",
+            "and" | "btr" => "and",
+            "or" | "bts" => "or",
+            "xor" | "not" | "btc" => "xor",
+            _ => return None,
+        };
+        let p = self.address(mem, i)?;
+        let old = self.calc(format!("atomicrmw {op} ptr {p}, {t} {operand} seq_cst"));
+        if bit {
+            let c = self.calc(format!("lshr {t} {old}, {v}"));
+            let c = self.calc(format!("trunc {t} {c} to i1"));
+            self.emit(format!("store i1 {c}, ptr %cf"));
+            self.flags = None;
+            return Some(());
+        }
+        if m == "not" {
+            return Some(());
+        }
+        let r = self.calc(format!("{op} {t} {old}, {operand}"));
+        match m {
+            "add" => self.set_x86_add_flags(t, &old, &operand, r, None),
+            "sub" => self.set_flags(Flags::Sub {
+                ty: t,
+                a: old,
+                b: operand,
+                r,
+            }),
+            "inc" | "dec" => self.set_flags(Flags::Result { ty: t, r }),
+            _ => self.set_flags(Flags::Logic { ty: t, r }),
+        }
+        Some(())
+    }
+
+    /// `xadd`, `cmpxchg` and its double-width forms, `lock`ed or not.
+    fn exchange(&mut self, m: &str, ops: &[Operand], w: u32, i: &Insn) -> Option<()> {
+        let half = |id, bits| Reg { id, bits, shift: 0 };
+        if m == "xadd" {
+            let t = ty(w);
+            let v = self.read(&ops[1], w, i)?;
+            let old = if let Operand::Mem(mem) = &ops[0] {
+                let p = self.address(mem, i)?;
+                self.calc(format!("atomicrmw add ptr {p}, {t} {v} seq_cst"))
+            } else {
+                self.read(&ops[0], w, i)?
+            };
+            let r = self.calc(format!("add {t} {old}, {v}"));
+            self.write(&ops[1], &old, w, i)?;
+            if matches!(ops[0], Operand::Reg(_)) {
+                self.write(&ops[0], &r, w, i)?;
+            }
+            self.set_x86_add_flags(t, &old, &v, r, None);
+            return Some(());
+        }
+        let double = match m {
+            "cmpxchg8b" => 32,
+            "cmpxchg16b" => 64,
+            _ => 0,
+        };
+        let bits = if double > 0 { double * 2 } else { w };
+        let t = ty(bits);
+        // rdx:rax and rcx:rbx for the double-width forms
+        let pair = |lf: &mut Self, hi: usize, lo: usize| {
+            let h = lf.read_reg(half(hi, double));
+            let l = lf.read_reg(half(lo, double));
+            let h = lf.calc(format!("zext i{double} {h} to {t}"));
+            let l = lf.calc(format!("zext i{double} {l} to {t}"));
+            let h = lf.calc(format!("shl {t} {h}, {double}"));
+            lf.calc(format!("or {t} {h}, {l}"))
+        };
+        let (expected, new) = if double > 0 {
+            (pair(self, 2, 0), pair(self, 1, 3))
+        } else {
+            let e = self.read_reg(half(0, w));
+            (e, self.read(&ops[1], w, i)?)
+        };
+        let (old, done) = if let Operand::Mem(mem) = &ops[0] {
+            let p = self.address(mem, i)?;
+            let r = self.calc(format!(
+                "cmpxchg ptr {p}, {t} {expected}, {t} {new} seq_cst seq_cst"
+            ));
+            (
+                self.calc(format!("extractvalue {{ {t}, i1 }} {r}, 0")),
+                self.calc(format!("extractvalue {{ {t}, i1 }} {r}, 1")),
+            )
+        } else {
+            let old = self.read(&ops[0], w, i)?;
+            let done = self.calc(format!("icmp eq {t} {old}, {expected}"));
+            let v = self.calc(format!("select i1 {done}, {t} {new}, {t} {old}"));
+            self.write(&ops[0], &v, w, i)?;
+            (old, done)
+        };
+        if double > 0 {
+            let lo = self.calc(format!("trunc {t} {old} to i{double}"));
+            let hi = self.calc(format!("lshr {t} {old}, {double}"));
+            let hi = self.calc(format!("trunc {t} {hi} to i{double}"));
+            self.write_reg(half(0, double), &lo);
+            self.write_reg(half(2, double), &hi);
+        } else {
+            self.write_reg(half(0, w), &old);
+        }
+        self.emit(format!("store i1 {done}, ptr %zf"));
+        self.flags = None;
+        Some(())
+    }
+
+    /// The parity flag of the last result: an even number of ones in its low byte.
+    fn parity(&mut self, ty: &str, r: &str) -> String {
+        let low = if ty == "i8" {
+            r.to_string()
+        } else {
+            self.calc(format!("trunc {ty} {r} to i8"))
+        };
+        self.decls
+            .entry("llvm.ctpop.i8".into())
+            .or_insert_with(|| "declare i8 @llvm.ctpop.i8(i8)".into());
+        let n = self.calc(format!("call i8 @llvm.ctpop.i8(i8 {low})"));
+        let odd = self.calc(format!("trunc i8 {n} to i1"));
+        self.calc(format!("xor i1 {odd}, true"))
     }
 
     /// i1 value of a condition code (`e`, `ne`, `g`, `ae`, ...).
@@ -2017,9 +2242,8 @@ impl Lifter<'_> {
                         let le = self.calc(format!("or i1 {l}, {z}"));
                         self.calc(format!("xor i1 {le}, true"))
                     }
-                    // only a floating-point comparison sets the parity flag (unordered)
-                    "p" if matches!(self.flags, Some(Flags::Comis)) => ld(self, "pf"),
-                    _ => self.calc("freeze i1 poison"), // parity
+                    "p" => ld(self, "pf"),
+                    _ => self.calc("freeze i1 poison"),
                 }
             }
         };
@@ -2347,16 +2571,20 @@ impl Lifter<'_> {
         noreturn: bool,
     ) -> Option<bool> {
         let t = ty(w);
+        if let Some(op) = m.strip_prefix("lock ") {
+            return self.locked(op, ops, w, i).map(|()| false);
+        }
         if let Some((rep, base)) = string_op(m, ops) {
             self.string_op(rep, base);
             return Some(false);
         }
-        if let Some(done) = self.sse(m, ops, i) {
+        if let Some(done) = self.sse(m, ops, i).or_else(|| self.packed(m, ops, i)) {
             done?;
             return Some(false);
         }
         match m {
-            "nop" | "endbr64" | "endbr32" | "pause" | "prefetcht0" | "prefetchnta" => {}
+            "nop" | "endbr64" | "endbr32" | "pause" | "prefetcht0" | "prefetcht1"
+            | "prefetcht2" | "prefetchnta" | "prefetchw" | "wait" | "emms" | "vzeroupper" => {}
             "hlt" | "ud2" | "int3" => {
                 self.emit("unreachable");
                 return Some(true);
@@ -2456,8 +2684,23 @@ impl Lifter<'_> {
                     _ => self.calc(format!("xor {t} {a}, -1")),
                 };
                 self.write(&ops[0], &r, w, i)?;
-                if m != "not" {
-                    self.set_flags(Flags::Result { ty: t, r });
+                match m {
+                    "not" => {}
+                    // carry: the operand was not 0 (`neg eax; sbb eax, eax`)
+                    "neg" => self.set_flags(Flags::Sub {
+                        ty: t,
+                        a: "0".into(),
+                        b: a,
+                        r,
+                    }),
+                    // the carry flag stays as it was
+                    _ => {
+                        let edge = -(1i128 << (w - 1));
+                        let edge = if m == "inc" { edge } else { -(edge + 1) };
+                        let of = self.calc(format!("icmp eq {t} {r}, {edge}"));
+                        self.set_flags(Flags::Result { ty: t, r });
+                        self.emit(format!("store i1 {of}, ptr %of"));
+                    }
                 }
             }
             "imul" if ops.len() >= 2 => {
@@ -2467,8 +2710,17 @@ impl Lifter<'_> {
                     (self.read(&ops[0], w, i)?, self.read(&ops[1], w, i)?)
                 };
                 let r = self.calc(format!("mul {t} {a}, {b}"));
+                // carry and overflow: the full product does not fit
+                let wide = ty(w * 2);
+                let x = self.calc(format!("sext {t} {a} to {wide}"));
+                let y = self.calc(format!("sext {t} {b} to {wide}"));
+                let full = self.calc(format!("mul {wide} {x}, {y}"));
+                let kept = self.calc(format!("sext {t} {r} to {wide}"));
+                let lost = self.calc(format!("icmp ne {wide} {full}, {kept}"));
                 self.write(&ops[0], &r, w, i)?;
                 self.set_flags(Flags::Result { ty: t, r });
+                self.emit(format!("store i1 {lost}, ptr %cf"));
+                self.emit(format!("store i1 {lost}, ptr %of"));
             }
             "shl" | "sal" | "shr" | "sar" => {
                 let a = self.read(&ops[0], w, i)?;
@@ -2493,7 +2745,18 @@ impl Lifter<'_> {
                 };
                 let r = self.calc(format!("{op} {t} {a}, {n}"));
                 self.write(&ops[0], &r, w, i)?;
-                self.set_flags(Flags::Result { ty: t, r });
+                // the last bit shifted out, where the count is known
+                let out = n
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| (1..=w).contains(n))
+                    .map(|n| if op == "shl" { w - n } else { n - 1 });
+                self.set_flags(Flags::Result { ty: t.clone(), r });
+                if let Some(bit) = out {
+                    let c = self.calc(format!("lshr {t} {a}, {bit}"));
+                    let c = self.calc(format!("trunc {t} {c} to i1"));
+                    self.emit(format!("store i1 {c}, ptr %cf"));
+                }
             }
             "cdqe" => {
                 let v = self.read_reg(Reg {
@@ -2714,31 +2977,6 @@ impl Lifter<'_> {
                 let v = self.read(&ops[1], 128, i)?;
                 self.write(&ops[0], &v, 128, i)?;
             }
-            "pxor" | "xorps" | "xorpd" | "por" | "orps" | "orpd" | "pand" | "andps" | "andpd"
-            | "vpxor" | "vxorps" | "vxorpd" | "vpor" | "vpand" | "vpxorq" | "vpxord"
-                if ops.iter().all(|o| width_of(o) == 128) =>
-            {
-                let (d, a, b) = if ops.len() == 3 {
-                    (&ops[0], &ops[1], &ops[2])
-                } else {
-                    (&ops[0], &ops[0], &ops[1])
-                };
-                let op = if m.contains("xor") {
-                    "xor"
-                } else if m.contains("or") {
-                    "or"
-                } else {
-                    "and"
-                };
-                let v = if op == "xor" && a == b {
-                    "0".to_string()
-                } else {
-                    let x = self.read(a, 128, i)?;
-                    let y = self.read(b, 128, i)?;
-                    self.calc(format!("{op} i128 {x}, {y}"))
-                };
-                self.write(d, &v, 128, i)?;
-            }
             "movd" | "movq" | "vmovd" | "vmovq" | "movsd" | "movss" | "vmovsd" | "vmovss"
                 if ops.len() == 2 =>
             {
@@ -2821,6 +3059,18 @@ impl Lifter<'_> {
             "xchg" => {
                 if ops[0] == ops[1] {
                     return Some(false);
+                }
+                // with memory it is atomic, with or without `lock`
+                for (mem, reg) in [(0, 1), (1, 0)] {
+                    if let Operand::Mem(x) = &ops[mem] {
+                        let w = width_of(&ops[reg]);
+                        let v = self.read(&ops[reg], w, i)?;
+                        let p = self.address(x, i)?;
+                        let old =
+                            self.calc(format!("atomicrmw xchg ptr {p}, {} {v} seq_cst", ty(w)));
+                        self.write(&ops[reg], &old, w, i)?;
+                        return Some(false);
+                    }
                 }
                 let a = self.read(&ops[0], w, i)?;
                 let b = self.read(&ops[1], w, i)?;
@@ -3000,6 +3250,17 @@ impl Lifter<'_> {
                 };
                 self.write_reg(ax, &q);
                 self.write_reg(dx, &r);
+                if m.ends_with("mul") {
+                    // carry and overflow: the high half says more than the sign of the low one
+                    let fits = if signed {
+                        self.calc(format!("ashr {t} {q}, {}", w - 1))
+                    } else {
+                        "0".into()
+                    };
+                    let lost = self.calc(format!("icmp ne {t} {r}, {fits}"));
+                    self.emit(format!("store i1 {lost}, ptr %cf"));
+                    self.emit(format!("store i1 {lost}, ptr %of"));
+                }
                 self.flags = None;
             }
             "adc" => {
@@ -3010,14 +3271,122 @@ impl Lifter<'_> {
                 self.set_x86_add_flags(t, &a, &b, r, Some(&carry));
             }
             "sbb" => {
-                let a = self.read(&ops[0], w, i)?;
-                let b = self.read(&ops[1], w, i)?;
-                let c = self.calc("load i1, ptr %cf");
-                let c = self.calc(format!("zext i1 {c} to {t}"));
-                let r = self.calc(format!("sub {t} {a}, {b}"));
-                let r = self.calc(format!("sub {t} {r}, {c}"));
+                let same = ops[0] == ops[1];
+                let (a, b) = if same {
+                    // `sbb eax, eax` depends on the carry only
+                    ("0".to_string(), "0".to_string())
+                } else {
+                    (self.read(&ops[0], w, i)?, self.read(&ops[1], w, i)?)
+                };
+                let carry = self.calc("load i1, ptr %cf");
+                let c = self.calc(format!("zext i1 {carry} to {t}"));
+                let d = self.calc(format!("sub {t} {a}, {b}"));
+                let r = self.calc(format!("sub {t} {d}, {c}"));
+                self.write(&ops[0], &r, w, i)?;
+                let below = self.calc(format!("icmp ult {t} {a}, {b}"));
+                let equal = self.calc(format!("icmp eq {t} {a}, {b}"));
+                let borrow = self.calc(format!("and i1 {equal}, {carry}"));
+                let cf = self.calc(format!("or i1 {below}, {borrow}"));
+                let x1 = self.calc(format!("xor {t} {a}, {b}"));
+                let x2 = self.calc(format!("xor {t} {a}, {r}"));
+                let x = self.calc(format!("and {t} {x1}, {x2}"));
+                let of = self.calc(format!("icmp slt {t} {x}, 0"));
+                self.set_flags(Flags::Result { ty: t, r });
+                self.emit(format!("store i1 {cf}, ptr %cf"));
+                self.emit(format!("store i1 {of}, ptr %of"));
+            }
+            "lfence" | "sfence" | "mfence" => self.emit("fence seq_cst"),
+            "andn" => {
+                let a = self.read(&ops[1], w, i)?;
+                let b = self.read(&ops[2], w, i)?;
+                let a = self.calc(format!("xor {t} {a}, -1"));
+                let r = self.calc(format!("and {t} {a}, {b}"));
+                self.write(&ops[0], &r, w, i)?;
+                self.set_flags(Flags::Logic { ty: t, r });
+            }
+            "blsr" | "blsi" | "blsmsk" => {
+                let a = self.read(&ops[1], w, i)?;
+                let r = if m == "blsi" {
+                    let n = self.calc(format!("sub {t} 0, {a}"));
+                    self.calc(format!("and {t} {a}, {n}"))
+                } else {
+                    let n = self.calc(format!("add {t} {a}, -1"));
+                    let op = if m == "blsr" { "and" } else { "xor" };
+                    self.calc(format!("{op} {t} {a}, {n}"))
+                };
+                let zero = self.calc(format!("icmp eq {t} {a}, 0"));
                 self.write(&ops[0], &r, w, i)?;
                 self.set_flags(Flags::Result { ty: t, r });
+                let cf = if m == "blsi" {
+                    self.calc(format!("xor i1 {zero}, true"))
+                } else {
+                    zero
+                };
+                self.emit(format!("store i1 {cf}, ptr %cf"));
+                self.emit("store i1 false, ptr %of");
+            }
+            "bzhi" => {
+                // the bits below the index in the low byte of the last operand
+                let a = self.read(&ops[1], w, i)?;
+                let n = self.read(&ops[2], w, i)?;
+                let n = self.calc(format!("and {t} {n}, 255"));
+                let all = self.calc(format!("icmp uge {t} {n}, {w}"));
+                let low = self.calc(format!("and {t} {n}, {}", w - 1));
+                let bit = self.calc(format!("shl {t} 1, {low}"));
+                let mask = self.calc(format!("add {t} {bit}, -1"));
+                let cut = self.calc(format!("and {t} {a}, {mask}"));
+                let r = self.calc(format!("select i1 {all}, {t} {a}, {t} {cut}"));
+                self.write(&ops[0], &r, w, i)?;
+                self.set_flags(Flags::Result { ty: t, r });
+                self.emit(format!("store i1 {all}, ptr %cf"));
+                self.emit("store i1 false, ptr %of");
+            }
+            "shlx" | "shrx" | "sarx" | "rorx" => {
+                let a = self.read(&ops[1], w, i)?;
+                let n = match &ops[2] {
+                    Operand::Imm(v) => (v & i64::from(w - 1)).to_string(),
+                    o => {
+                        let n = self.read(o, w, i)?;
+                        self.calc(format!("and {t} {n}, {}", w - 1))
+                    }
+                };
+                let r = if m == "rorx" {
+                    self.decls
+                        .entry(format!("llvm.fshr.{t}"))
+                        .or_insert_with(|| format!("declare {t} @llvm.fshr.{t}({t}, {t}, {t})"));
+                    self.calc(format!(
+                        "call {t} @llvm.fshr.{t}({t} {a}, {t} {a}, {t} {n})"
+                    ))
+                } else {
+                    let op = match m {
+                        "shlx" => "shl",
+                        "shrx" => "lshr",
+                        _ => "ashr",
+                    };
+                    self.calc(format!("{op} {t} {a}, {n}"))
+                };
+                self.write(&ops[0], &r, w, i)?;
+            }
+            "mulx" => {
+                let d = self.read_reg(Reg {
+                    id: 2,
+                    bits: w,
+                    shift: 0,
+                });
+                let b = self.read(&ops[2], w, i)?;
+                let wide = ty(w * 2);
+                let x = self.calc(format!("zext {t} {d} to {wide}"));
+                let y = self.calc(format!("zext {t} {b} to {wide}"));
+                let p = self.calc(format!("mul {wide} {x}, {y}"));
+                let lo = self.calc(format!("trunc {wide} {p} to {t}"));
+                let hi = self.calc(format!("lshr {wide} {p}, {w}"));
+                let hi = self.calc(format!("trunc {wide} {hi} to {t}"));
+                // the high half wins where both go to one register
+                self.write(&ops[1], &lo, w, i)?;
+                self.write(&ops[0], &hi, w, i)?;
+            }
+            "xadd" | "cmpxchg" | "cmpxchg8b" | "cmpxchg16b" => {
+                return self.exchange(m, ops, w, i).map(|()| false);
             }
             _ if m.starts_with('j') && i.flow == Flow::CondJump => {
                 let c = self.cond(&m[1..]);
@@ -3146,6 +3515,14 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
             ..Stack::default()
         },
         flags: None,
+        uses_parity: f.blocks.iter().flat_map(|b| &b.insns).any(|i| {
+            let m = i.mnemonic.as_str();
+            ["p", "np", "pe", "po"].iter().any(|c| {
+                ["j", "set", "cmov"]
+                    .iter()
+                    .any(|p| m.strip_prefix(p) == Some(c))
+            })
+        }),
         unlifted: 0,
         unlifted_mn: vec![],
         extra: String::new(),
@@ -3238,6 +3615,9 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         // the control word `finit` sets: to nearest, every exception masked
         let _ = writeln!(head, "  %fpcw = alloca i16");
         let _ = writeln!(head, "  store i16 895, ptr %fpcw");
+        // the condition codes of the last comparison, for `fnstsw`
+        let _ = writeln!(head, "  %fpsw = alloca i16");
+        let _ = writeln!(head, "  store i16 0, ptr %fpsw");
     }
     for k in 0..16 {
         let _ = writeln!(head, "  %xmm{k} = alloca i128");

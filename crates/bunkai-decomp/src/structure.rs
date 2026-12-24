@@ -1183,10 +1183,66 @@ fn shifted(a: Expr, bits: u32, signed: bool) -> Expr {
     }
 }
 
+/// Does C compute `e` in 32 bits or less, whatever the width of the value it stands for?
+fn narrow(e: &Expr) -> bool {
+    match e {
+        Expr::Cast {
+            ty: Ty::Int(b) | Ty::UInt(b),
+            ..
+        } => *b <= 32,
+        Expr::Int(v) => i32::try_from(*v).is_ok(),
+        Expr::Bin(op, a, b) => match op {
+            BinOp::Add
+            | BinOp::Sub
+            | BinOp::Mul
+            | BinOp::And
+            | BinOp::Or
+            | BinOp::Xor
+            | BinOp::SDiv
+            | BinOp::UDiv
+            | BinOp::SRem
+            | BinOp::URem => narrow(a) && narrow(b),
+            BinOp::Shl | BinOp::LShr | BinOp::AShr => narrow(a),
+            _ => false,
+        },
+        Expr::Un(UnOp::Neg | UnOp::Not, a) => narrow(a),
+        _ => false,
+    }
+}
+
+/// An operand of an operation of more than 32 bits whose operands C would take for narrower
+/// ones: `(unsigned int)a * (unsigned int)b` loses the high half.
+fn widened(e: Expr, bits: u32) -> Expr {
+    Expr::Cast {
+        ty: Ty::Int(bits),
+        signed: false,
+        e: Box::new(e),
+    }
+}
+
 fn bin(op: &str, ty: &Ty, a: Expr, b: Expr) -> Expr {
     use BinOp as B;
     let bits = ty.bits();
     let boolean = *ty == Ty::Bool;
+    let integer = matches!(ty, Ty::Int(_)) && bits > 32;
+    let constant = |e: &Expr| matches!(e, Expr::Int(_));
+    let (a, b) = match op {
+        "add" | "sub" | "mul"
+            if integer && narrow(&a) && narrow(&b) && !(constant(&a) && constant(&b)) =>
+        {
+            if constant(&a) {
+                (a, widened(b, bits))
+            } else {
+                (widened(a, bits), b)
+            }
+        }
+        // (a function may return an `int`)
+        "shl" if integer && (narrow(&a) || matches!(a, Expr::Call { .. })) && !constant(&a) => {
+            (widened(a, bits), b)
+        }
+        "xor" if integer && b == Expr::Int(-1) && narrow(&a) => (widened(a, bits), b),
+        _ => (a, b),
+    };
     match op {
         "add" => match b {
             Expr::Int(v) if v < 0 => Expr::bin(B::Sub, a, Expr::Int(-v)),
@@ -1196,8 +1252,23 @@ fn bin(op: &str, ty: &Ty, a: Expr, b: Expr) -> Expr {
         "sub" => Expr::bin(B::Sub, a, b),
         "mul" => Expr::bin(B::Mul, a, b),
         "sdiv" | "fdiv" => Expr::bin(B::SDiv, a, b),
-        "srem" | "frem" => Expr::bin(B::SRem, a, b),
+        "srem" => Expr::bin(B::SRem, a, b),
+        "frem" => Expr::Call {
+            callee: Box::new(Expr::Global(
+                match ty {
+                    Ty::Other(t) if t == "float" => "fmodf",
+                    Ty::Other(t) if t == "x86_fp80" || t == "fp128" => "fmodl",
+                    _ => "fmod",
+                }
+                .into(),
+            )),
+            args: vec![a, b],
+        },
         "fadd" => Expr::bin(B::Add, a, b),
+        // `fneg` (`0.0 - x` would lose the sign of zero)
+        "fsub" if matches!(&a, Expr::Un(UnOp::Neg, z) if **z == Expr::Name("0.0".into())) => {
+            Expr::Un(UnOp::Neg, Box::new(b))
+        }
         "fsub" => Expr::bin(B::Sub, a, b),
         "fmul" => Expr::bin(B::Mul, a, b),
         "udiv" => Expr::bin(B::UDiv, as_unsigned(a, bits), as_unsigned(b, bits)),
@@ -1281,21 +1352,36 @@ fn fcmp(pred: &str, a: Expr, b: Expr) -> Expr {
     match pred {
         "oeq" | "ueq" => Expr::bin(B::Eq, a, b),
         "one" | "une" => Expr::bin(B::Ne, a, b),
-        "olt" | "ult" => Expr::bin(B::FLt, a, b),
-        "ole" | "ule" => Expr::bin(B::FLe, a, b),
-        "ogt" | "ugt" => Expr::bin(B::FGt, a, b),
-        "oge" | "uge" => Expr::bin(B::FGe, a, b),
-        "uno" => Expr::Call {
-            callee: Box::new(Expr::Global("__isnan".into())),
-            args: vec![a, b],
-        },
-        "ord" => Expr::Un(
-            UnOp::LNot,
-            Box::new(Expr::Call {
-                callee: Box::new(Expr::Global("__isnan".into())),
-                args: vec![a, b],
-            }),
-        ),
+        "olt" => Expr::bin(B::FLt, a, b),
+        "ole" => Expr::bin(B::FLe, a, b),
+        "ogt" => Expr::bin(B::FGt, a, b),
+        "oge" => Expr::bin(B::FGe, a, b),
+        // true for NaN, which `<` never is
+        "ult" | "ule" | "ugt" | "uge" => {
+            let op = match pred {
+                "ult" => B::FGe,
+                "ule" => B::FGt,
+                "ugt" => B::FLe,
+                _ => B::FLt,
+            };
+            Expr::Un(UnOp::LNot, Box::new(Expr::bin(op, a, b)))
+        }
+        "ord" => Expr::Un(UnOp::LNot, Box::new(fcmp("uno", a, b))),
+        "uno" => {
+            // one of them says nothing: `x != x`, or a comparison with a constant
+            let known = |e: &Expr| matches!(e, Expr::Name(n) if n != "NAN");
+            let (name, args) = if a == b || known(&b) {
+                ("isnan", vec![a])
+            } else if known(&a) {
+                ("isnan", vec![b])
+            } else {
+                ("isunordered", vec![a, b])
+            };
+            Expr::Call {
+                callee: Box::new(Expr::Global(name.into())),
+                args,
+            }
+        }
         "true" => Expr::Bool(true),
         "false" => Expr::Bool(false),
         _ => Expr::Raw(format!("fcmp {pred}")),
@@ -1546,6 +1632,40 @@ fn conversions(fmt: &str) -> Vec<bool> {
     out
 }
 
+/// The helpers GCC calls for atomic operations of AArch64 (`-moutline-atomics`):
+/// `__aarch64_ldadd4_acq_rel(v, p)` is `atomic_fetch_add_i32(p, v)`.
+fn outline_atomic(n: &str, args: &mut Vec<Expr>) -> Option<String> {
+    let rest = n.strip_prefix("__aarch64_")?;
+    let at = rest.find(|c: char| c.is_ascii_digit())?;
+    let (op, rest) = rest.split_at(at);
+    let (bytes, order) = rest.split_once('_')?;
+    let bits = bytes.parse::<u32>().ok().filter(|b| *b <= 8)? * 8;
+    if !matches!(order, "relax" | "acq" | "rel" | "acq_rel" | "sync") {
+        return None;
+    }
+    let op = match op {
+        "cas" => "compare_exchange",
+        "swp" => "exchange",
+        "ldadd" => "fetch_add",
+        "ldclr" => "fetch_and",
+        "ldeor" => "fetch_xor",
+        "ldset" => "fetch_or",
+        _ => return None,
+    };
+    let count = if op == "compare_exchange" { 3 } else { 2 };
+    if args.len() < count {
+        return None;
+    }
+    args.truncate(count);
+    // the address comes last
+    args.rotate_right(1);
+    if n.contains("ldclr") {
+        let v = std::mem::replace(&mut args[1], Expr::Undef);
+        args[1] = Expr::Un(UnOp::Not, Box::new(v));
+    }
+    Some(format!("atomic_{op}_i{bits}"))
+}
+
 fn intrinsic(n: &str, args: &mut Vec<Expr>) -> String {
     let rest = &n["llvm.".len()..];
     let (base, width) = rest
@@ -1563,6 +1683,7 @@ fn intrinsic(n: &str, args: &mut Vec<Expr>) -> String {
             args.truncate(1);
             rest.replace('.', "_")
         }
+        "fma" | "fmuladd" if rest.ends_with(".f32") => "fmaf".into(),
         "fma" | "fmuladd" => format!("fma{l}"),
         "fabs" => format!("fabs{l}"),
         "sqrt" => format!("sqrt{l}"),
@@ -1574,6 +1695,7 @@ fn intrinsic(n: &str, args: &mut Vec<Expr>) -> String {
         "minnum" | "minimum" => format!("fmin{l}"),
         "maxnum" | "maximum" => format!("fmax{l}"),
         "copysign" => format!("copysign{l}"),
+        "sin" | "cos" | "log2" | "exp2" | "roundeven" => format!("{base}{l}"),
         "bitreverse" => "__builtin_bitreverse".into(),
         "fshl" | "fshr" if args.len() == 3 && args[0] == args[1] => {
             args.remove(1);
@@ -1736,6 +1858,8 @@ impl<'a> S<'a> {
         } else if name == "__bunkai_syscall_second" {
             // the second result register of the system call that returned the argument
             name = "raw_syscall_second".into();
+        } else if let Some(plain) = outline_atomic(&name, &mut a) {
+            name = plain;
         } else {
             // the floating-point arguments come last, as many as the callee takes (or stand at
             // their positions)

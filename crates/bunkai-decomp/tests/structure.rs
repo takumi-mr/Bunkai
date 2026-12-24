@@ -407,7 +407,7 @@ ok:
 }
 "#);
     println!("{out}");
-    assert!(out.contains("__overflow_umul(rdi, rsi)"), "{out}");
+    assert!(out.contains("__overflow_umul_i64(rdi, rsi)"), "{out}");
     assert!(out.contains("rdi * rsi"), "{out}");
     assert!(!out.contains("extractvalue"), "{out}");
 }
