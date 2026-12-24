@@ -1,17 +1,18 @@
 //! Lowering of one function of LLVM IR to the analysis IR of `bunkai-flow` (ADR-0069).
 //!
 //! The registers of the IR become variables that hold a value. Memory becomes variables too, one
-//! for each object the function can tell apart ([`Mem`]): it holds what is in the memory. A load
-//! reads the variable of the object, and a call names the objects its arguments point at
-//! ([`MemRef`]), so that the engine sees `read(fd, buf, n)` write `buf`.
+//! for each thing an address can be made from ([`Root`]): the frame, the global data, what a
+//! parameter points at. It holds what is in the memory, by offset. A load reads a range of it, and
+//! a call names the ranges its arguments point at ([`MemRef`]), so that the engine sees
+//! `read(fd, buf, n)` write `buf`.
 
 use crate::IrContext;
-use crate::detectors::{FORMATTERS, base};
+use crate::detectors::{FORMATTERS, WRITES, base, write_len};
 use bunkai_decomp::ast::Ty;
 use bunkai_decomp::ir::{Inst, Op, Term, Value};
 use bunkai_flow::{
-    Block, BlockId, CallSite, Callee, Catalog, Const, Function, MemRef, Operand, Rvalue, ScopeId,
-    Stmt, StmtKind, Terminator, VarId,
+    Block, BlockId, CallSite, Callee, Catalog, Const, END, Function, MemRef, Operand, Rvalue,
+    START, ScopeId, Stmt, StmtKind, Terminator, VarId,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -36,6 +37,8 @@ pub(super) struct Lowered {
     pub(super) calls: Vec<(CallSite, Goes, u64)>,
     /// how many variables the function has: they are numbered from 0 in each function
     pub(super) vars: u32,
+    /// the global variables that the function uses, by where they begin
+    pub(super) globals: BTreeSet<i64>,
     /// the copies whose source the function measures (`strlen`) as well
     pub(super) measured: HashSet<u64>,
 }
@@ -44,6 +47,8 @@ pub(super) struct Lowered {
 pub(super) struct Names {
     by_name: HashMap<String, Option<u64>>,
     thunks: HashMap<String, String>,
+    /// addresses of the data that the code uses: a global begins there
+    globals: BTreeSet<i64>,
 }
 
 impl Names {
@@ -63,7 +68,18 @@ impl Names {
                 .and_modify(|a| *a = None)
                 .or_insert(Some(f.addr));
         }
-        Names { by_name, thunks }
+        let is_data = |a: &u64| prog.bin.section_at(*a).is_some_and(|s| !s.exec);
+        let globals = prog
+            .xrefs_to
+            .keys()
+            .filter(|a| is_data(a))
+            .map(|a| a.cast_signed())
+            .collect();
+        Names {
+            by_name,
+            thunks,
+            globals,
+        }
     }
 }
 
@@ -81,26 +97,16 @@ fn norm(name: &str) -> &str {
         .unwrap_or(n)
 }
 
-/// An object in memory, as one function sees it.
+/// What an address is made from. Each but [`Root::Fixed`] is a memory of its own.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum Mem {
-    /// a part of the stack frame, by the offset where it begins
-    Frame(i64),
-    Global(u64),
-    /// what a parameter points at
-    Param(u32),
-    /// what an address that the function was given points at: the register that holds it
-    At(String),
-}
-
-/// What an address is made from.
-#[derive(Debug, Clone, PartialEq)]
 enum Root {
     Frame,
     /// data that the program cannot write
     Fixed,
-    Global(u64),
+    /// the global data; the offset is the address
+    Global,
     Param(u32),
+    /// an address that nothing else is known of: the register that holds it
     Value(String),
 }
 
@@ -114,9 +120,13 @@ struct Place {
 
 impl Place {
     fn at(root: Root) -> Place {
+        Place::with(root, 0)
+    }
+
+    fn with(root: Root, offset: i64) -> Place {
         Place {
             root,
-            offset: 0,
+            offset,
             exact: true,
         }
     }
@@ -126,13 +136,13 @@ struct Lower<'a, 'c> {
     ctx: &'c IrContext<'a>,
     names: &'c Names,
     catalog: &'c Catalog,
-    /// the offsets of the frame whose address leaves the instructions that use it: they begin an
-    /// object that a callee or an index can reach
-    escaped: BTreeSet<i64>,
-    /// the offsets of the frame that are written directly
-    stored: HashSet<i64>,
+    /// where an object begins, in each memory: an address that leaves the instructions that use
+    /// it, or a slot that is written directly
+    starts: HashMap<Root, BTreeSet<i64>>,
+    /// the addresses that were stored at a place that the function names directly
+    stored: HashMap<(Root, i64), Vec<Place>>,
     vars: HashMap<String, VarId>,
-    mems: BTreeMap<Mem, VarId>,
+    mems: BTreeMap<Root, VarId>,
     next: u32,
     stmts: Vec<Stmt>,
     calls: Vec<(CallSite, Goes, u64)>,
@@ -193,6 +203,12 @@ fn format_at(name: &str) -> Option<usize> {
 }
 
 impl Lower<'_, '_> {
+    /// Where the global variable that holds `at` begins.
+    fn global(&self, at: i64) -> i64 {
+        let known = self.names.globals.range(..=at).next_back();
+        known.copied().unwrap_or(at)
+    }
+
     fn is_address(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Ptr => true,
@@ -234,7 +250,15 @@ impl Lower<'_, '_> {
                     return vec![];
                 };
                 let fixed = self.ctx.prog.bin.section_at(a).is_some_and(|s| !s.write);
-                return vec![Place::at(if fixed { Root::Fixed } else { Root::Global(a) })];
+                return vec![if fixed {
+                    Place::at(Root::Fixed)
+                } else {
+                    let off = match v {
+                        Value::GlobalOff(_, o) => *o,
+                        _ => 0,
+                    };
+                    Place::with(Root::Global, a.cast_signed().saturating_add(off))
+                }];
             }
             Value::Local(n) => n,
             _ => return vec![],
@@ -254,7 +278,7 @@ impl Lower<'_, '_> {
         let moved = |mut places: Vec<Place>, k: Option<i64>| {
             for p in &mut places {
                 match k {
-                    Some(k) => p.offset += k,
+                    Some(k) => p.offset = p.offset.saturating_add(k),
                     None => p.exact = false,
                 }
             }
@@ -284,9 +308,8 @@ impl Lower<'_, '_> {
                         // one side is the address and the other the index: a known object is
                         // the address
                         let known = |p: &[Place]| {
-                            p.iter().any(|p| {
-                                matches!(p.root, Root::Frame | Root::Fixed | Root::Global(_))
-                            })
+                            p.iter()
+                                .any(|p| matches!(p.root, Root::Frame | Root::Fixed | Root::Global))
                         };
                         let pick = if pa.is_empty() || known(&pb) && !known(&pa) {
                             pb
@@ -321,45 +344,45 @@ impl Lower<'_, '_> {
                 out.extend(self.follow(b, seen, depth - 1));
                 out
             }
-            Op::Load { .. } | Op::Call { .. } if self.is_address(&def.ty) => {
+            Op::Call { .. } if self.is_address(&def.ty) => {
                 vec![Place::at(Root::Value(n.clone()))]
+            }
+            Op::Load { ptr } if self.is_address(&def.ty) => {
+                // an address that the function put there itself, unless another one replaced it
+                let mut out = vec![Place::at(Root::Value(n.clone()))];
+                if !self.stored.is_empty() {
+                    for at in self.follow(ptr, seen, depth - 1) {
+                        if at.exact
+                            && let Some(places) = self.stored.get(&(at.root, at.offset))
+                        {
+                            out.extend(places.iter().cloned());
+                        }
+                    }
+                }
+                out
             }
             _ => vec![],
         }
     }
 
-    /// The object a place is in; `None` for data that cannot change.
-    fn object(&self, p: &Place) -> Option<Mem> {
-        Some(match &p.root {
-            Root::Fixed => return None,
-            Root::Global(a) => Mem::Global(*a),
-            Root::Param(i) => Mem::Param(*i),
-            Root::Value(n) => Mem::At(n.clone()),
-            Root::Frame => {
-                let own = p.exact && self.stored.contains(&p.offset);
-                let start = self.escaped.range(..=p.offset).next_back();
-                Mem::Frame(match start {
-                    Some(s) if *s == p.offset || !own => *s,
-                    _ => p.offset,
-                })
-            }
-        })
+    /// Where the object at `p` ends: where the next one begins.
+    fn end(&self, p: &Place) -> i64 {
+        let after = |set: &BTreeSet<i64>| {
+            let next = p.offset.checked_add(1)?;
+            set.range(next..).next().copied()
+        };
+        let own = self.starts.get(&p.root).and_then(after);
+        let known = match p.root {
+            Root::Global => after(&self.names.globals),
+            _ => None,
+        };
+        own.into_iter().chain(known).min().unwrap_or(END)
     }
 
-    /// The variable holds nothing else, and a write to `p` replaces all of it.
-    fn is_whole(&self, p: &Place, m: &Mem) -> bool {
-        p.exact
-            && match m {
-                Mem::Frame(start) => *start == p.offset,
-                _ => p.offset == 0,
-            }
-    }
-
-    /// Which addresses of the frame leave the instructions that use them, and which slots are
-    /// written directly.
+    /// Finds where the objects of each memory begin, and the addresses that are stored.
     fn find_objects(&mut self) {
-        let mut escaped = BTreeSet::new();
-        let mut stored = HashSet::new();
+        let mut starts: HashMap<Root, BTreeSet<i64>> = HashMap::new();
+        let mut stored: HashMap<(Root, i64), Vec<Place>> = HashMap::new();
         for inst in self.ctx.ir.blocks.iter().flat_map(|b| &b.insts) {
             let given: Vec<&Value> = match &inst.op {
                 Op::Call { args, .. } => args.iter().collect(),
@@ -370,35 +393,45 @@ impl Lower<'_, '_> {
             };
             for v in given {
                 for p in self.places(v) {
-                    if p.root == Root::Frame {
-                        escaped.insert(p.offset);
-                    }
+                    starts.entry(p.root).or_default().insert(p.offset);
                 }
             }
-            if let Op::Load { ptr } | Op::Store { ptr, .. } = &inst.op {
-                for p in self.places(ptr) {
-                    if p.root != Root::Frame {
-                        continue;
-                    }
-                    if !p.exact {
-                        escaped.insert(p.offset);
-                    } else if matches!(inst.op, Op::Store { .. }) {
-                        stored.insert(p.offset);
+            let (Op::Load { ptr } | Op::Store { ptr, .. }) = &inst.op else {
+                continue;
+            };
+            for p in self.places(ptr) {
+                if !p.exact || matches!(inst.op, Op::Store { .. }) {
+                    starts.entry(p.root.clone()).or_default().insert(p.offset);
+                }
+                if let Op::Store { val, .. } = &inst.op
+                    && p.exact
+                {
+                    let places = self.places(val);
+                    let known = stored.entry((p.root, p.offset)).or_default();
+                    for q in places {
+                        if q.root != Root::Fixed && !known.contains(&q) {
+                            known.push(q);
+                        }
                     }
                 }
             }
         }
         // a pointer to an odd place just after another points into the same string
         // (`strcpy(buf + 3, ..)`): an object of its own would be aligned
-        let mut last = None;
-        escaped.retain(|&at| {
-            let inside = last.is_some_and(|l| at - l < 8 && (at - l) % 4 != 0);
-            if !inside {
-                last = Some(at);
-            }
-            !inside
-        });
-        self.escaped = escaped;
+        for set in starts.values_mut() {
+            let mut last: Option<i64> = None;
+            set.retain(|&at| {
+                let inside = last.is_some_and(|l| {
+                    let gap = at.saturating_sub(l);
+                    gap < 8 && gap % 4 != 0
+                });
+                if !inside {
+                    last = Some(at);
+                }
+                !inside
+            });
+        }
+        self.starts = starts;
         self.stored = stored;
     }
 
@@ -416,13 +449,17 @@ impl Lower<'_, '_> {
         v
     }
 
-    fn mem(&mut self, m: Mem) -> VarId {
-        if let Some(v) = self.mems.get(&m) {
-            return *v;
+    /// The memory of an address; `None` for data that cannot change.
+    fn mem(&mut self, root: &Root) -> Option<VarId> {
+        if *root == Root::Fixed {
+            return None;
+        }
+        if let Some(v) = self.mems.get(root) {
+            return Some(*v);
         }
         let v = self.fresh();
-        self.mems.insert(m, v);
-        v
+        self.mems.insert(root.clone(), v);
+        Some(v)
     }
 
     /// The value of `v`. An address of the program's own is a constant.
@@ -472,8 +509,7 @@ impl Lower<'_, '_> {
         parts.dedup();
         match (parts.as_slice(), self.vars.get(name)) {
             ([], _) => {}
-            // a register whose own place in memory changes needs a variable of its own
-            ([one], None) if !self.mems.values().any(|m| m == one) => {
+            ([one], None) => {
                 self.vars.insert(name.to_string(), *one);
             }
             _ => {
@@ -483,26 +519,81 @@ impl Lower<'_, '_> {
         }
     }
 
-    /// The variables of what `v` points at.
-    fn memory(&mut self, v: &Value) -> Vec<Operand> {
-        let places = self.places(v);
-        let objects: Vec<Mem> = places.iter().filter_map(|p| self.object(p)).collect();
-        objects
-            .into_iter()
-            .map(|m| Operand::Var(self.mem(m)))
-            .collect()
+    fn load(&mut self, mem: VarId, p: &Place, to: i64) -> Operand {
+        let t = self.fresh();
+        self.assign(
+            t,
+            Rvalue::Load {
+                mem,
+                from: p.offset,
+                to,
+                exact: p.exact,
+            },
+        );
+        Operand::Var(t)
     }
 
-    /// `v` and what it points at, for a place that keeps no track of memory.
+    /// The value of `v` as it is put into memory: an address stands for what it points at too,
+    /// because the memory does not say where it points.
     fn deep(&mut self, v: &Value) -> Operand {
-        let mut parts = self.memory(v);
-        if parts.is_empty() {
-            return self.operand(v);
+        let mut parts = vec![self.operand(v)];
+        for p in self.places(v) {
+            let Some(mem) = self.mem(&p.root) else {
+                continue;
+            };
+            let end = self.end(&p);
+            parts.push(self.load(mem, &p, end));
+            // what is written there later does not get here
+            if matches!(p.root, Root::Frame | Root::Global) {
+                let t = self.fresh();
+                self.assign(t, Rvalue::Global(UNKNOWN.into()));
+                parts.push(Operand::Var(t));
+            }
         }
-        parts.push(self.operand(v));
+        if let [one] = parts.as_slice() {
+            return one.clone();
+        }
         let t = self.fresh();
         self.union(t, parts);
         Operand::Var(t)
+    }
+
+    /// The address of a global is kept somewhere: any code may write there from now on.
+    fn leak(&mut self, v: &Value) {
+        for p in self.places(v) {
+            if p.root != Root::Global {
+                continue;
+            }
+            let to = self.end(&p);
+            let t = self.fresh();
+            self.assign(t, Rvalue::Global(UNKNOWN.into()));
+            self.write(&p, to, Operand::Var(t), false);
+        }
+    }
+
+    fn write(&mut self, p: &Place, to: i64, value: Operand, replace: bool) {
+        let Some(mem) = self.mem(&p.root) else {
+            return;
+        };
+        self.stmts.push(Stmt::new(StmtKind::Store {
+            place: bunkai_flow::Place::Memory {
+                mem,
+                from: p.offset,
+                to,
+                replace,
+            },
+            value,
+        }));
+    }
+
+    /// The bytes that a value of this type takes.
+    fn size(&self, ty: &Ty) -> i64 {
+        match ty {
+            Ty::Int(n) | Ty::UInt(n) => i64::from(n.div_ceil(8)).max(1),
+            Ty::Bool => 1,
+            Ty::Ptr => i64::from(self.ctx.prog.bin.info.bits / 8),
+            _ => 8,
+        }
     }
 
     /// The result of `inst` is an address that nothing else is known of: its memory begins with
@@ -512,13 +603,15 @@ impl Lower<'_, '_> {
         if !self.is_address(&inst.ty) {
             return;
         }
-        let mem = self.mem(Mem::At(d.clone()));
         let value = if fresh {
-            Rvalue::Global(UNKNOWN.into())
+            let t = self.fresh();
+            self.assign(t, Rvalue::Global(UNKNOWN.into()));
+            Operand::Var(t)
         } else {
-            Rvalue::Use(Operand::Var(self.var(d)))
+            Operand::Var(self.var(d))
         };
-        self.assign(mem, value);
+        let whole = Place::with(Root::Value(d.clone()), START);
+        self.write(&whole, END, value, true);
     }
 
     fn call(&mut self, block: BlockId, inst: &Inst, callee: &Value, args: &[Value]) {
@@ -586,14 +679,25 @@ impl Lower<'_, '_> {
             }
             operands.push(self.operand(a));
             let places = self.places(a);
-            let single = places.len() == 1;
+            let only = places.len() == 1;
+            // how much is written there, when the call says
+            let written = known.as_deref().and_then(|n| {
+                let n = base(n, |n| WRITES.iter().any(|w| w.0 == n && w.1 == i))?;
+                let &(_, _, len) = WRITES.iter().find(|w| w.0 == n)?;
+                i64::try_from(write_len(self.ctx, len, args)?).ok()
+            });
             for p in places {
-                let Some(m) = self.object(&p) else { continue };
-                let whole = single && self.is_whole(&p, &m);
+                let Some(var) = self.mem(&p.root) else {
+                    continue;
+                };
+                let end = p.offset.saturating_add(written.unwrap_or(0));
                 refs.push(MemRef {
                     arg: i as u32,
-                    var: self.mem(m),
-                    whole,
+                    var,
+                    from: p.offset,
+                    to: self.end(&p).max(end),
+                    exact: p.exact,
+                    only: only && p.exact,
                 });
             }
         }
@@ -627,25 +731,17 @@ impl Lower<'_, '_> {
         }
         if let Op::Store { val, ptr } = &inst.op {
             let value = self.deep(val);
+            self.leak(val);
             let places = self.places(ptr);
-            let single = places.len() == 1;
+            let only = places.len() == 1;
+            let size = self.size(&inst.opty);
             for p in places {
-                let Some(m) = self.object(&p) else { continue };
-                // a slot that only this function reaches holds what was last written
-                let replaced = single
-                    && matches!(&m, Mem::Frame(at) if p.exact && *at == p.offset && !self.escaped.contains(at));
-                let mem = self.mem(m);
-                if replaced {
-                    self.assign(mem, Rvalue::Use(value.clone()));
+                let to = if p.exact {
+                    p.offset.saturating_add(size)
                 } else {
-                    self.stmts.push(Stmt::new(StmtKind::Store {
-                        place: bunkai_flow::Place::Field {
-                            base: Operand::Var(mem),
-                            name: String::new(),
-                        },
-                        value: value.clone(),
-                    }));
-                }
+                    self.end(&p)
+                };
+                self.write(&p, to, value.clone(), only && p.exact);
             }
             return;
         }
@@ -657,7 +753,19 @@ impl Lower<'_, '_> {
                     let dst = self.var(d);
                     self.assign(dst, Rvalue::Global(UNKNOWN.into()));
                 } else {
-                    let parts = self.memory(ptr);
+                    let size = self.size(&inst.ty);
+                    let mut parts = Vec::new();
+                    for p in places {
+                        let Some(mem) = self.mem(&p.root) else {
+                            continue;
+                        };
+                        let to = if p.exact {
+                            p.offset.saturating_add(size)
+                        } else {
+                            self.end(&p)
+                        };
+                        parts.push(self.load(mem, &p, to));
+                    }
                     self.define(d, parts);
                 }
                 self.begin_memory(inst, false);
@@ -710,8 +818,9 @@ impl Lower<'_, '_> {
     fn same_memory(&self, a: &Value, b: &Value) -> bool {
         let objects = |v| {
             self.places(v)
-                .iter()
-                .filter_map(|p| self.object(p))
+                .into_iter()
+                .map(|p| (p.root, p.offset))
+                .filter(|(root, _)| *root != Root::Fixed)
                 .collect::<Vec<_>>()
         };
         let of_b = objects(b);
@@ -724,8 +833,8 @@ pub(super) fn lower(ctx: &IrContext<'_>, names: &Names, catalog: &Catalog) -> Lo
         ctx,
         names,
         catalog,
-        escaped: BTreeSet::new(),
-        stored: HashSet::new(),
+        starts: HashMap::new(),
+        stored: HashMap::new(),
         vars: HashMap::new(),
         mems: BTreeMap::new(),
         next: 0,
@@ -770,7 +879,10 @@ pub(super) fn lower(ctx: &IrContext<'_>, names: &Names, catalog: &Catalog) -> Lo
                 labels.dedup();
                 jump(labels)
             }
-            Term::Ret(v) => Terminator::Return(v.as_ref().map(|v| l.deep(v))),
+            Term::Ret(v) => Terminator::Return(v.as_ref().map(|v| {
+                l.leak(v);
+                l.deep(v)
+            })),
             Term::Unreachable => Terminator::Unreachable,
         };
         blocks.push(Block {
@@ -780,12 +892,16 @@ pub(super) fn lower(ctx: &IrContext<'_>, names: &Names, catalog: &Catalog) -> Lo
         });
     }
 
-    let mems: Vec<(Mem, VarId)> = l.mems.iter().map(|(m, v)| (m.clone(), *v)).collect();
-    for (m, v) in mems {
-        match m {
-            Mem::Param(i) => f.pointees.push((v, i)),
-            Mem::Frame(_) | Mem::Global(_) => l.assign(v, Rvalue::Global(UNKNOWN.into())),
-            Mem::At(_) => {}
+    for (root, v) in l.mems.clone() {
+        match root {
+            Root::Param(i) => f.pointees.push((v, i)),
+            Root::Global => f.shared = Some(v),
+            Root::Frame => {
+                let t = l.fresh();
+                l.assign(t, Rvalue::Global(UNKNOWN.into()));
+                l.write(&Place::with(Root::Frame, START), END, Operand::Var(t), true);
+            }
+            Root::Fixed | Root::Value(_) => {}
         }
     }
     let prologue = Block {
@@ -794,6 +910,10 @@ pub(super) fn lower(ctx: &IrContext<'_>, names: &Names, catalog: &Catalog) -> Lo
         handler: None,
     };
     f.blocks = std::iter::once(prologue).chain(blocks).collect();
+    // all functions of the program are kept until the scan is done
+    for b in &mut f.blocks {
+        b.stmts.shrink_to_fit();
+    }
 
     let measured = l
         .copies
@@ -801,7 +921,20 @@ pub(super) fn lower(ctx: &IrContext<'_>, names: &Names, catalog: &Catalog) -> Lo
         .filter(|(_, source)| l.lengths.iter().any(|m| l.same_memory(m, source)))
         .map(|(addr, _)| *addr)
         .collect();
+    let used = ctx.ir.blocks.iter().flat_map(|b| &b.insts);
+    let globals = used
+        .flat_map(|i| match &i.op {
+            Op::Load { ptr } => vec![ptr],
+            Op::Store { ptr, val } => vec![ptr, val],
+            Op::Call { args, .. } => args.iter().collect(),
+            _ => vec![],
+        })
+        .flat_map(|v| l.places(v))
+        .filter(|p| p.root == Root::Global)
+        .map(|p| l.global(p.offset))
+        .collect();
     Lowered {
+        globals,
         function: f,
         vars: l.next,
         measured,

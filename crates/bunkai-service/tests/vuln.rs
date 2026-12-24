@@ -181,7 +181,7 @@ fn the_suite_is_scored_per_cwe() {
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/vuln_eval");
     let r = evaluate(&root, &EvalOptions::default()).unwrap();
-    assert_eq!(r.cases, 33, "{r:#?}");
+    assert_eq!(r.cases, 38, "{r:#?}");
     assert!(r.skipped.is_empty(), "{:?}", r.skipped);
     let at = |cwe: u32, min: f32| {
         let c = r.scores.iter().find(|c| c.cwe == cwe).unwrap();
@@ -212,10 +212,9 @@ fn the_suite_is_scored_per_cwe() {
         "{stack:?}"
     );
     assert_eq!(stack.good_flagged, 0, "{stack:?}");
-    // values that come from outside through buffers, calls and fields reach the command or the
-    // format; what is made of constants and numbers in the same way does not. (A global buffer
-    // that another function fills is not followed yet: 0.5 for the bad one and the good one.)
-    for (cwe, bad, of) in [(78, 8, 9), (134, 5, 5)] {
+    // values that come from outside through buffers, calls, fields and globals reach the command or the
+    // format; what is made of constants and numbers in the same way does not.
+    for (cwe, bad, of) in [(78, 13, 13), (134, 6, 6)] {
         let s = at(cwe, 0.9);
         assert_eq!((s.bad_detected, s.bad_total), (bad, of), "{cwe}: {s:?}");
         assert_eq!(at(cwe, 0.7).good_flagged, 0, "{cwe}: {r:#?}");
