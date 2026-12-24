@@ -4,8 +4,8 @@ use crate::profile::{self, Stage};
 use bunkai_core::strings::StringEntry;
 use bunkai_core::{Arch, Format, Function, Program};
 use bunkai_decomp::{
-    DataModel, Layouts, Options, TypeStyle, ast, globals, ir, legalize, pointers, proto, sret,
-    structs, structure, unit,
+    DataModel, Layouts, Options, TypeStyle, ast, globals, implicit, ir, legalize, pointers, proto,
+    sret, structs, structure, unit,
 };
 use bunkai_lang::Lang;
 use rayon::prelude::*;
@@ -336,6 +336,7 @@ fn structure(
                 };
                 pointers::declare(d, &own, &env);
                 legalize::legalize(d, &env);
+                implicit::leave_out(d, &env);
             }
         });
     }

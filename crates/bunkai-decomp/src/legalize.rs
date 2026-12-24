@@ -128,7 +128,7 @@ fn long_minimum(e: &mut Expr) {
 }
 
 /// The type of an operation on operands of two (unsigned, width) types.
-fn common(a: (bool, u32), b: (bool, u32)) -> (bool, u32) {
+pub(crate) fn common(a: (bool, u32), b: (bool, u32)) -> (bool, u32) {
     match a.1.cmp(&b.1) {
         std::cmp::Ordering::Equal => (a.0 || b.0, a.1),
         std::cmp::Ordering::Less => b,
@@ -173,7 +173,7 @@ impl<'a> Pass<'a> {
     }
 
     /// The type of the field `base->name`.
-    fn field(&self, base: &Expr, name: &str) -> Option<Ty> {
+    pub(crate) fn field(&self, base: &Expr, name: &str) -> Option<Ty> {
         let Expr::Var(v) = base else { return None };
         let Some(Ty::Other(t)) = self.vars.get(v) else {
             return None;
@@ -187,7 +187,7 @@ impl<'a> Pass<'a> {
     }
 
     /// The type of a global variable, or of a field or an element of one.
-    fn global_place(&self, e: &Expr) -> Option<Ty> {
+    pub(crate) fn global_place(&self, e: &Expr) -> Option<Ty> {
         match e {
             Expr::Name(n) => (self.env.global)(n),
             Expr::Index(p, _) => match self.global_place(p)? {

@@ -259,6 +259,10 @@ impl Expr {
     }
     pub fn walk_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
         f(self);
+        self.children_mut(&mut |e| e.walk_mut(f));
+    }
+    /// Visit the expressions this one is directly made of.
+    pub fn children_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
         match self {
             Expr::Un(_, a)
             | Expr::Cast { e: a, .. }
@@ -268,23 +272,23 @@ impl Expr {
             | Expr::AddrOf(a)
             | Expr::Assign(_, a)
             | Expr::Pointee(a)
-            | Expr::Field(a, _) => a.walk_mut(f),
+            | Expr::Field(a, _) => f(a),
             Expr::Bin(_, a, b) | Expr::PtrAdd(a, b) | Expr::Index(a, b) => {
-                a.walk_mut(f);
-                b.walk_mut(f);
+                f(a);
+                f(b);
             }
             Expr::Call { callee, args } => {
-                callee.walk_mut(f);
-                args.iter_mut().for_each(|a| a.walk_mut(f));
+                f(callee);
+                args.iter_mut().for_each(f);
             }
             Expr::ObjcMessage { receiver, args, .. } => {
-                receiver.walk_mut(f);
-                args.iter_mut().for_each(|a| a.walk_mut(f));
+                f(receiver);
+                args.iter_mut().for_each(f);
             }
             Expr::Cond(a, b, c) => {
-                a.walk_mut(f);
-                b.walk_mut(f);
-                c.walk_mut(f);
+                f(a);
+                f(b);
+                f(c);
             }
             _ => {}
         }
@@ -485,6 +489,27 @@ impl Stmt {
         }
     }
     /// The statement lists nested directly in this one.
+    /// Visit every expression (mutably) of this statement, but not those of the nested ones.
+    pub fn each_expr_shallow_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        match self {
+            Stmt::Assign(_, e)
+            | Stmt::Results(_, e)
+            | Stmt::Expr(e)
+            | Stmt::Defer(e)
+            | Stmt::Return(Some(e))
+            | Stmt::Throw(e)
+            | Stmt::If { cond: e, .. }
+            | Stmt::While { cond: e, .. }
+            | Stmt::DoWhile { cond: e, .. }
+            | Stmt::Switch { value: e, .. }
+            | Stmt::Synchronized { lock: e, .. } => f(e),
+            Stmt::Store { ptr, val, .. } => {
+                f(ptr);
+                f(val);
+            }
+            _ => {}
+        }
+    }
     pub fn blocks_mut(&mut self) -> Vec<&mut Vec<Stmt>> {
         match self {
             Stmt::If { then, els, .. } => vec![then, els],
