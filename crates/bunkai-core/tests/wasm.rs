@@ -381,3 +381,36 @@ fn a_constant_refers_to_the_last_segment_that_sets_the_address() {
         [None, Some('a'), Some('E'), Some('x'), Some('t'), None]
     );
 }
+
+#[test]
+fn a_delegate_can_lead_back_into_a_try_that_the_one_around_it_skips() {
+    let p = Program::analyze(load(
+        r#"
+        (module
+          (func $may_throw)
+          (func $test
+            try
+              i32.const 9
+              drop
+              try
+                call $may_throw
+                try
+                  call $may_throw
+                delegate 1
+                call $may_throw
+              delegate 1
+              call $may_throw
+            catch_all
+              i32.const 1
+              drop
+            end))
+    "#,
+    ))
+    .unwrap();
+    let caught = vec!["i32.const 1".to_string()];
+    let caller = Vec::<String>::new();
+    assert_eq!(
+        handlers_of_calls(&p, "test"),
+        [caller.clone(), caught.clone(), caller, caught]
+    );
+}

@@ -27,6 +27,8 @@ pub struct WasmImage {
     indirect_targets: HashMap<(u32, u32), Vec<u64>>,
     branch_tables: BTreeMap<u64, Vec<u64>>,
     insns: BTreeMap<u64, Insn>,
+    /// By the address of the `try` or `try_table`.
+    tries: BTreeMap<u64, WasmTry>,
     /// The known contents of memory 0, sorted by `start`.
     initialized: Vec<InitializedMemory>,
 }
@@ -89,6 +91,24 @@ pub struct WasmTag {
     pub name: String,
 }
 
+/// A `try` or `try_table`.
+#[derive(Debug)]
+pub struct WasmTry {
+    /// the protected instructions
+    pub body: Range<u64>,
+    pub catches: Vec<WasmCatch>,
+    /// For a body that ends with a `delegate`, unless its exceptions go where those of the
+    /// code around it go: the `try` whose catches they go to, or `None` for the caller.
+    pub delegate: Option<Option<u64>>,
+}
+
+#[derive(Debug)]
+pub struct WasmCatch {
+    /// `None` catches every exception
+    pub tag: Option<u32>,
+    pub target: u64,
+}
+
 #[derive(Debug)]
 pub struct WasmData {
     pub file_range: Range<u64>,
@@ -139,16 +159,18 @@ struct Frame {
 }
 
 /// The body of a `try` or `try_table`.
-#[derive(Default)]
 struct Protected {
+    /// the address of the instruction
+    addr: u64,
     start: u64,
     /// unknown until the first `catch` or the end
     end: Option<u64>,
     /// the tag (`None` catches everything) and where the exception continues
     catches: Vec<(Option<u32>, Destination)>,
-    /// Nested bodies whose exceptions a `delegate` passes to a frame further out, in order
-    /// and without overlaps.
-    skipped: Vec<Range<u64>>,
+    /// the frame with the body around this one
+    enclosing: Option<usize>,
+    /// the frame that gets the exceptions that no catch takes
+    next: Option<usize>,
 }
 
 enum Destination {
@@ -167,6 +189,81 @@ impl Destination {
             Self::Addr(addr) => addr,
         }
     }
+}
+
+/// The innermost frame in `stack` whose body is still open.
+fn open_body(frames: &[Frame], stack: &[usize]) -> Option<usize> {
+    let open = |id: &&usize| {
+        let body = frames[**id].protected.as_ref();
+        body.is_some_and(|p| p.end.is_none())
+    };
+    stack.iter().rev().find(open).copied()
+}
+
+/// The frame that catches exceptions when they reach `id`.
+fn catching(frames: &[Frame], mut id: Option<usize>) -> Option<usize> {
+    while let Some(body) = frames[id?].protected.as_ref()
+        && body.catches.is_empty()
+    {
+        id = body.next;
+    }
+    id
+}
+
+/// Whether the catches of `outer` can get an exception raised right in the body of `inner`.
+fn reaches(frames: &[Frame], inner: usize, outer: usize) -> bool {
+    let mut at = catching(frames, Some(inner));
+    while let Some(id) = at {
+        if id == outer {
+            return true;
+        }
+        at = catching(frames, frames[id].protected.as_ref().and_then(|p| p.next));
+    }
+    false
+}
+
+/// The parts of the body of `id` whose exceptions its catches can get.
+fn covered(frames: &[Frame], id: usize) -> Vec<Range<u64>> {
+    let body = |id: usize| {
+        let p = frames[id].protected.as_ref()?;
+        Some(p.start..p.end?)
+    };
+    let mut parts: Vec<Range<u64>> = Vec::new();
+    let Some(whole) = body(id) else { return parts };
+    let mut add = |part: Range<u64>, owner: usize| {
+        if part.is_empty() || !reaches(frames, owner, id) {
+            return;
+        }
+        match parts.last_mut() {
+            Some(last) if last.end == part.start => last.end = part.end,
+            _ => parts.push(part),
+        }
+    };
+    // the bodies around `at`, innermost last
+    let mut around = vec![(id, whole.end)];
+    let mut at = whole.start;
+    let nested = (id + 1..frames.len())
+        .filter_map(|n| Some((n, body(n)?)))
+        .take_while(|(_, b)| b.start < whole.end);
+    for (inner, range) in nested {
+        while let Some(&(owner, end)) = around.last()
+            && end <= range.start
+        {
+            add(at..end, owner);
+            at = end;
+            around.pop();
+        }
+        if let Some(&(owner, _)) = around.last() {
+            add(at..range.start, owner);
+        }
+        at = range.start;
+        around.push((inner, range.end));
+    }
+    while let Some((owner, end)) = around.pop() {
+        add(at..end, owner);
+        at = end;
+    }
+    parts
 }
 
 impl WasmImage {
@@ -222,11 +319,16 @@ impl WasmImage {
                     fixups.push((addr, vec![Destination::End(id)]));
                 }
                 Operator::Try { .. } => {
+                    let enclosing = open_body(&frames, &stack);
                     stack.push(frames.len());
                     frames.push(Frame {
                         protected: Some(Protected {
+                            addr,
                             start: next,
-                            ..Protected::default()
+                            end: None,
+                            catches: vec![],
+                            enclosing,
+                            next: enclosing,
                         }),
                         ..Frame::default()
                     });
@@ -245,12 +347,16 @@ impl WasmImage {
                     insn.mem_ref = catches
                         .iter()
                         .find_map(|(tag, _)| Some(self.tags[(*tag)? as usize].addr));
+                    let enclosing = open_body(&frames, &stack);
                     stack.push(frames.len());
                     frames.push(Frame {
                         protected: Some(Protected {
+                            addr,
                             start: next,
+                            end: None,
                             catches,
-                            ..Protected::default()
+                            enclosing,
+                            next: enclosing,
                         }),
                         ..Frame::default()
                     });
@@ -272,17 +378,11 @@ impl WasmImage {
                 Operator::Delegate { relative_depth } => {
                     let id = stack.pop().unwrap();
                     frames[id].end = addr;
-                    let body = frames[id].protected.as_ref().unwrap().start..addr;
-                    let outer = stack.len() - 1 - relative_depth as usize;
-                    for &between in &stack[outer + 1..] {
-                        if let Some(p) = &mut frames[between].protected
-                            && p.end.is_none()
-                        {
-                            // This one covers the ones nested in it.
-                            p.skipped.retain(|inner| inner.end <= body.start);
-                            p.skipped.push(body.clone());
-                        }
-                    }
+                    let outer = stack.len() - relative_depth as usize;
+                    let next = open_body(&frames, &stack[..outer]);
+                    let body = frames[id].protected.as_mut().unwrap();
+                    body.end = Some(addr);
+                    body.next = next;
                 }
                 Operator::Throw { tag_index } => {
                     insn.flow = Flow::Halt;
@@ -290,7 +390,11 @@ impl WasmImage {
                 }
                 Operator::ThrowRef | Operator::Rethrow { .. } => insn.flow = Flow::Halt,
                 Operator::End => {
-                    frames[stack.pop().unwrap()].end = addr;
+                    let frame = &mut frames[stack.pop().unwrap()];
+                    frame.end = addr;
+                    if let Some(body) = &mut frame.protected {
+                        body.end.get_or_insert(addr);
+                    }
                     if stack.is_empty() {
                         insn.flow = Flow::Ret;
                     }
@@ -364,29 +468,48 @@ impl WasmImage {
     }
 
     /// The ranges nest like the bodies do, so an exception that the inner handlers do not
-    /// catch is also covered by the outer ones.
-    fn record_handlers(&self, frames: &[Frame], handlers: &mut Vec<Handler>) {
-        for frame in frames {
+    /// catch is also covered by the outer ones. A `delegate` can skip some of those.
+    fn record_handlers(&mut self, frames: &[Frame], handlers: &mut Vec<Handler>) {
+        for (id, frame) in frames.iter().enumerate() {
             let Some(body) = &frame.protected else {
                 continue;
             };
-            let end = body.end.unwrap_or(frame.end);
-            let mut parts = Vec::new();
-            let mut start = body.start;
-            for skipped in &body.skipped {
-                parts.push(start..skipped.start);
-                start = skipped.end;
-            }
-            parts.push(start..end);
-            for (tag, to) in &body.catches {
-                handlers.extend(parts.iter().filter(|p| !p.is_empty()).map(|p| Handler {
-                    start: p.start,
-                    end: p.end,
+            let catches: Vec<_> = body
+                .catches
+                .iter()
+                .map(|(tag, to)| WasmCatch {
+                    tag: *tag,
                     target: to.addr(frames),
-                    catch: tag.map(|tag| self.tags[tag as usize].name.clone()),
-                }));
+                })
+                .collect();
+            if !catches.is_empty() {
+                let parts = covered(frames, id);
+                for catch in &catches {
+                    handlers.extend(parts.iter().map(|p| Handler {
+                        start: p.start,
+                        end: p.end,
+                        target: catch.target,
+                        catch: catch.tag.map(|tag| self.tags[tag as usize].name.clone()),
+                    }));
+                }
             }
+            let next = catching(frames, body.next);
+            let elsewhere = catches.is_empty() && next != catching(frames, body.enclosing);
+            let addr = |id: usize| frames[id].protected.as_ref().map(|p| p.addr);
+            self.tries.insert(
+                body.addr,
+                WasmTry {
+                    body: body.start..body.end.unwrap_or(frame.end),
+                    catches,
+                    delegate: elsewhere.then(|| next.and_then(addr)),
+                },
+            );
         }
+    }
+
+    /// The `try`s and `try_table`s in a range of addresses, by the address of the instruction.
+    pub fn tries_in(&self, range: Range<u64>) -> impl Iterator<Item = (u64, &WasmTry)> {
+        self.tries.range(range).map(|(&addr, t)| (addr, t))
     }
 
     /// The entries of a br_table in operand order, followed by the default.
