@@ -118,7 +118,7 @@ pub fn arity_in(f: &ir::Func, env: &ArityEnv) -> usize {
     };
     let along = |args: &[Value]| -> Vec<usize> {
         let mut found = passed_on(args);
-        found.retain(|k| env.passed_along.is_some_and(|from| k - 1 >= from));
+        found.retain(|k| env.passed_along.is_some_and(|from| *k > from));
         found
     };
     for b in &f.blocks {
