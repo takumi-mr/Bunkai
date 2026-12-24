@@ -7,6 +7,7 @@ use crate::emu::{
 use crate::policy::ToolInfo;
 use crate::{DebugSession, Options, Server};
 use bunkai_debug::{Console, DebugTarget, Endpoint, GdbRemote, Point, StopReason, WatchKind};
+use bunkai_service::types::{SourceKind, TargetKind};
 use bunkai_service::{RawOptions, parse_addr};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -34,8 +35,8 @@ const TOOLS: &[Tool] = &[
     // ---------------------------------------------------------------- analysis
     Tool {
         name: "open",
-        title: "Open binary",
-        desc: "Load and auto-analyze a file (ELF, PE, Mach-O, Java class / JAR, WebAssembly, Android DEX / APK, or raw code with raw_arch). `app.apk!/lib/arm64-v8a/libx.so` opens one entry of an APK.",
+        title: "Open binary or sources",
+        desc: "Load and auto-analyze a file (a `.py` file or a directory opens as a source tree, for `vulns` and `source`; ELF, PE, Mach-O, Java class / JAR, WebAssembly, Android DEX / APK, or raw code with raw_arch). `app.apk!/lib/arm64-v8a/libx.so` opens one entry of an APK.",
         params: &[
             ("path", "string", "file path", true),
             (
@@ -122,7 +123,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "vulns",
         title: "Scan for vulnerabilities",
-        desc: "Vulnerability findings from the lifted LLVM IR: each has a CWE, a location, evidence (the instruction and the path the value took) and a confidence. `format` is `text` (default), `json` or `sarif`.",
+        desc: "Vulnerability findings from the lifted LLVM IR of a program, or from the files of a source tree (which are read again first): each has a CWE, a location, evidence (the instruction and the path the value took) and a confidence. `format` is `text` (default), `json` or `sarif`.",
         params: &[
             (
                 "target",
@@ -148,6 +149,30 @@ const TOOLS: &[Tool] = &[
         read_only: true,
         destructive: false,
         run: vulns,
+    },
+    Tool {
+        name: "source",
+        title: "Read source",
+        desc: "Numbered lines of a file of the open source tree. `info` lists the files. Only files of the tree can be read.",
+        params: &[
+            (
+                "path",
+                "string",
+                "file, as `info` and the findings name it",
+                true,
+            ),
+            ("start", "integer", "first line (default 1)", false),
+            (
+                "count",
+                "integer",
+                "number of lines (default 200, at most 1000)",
+                false,
+            ),
+        ],
+        hw: false,
+        read_only: true,
+        destructive: false,
+        run: source,
     },
     Tool {
         name: "protections",
@@ -1046,7 +1071,47 @@ fn package_select(s: &mut Server, a: &Args) -> Result<String, String> {
     info(s, a)
 }
 
+/// The files of the open source tree.
+fn source_tree(s: &Server) -> Result<String, String> {
+    let t = s.service.sources().map_err(|e| e.message)?;
+    let mut o = format!("{}  source tree, {} files\n", t.path, t.files.len());
+    for f in t.files {
+        let kind = match f.kind {
+            SourceKind::Script => "",
+            SourceKind::Manifest => "  (dependency manifest)",
+        };
+        let _ = writeln!(o, "  {:>6} lines  {}{kind}", f.lines, f.path);
+    }
+    Ok(o)
+}
+
+fn source(s: &mut Server, a: &Args) -> Result<String, String> {
+    /// a longer line is generated, and would fill the answer
+    const WIDTH: usize = 500;
+    let f = s
+        .service
+        .source_text(a.str("path")?)
+        .map_err(|e| e.message)?;
+    let start = a.num("start", 1).max(1) as usize;
+    let count = a.num("count", 200).clamp(1, 1000) as usize;
+    let total = f.text.lines().count();
+    if start > total.max(1) {
+        return Err(format!("{} has {total} lines", f.path));
+    }
+    let end = total.min(start.saturating_add(count - 1));
+    let mut o = format!("{}  lines {start}-{end} of {total}\n", f.path);
+    for (i, line) in f.text.lines().enumerate().take(end).skip(start - 1) {
+        let cut = line.char_indices().nth(WIDTH).map(|(at, _)| at);
+        let (line, more) = cut.map_or((line, ""), |at| (&line[..at], " ..."));
+        let _ = writeln!(o, "{:>6}  {line}{more}", i + 1);
+    }
+    Ok(o)
+}
+
 fn info(s: &mut Server, _a: &Args) -> Result<String, String> {
+    if s.service.target().kind == TargetKind::Sources {
+        return source_tree(s);
+    }
     let i = svc(s.service.info())?;
     let mut o = String::new();
     let _ = writeln!(
@@ -1295,13 +1360,23 @@ fn vulns(s: &mut Server, a: &Args) -> Result<String, String> {
         other => return Err(format!("unknown format `{other}` (text, json, sarif)")),
     }
     let rows = v["findings"].as_array().cloned().unwrap_or_default();
-    let mut o = format!(
-        "{} findings in {} functions\n",
-        rows.len(),
-        v["analyzed_functions"]
-    );
+    let mut o = if v["revision"].is_null() {
+        format!(
+            "{} findings in {} functions\n",
+            rows.len(),
+            v["analyzed_functions"]
+        )
+    } else {
+        format!("{} findings in source files\n", rows.len())
+    };
     for f in rows {
         let loc = &f["location"];
+        let at = match &loc["span"] {
+            Value::Object(p) if loc["addr"].is_null() => {
+                format!("{}:{}:{}", s_of(&loc["span"], "file"), p["line"], p["col"])
+            }
+            _ => s_of(loc, "addr"),
+        };
         let _ = writeln!(
             o,
             "\n[{}] {} {} (confidence {:.2}) at {} in {}\n  {}",
@@ -1309,7 +1384,7 @@ fn vulns(s: &mut Server, a: &Args) -> Result<String, String> {
             s_of(&f, "cwe"),
             s_of(&f, "rule"),
             f["confidence"].as_f64().unwrap_or(0.0),
-            s_of(loc, "addr"),
+            at,
             s_of(loc, "func_name"),
             s_of(&f, "message")
         );

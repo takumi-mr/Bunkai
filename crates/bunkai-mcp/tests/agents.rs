@@ -410,3 +410,43 @@ fn observed_targets_are_kept_only_when_asked_and_can_be_forgotten() {
         "no observed targets"
     );
 }
+
+#[test]
+fn a_source_tree_is_scanned_and_read() {
+    let svc = Service::new();
+    let text = format!("import os\nos.system(input())\n# {}\n", "é".repeat(600));
+    svc.open_bytes("app.py", text.into(), &RawOptions::default())
+        .unwrap();
+    let mut s = Server::new(svc, Options::default());
+    let t = ok(&mut s, "info", json!({}));
+    assert!(
+        t.contains("source tree, 1 files") && t.contains("app.py"),
+        "{t}"
+    );
+    let t = ok(&mut s, "vulns", json!({}));
+    assert!(t.contains("1 findings in source files"), "{t}");
+    assert!(
+        t.contains("CWE-78") && t.contains("at app.py:2:1 in"),
+        "{t}"
+    );
+    let t = ok(
+        &mut s,
+        "source",
+        json!({ "path": "app.py", "start": 2, "count": 1 }),
+    );
+    assert_eq!(t, "app.py  lines 2-2 of 3\n     2  os.system(input())\n");
+    let t = ok(&mut s, "source", json!({ "path": "app.py", "start": 3 }));
+    assert!(t.ends_with(" ...\n"), "{t}");
+    for args in [
+        json!({ "path": "app.py", "start": 9 }),
+        json!({ "path": "../Cargo.toml" }),
+        json!({}),
+    ] {
+        assert!(call(&mut s, "source", args).1);
+    }
+    // what needs a program says so
+    let (t, err) = call(&mut s, "functions", json!({}));
+    assert!(err && t.contains("source tree"), "{t}");
+    let (_, err) = call(&mut s, "emu_start", json!({}));
+    assert!(err);
+}

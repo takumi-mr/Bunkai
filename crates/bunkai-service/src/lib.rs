@@ -23,6 +23,7 @@ pub mod progress;
 pub mod project;
 pub mod settings;
 pub mod signatures;
+mod sources;
 pub mod types;
 pub mod vuln_eval;
 pub mod vuln_route;
@@ -427,10 +428,34 @@ impl Session {
 
 // ------------------------------------------------------------------ service
 
-/// Thread-safe holder of the currently open program.
+/// What is open: one of two kinds (ADR-0068).
+enum Target {
+    Program(Box<Session>),
+    Sources(sources::Sources),
+}
+
+/// The open program, for what works on a program only.
+fn program(open: &Option<Target>) -> Option<&Session> {
+    match open {
+        Some(Target::Program(s)) => Some(s),
+        _ => None,
+    }
+}
+
+/// Why there is no program to work on.
+fn no_program(open: &Option<Target>) -> Error {
+    match open {
+        Some(Target::Sources(_)) => {
+            Error::bad("a source tree is open: this needs a program (a binary or bytecode)")
+        }
+        _ => Error::not_found("no file loaded"),
+    }
+}
+
+/// Thread-safe holder of the currently open program or source tree.
 #[derive(Default)]
 pub struct Service {
-    inner: Arc<RwLock<Option<Session>>>,
+    inner: Arc<RwLock<Option<Target>>>,
     /// the directory of the open workspace (a project), if any
     workspace: RwLock<Option<PathBuf>>,
     /// the id of the workspace file that is open
@@ -464,7 +489,7 @@ impl Service {
             .inner
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(s) = g.as_ref()
+        if let Some(s) = program(&g)
             && !decompile::is_java(&s.prog)
             && s.prog.bin.wasm.is_none()
             && let Ok(lang) = bunkai_lang::select(&s.prog, s.ann.lang.as_deref())
@@ -481,7 +506,7 @@ impl Service {
                 .inner
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(s) = g.as_ref() else { return };
+            let Some(s) = program(&g) else { return };
             if decompile::is_java(&s.prog) || s.prog.bin.wasm.is_some() {
                 self.progress.skip(progress::DECOMPILE);
                 return;
@@ -497,12 +522,11 @@ impl Service {
             if self.progress.is_cancelled() {
                 // not worked out: each function is decompiled alone from now on
                 self.progress.fail(bunkai_core::CANCELLED);
-                if let Some(s) = self
+                let g = self
                     .inner
                     .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .as_ref()
-                {
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(s) = program(&g) {
                     decompile::begin_background(&s.prog, lang);
                 }
                 return;
@@ -512,7 +536,7 @@ impl Service {
                     .inner
                     .read()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let Some(s) = g.as_ref() else { return };
+                let Some(s) = program(&g) else { return };
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     decompile::advance(&s.prog, lang)
                 }))
@@ -548,7 +572,7 @@ impl Service {
             let g = inner
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(s) = g.as_ref() else { return };
+            let Some(s) = program(&g) else { return };
             if decompile::is_java(&s.prog) || s.prog.bin.wasm.is_some() {
                 return;
             }
@@ -564,7 +588,7 @@ impl Service {
                     let g = inner
                         .read()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let Some(s) = g.as_ref() else { return };
+                    let Some(s) = program(&g) else { return };
                     if !progress.background_goes_on(epoch) {
                         return;
                     }
@@ -595,8 +619,7 @@ impl Service {
             .inner
             .read()
             .map_err(|_| Error::internal("lock poisoned"))?;
-        f(g.as_ref()
-            .ok_or_else(|| Error::not_found("no file loaded"))?)
+        f(program(&g).ok_or_else(|| no_program(&g))?)
     }
 
     fn write<T>(&self, f: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
@@ -604,8 +627,10 @@ impl Service {
             .inner
             .write()
             .map_err(|_| Error::internal("lock poisoned"))?;
-        f(g.as_mut()
-            .ok_or_else(|| Error::not_found("no file loaded"))?)
+        match g.as_mut() {
+            Some(Target::Program(s)) => f(s),
+            _ => Err(no_program(&g)),
+        }
     }
 
     /// Begin the job of opening `label`, on this thread (see [`progress`]).
@@ -651,7 +676,7 @@ impl Service {
             );
         }
         let v = s.summary();
-        *self.inner.write().unwrap() = Some(s);
+        *self.inner.write().unwrap() = Some(Target::Program(Box::new(s)));
         if config::pipeline().decompile == config::Decompile::Eager {
             self.prepare_decompiler_now();
         } else {
@@ -663,13 +688,20 @@ impl Service {
     }
 
     /// Analyse a file on disk; annotations are persisted next to it.
-    /// A project directory (or its manifest) opens the project's main binary.
+    /// A project directory (or its manifest) opens the project's main binary; a script, or
+    /// another directory, opens as a source tree.
     pub fn open_path(&self, path: &str, raw: &RawOptions) -> Result<Opened> {
         let _job = self.open_job(path);
         if project::Project::find(std::path::Path::new(path)).is_some() {
             let p = project::Project::open(std::path::Path::new(path))?;
             let opened = self.open_entry(&p, p.main_entry()?)?;
             self.set_workspace(Some(p.dir()));
+            return Ok(opened);
+        }
+        // with an architecture, the file is code whatever its name says
+        if raw.arch.is_none() && vuln_route::is_source_target(std::path::Path::new(path)) {
+            let opened = self.set_sources(sources::Sources::open(path)?);
+            self.set_workspace(None);
             return Ok(opened);
         }
         self.set_workspace(None);
@@ -682,6 +714,91 @@ impl Service {
         );
         self.set_package(package::Package::detect_path(path));
         Ok(opened)
+    }
+
+    /// Replaces what is open with a source tree.
+    fn set_sources(&self, sources: sources::Sources) -> Opened {
+        let opened = Opened {
+            functions: 0,
+            path: sources.path.clone(),
+        };
+        *self.inner.write().unwrap() = Some(Target::Sources(sources));
+        self.set_package(None);
+        opened
+    }
+
+    /// Which kind of target is open.
+    pub fn target(&self) -> TargetInfo {
+        let g = self
+            .inner
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (kind, path) = match g.as_ref() {
+            None => (TargetKind::None, None),
+            Some(Target::Program(s)) => (TargetKind::Program, Some(s.prog.bin.info.path.clone())),
+            Some(Target::Sources(s)) => (TargetKind::Sources, Some(s.path.clone())),
+        };
+        TargetInfo { kind, path }
+    }
+
+    /// The open source tree; `None` when something else, or nothing, is open.
+    fn open_sources(&self) -> Option<sources::Sources> {
+        match self
+            .inner
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            Some(Target::Sources(s)) => Some(s.clone()),
+            _ => None,
+        }
+    }
+
+    /// The files of the open source tree.
+    pub fn sources(&self) -> Result<SourceTree> {
+        self.open_sources()
+            .map(|s| s.tree())
+            .ok_or_else(|| Error::not_found("no source tree is open"))
+    }
+
+    /// The text of one file of the open source tree, named as [`Service::sources`] lists it.
+    pub fn source_text(&self, path: &str) -> Result<SourceText> {
+        self.open_sources()
+            .ok_or_else(|| Error::not_found("no source tree is open"))?
+            .text(path)
+    }
+
+    /// Reads the open tree again, and scans what it read.
+    fn scan_sources(
+        &self,
+        open: &sources::Sources,
+        opts: &vuln_route::SourceScan,
+    ) -> Result<Scanned> {
+        let _job = self
+            .progress
+            .begin("vulnerability scan", progress::scan_nodes());
+        let mut scanned = None;
+        self.progress
+            .step(progress::SCAN, || {
+                // the files are read, and scanned, without holding the lock
+                let now = open.read_again().map_err(|e| e.message)?;
+                {
+                    let mut g = self.inner.write().map_err(|_| "lock poisoned")?;
+                    match g.as_mut() {
+                        Some(Target::Sources(s)) if s.is_same_tree(&now) => *s = now.clone(),
+                        _ => return Err("another file was opened".to_string()),
+                    }
+                }
+                let report = vuln_route::scan_files(now.files.to_vec(), opts)?;
+                scanned = Some(Scanned {
+                    report,
+                    path: now.path,
+                    revision: Some(now.revision),
+                });
+                Ok(())
+            })
+            .map_err(Error::bad)?;
+        scanned.ok_or_else(|| Error::internal("the scan gave no report"))
     }
 
     fn set_workspace(&self, dir: Option<PathBuf>) {
@@ -812,8 +929,14 @@ impl Service {
         Ok(opened)
     }
 
-    /// Analyse bytes (uploads); annotations live in memory.
+    /// Analyse bytes (uploads); annotations live in memory. A script opens as a source tree
+    /// of one file.
     pub fn open_bytes(&self, name: &str, data: Vec<u8>, raw: &RawOptions) -> Result<Opened> {
+        if raw.arch.is_none() && bunkai_vuln::source::language_of(name).is_some() {
+            let opened = self.set_sources(sources::Sources::from_bytes(name, data)?);
+            self.set_workspace(None);
+            return Ok(opened);
+        }
         let _job = self.open_job(name);
         let package = package::Package::detect(name, &data);
         let prog = analyze_bytes(name, data, &raw.to_load_options()?)?;
@@ -2008,7 +2131,7 @@ impl Service {
         target: Option<&str>,
         min_confidence: Option<f32>,
         cwe: Option<&str>,
-    ) -> Result<(bunkai_vuln::Report, String)> {
+    ) -> Result<Scanned> {
         let cwe = match cwe.map(str::trim).filter(|s| !s.is_empty()) {
             Some(raw) => Some(bunkai_vuln::parse_cwe(raw).map_err(Error::bad)?),
             None => None,
@@ -2020,7 +2143,20 @@ impl Service {
             Some(c) => c,
             None => 0.0,
         };
-        let target_addr = match target.map(str::trim).filter(|s| !s.is_empty()) {
+        let target = target.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(sources) = self.open_sources() {
+            if target.is_some() {
+                return Err(Error::bad(
+                    "a function cannot be named when a source tree is open",
+                ));
+            }
+            let opts = vuln_route::SourceScan {
+                min_confidence,
+                cwe,
+            };
+            return self.scan_sources(&sources, &opts);
+        }
+        let target_addr = match target {
             Some(t) => Some(addr(&self.resolve(t)?.addr)?),
             None => None,
         };
@@ -2065,22 +2201,30 @@ impl Service {
                     }
                 }
             }
-            Ok((report, s.prog.bin.info.path.clone()))
+            Ok(Scanned {
+                report,
+                path: s.prog.bin.info.path.clone(),
+                revision: None,
+            })
         });
         // the job ended the work of the decompiler's preparation: it goes on
         self.start_background();
         scanned
     }
 
-    /// Scan lifted LLVM IR for vulnerabilities (whole binary, or the function at `target`).
+    /// Scan what is open for vulnerabilities: the lifted IR of a program (all of it, or the
+    /// function at `target`), or the files of a source tree, which are read again first.
     pub fn vulns(
         &self,
         target: Option<&str>,
         min_confidence: Option<f32>,
         cwe: Option<&str>,
     ) -> Result<VulnReport> {
-        let (report, _) = self.run_vuln_scan(target, min_confidence, cwe)?;
-        Ok(vuln_report(report))
+        let scanned = self.run_vuln_scan(target, min_confidence, cwe)?;
+        Ok(VulnReport {
+            revision: scanned.revision,
+            ..vuln_report(scanned.report)
+        })
     }
 
     /// Vulnerability scan results serialized as an OASIS SARIF 2.1.0 JSON document.
@@ -2090,9 +2234,17 @@ impl Service {
         min_confidence: Option<f32>,
         cwe: Option<&str>,
     ) -> Result<Value> {
-        let (report, path) = self.run_vuln_scan(target, min_confidence, cwe)?;
-        Ok(bunkai_vuln::to_sarif(&report, &path))
+        let scanned = self.run_vuln_scan(target, min_confidence, cwe)?;
+        Ok(bunkai_vuln::to_sarif(&scanned.report, &scanned.path))
     }
+}
+
+/// What a scan found, and in what.
+struct Scanned {
+    report: bunkai_vuln::Report,
+    path: String,
+    /// the snapshot of the source tree that was scanned
+    revision: Option<u64>,
 }
 
 /// A report of the scanner as the API gives it.
@@ -2157,6 +2309,7 @@ pub fn vuln_report(report: bunkai_vuln::Report) -> VulnReport {
             .collect(),
         analyzed_functions: report.analyzed_functions,
         optimized_ir: report.optimized_ir,
+        revision: None,
         stopped: report.stopped,
     }
 }

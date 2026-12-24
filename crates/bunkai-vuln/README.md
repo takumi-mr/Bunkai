@@ -85,5 +85,6 @@
 
 - CLI：`bunkai vuln <file> [関数] [--min-confidence 0.5] [--cwe 134] [--format text|json|sarif] [--raw-ir] [--decompiled]`。`<file>` が `.py` のファイルかディレクトリのときは、ソースの規則で調べる（関数は指定できない。隠しディレクトリと `site-packages` などは見ない。依存のマニフェストは、ディレクトリならその中、ファイルなら同じディレクトリから読む）
 - API：`GET /api/vulns`（`target` `min_confidence` `cwe`）、`GET /api/vulns/sarif`
+- API と MCP は、ソースのツリーを開いているときはソースの規則で調べます（[ADR-0068](../../docs/adr/0068-open-source-trees-as-a-second-kind-of-target.md)）
 - MCP：`vulns` ツール（`format` は `text` `json` `sarif`）
 - 窓口は `bunkai-service` の `Service::vulns` / `Service::vulns_sarif` です。API の応答はすべて英語です。

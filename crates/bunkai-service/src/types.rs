@@ -23,6 +23,59 @@ pub struct Opened {
     pub path: String,
 }
 
+/// What kind of target is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetKind {
+    None,
+    /// a binary or bytecode
+    Program,
+    /// script files
+    Sources,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct TargetInfo {
+    pub kind: TargetKind,
+    #[schema(required)]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    Script,
+    /// a dependency manifest (`requirements.txt` ...)
+    Manifest,
+}
+
+/// A file of the open source tree.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SourceEntry {
+    /// relative to the root of the tree, with `/`
+    pub path: String,
+    pub kind: SourceKind,
+    pub lines: usize,
+}
+
+/// The open source tree: the files that the vulnerability scan reads.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SourceTree {
+    pub path: String,
+    /// changes when a scan reads files that are not the same any more
+    pub revision: u64,
+    pub files: Vec<SourceEntry>,
+}
+
+/// The text of one file of the open source tree.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct SourceText {
+    pub path: String,
+    /// the snapshot that the text is of
+    pub revision: u64,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct Section {
     pub name: String,
@@ -778,6 +831,9 @@ pub struct VulnReport {
     pub optimized_ir: bool,
     /// the scan was stopped before every function was looked at
     pub stopped: bool,
+    /// for a source tree, the snapshot that the lines of the findings are in
+    #[schema(required)]
+    pub revision: Option<u64>,
 }
 
 /// What kind of step a node of the pipeline is.

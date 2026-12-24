@@ -178,7 +178,21 @@ pub struct SourceScan {
 
 /// Scans the files, language by language, with the rules that fit. The dependency
 /// manifests among them say which packages the program uses.
+///
+/// It runs on a thread with a stack for the deepest syntax tree that the front end takes.
 pub fn scan_files(files: Vec<SourceFile>, opts: &SourceScan) -> Result<Report, String> {
+    const STACK: usize = 256 << 20;
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(STACK)
+            .spawn_scoped(s, || scan_files_here(&files, opts))
+            .map_err(|e| e.to_string())?
+            .join()
+            .map_err(|_| "the scan failed".to_string())?
+    })
+}
+
+fn scan_files_here(files: &[SourceFile], opts: &SourceScan) -> Result<Report, String> {
     let mut out = Report::default();
     let manifests: Vec<SourceFile> = files
         .iter()
@@ -468,6 +482,9 @@ pub fn scan_decompiled(
     }
 }
 
+/// The largest source file that is read, in bytes.
+pub const MAX_SOURCE: u64 = 4 << 20;
+
 /// The source files under `path` and their dependency manifests: the file itself and the
 /// manifests next to it, or the files of a directory. Hidden directories and the places
 /// where installed packages live are left out.
@@ -480,7 +497,6 @@ pub fn read_sources(path: &Path) -> Result<Vec<SourceFile>, String> {
         "env",
         "target",
     ];
-    const LIMIT: u64 = 4 << 20;
     fn walk(dir: &Path, out: &mut Vec<SourceFile>) -> Result<(), String> {
         let mut entries: Vec<_> = std::fs::read_dir(dir)
             .map_err(|e| format!("{}: {e}", dir.display()))?
@@ -506,7 +522,7 @@ pub fn read_sources(path: &Path) -> Result<Vec<SourceFile>, String> {
         if source::language_of(&path).is_none() && !source::is_manifest(&path) {
             return;
         }
-        if std::fs::metadata(p).is_ok_and(|m| m.len() > LIMIT) {
+        if std::fs::metadata(p).is_ok_and(|m| m.len() > MAX_SOURCE) {
             return;
         }
         if let Ok(text) = std::fs::read_to_string(p) {

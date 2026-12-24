@@ -10,7 +10,7 @@ use bunkai_flow::Span;
 pub use bunkai_py::{Lowered, is_manifest};
 
 /// One source file.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceFile {
     pub path: String,
     pub text: String,

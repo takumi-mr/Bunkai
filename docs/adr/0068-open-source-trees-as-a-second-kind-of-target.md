@@ -1,6 +1,6 @@
 # ADR-0068: Open source trees as a second kind of target
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-24
 
 ## Context

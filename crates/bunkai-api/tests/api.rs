@@ -436,3 +436,34 @@ async fn protections_of_every_library_of_an_apk() {
     assert_eq!(libs[0]["protections"]["format"], "elf");
     assert!(libs[0]["error"].is_null());
 }
+
+#[tokio::test]
+async fn an_uploaded_script_opens_as_a_source_tree() {
+    let router = bunkai_api::router(Arc::new(Service::new()), None);
+    let get = |uri: &'static str| call(&router, Method::GET, uri, vec![]);
+    let (status, body) = get("/api/target").await;
+    assert_eq!((status, &body["kind"]), (StatusCode::OK, &json!("none")));
+    assert_eq!(get("/api/sources").await.0, StatusCode::NOT_FOUND);
+
+    let text = "import os\nos.system(input())\n";
+    let (status, _) = call(&router, Method::POST, "/api/upload?name=a.py", text.into()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(get("/api/target").await.1["kind"], "sources");
+    let tree = get("/api/sources").await.1;
+    assert_eq!(
+        tree["files"],
+        json!([{ "path": "a.py", "kind": "script", "lines": 2 }])
+    );
+    let file = get("/api/sources/text?path=a.py").await.1;
+    assert_eq!(file["text"], text);
+    let report = get("/api/vulns").await.1;
+    assert_eq!(report["findings"][0]["location"]["span"]["line"], 2);
+    assert_eq!(report["revision"], file["revision"]);
+
+    // nothing but the tree can be read, and there is no program
+    let (status, _) = get("/api/sources/text?path=../Cargo.toml").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, body) = get("/api/functions").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["error"].as_str().unwrap().contains("source tree"));
+}
