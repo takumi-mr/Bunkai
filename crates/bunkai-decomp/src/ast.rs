@@ -814,7 +814,7 @@ pub fn expr(e: &Expr, min: u8) -> String {
             Expr::Field(base, name) => format!("{}->{name}", expr(base, 16)),
             Expr::AddrOf(x) => expr(x, 14),
             // a field read as another type: `*(int *)&p->field_8`
-            Expr::Cast { e, .. } if matches!(**e, Expr::Field(..)) => {
+            Expr::Cast { e, .. } if matches!(**e, Expr::Field(..) | Expr::AddrOf(_)) => {
                 format!("*({} *){}", ty.c(*signed), expr(e, 14))
             }
             _ => format!("*({} *){}", ty.c(*signed), expr(ptr, 14)),
@@ -1085,6 +1085,7 @@ impl Function {
         // analyses keep reading the frame
         let mut f = self.clone();
         crate::stack::split(&mut f);
+        crate::frame::fields(&mut f);
         crate::tidy::drop_undefined(&mut f.body);
         crate::pointee::declare(&mut f);
         f.print_as_is()
@@ -1128,6 +1129,11 @@ impl Function {
                 None => groups.push((ty, vec![n])),
             }
         }
+        // see `frame`
+        for (ty, names) in groups.iter().filter(|g| g.0.contains('{')) {
+            let _ = writeln!(o, "    {ty} {};", names.join(", "));
+        }
+        groups.retain(|g| !g.0.contains('{'));
         for (ty, names) in groups.iter().filter(|g| g.0.contains(" [")) {
             for n in names {
                 let (base, dim) = ty.split_once(" [").unwrap();

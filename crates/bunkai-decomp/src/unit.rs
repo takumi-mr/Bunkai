@@ -339,7 +339,7 @@ pub fn emit(
                     .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
                     .next()
             })
-            .filter(|t| !t.is_empty())
+            .filter(|t| !t.is_empty() && *t != "__attribute__")
             .collect();
         for t in tags {
             let _ = writeln!(out, "struct {t};");

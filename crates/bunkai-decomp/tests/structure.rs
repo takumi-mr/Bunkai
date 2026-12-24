@@ -1122,7 +1122,11 @@ entry:
 "#);
     assert!(out.contains("frame_8 = a;"), "{out}");
     assert!(!out.contains("+ 8"), "{out}");
-    assert!(out.contains("+ 0x18"), "{out}");
+    assert!(
+        out.contains("fill(&frame.field_10)") || out.contains("fill(frame.field_10)"),
+        "{out}"
+    );
+    assert!(out.contains("frame.field_18"), "{out}");
 }
 
 #[test]
@@ -1207,4 +1211,46 @@ done:
     assert!(out.contains("v2 = *v1;"), "{out}");
     assert!(out.contains("*v1 = 0;"), "{out}");
     assert!(out.contains("*(int32_t *)"), "{out}");
+}
+
+#[test]
+fn what_stays_in_the_frame_is_a_structure() {
+    let out = &decompile(
+        r#"
+declare i64 @fill(i64, i64)
+define i64 @f(i64 %a) {
+  %frame = alloca [64 x i8]
+  %p0 = getelementptr i8, ptr %frame, i64 0
+  %buf = ptrtoint ptr %p0 to i64
+  %p48 = getelementptr i8, ptr %frame, i64 48
+  store i64 %a, ptr %p48
+  %p56 = getelementptr i8, ptr %frame, i64 56
+  store i32 7, ptr %p56
+  %r = call i64 @fill(i64 %buf, i64 48)
+  %v = load i64, ptr %p48
+  %w = load i16, ptr %p56
+  %s = sext i16 %w to i64
+  %q = add i64 %buf, %a
+  %e = inttoptr i64 %q to ptr
+  %c = load i8, ptr %e
+  %z = zext i8 %c to i64
+  %t = add i64 %v, %s
+  %u = add i64 %t, %z
+  ret i64 %u
+}
+"#,
+        &Options::default(),
+    )
+    .unwrap()[0]
+        .to_c();
+    // the callee may write past the 48 bytes, so the layout stays
+    assert!(out.contains("uint8_t field_0[0x30];"), "{out}");
+    assert!(out.contains("int64_t field_30;"), "{out}");
+    assert!(out.contains("int32_t field_38;"), "{out}");
+    assert!(out.contains("} frame;"), "{out}");
+    assert!(out.contains("frame.field_30 = a;"), "{out}");
+    assert!(out.contains("frame.field_38 = 7;"), "{out}");
+    assert!(out.contains("frame.field_0[a]"), "{out}");
+    // half of a field
+    assert!(out.contains("*(int16_t *)&frame.field_38"), "{out}");
 }

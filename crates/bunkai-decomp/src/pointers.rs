@@ -149,7 +149,7 @@ fn terms<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
 }
 
 /// `bytes` counted in elements of `size` bytes.
-fn elements(bytes: &Expr, size: i128) -> Option<Expr> {
+pub(crate) fn elements(bytes: &Expr, size: i128) -> Option<Expr> {
     // the index converts by itself: `v[i]`, not `v[(long)i]`
     let plain = |e: &Expr| match e {
         Expr::Cast {
