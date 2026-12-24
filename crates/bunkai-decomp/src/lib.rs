@@ -17,6 +17,7 @@ pub mod datamodel;
 pub mod ir;
 pub mod legalize;
 pub mod loops;
+mod neon;
 mod pointee;
 pub mod proto;
 pub mod reach;

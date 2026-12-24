@@ -305,6 +305,16 @@ const X86_CASES: &[(&str, &str)] = &[
     ),
 ];
 
+/// Packed operations of AArch64, which the other CPUs compute with loops.
+const NEON_CASES: &[(&str, &str)] = &[
+    ("neon_int", "NEON_INPUT(0); NEON_CALL"),
+    ("neon_shuffle", "NEON_INPUT(0); NEON_CALL"),
+    ("neon_shift", "NEON_INPUT(0); NEON_CALL"),
+    ("neon_wide", "NEON_INPUT(0); NEON_CALL"),
+    ("neon_float", "NEON_INPUT(1); NEON_CALL"),
+    ("neon_memory", "NEON_INPUT(0); NEON_CALL"),
+];
+
 const VEC: &str = r#"VEC_INPUT; VEC_CALL"#;
 
 /// Functions with `double` / `float` parameters and results. The recompiled function takes the
@@ -479,6 +489,7 @@ fn recompiled_functions_behave_like_the_originals() {
             .chain(REQUIRED_CASES)
             .chain(floats)
             .chain(x86)
+            .chain(NEON_CASES)
             .collect();
         // decompile and rebuild one function; false: something in it is not lifted
         let rebuild = |name: &str| -> bool {
@@ -492,6 +503,7 @@ fn recompiled_functions_behave_like_the_originals() {
                         .iter()
                         .chain(floats)
                         .chain(x86)
+                        .chain(NEON_CASES)
                         .any(|(case, _)| *case == name),
                     "{cpu} {flags:?}: {name} must be fully lifted\n{c}"
                 );
@@ -522,6 +534,7 @@ fn recompiled_functions_behave_like_the_originals() {
             tests.push_str(&format!(
                 "extern long d_{name}();\n{{ const char *name = \"{name}\"; TEST(\"{name}\", {}); }}\n",
                 body.replace("VEC_CALL", &format!("{name}(v1, in); D({name})(v2, in); CHECK(name, memcmp(v1, v2, sizeof v1), 0);"))
+                    .replace("NEON_CALL", &format!("{name}(p1, bytes); D({name})(p2, bytes); for (int k = 0; k < 25; k++) SAME16(name, k);"))
             ));
         }
         assert!(

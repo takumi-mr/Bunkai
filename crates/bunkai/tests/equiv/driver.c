@@ -31,8 +31,17 @@ static __m128i v1[24], v2[24], in[7];
     memset(v1, 0, sizeof v1); memset(v2, 0, sizeof v2); } while (0)
 #endif
 
+static uint8_t p1[400], p2[400], bytes[32];
+// two vectors of small or random integers (or of `float`), often with equal lanes
+#define NEON_INPUT(floats) do { \
+    for (int k = 0; k < 32; k += 4) { float f_ = (float)fp_input(it + k); int v_ = it % 4 ? (int)rnd() : (int)rnd() & 0x01ff00ff; memcpy(bytes + k, (floats) ? (void *)&f_ : (void *)&v_, 4); } \
+    if (it % 5 == 0) memcpy(bytes + 16, bytes, 8); \
+    memset(p1, 0, sizeof p1); memset(p2, 0, sizeof p2); } while (0)
+
 static int failed;
 #define CHECK(name, a, b) do { long lhs_ = (long)(a), rhs_ = (long)(b); if (lhs_ != rhs_) { if (bad++ == 0) printf("DIFF %-12s original %ld, recompiled %ld\n", name, lhs_, rhs_); } } while (0)
+// the 16 bytes one operation wrote
+#define SAME16(name, k) CHECK(name, memcmp(p1 + 16 * (k), p2 + 16 * (k), 16) ? (k) + 1 : 0, 0)
 #define TEST(name, ...) do { int bad = 0; for (int it = 0; it < 3000; it++) { __VA_ARGS__ } if (bad) failed++; else printf("same %s\n", name); } while (0)
 
 // the recompiled functions are called through untyped pointers: their parameter types differ

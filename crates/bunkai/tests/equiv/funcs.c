@@ -233,6 +233,129 @@ F long cpu_ops(long a, long b, double x) {
     return r + 5 * FCVT(TO_EVEN, x, (long)rint(x)) + 7 * FCVT(TO_AWAY, x, (long)round(x));
 }
 
+// Packed operations of AArch64, each with the scalar loop that says what it does elsewhere
+#ifdef __aarch64__
+#include <arm_neon.h>
+#define NEON(t, type, R, n, call, e) { type##_NEON x = vld1q_##t((const void *)a), y = vld1q_##t((const void *)(a + 16)); __auto_type v = call; (void)y; __builtin_memcpy(r, &v, sizeof v); r += 16; }
+#define uint8_t_NEON uint8x16_t
+#define int8_t_NEON int8x16_t
+#define uint16_t_NEON uint16x8_t
+#define int16_t_NEON int16x8_t
+#define uint32_t_NEON uint32x4_t
+#define int32_t_NEON int32x4_t
+#define uint64_t_NEON uint64x2_t
+#define float_NEON float32x4_t
+#else
+#define NEON(t, type, R, n, call, e) { type x[16 / sizeof(type)], y[16 / sizeof(type)]; R v[n]; __builtin_memcpy(x, a, 16); __builtin_memcpy(y, a + 16, 16); for (int i = 0; i < n; i++) v[i] = e; __builtin_memcpy(r, v, sizeof v); r += 16; }
+#endif
+F void neon_int(uint8_t *r, const uint8_t *a) {
+    NEON(u8, uint8_t, uint8_t, 16, (vaddq_u8(x, y)), (x[i] + y[i]))
+    NEON(u16, uint16_t, uint16_t, 8, (vsubq_u16(x, y)), (x[i] - y[i]))
+    NEON(u32, uint32_t, uint32_t, 4, (vmulq_u32(x, y)), (x[i] * y[i]))
+    NEON(s8, int8_t, int8_t, 16, (vmaxq_s8(x, y)), (x[i] > y[i] ? x[i] : y[i]))
+    NEON(u16, uint16_t, uint16_t, 8, (vminq_u16(x, y)), (x[i] < y[i] ? x[i] : y[i]))
+    NEON(s16, int16_t, int16_t, 8, (vabdq_s16(x, y)), (x[i] > y[i] ? x[i] - y[i] : y[i] - x[i]))
+    NEON(u8, uint8_t, uint8_t, 16, (vhaddq_u8(x, y)), ((x[i] + y[i]) >> 1))
+    NEON(u8, uint8_t, uint8_t, 16, (vrhaddq_u8(x, y)), ((x[i] + y[i] + 1) >> 1))
+    NEON(s16, int16_t, int16_t, 8, (vqaddq_s16(x, y)), (x[i] + y[i] > 32767 ? 32767 : x[i] + y[i] < -32768 ? -32768 : x[i] + y[i]))
+    NEON(u8, uint8_t, uint8_t, 16, (vqsubq_u8(x, y)), (x[i] > y[i] ? x[i] - y[i] : 0))
+    NEON(u8, uint8_t, uint8_t, 16, (vceqq_u8(x, y)), (x[i] == y[i] ? -1 : 0))
+    NEON(s32, int32_t, uint32_t, 4, (vcgtq_s32(x, y)), (x[i] > y[i] ? -1 : 0))
+    NEON(u64, uint64_t, uint64_t, 2, (vcgeq_u64(x, y)), (x[i] >= y[i] ? -1 : 0))
+    NEON(u16, uint16_t, uint16_t, 8, (vtstq_u16(x, y)), (x[i] & y[i] ? -1 : 0))
+    NEON(u8, uint8_t, uint8_t, 16, (vclzq_u8(x)), (x[i] ? __builtin_clz(x[i]) - 24 : 8))
+    NEON(u8, uint8_t, uint8_t, 16, (vcntq_u8(x)), (__builtin_popcount(x[i])))
+    NEON(s16, int16_t, int16_t, 8, (vabsq_s16(x)), (x[i] < 0 ? -x[i] : x[i]))
+    NEON(s32, int32_t, int32_t, 4, (vnegq_s32(x)), (-(uint32_t)x[i]))
+    NEON(u8, uint8_t, uint8_t, 16, (vrbitq_u8(x)), ((x[i] >> 7 & 1) | (x[i] >> 5 & 2) | (x[i] >> 3 & 4) | (x[i] >> 1 & 8) | (x[i] & 8) << 1 | (x[i] & 4) << 3 | (x[i] & 2) << 5 | (x[i] & 1) << 7))
+    NEON(u16, uint16_t, uint16_t, 8, (vmlaq_u16(x, y, x)), (x[i] + (uint32_t)y[i] * x[i]))
+    NEON(u32, uint32_t, uint32_t, 4, (vmulq_laneq_u32(x, y, 2)), (x[i] * y[2]))
+}
+F void neon_shuffle(uint8_t *r, const uint8_t *a) {
+    NEON(u8, uint8_t, uint8_t, 16, (vzip1q_u8(x, y)), (i & 1 ? y[i / 2] : x[i / 2]))
+    NEON(u16, uint16_t, uint16_t, 8, (vzip2q_u16(x, y)), (i & 1 ? y[4 + i / 2] : x[4 + i / 2]))
+    NEON(u8, uint8_t, uint8_t, 16, (vuzp1q_u8(x, y)), (i < 8 ? x[2 * i] : y[2 * i - 16]))
+    NEON(u16, uint16_t, uint16_t, 8, (vuzp2q_u16(x, y)), (i < 4 ? x[2 * i + 1] : y[2 * i - 7]))
+    NEON(u32, uint32_t, uint32_t, 4, (vtrn1q_u32(x, y)), (i & 1 ? y[i - 1] : x[i]))
+    NEON(u8, uint8_t, uint8_t, 16, (vtrn2q_u8(x, y)), (i & 1 ? y[i] : x[i + 1]))
+    NEON(u8, uint8_t, uint8_t, 16, (vpaddq_u8(x, y)), (i < 8 ? x[2 * i] + x[2 * i + 1] : y[2 * i - 16] + y[2 * i - 15]))
+    NEON(u8, uint8_t, uint8_t, 16, (vpmaxq_u8(x, y)), (i < 8 ? (x[2 * i] > x[2 * i + 1] ? x[2 * i] : x[2 * i + 1]) : y[2 * i - 16] > y[2 * i - 15] ? y[2 * i - 16] : y[2 * i - 15]))
+    NEON(u8, uint8_t, uint8_t, 16, (vextq_u8(x, y, 5)), (i < 11 ? x[i + 5] : y[i - 11]))
+    NEON(u8, uint8_t, uint8_t, 16, (vrev64q_u8(x)), (x[i ^ 7]))
+    NEON(u16, uint16_t, uint16_t, 8, (vrev32q_u16(x)), (x[i ^ 1]))
+    NEON(u8, uint8_t, uint8_t, 16, (vrev16q_u8(x)), (x[i ^ 1]))
+    NEON(u8, uint8_t, uint8_t, 16, (vqtbl1q_u8(x, vandq_u8(y, vdupq_n_u8(31)))), ((y[i] & 31) < 16 ? x[y[i] & 31] : 0))
+    NEON(u8, uint8_t, uint8_t, 16, (vdupq_laneq_u8(x, 3)), (x[3]))
+    NEON(u16, uint16_t, uint16_t, 8, (vdupq_n_u16(vgetq_lane_u16(x, 1))), (x[1]))
+}
+F void neon_shift(uint8_t *r, const uint8_t *a) {
+    NEON(u8, uint8_t, uint8_t, 16, (vshlq_n_u8(x, 3)), (x[i] << 3))
+    NEON(s16, int16_t, int16_t, 8, (vshrq_n_s16(x, 5)), (x[i] >> 5))
+    NEON(u32, uint32_t, uint32_t, 4, (vshrq_n_u32(x, 32)), (0))
+    NEON(s8, int8_t, int8_t, 16, (vrshrq_n_s8(x, 2)), ((x[i] + 2) >> 2))
+    NEON(u16, uint16_t, uint16_t, 8, (vsraq_n_u16(x, y, 3)), (x[i] + (y[i] >> 3)))
+    NEON(u8, uint8_t, uint8_t, 16, (vsliq_n_u8(x, y, 3)), ((x[i] & 7) | y[i] << 3))
+    NEON(u32, uint32_t, uint32_t, 4, (vsriq_n_u32(x, y, 9)), ((x[i] & ~(~0u >> 9)) | y[i] >> 9))
+    NEON(s16, int16_t, int16_t, 8, (vshlq_s16(x, vreinterpretq_s16_u16(vandq_u16(vreinterpretq_u16_s16(y), vdupq_n_u16(7))))), ((uint16_t)x[i] << (y[i] & 7)))
+    NEON(s32, int32_t, int32_t, 4, (vshlq_s32(x, vdupq_n_s32(-6))), (x[i] >> 6))
+    NEON(u64, uint64_t, uint64_t, 2, (vshlq_n_u64(x, 13)), (x[i] << 13))
+}
+F void neon_wide(uint8_t *r, const uint8_t *a) {
+    NEON(u8, uint8_t, uint16_t, 8, (vmull_u8(vget_low_u8(x), vget_low_u8(y))), ((uint16_t)(x[i] * y[i])))
+    NEON(s16, int16_t, int32_t, 4, (vmull_high_s16(x, y)), (x[4 + i] * y[4 + i]))
+    NEON(u32, uint32_t, uint64_t, 2, (vmlal_u32(vreinterpretq_u64_u32(x), vget_low_u32(y), vget_low_u32(x))), ((x[2 * i] | (uint64_t)x[2 * i + 1] << 32) + (uint64_t)y[i] * x[i]))
+    NEON(s8, int8_t, int16_t, 8, (vaddl_s8(vget_low_s8(x), vget_low_s8(y))), (x[i] + y[i]))
+    NEON(u16, uint16_t, uint32_t, 4, (vsubl_high_u16(x, y)), ((uint32_t)x[4 + i] - y[4 + i]))
+    NEON(u8, uint8_t, uint16_t, 8, (vabdl_u8(vget_low_u8(x), vget_low_u8(y))), (x[i] > y[i] ? x[i] - y[i] : y[i] - x[i]))
+    NEON(s16, int16_t, int32_t, 4, (vmovl_s16(vget_low_s16(x))), (x[i]))
+    NEON(u8, uint8_t, uint16_t, 8, (vshll_high_n_u8(x, 3)), (x[8 + i] << 3))
+    NEON(u16, uint16_t, uint8_t, 8, (vmovn_u16(x)), (x[i]))
+    NEON(u16, uint16_t, uint8_t, 16, (vshrn_high_n_u16(vmovn_u16(y), x, 4)), (i < 8 ? y[i] : x[i - 8] >> 4))
+    NEON(s16, int16_t, uint8_t, 8, (vqmovun_s16(x)), (x[i] < 0 ? 0 : x[i] > 255 ? 255 : x[i]))
+    NEON(s32, int32_t, int16_t, 4, (vqshrn_n_s32(x, 7)), (x[i] >> 7 > 32767 ? 32767 : x[i] >> 7 < -32768 ? -32768 : x[i] >> 7))
+    NEON(u32, uint32_t, uint16_t, 4, (vaddhn_u32(x, y)), ((x[i] + y[i]) >> 16))
+    NEON(u8, uint8_t, uint16_t, 8, (vpaddlq_u8(x)), (x[2 * i] + x[2 * i + 1]))
+    NEON(u16, uint16_t, uint32_t, 4, (vaddw_u16(vreinterpretq_u32_u16(x), vget_low_u16(y))), ((x[2 * i] | (uint32_t)x[2 * i + 1] << 16) + y[i]))
+    NEON(u8, uint8_t, uint8_t, 1, (vaddvq_u8(x)), ((uint8_t)(x[0] + x[1] + x[2] + x[3] + x[4] + x[5] + x[6] + x[7] + x[8] + x[9] + x[10] + x[11] + x[12] + x[13] + x[14] + x[15])))
+    NEON(s16, int16_t, int32_t, 1, (vaddlvq_s16(x)), (x[0] + x[1] + x[2] + x[3] + x[4] + x[5] + x[6] + x[7]))
+    NEON(u64, uint64_t, uint64_t, 1, (vaddvq_u64(x)), (x[0] + x[1]))
+}
+F void neon_float(uint8_t *r, const uint8_t *a) {
+    NEON(f32, float, float, 4, (vaddq_f32(x, y)), (x[i] + y[i]))
+    NEON(f32, float, float, 4, (vmulq_f32(x, y)), (x[i] * y[i]))
+    NEON(f32, float, float, 4, (vmaxq_f32(x, y)), (x[i] > y[i] ? x[i] : y[i]))
+    NEON(f32, float, float, 4, (vabdq_f32(x, y)), (__builtin_fabsf(x[i] - y[i])))
+    NEON(f32, float, float, 4, (vpaddq_f32(x, y)), (i < 2 ? x[2 * i] + x[2 * i + 1] : y[2 * i - 4] + y[2 * i - 3]))
+    NEON(f32, float, uint32_t, 4, (vcgtq_f32(x, y)), (x[i] > y[i] ? -1 : 0))
+    NEON(f32, float, float, 4, (vfmaq_f32(x, y, x)), (__builtin_fmaf(y[i], x[i], x[i])))
+    NEON(f32, float, float, 4, (vnegq_f32(x)), (-x[i]))
+    NEON(f32, float, float, 4, (vrndmq_f32(x)), (__builtin_floorf(x[i])))
+    NEON(f32, float, int32_t, 4, (vcvtq_s32_f32(x)), ((int32_t)x[i]))
+    NEON(f32, float, int32_t, 4, (vcvtmq_s32_f32(x)), ((int32_t)__builtin_floorf(x[i])))
+    NEON(s16, int16_t, float, 4, (vcvtq_f32_s32(vmovl_s16(vget_low_s16(x)))), (x[i]))
+    NEON(f32, float, float, 4, (vsqrtq_f32(vabsq_f32(x))), (__builtin_sqrtf(__builtin_fabsf(x[i]))))
+    NEON(f32, float, float, 1, (vmaxvq_f32(x)), (({ float m = x[0]; for (int k = 1; k < 4; k++) m = x[k] > m ? x[k] : m; m; })))
+    NEON(f32, float, float, 4, (vmulq_n_f32(x, vgetq_lane_f32(y, 1))), (x[i] * y[1]))
+}
+F void neon_memory(uint8_t *r, const uint8_t *a) {
+#ifdef __aarch64__
+    uint8x16x2_t p = vld2q_u8(a);
+    vst1q_u8(r, p.val[0]); vst1q_u8(r + 16, p.val[1]);
+    uint16x4x4_t q = vld4_u16((const uint16_t *)a);
+    vst1_u16((uint16_t *)(r + 32), q.val[0]); vst1_u16((uint16_t *)(r + 40), q.val[1]); vst1_u16((uint16_t *)(r + 48), q.val[2]); vst1_u16((uint16_t *)(r + 56), q.val[3]);
+    uint32x4x2_t s = { { vld1q_u32((const uint32_t *)a), vld1q_u32((const uint32_t *)(a + 16)) } };
+    vst2q_u32((uint32_t *)(r + 64), s);
+    vst1q_u8(r + 96, vld1q_dup_u8(a + 5));
+    vst1q_u16((uint16_t *)(r + 112), vld1q_lane_u16((const uint16_t *)(a + 2), vld1q_u16((const uint16_t *)(a + 16)), 3));
+    vst1_lane_u32((uint32_t *)(r + 128), vld1_u32((const uint32_t *)a), 1);
+    vst1q_u8_x2(r + 144, vld1q_u8_x2(a));
+#else
+    for (int i = 0; i < 16; i++) { r[i] = a[2 * i]; r[16 + i] = a[2 * i + 1]; r[96 + i] = a[5]; r[112 + i] = i == 6 || i == 7 ? a[i - 4] : a[16 + i]; }
+    for (int i = 0; i < 32; i++) { r[32 + i] = a[i / 8 * 2 + i % 8 / 2 * 8 + i % 2]; r[64 + i] = a[i / 8 * 4 + i % 4 + (i & 4 ? 16 : 0)]; r[144 + i] = a[i]; }
+    for (int i = 0; i < 4; i++) r[128 + i] = a[4 + i];
+#endif
+}
+
 #ifdef __x86_64__
 #include <immintrin.h>
 #define V(k) _mm_loadu_si128(a + (k))

@@ -1230,7 +1230,8 @@ impl Lifter<'_> {
             Effect::Select(dst, cond, a, b) => {
                 let bits = dst.bits;
                 let c = self.int_condition(cond, regs);
-                if dst.id >= regs.vec_base {
+                let constant = matches!((a, b), (Value::Imm(_), Value::Imm(_)));
+                if dst.id >= regs.vec_base && !constant {
                     let ft = fp_ty(bits);
                     let fa = self.fp_value(a, bits, regs);
                     let fb = self.fp_value(b, bits, regs);

@@ -1277,6 +1277,15 @@ impl Lifter<'_> {
                 let v = self.calc(format!("fmul x86_fp80 {x}, {p}"));
                 self.put_st(0, &v);
             }
+            // the exponent, with the significand pushed over it
+            "fxtract" => {
+                let x = self.st(0);
+                let e = self.x87_call("logbl", "x86_fp80", &[&x]);
+                let v = self.x87_call("significandl", "x86_fp80", &[&x]);
+                self.put_st(0, &e);
+                self.push_st(&v);
+            }
+            "ffreep" => self.pop_st(),
             "fprem" | "fprem1" => {
                 let (x, y) = (self.st(0), self.st(1));
                 let v = if m == "fprem" {
@@ -2764,24 +2773,31 @@ impl Lifter<'_> {
                     self.emit(format!("store i1 {c}, ptr %cf"));
                 }
             }
-            "cdqe" => {
-                let v = self.read_reg(Reg {
-                    id: 0,
-                    bits: 32,
-                    shift: 0,
-                });
-                let v = self.calc(format!("sext i32 {v} to i64"));
+            "cdqe" | "cwde" | "cbw" => {
+                let bits = match m {
+                    "cbw" => 8,
+                    "cwde" => 16,
+                    _ => 32,
+                };
+                let (id, shift) = (0, 0);
+                let v = self.read_reg(Reg { id, bits, shift });
+                let to = 2 * bits;
+                let v = self.calc(format!("sext {} {v} to {}", ty(bits), ty(to)));
                 self.write_reg(
                     Reg {
-                        id: 0,
-                        bits: 64,
-                        shift: 0,
+                        id,
+                        bits: to,
+                        shift,
                     },
                     &v,
                 );
             }
-            "cdq" | "cqo" => {
-                let bits = if m == "cdq" { 32 } else { 64 };
+            "cwd" | "cdq" | "cqo" => {
+                let bits = match m {
+                    "cwd" => 16,
+                    "cdq" => 32,
+                    _ => 64,
+                };
                 let v = self.read_reg(Reg {
                     id: 0,
                     bits,
@@ -3487,7 +3503,8 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
             }
         }
     }
-    let low = (low - 16) & !15;
+    // rsp is 8 past a multiple of 16 on entry: what the function aligns stays aligned
+    let low = ((low - 16) & !15) - 8;
     let go_stack = abi.uses_go_stack().then(|| {
         if prog
             .functions

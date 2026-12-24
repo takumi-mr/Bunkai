@@ -1709,7 +1709,7 @@ fn intrinsic(n: &str, args: &mut Vec<Expr>) -> String {
         "maxnum" | "maximum" => format!("fmax{l}"),
         "copysign" => format!("copysign{l}"),
         "sin" | "cos" | "log2" | "exp2" | "roundeven" => format!("{base}{l}"),
-        "bitreverse" => "__builtin_bitreverse".into(),
+        "bitreverse" => format!("bitreverse_i{width}"),
         "fshl" | "fshr" if args.len() == 3 && args[0] == args[1] => {
             args.remove(1);
             format!(
@@ -1749,10 +1749,16 @@ impl<'a> S<'a> {
             }
         };
         self.vars.insert(n.to_string(), v.clone());
+        // a value and its extension share a hint, which must not cut the wider one
+        let own = self.local_ty.get(n);
+        let whole = |t: &&Ty| {
+            !matches!(t, Ty::Int(_) | Ty::UInt(_)) || own.is_none_or(|o| o.bits() <= t.bits())
+        };
         let ty = self
             .hints
             .get(n)
-            .or_else(|| self.local_ty.get(n))
+            .filter(whole)
+            .or(own)
             .cloned()
             .unwrap_or(Ty::Int(64));
         self.var_ty.push((v.clone(), ty));
