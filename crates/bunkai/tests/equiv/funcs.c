@@ -1,5 +1,6 @@
 // Functions for tests/equiv.rs: compiled, decompiled and compiled again.
 #include <math.h>
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -448,3 +449,47 @@ F long x87_ops(long a, long b) {
     return (long)rem + (long)lg * 7 + (long)root * 3 + (sw & 0x4500) + (x > y);
 }
 #endif
+// a variable number of arguments: handed on, handed on twice, passed, and read here
+F int va_text(char *out, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(out, 64, fmt, ap);
+    va_end(ap);
+    return n;
+}
+F long va_twice(char *out, int twice, const char *fmt, ...) {
+    va_list ap;
+    long n = 0;
+    if (twice) {
+        va_start(ap, fmt);
+        n = vsnprintf(out, 8, fmt, ap);
+        va_end(ap);
+    }
+    va_start(ap, fmt);
+    n = n * 100 + vsnprintf(out, 64, fmt, ap);
+    va_end(ap);
+    return n;
+}
+F long va_calls(char *out, long a, double x) {
+    char part[64];
+    long n = va_text(part, "%ld/%g", a, x * 2);
+    n += va_text(out, "%s %d %ld %c %g %d %d", part, 1, a >> 3, 'x', x, 4, 5);
+    return n + va_twice(part, n > 9, "%ld", a);
+}
+F long va_total(int n, ...) {
+    va_list ap;
+    long sum = 0;
+    va_start(ap, n);
+    while (n--) sum = sum * 3 + va_arg(ap, long);
+    va_end(ap);
+    return sum;
+}
+F double va_mean(int n, ...) {
+    va_list ap;
+    double sum = 0;
+    int k = n;
+    va_start(ap, n);
+    while (k--) sum += va_arg(ap, double) * va_arg(ap, int);
+    va_end(ap);
+    return sum / n;
+}

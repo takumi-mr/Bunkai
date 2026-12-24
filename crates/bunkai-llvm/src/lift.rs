@@ -278,17 +278,34 @@ fn stack_probes(f: &Function) -> BTreeSet<u64> {
         .collect()
 }
 
-/// Bytes of stack a call's caller frees right after it (`call f; add rsp, 0x10`): the arguments
-/// it pushed for the call. A `push` before a call is otherwise just as likely a register saved
-/// by the prologue.
+/// The first address after the prologue: past the first call, or where the function reserves its
+/// stack. A `push` there is an argument, even if the caller frees it only when it returns.
+fn after_prologue(f: &Function) -> u64 {
+    let insns = f.blocks.iter().flat_map(|b| &b.insns);
+    insns
+        .filter(|i| i.mnemonic == "call" || i.mnemonic == "sub" && i.op_str.starts_with("rsp,"))
+        .map(|i| i.addr)
+        .min()
+        .unwrap_or(u64::MAX)
+}
+
+/// Bytes of stack a call's caller frees after it, before it changes the stack pointer in any
+/// other way (`call f; add rsp, 0x10`): the arguments it pushed for the call. A `push` before a
+/// call is otherwise just as likely a register saved by the prologue (see [`after_prologue`]).
 fn call_cleanup(f: &Function) -> HashMap<u64, i64> {
     f.blocks
         .iter()
-        .flat_map(|b| b.insns.windows(2))
+        .flat_map(|b| (0..b.insns.len()).map(|k| &b.insns[k..]))
         .filter(|w| w[0].mnemonic == "call")
         .filter_map(|w| {
-            let ops: Vec<Option<Operand>> = split(&w[1].op_str).into_iter().map(parse).collect();
-            let n = match (w[1].mnemonic.as_str(), &ops[..]) {
+            let moves = |i: &&Insn| {
+                matches!(i.mnemonic.as_str(), "push" | "pop" | "leave")
+                    || i.flow != Flow::Seq
+                    || i.mnemonic != "cmp" && i.op_str.starts_with("rsp,")
+            };
+            let after = w[1..].iter().find(moves)?;
+            let ops: Vec<Option<Operand>> = split(&after.op_str).into_iter().map(parse).collect();
+            let n = match (after.mnemonic.as_str(), &ops[..]) {
                 ("add", [Some(Operand::Reg(r)), Some(Operand::Imm(n))]) if r.id == RSP => *n,
                 ("lea", [Some(Operand::Reg(r)), Some(Operand::Mem(m))])
                     if r.id == RSP && m.base.is_some_and(|b| b.id == RSP) && m.index.is_none() =>
@@ -458,6 +475,8 @@ struct Lifter<'a> {
     /// the height of the stack is not known somewhere (`sub rsp, rdx` allocates a variable size):
     /// `%rsp` then holds its value
     dynamic_rsp: bool,
+    /// see [`after_prologue`]
+    after_prologue: u64,
     /// see [`call_cleanup`]
     cleanup: HashMap<u64, i64>,
     /// see [`canary`]
@@ -2874,6 +2893,9 @@ impl Lifter<'_> {
                 let off = self.st.rsp? - 8;
                 let p = self.stack_ptr(off);
                 self.emit(format!("store i64 {v}, ptr {p}"));
+                if i.addr > self.after_prologue || matches!(ops[0], Operand::Imm(_)) {
+                    self.outgoing.insert(off, 64);
+                }
                 self.pushed.insert(off);
             }
             "pop" => {
@@ -3597,6 +3619,7 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         pushed: BTreeSet::new(),
         dynamic_rsp: with_stack(f, &heights)
             .any(|(st, i)| st.rsp.is_none() || step(st, i).rsp.is_none()),
+        after_prologue: after_prologue(f),
         cleanup: call_cleanup(f),
         canary: canary::reports(prog, f),
         float_sigs: HashMap::new(),

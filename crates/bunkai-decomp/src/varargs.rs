@@ -201,6 +201,12 @@ impl Frame {
                 _ => None,
             },
             Op::Bin { op, a, b } if op == "sub" => Some(self.offset(a)? - number(b)?),
+            // the same address on each way here
+            Op::Phi { incoming } => {
+                let at = self.offset(&incoming.first()?.0)?;
+                let same = incoming.iter().all(|(v, _)| self.offset(v) == Some(at));
+                same.then_some(at)
+            }
             _ => None,
         }
     }
@@ -301,6 +307,8 @@ struct Recover<'a> {
     named: i64,
     /// field of that list -> the variable that holds its value on entry
     held: BTreeMap<&'static str, String>,
+    /// RISC-V: something other than a call takes the list
+    read_on_entry: bool,
 }
 
 fn local(n: &str) -> Value {
@@ -498,6 +506,7 @@ impl<'a> Recover<'a> {
             made: 0,
             named: 0,
             held: BTreeMap::new(),
+            read_on_entry: false,
         };
         let all = stores(f, &r.frame);
         if layout == Layout::RiscV64 {
@@ -510,6 +519,9 @@ impl<'a> Recover<'a> {
             if r.is_save(s) {
                 r.gone.insert((s.block, s.inst));
             }
+        }
+        if layout == Layout::RiscV64 {
+            r.unread_list(&all);
         }
         r.named = match r.areas.named {
             Some(n) => n,
@@ -562,6 +574,27 @@ impl<'a> Recover<'a> {
                     });
                 used.then_some(areas)
             })
+    }
+
+    /// RISC-V: a `va_list` in the frame that nothing reads, as its value is known.
+    fn unread_list(&mut self, all: &[Store]) {
+        let list = self.areas.ints + 8 * self.areas.named.unwrap_or(0);
+        let slots = all
+            .iter()
+            .filter(|s| self.frame.offset(s.val) == Some(list));
+        for s in slots {
+            let read = self.instructions().any(|(_, _, i)| {
+                let mut values = i.op.values();
+                if let Op::Store { .. } = &i.op {
+                    values.pop();
+                }
+                self.frame.address(i).is_none()
+                    && values.iter().any(|v| self.frame.offset(v) == Some(s.at))
+            });
+            if !read {
+                self.gone.insert((s.block, s.inst));
+            }
+        }
     }
 
     /// Finds the lists, and what is a copy of one.
@@ -792,7 +825,8 @@ impl<'a> Recover<'a> {
         let a = &self.areas;
         match self.layout {
             Layout::X86_64 => {
-                if (a.ints..a.ints + 176).contains(&at) {
+                // no room for the floating-point ones where none are read
+                if (a.ints..a.stack.min(a.ints + 176)).contains(&at) {
                     Some(Place::Behind("reg_save_area", at - a.ints))
                 } else {
                     (at >= a.stack).then(|| Place::Behind("overflow_arg_area", at - a.stack))
@@ -827,6 +861,7 @@ impl<'a> Recover<'a> {
     fn held(&mut self, field: &'static str, out: &mut Vec<Inst>) -> Value {
         if self.layout == Layout::RiscV64 {
             // never changed: read again at each use
+            self.read_on_entry = true;
             let v = self.fresh();
             let list = local("args");
             out.push(inst(
@@ -943,6 +978,15 @@ impl<'a> Recover<'a> {
         Some(Some(self.materialise(place, int, access)))
     }
 
+    /// RISC-V: does this call take the list? It gets one that starts anew: elsewhere than on RISC-V
+    /// a call uses up what it is given.
+    fn riscv_list(&self, op: &Op) -> bool {
+        let list = self.areas.ints + 8 * self.named;
+        self.layout == Layout::RiscV64
+            && matches!(op, Op::Call { args, .. }
+                if args.iter().any(|a| self.frame.offset(a) == Some(list)))
+    }
+
     fn is_int(&self, n: &str) -> bool {
         self.instructions()
             .any(|(_, _, i)| i.dest.as_deref() == Some(n) && i.ty != Ty::Ptr)
@@ -972,6 +1016,13 @@ impl<'a> Recover<'a> {
                         Op::Store { .. } => i.opty.clone(),
                         _ => i.ty.clone(),
                     };
+                    let start = self.riscv_list(&original).then(|| {
+                        let start = call(START, vec![local("args")], i.loc);
+                        (start, self.read_on_entry)
+                    });
+                    if let Some((start, _)) = &start {
+                        insts.push(start.clone());
+                    }
                     for (at, v) in values_mut(&mut i.op).into_iter().enumerate() {
                         let Some((before, new)) = self.replace(v, &original, &ty, at)? else {
                             continue;
@@ -984,6 +1035,9 @@ impl<'a> Recover<'a> {
                                 .extend(before),
                             _ => insts.extend(before),
                         }
+                    }
+                    if let Some((_, before)) = start {
+                        self.read_on_entry = before;
                     }
                 }
                 insts.push(i);
@@ -1055,7 +1109,9 @@ impl<'a> Recover<'a> {
         let mut head = vec![];
         if self.layout == Layout::RiscV64 {
             names.insert("args".into());
-            head.push(call(START, vec![local("args"), last.clone()], None));
+            if self.read_on_entry {
+                head.push(call(START, vec![local("args"), last.clone()], None));
+            }
         } else if !self.held.is_empty() {
             // the only `va_start` of the function may as well come first
             let starts: Vec<(usize, usize)> = blocks

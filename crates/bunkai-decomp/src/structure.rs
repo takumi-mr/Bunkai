@@ -2058,9 +2058,13 @@ impl<'a> S<'a> {
                 a.push(next.unwrap_or(Expr::Undef));
             }
         } else {
+            // up to the first register nothing was put in
+            if let Some(k) = a.iter().skip(fmt + 1).position(|e| *e == Expr::Undef) {
+                a.truncate(fmt + 1 + k);
+            }
             while a.len() > fmt + 1
                 && a.last()
-                    .is_some_and(|e| *e == Expr::Undef || !known && self.left_over(e, a.len() - 1))
+                    .is_some_and(|e| !known && self.left_over(e, a.len() - 1))
             {
                 a.pop();
             }
@@ -2074,7 +2078,9 @@ impl<'a> S<'a> {
             return;
         }
         let text = |v: &Value| self.o.texts.get(&address(v)?);
-        let format = PRINTF.iter().find(|p| p.0 == name).map(|p| p.1);
+        let known = PRINTF.iter().find(|p| p.0 == name).map(|p| p.1);
+        let own = self.o.variadics.get(name).filter(|v| v.format);
+        let format = known.or(own.map(|v| v.named - 1));
         let types = proto::lookup(name, &self.model).map_or(vec![], |p| p.params);
         for (k, (v, e)) in args.iter().zip(a).enumerate() {
             if (format == Some(k)

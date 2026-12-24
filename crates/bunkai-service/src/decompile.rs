@@ -100,7 +100,12 @@ impl Analysis {
         if lang.ignore_indirect_args() {
             return Some(0);
         }
-        self.unset.get()?.get(name).copied()
+        let unset = self.unset.get().and_then(|u| u.get(name).copied());
+        if name == "main" && lang.id() == "c" {
+            // `main(argc, argv, envp)`: the start code passes no more
+            return Some(unset.map_or(3, |k| k.min(3)));
+        }
+        unset
     }
 
     /// The same module serves the structurer and arity inference. Keep locations

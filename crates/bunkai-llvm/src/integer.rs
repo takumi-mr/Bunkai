@@ -2186,6 +2186,7 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
         probes: Default::default(),
         pushed: Default::default(),
         dynamic_rsp: false,
+        after_prologue: 0,
         cleanup: Default::default(),
         canary: canary::reports(prog, f),
         float_sigs: Default::default(),
