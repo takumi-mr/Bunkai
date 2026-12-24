@@ -89,7 +89,8 @@ pub fn select(language: &str, cwe: Option<u32>) -> Vec<SourceRule> {
         .collect()
 }
 
-fn span(files: &[SourceFile], s: Span) -> SourceSpan {
+/// The range of the source that a span of the lowered files stands for.
+pub fn span(files: &[SourceFile], s: Span) -> SourceSpan {
     SourceSpan {
         file: files
             .get(s.file as usize)

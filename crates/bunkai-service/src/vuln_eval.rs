@@ -1,17 +1,25 @@
 //! Measuring the vulnerability detectors on a labelled suite (see [`bunkai_vuln::eval`]).
 //!
-//! The suite is a directory of C test cases laid out as the NIST Juliet suite: `CWE<n>_..._<v>.c`
-//! files in any depth, and a `testcasesupport` directory (headers, and `io.c`-like sources that are
-//! linked into every case). Each case is built with `-DINCLUDEMAIN` into its own executable,
-//! analyzed, and scored function by function.
+//! The suite is a directory of test cases laid out as the NIST Juliet suite, in any depth:
+//!
+//! - `CWE<n>_..._<v>.c`, and a `testcasesupport` directory (headers, and `io.c`-like sources that
+//!   are linked into every case). Each case is built with `-DINCLUDEMAIN` into its own executable
+//!   and analyzed.
+//! - `CWE<n>_..._<v>.py`, or a directory `CWE<n>_..._<v>` of Python files (with a
+//!   `requirements.txt` if the versions matter). They are scanned as they are.
+//!
+//! The scans are scored function by function.
 
+use crate::vuln_route::{self, SourceScan};
 use crate::{Error, Result, analyze_file};
 use bunkai_vuln::eval::{self, CweScore, Observation, Role};
-use bunkai_vuln::{ScanOptions, scan};
+use bunkai_vuln::source::{self, SourceFile};
+use bunkai_vuln::{ScanOptions, SourceSpan, scan};
 use rayon::prelude::*;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Debug, Clone)]
 pub struct EvalOptions {
@@ -68,19 +76,64 @@ pub struct EvalReport {
     pub false_alarms: Vec<Miss>,
 }
 
-fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+/// How a case is analyzed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// a C file, built into an executable
+    C,
+    /// a Python file, or a directory of them
+    Python,
+}
+
+struct Case {
+    path: PathBuf,
+    kind: Kind,
+    cwe: u32,
+}
+
+fn cwe_of(p: &Path) -> Option<u32> {
+    eval::expected_cwe(&p.file_name()?.to_string_lossy())
+}
+
+fn has_extension(p: &Path, ext: &str) -> bool {
+    p.extension().is_some_and(|e| e == ext)
+}
+
+fn cases_in(dir: &Path, out: &mut Vec<Case>) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
     let mut entries: Vec<_> = rd.flatten().map(|e| e.path()).collect();
     entries.sort();
+    // a directory named as a case that holds scripts is one case; one that holds cases only
+    // groups them
+    if let Some(cwe) = cwe_of(dir)
+        && entries.iter().any(|p| has_extension(p, "py"))
+        && entries.iter().all(|p| cwe_of(p).is_none())
+    {
+        out.push(Case {
+            path: dir.to_path_buf(),
+            kind: Kind::Python,
+            cwe,
+        });
+        return;
+    }
     for p in entries {
         if p.is_dir() {
             if p.file_name().is_some_and(|n| n != "testcasesupport") {
-                sources(&p, out);
+                cases_in(&p, out);
             }
-        } else if p.extension().is_some_and(|e| e == "c") {
-            out.push(p);
+            continue;
+        }
+        let kind = if has_extension(&p, "c") {
+            Kind::C
+        } else if has_extension(&p, "py") {
+            Kind::Python
+        } else {
+            continue;
+        };
+        if let Some(cwe) = cwe_of(&p) {
+            out.push(Case { path: p, kind, cwe });
         }
     }
 }
@@ -97,8 +150,83 @@ fn support_dir(root: &Path, given: &Option<PathBuf>) -> Option<PathBuf> {
     .find(|d| d.is_dir())
 }
 
-/// One case: build it, scan it, and note what was found in each of its bad / good functions.
-fn run_case(
+/// Is the start of `inner` inside `outer`?
+fn starts_in(inner: &SourceSpan, outer: &SourceSpan) -> bool {
+    inner.file == outer.file
+        && (outer.line, outer.col) <= (inner.line, inner.col)
+        && (inner.line, inner.col) < (outer.end_line, outer.end_col)
+}
+
+/// One case of Python: scan it, and note what was found in each of its bad / good functions.
+/// A class counts as a function, so the methods of a `BadHandler` are bad.
+fn run_python_case(path: &Path, cwe: u32) -> std::result::Result<Vec<Observation>, String> {
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    // the paths inside the case: where the suite is must not matter to the rules (some leave
+    // out the files below a `tests` directory)
+    let base = if path.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(path)
+    };
+    let files: Vec<SourceFile> = vuln_route::read_sources(path)?
+        .into_iter()
+        .map(|f| SourceFile {
+            path: Path::new(&f.path)
+                .strip_prefix(base)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or(f.path),
+            text: f.text,
+        })
+        .collect();
+    let scripts: Vec<SourceFile> = files
+        .iter()
+        .filter(|f| source::language_of(&f.path).is_some())
+        .cloned()
+        .collect();
+    let lowered = vuln_route::on_deep_stack(|| source::lower(&scripts))?;
+    if let Some(e) = lowered.syntax_errors.first() {
+        let file = scripts.get(e.file as usize).map_or("", |f| &f.path);
+        return Err(format!("does not parse: {file}:{}", e.line));
+    }
+    let mut observations: Vec<(SourceSpan, Observation)> = lowered
+        .unit
+        .functions
+        .iter()
+        .filter_map(|f| {
+            let role = eval::role(&f.name)?;
+            Some((
+                source::span(&scripts, f.span?),
+                Observation {
+                    file: name.clone(),
+                    function: f.name.clone(),
+                    cwe,
+                    role,
+                    findings: vec![],
+                },
+            ))
+        })
+        .collect();
+    if observations.is_empty() {
+        return Err("no function with `bad` or `good` in its name".into());
+    }
+    for finding in vuln_route::scan_files(files, &SourceScan::default())?.findings {
+        let Some(at) = &finding.location.span else {
+            continue;
+        };
+        // the innermost of the functions around it: the last one to start
+        if let Some((_, o)) = observations
+            .iter_mut()
+            .filter(|(span, _)| starts_in(at, span))
+            .max_by_key(|(span, _)| (span.line, span.col))
+        {
+            o.findings.push((finding.cwe, finding.confidence));
+        }
+    }
+    Ok(observations.into_iter().map(|(_, o)| o).collect())
+}
+
+/// One case of C: build it, scan it, and note what was found in each of its bad / good functions.
+fn run_c_case(
     file: &Path,
     cwe: u32,
     support: &Option<PathBuf>,
@@ -159,7 +287,7 @@ fn run_case(
     Ok(observations)
 }
 
-/// Build and scan every case under `root`, and score the scans.
+/// Build (C) and scan every case under `root`, and score the scans.
 pub fn evaluate(root: &Path, opts: &EvalOptions) -> Result<EvalReport> {
     if !root.is_dir() {
         return Err(Error::not_found(format!(
@@ -167,23 +295,16 @@ pub fn evaluate(root: &Path, opts: &EvalOptions) -> Result<EvalReport> {
             root.display()
         )));
     }
-    // the compiler has to be there, or every case would be skipped for the same reason
-    Command::new(&opts.cc)
-        .arg("--version")
-        .output()
-        .map_err(|e| Error::bad(format!("compiler `{}` not found: {e}", opts.cc)))?;
-
-    let mut files = vec![];
-    sources(root, &mut files);
-    let cases: Vec<(PathBuf, u32)> = files
-        .into_iter()
-        .filter_map(|f| {
-            let cwe = eval::expected_cwe(&f.file_name()?.to_string_lossy())?;
-            opts.cwe
-                .is_none_or(|w| eval::covers(w, cwe))
-                .then_some((f, cwe))
-        })
-        .collect();
+    let mut cases = vec![];
+    cases_in(root, &mut cases);
+    cases.retain(|c| opts.cwe.is_none_or(|w| eval::covers(w, c.cwe)));
+    // the compiler has to be there, or every case of C would be skipped for the same reason
+    if cases.iter().any(|c| c.kind == Kind::C) {
+        Command::new(&opts.cc)
+            .arg("--version")
+            .output()
+            .map_err(|e| Error::bad(format!("compiler `{}` not found: {e}", opts.cc)))?;
+    }
 
     let support = support_dir(root, &opts.support);
     let mut support_sources = vec![];
@@ -200,15 +321,22 @@ pub fn evaluate(root: &Path, opts: &EvalOptions) -> Result<EvalReport> {
         }
     }
 
-    let out = std::env::temp_dir().join(format!("bunkai-vuln-eval-{}", std::process::id()));
+    // a directory of its own: another evaluation of this process removes only what it built
+    static RUNS: AtomicUsize = AtomicUsize::new(0);
+    let out = std::env::temp_dir().join(format!(
+        "bunkai-vuln-eval-{}-{}",
+        std::process::id(),
+        RUNS.fetch_add(1, Ordering::Relaxed)
+    ));
     std::fs::create_dir_all(&out).map_err(|e| Error::internal(e.to_string()))?;
     let results: Vec<(PathBuf, std::result::Result<Vec<Observation>, String>)> = cases
         .par_iter()
-        .map(|(file, cwe)| {
-            (
-                file.clone(),
-                run_case(file, *cwe, &support, &support_sources, &out, opts),
-            )
+        .map(|c| {
+            let observed = match c.kind {
+                Kind::C => run_c_case(&c.path, c.cwe, &support, &support_sources, &out, opts),
+                Kind::Python => run_python_case(&c.path, c.cwe),
+            };
+            (c.path.clone(), observed)
         })
         .collect();
     let _ = std::fs::remove_dir_all(&out);

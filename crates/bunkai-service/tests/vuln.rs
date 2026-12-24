@@ -86,6 +86,92 @@ fn only_a_format_that_is_not_fixed_is_a_finding() {
     assert!(in_func(&all, "main", "format-string").is_empty());
 }
 
+/// The measurement on the suite of Python (`samples/vuln_eval_py`): what the rules get wrong
+/// today. A change that gets a case right takes it off the list; none may add to it.
+#[test]
+fn the_python_suite_is_scored_without_a_compiler() {
+    use bunkai_service::vuln_eval::{EvalOptions, Miss, evaluate};
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/vuln_eval_py");
+    let opts = EvalOptions {
+        cc: "no-such-compiler".into(),
+        ..EvalOptions::default()
+    };
+    let r = evaluate(&root, &opts).unwrap();
+    assert_eq!(r.cases, 49);
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    let names = |v: &[Miss]| {
+        let mut v: Vec<String> = v
+            .iter()
+            .map(|m| format!("{} {}", m.file.trim_end_matches(".py"), m.function))
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(names(&r.missed), MISSED);
+    assert_eq!(names(&r.false_alarms), FALSE_ALARMS);
+}
+
+const MISSED: &[&str] = &[
+    "CWE1336_Template_Injection__jinja_environment_02 bad_from_string",
+    "CWE22_Path_Traversal__http_server_10 BadHandler",
+    "CWE22_Path_Traversal__pathlib_03 bad_page",
+    "CWE295_Certificate_Validation__context_02 bad_context",
+    "CWE338_Weak_PRNG__helper_02 bad_random_text",
+    "CWE338_Weak_PRNG__token_01 bad_reset_token",
+    "CWE347_Signature_Verification__jwt_01 bad_decode",
+    "CWE502_Unsafe_Deserialization__yaml_02 bad_unsafe_loader",
+    "CWE78_OS_Command_Injection__attribute_05 BadJob",
+    "CWE78_OS_Command_Injection__route_param_03 bad_lookup",
+    "CWE78_OS_Command_Injection__socket_menu_10 bad_whois",
+    "CWE78_OS_Command_Injection__wrong_sanitizer_04 bad_html_escaped",
+    "CWE79_XSS__returned_html_02 bad_echo",
+    "CWE89_SQL_Injection__blind_login_10 bad_find",
+    "CWE90_LDAP_Injection__search_01 bad_search",
+    "CWE918_SSRF__session_02 bad_session",
+];
+const FALSE_ALARMS: &[&str] = &[
+    "CWE22_Path_Traversal__open_checked_02 good_resolved",
+    "CWE327_Broken_Crypto__hash_01 good_cache_key",
+    "CWE601_Open_Redirect__next_01 good_local_only",
+    "CWE611_XXE__lxml_01 good_no_entities",
+    "CWE78_OS_Command_Injection__allowlist_06 good_member",
+    "CWE78_OS_Command_Injection__allowlist_06 good_table",
+    "CWE89_SQL_Injection__order_by_03 good_sorted",
+    "CWE918_SSRF__session_02 good_allowed_host",
+];
+
+/// A directory of scripts is one case, one of cases is not; a case that cannot be scored says why.
+#[test]
+fn python_cases_are_files_or_directories() {
+    use bunkai_service::vuln_eval::{EvalOptions, evaluate};
+    let root = std::env::temp_dir().join(format!("bunkai-eval-py-{}", std::process::id()));
+    let write = |path: &str, text: &str| {
+        let p = root.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    let bad = "import os\ndef bad():\n    os.system(input())\n";
+    write("CWE78_Group/CWE78_a_01.py", bad);
+    write("CWE78_Group/CWE78_b_02/app.py", bad);
+    write(
+        "CWE78_Group/CWE78_b_02/pkg/other.py",
+        "def good():\n    pass\n",
+    );
+    write("CWE78_Group/helper.txt", "not a case");
+    write("CWE78_Group/CWE78_c_03.py", "print(1)\n");
+    write("CWE78_Group/CWE78_d_04.py", "def bad(:\n");
+    let r = evaluate(&root, &EvalOptions::default());
+    std::fs::remove_dir_all(&root).unwrap();
+    let r = r.unwrap();
+    assert_eq!((r.cases, r.analyzed), (4, 2), "{r:#?}");
+    let reasons: Vec<&str> = r.skipped.iter().map(|s| s.reason.as_str()).collect();
+    assert!(reasons[0].contains("no function"), "{reasons:?}");
+    assert!(reasons[1].contains("does not parse"), "{reasons:?}");
+    let s = &r.scores[0].scores[0];
+    assert_eq!((s.bad_total, s.bad_detected), (2, 2));
+    assert_eq!((s.good_total, s.good_flagged), (1, 0));
+}
+
 /// The measurement on the small suite in the layout of Juliet (`samples/vuln_eval`).
 #[test]
 fn the_suite_is_scored_per_cwe() {
