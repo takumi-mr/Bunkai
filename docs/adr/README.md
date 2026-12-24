@@ -91,3 +91,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0069](0069-follow-native-values-through-memory-objects.md) | Follow native values through memory objects in the analysis IR | Accepted |
 | [0070](0070-keep-the-contents-of-native-memory-by-byte-offset.md) | Keep the contents of native memory by byte offset, and share the global data | Accepted |
 | [0071](0071-lift-packed-x86-operations-to-pure-calls.md) | Lift packed x86 operations to pure calls named after the intrinsics | Accepted |
+| [0072](0072-accept-both-forms-of-webassembly-exception-handling.md) | Accept both forms of WebAssembly exception handling | Accepted |
