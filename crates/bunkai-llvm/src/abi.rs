@@ -62,6 +62,8 @@ pub struct FloatSig {
     /// Some("double")]`)
     pub params: Vec<Option<&'static str>>,
     pub result: Option<&'static str>,
+    /// returns nothing at all
+    pub void: bool,
     /// takes more arguments than `params` (`printf`): a call passes as many floating-point ones as
     /// it says in `al` (x86-64) or sets before it (AArch64)
     pub variadic: bool,

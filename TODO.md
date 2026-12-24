@@ -103,7 +103,7 @@
   - 型はビット演算だけの関数（`copysignf` の `andps` / `orps`）では決まらず `double` になる。呼び出し元の渡し方（`movss` など）からも決める
   - Microsoft x64 の 5 個目以降の浮動小数点の引数（スタックで渡す）は、整数の引数のまま。MSVC での確認は手作業（`cl` は CI にない）
   - RISC-V で浮動小数点レジスタが尽きた後（9 個目から）は整数レジスタで渡す。soft-float の ABI（LP64）は fa レジスタを使わないので、浮動小数点の引数を持たない（ELF ヘッダの `EF_RISCV_FLOAT_ABI` を見ていない）
-- [ ] 🟢 IR の段階で引数と戻り値の数を絞る（今は 6 引数・戻り値 i64 のまま。デコンパイラが `arity_in`・`trim_args`・戻り値の判定で絞っている）。`bunkai lift` の出力と、IR を読む脆弱性の検出器が使う
+- [ ] 🟢 IR の段階で引数の数を絞る（今は 6 引数のまま。デコンパイラが `arity_in`・`trim_args` で絞っている）。`bunkai lift` の出力と、IR を読む脆弱性の検出器が使う
 - [ ] 🟢 大きさが実行時に決まるスタックの確保（`sub rsp, rdx`、MSVC の `_alloca`）の後は `rsp` を `%rsp` の値として追うが、確保した領域は `%frame` の下にあるので、`--standalone` の C を再コンパイルすると呼び出しが領域を壊す。別の領域（`alloca`）にすると、プローブのループが比べる `rsp - size`（確保の前に計算する）と合わなくなる。MSVC のバイナリでは未確認
 - [ ] 🟢 システムコールの続き（[ADR-0066](docs/adr/0066-lift-bsd-and-darwin-system-calls-from-one-linux-shaped-call.md)）：OpenBSD / NetBSD の AArch64・RISC-V の規約と番号表、Mach トラップの名前、32 ビットの Arm / x86（リフタが未対応）
   - 申し送り：FreeBSD は 15.0 の `libsys.so.7`（amd64 / arm64）で確かめた。Darwin・NetBSD・OpenBSD は単体テストだけ。FreeBSD の失敗時の `__error()` は、libsys 内の関数（引数の数が分からない）なので `/*undef*/0` の引数が付く（下の「引数の数が分からない呼び出し」と同じ問題）

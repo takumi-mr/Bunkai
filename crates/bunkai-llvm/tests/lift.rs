@@ -1867,7 +1867,7 @@ fn float_imports(name: &str) -> Option<bunkai_llvm::FloatSig> {
         "sqrt" => Some(bunkai_llvm::FloatSig {
             params: vec![Some("double")],
             result: Some("double"),
-            variadic: false,
+            ..Default::default()
         }),
         "printf" => Some(bunkai_llvm::FloatSig {
             variadic: true,
@@ -2172,6 +2172,51 @@ fn observed_targets_are_a_switch_that_keeps_the_jump() {
     // anything else jumps as before
     assert!(ir.contains("unknown_1006:"), "{ir}");
     assert!(ir.contains("call void @__bunkai_indirect_jump"), "{ir}");
+}
+
+#[test]
+fn a_leftover_in_the_result_register_is_no_result() {
+    let mut code = vec![
+        0xe8, 0x1b, 0x00, 0x00, 0x00, // call 0x1020
+        0xe8, 0x26, 0x00, 0x00, 0x00, // call 0x1030
+        0x31, 0xc0, // xor eax, eax
+        0xc3, // ret
+    ];
+    code.resize(0x20, 0xcc);
+    // mov eax, [rdi]; mov [rsi], eax; ret: a copy
+    code.extend([0x8b, 0x07, 0x89, 0x06, 0xc3]);
+    code.resize(0x30, 0xcc);
+    // mov eax, 1; ret: a result, although the caller ignores it
+    code.extend([0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3]);
+    let p = raw(&code);
+    let ir = |a: u64| bunkai_llvm::lift(&p, &p.functions[&a]).unwrap().ir;
+    assert!(ir(0x1020).contains("ret i64 undef"), "{}", ir(0x1020));
+    assert!(!ir(0x1030).contains("ret i64 undef"), "{}", ir(0x1030));
+    assert!(!ir(0x1000).contains("ret i64 undef"), "{}", ir(0x1000));
+}
+
+#[test]
+fn the_check_of_the_stack_canary_is_left_out() {
+    let mut code = vec![
+        0x48, 0x83, 0xec, 0x18, // sub rsp, 0x18
+        0x64, 0x48, 0x8b, 0x04, 0x25, 0x28, 0x00, 0x00, 0x00, // mov rax, fs:[0x28]
+        0x48, 0x89, 0x44, 0x24, 0x08, // mov [rsp+8], rax
+        0x48, 0x8b, 0x44, 0x24, 0x08, // mov rax, [rsp+8]
+        0x64, 0x48, 0x2b, 0x04, 0x25, 0x28, 0x00, 0x00, 0x00, // sub rax, fs:[0x28]
+        0x75, 0x05, // jne fail
+        0x48, 0x83, 0xc4, 0x18, // add rsp, 0x18
+        0xc3, // ret
+        0xe8, 0x14, 0x00, 0x00, 0x00, // fail: call 0x1040
+    ];
+    code.resize(0x40, 0xcc);
+    code.push(0xc3);
+    let mut p = raw(&code);
+    p.functions.get_mut(&0x1040).unwrap().thunk_of = Some("__stack_chk_fail".into());
+    p.labels.insert(0x1040, "__stack_chk_fail".into());
+    let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+    assert_eq!(l.unlifted, 0, "{}", l.ir);
+    assert!(!l.ir.contains("br i1"), "{}", l.ir);
+    assert!(!l.ir.contains("__bunkai_tls"), "{}", l.ir);
 }
 
 #[test]

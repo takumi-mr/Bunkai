@@ -1,5 +1,6 @@
 //! Lower semantics effects from architecture plugins to LLVM IR.
 
+use super::canary::{self, Guard};
 use super::{Abi, Flags, Lifted, Lifter, MAX_STACK_ARGS, Stack, ty};
 use crate::clobber;
 use bunkai_core::lift::{
@@ -22,6 +23,8 @@ enum Place {
 }
 /// Registers holding a known address within a block: what `adrp` / `auipc` set, plus an offset.
 type Known = HashMap<u8, i128>;
+/// The address of the stack canary in [`Known`], where the loader decides it.
+const GUARD: i128 = i128::MIN / 2;
 
 /// The value RISC-V keeps in `gp` for the whole program (`__global_pointer$`): the linker turns
 /// accesses to small data near it into `gp`-relative ones (`fld fa1, -0x7f8(gp)`). The startup
@@ -1118,6 +1121,20 @@ impl Lifter<'_> {
         Some(((i128::from_le_bytes(wide) << shift) >> shift).to_string())
     }
 
+    /// Whether `addr` is the stack canary, or the slot of the GOT with its address.
+    fn guard_at(&self, addr: Address, known: &Known) -> Option<Guard> {
+        let a = match addr {
+            Address::Absolute(a) => i128::from(a),
+            Address::Base(r, off) => known.get(&r.id)? + i128::from(off),
+            _ => return None,
+        };
+        if a == GUARD {
+            Some(Guard::Variable)
+        } else {
+            self.guard(a)
+        }
+    }
+
     fn effect(&mut self, effect: Effect, stack: &StackOffsets, known: &Known, regs: Registers) {
         match effect {
             Effect::Move(dst, v) => {
@@ -1280,6 +1297,10 @@ impl Lifter<'_> {
             Effect::Load(dst, addr, bits, signed) => {
                 if let Some(c) = self.read_only(addr, known, bits, dst.id >= regs.vec_base) {
                     self.int_write(dst, c, bits, signed, regs);
+                    return;
+                }
+                if self.guard_at(addr, known) == Some(Guard::Variable) {
+                    self.int_write(dst, "undef".into(), bits, signed, regs);
                     return;
                 }
                 let (ptr, _) = self.int_address(addr, stack, regs);
@@ -1811,9 +1832,19 @@ impl Lifter<'_> {
             return false;
         };
         for &effect in &sem.effects {
+            // the address of the stack canary, from the GOT
+            let guard = match effect {
+                Effect::Load(dst, addr, ..) if self.guard_at(addr, known) == Some(Guard::Slot) => {
+                    Some(dst)
+                }
+                _ => None,
+            };
             self.effect(effect, stack, known, regs);
             track(stack, effect, regs);
             track_known(known, effect);
+            if let Some(dst) = guard {
+                known.insert(dst.id, GUARD);
+            }
         }
         match i.flow {
             Flow::Seq => false,
@@ -1836,7 +1867,7 @@ impl Lifter<'_> {
                 self.st.rsp = sp_offset(stack, regs);
                 let yes = self.edge(target);
                 let no = fall.map_or_else(|| self.dead_block(i.end()), Self::label);
-                self.emit(format!("br i1 {cond}, label {yes}, label {no}"));
+                self.branch(&cond, (Some(target), &yes), (fall, &no));
                 true
             }
             Flow::Call | Flow::IndirectCall => {
@@ -1968,6 +1999,7 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
         pushed: Default::default(),
         dynamic_rsp: false,
         cleanup: Default::default(),
+        canary: canary::reports(prog, f),
         float_sigs: Default::default(),
         out: String::new(),
         tmp: 0,

@@ -17,6 +17,8 @@ use bunkai_core::{Arch, Function, Program};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+mod results;
+
 /// One bit per register, numbered like the lifter numbers them.
 pub(crate) type Set = u128;
 
@@ -1213,6 +1215,11 @@ fn result_register(prog: &Program) -> usize {
         .map_or(0, |r| usize::from(r.args[0]))
 }
 
+/// Whether nothing comes back from the function at `a` (see [`results`]).
+pub(crate) fn no_result(prog: &Program, abi: &Abi, a: u64) -> bool {
+    results::without_result(prog, abi, result_register(prog)).contains(&a)
+}
+
 fn shared(prog: &Program, abi: &Abi, c: Convention) -> Arc<Summaries> {
     prog.artifacts
         .get_or_init_shared(&format!("llvm.registers.{}", abi.name), || {
@@ -1274,6 +1281,7 @@ fn float_sig_within(prog: &Program, f: &Function, abi: &Abi, depth: u32) -> Floa
     FloatSig {
         params,
         result,
+        void: false,
         variadic: false,
     }
 }

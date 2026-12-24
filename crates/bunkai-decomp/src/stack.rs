@@ -423,17 +423,10 @@ fn split_one(f: &mut Function, array: &str, size: u64) {
         if f.locals.len() == before {
             break;
         }
-        drop_assignments(&mut f.body, &gone);
+        crate::tidy::drop_assignments(&mut f.body, &gone);
     }
     for k in keys {
         f.locals.push((names[&k].clone(), pieces[&k].clone()));
-    }
-}
-
-fn drop_assignments(body: &mut Vec<Stmt>, gone: &dyn Fn(&String) -> bool) {
-    body.retain(|s| !matches!(s, Stmt::Assign(v, _) if gone(v)));
-    for b in body.iter_mut().flat_map(Stmt::blocks_mut) {
-        drop_assignments(b, gone);
     }
 }
 
