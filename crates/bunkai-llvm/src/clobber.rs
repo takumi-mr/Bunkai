@@ -575,6 +575,11 @@ pub(crate) fn effect_regs(effect: Effect) -> (Vec<Reg>, Option<Reg>) {
             )
         }
         Effect::Fence => (vec![], None),
+        Effect::CondCompare { cond, a, b, .. } => {
+            let [x, y] = condition_regs(cond);
+            (vec![x, y, v(a), v(b)], None)
+        }
+        Effect::Call { dst, args, .. } => (args.map(|a| v(a?)).to_vec(), dst),
     };
     (reads.into_iter().flatten().collect(), dst)
 }

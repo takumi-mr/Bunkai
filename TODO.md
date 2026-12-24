@@ -83,7 +83,9 @@
 
 - [ ] 🟢 x86-64 の未対応命令の残り：ymm / zmm（上位の半分をモデル化していない。[ADR-0071](docs/adr/0071-lift-packed-x86-operations-to-pure-calls.md)）、`fnstenv` / `fldenv`、浮動小数点の例外フラグ（`fnstsw` は比較の結果だけを返す）
   - 申し送り：libm の AVX2 / FMA 版の関数に ymm が残る。ymm を 2 つの `i128` に分けて持てば、128 ビットの表をそのまま使える
-- [ ] 🟢 AArch64 の `cnt`（ベクトルの population count。`-O2` の `__builtin_popcountl`）と、AArch64 / RISC-V の 128 ビットの `long double`（libgcc の `__divtf3` などとの間で q / 整数レジスタの組で受け渡す値を渡さない）。差分テストの `bits` / `ld_trunc` が既知の差分・スキップになっている
+- [ ] 🟢 AArch64 の NEON の残り：パックした比較・シフト・並べ替え（`cmeq`・`shrn`・`umaxp`・`ext`・`uzp1` など。libc 175 命令、libm 20 命令）、複数レジスタの `ld1` / `st1`、`ld2`〜`ld4`。SVE / SME は対象外
+- [ ] 🟢 AArch64 / RISC-V の 128 ビットの `long double`（libgcc の `__divtf3` などとの間で q / 整数レジスタの組で受け渡す値を渡さない）。差分テストの `ld_trunc` が既知の差分になっている
+- [ ] 🟢 RISC-V の V 拡張と、キャリーなし乗算（`clmul`）
 - [ ] 🟡 グローバル変数の型を広げる：今は x86-64 で、1 つの整数の幅でだけ読み書きされるものに限る（[globals.rs](crates/bunkai-llvm/src/globals.rs)）
   - AArch64 / RISC-V（`adrp` + `ldr` のようにアドレスを組み立てる形）
   - ポインタ（`load ptr` で読まれる 64 ビットのもの）と浮動小数点（`movsd` など）
@@ -103,8 +105,6 @@
   - RISC-V で浮動小数点レジスタが尽きた後（9 個目から）は整数レジスタで渡す。soft-float の ABI（LP64）は fa レジスタを使わないので、浮動小数点の引数を持たない（ELF ヘッダの `EF_RISCV_FLOAT_ABI` を見ていない）
 - [ ] 🟢 IR の段階で引数と戻り値の数を絞る（今は 6 引数・戻り値 i64 のまま。デコンパイラが `arity_in`・`trim_args`・戻り値の判定で絞っている）。`bunkai lift` の出力と、IR を読む脆弱性の検出器が使う
 - [ ] 🟢 大きさが実行時に決まるスタックの確保（`sub rsp, rdx`、MSVC の `_alloca`）の後は `rsp` を `%rsp` の値として追うが、確保した領域は `%frame` の下にあるので、`--standalone` の C を再コンパイルすると呼び出しが領域を壊す。別の領域（`alloca`）にすると、プローブのループが比べる `rsp - size`（確保の前に計算する）と合わなくなる。MSVC のバイナリでは未確認
-- [ ] 🟢 未対応の命令を含む呼び出し先でも、書くレジスタを特定する（今はすべて壊すとみなすので、AArch64 の `-O2` で呼び出し後の値が失われることがある）
-  - 申し送り：AArch64 の libc で未対応の命令は `mrs` 1,832・`ccmp` 1,398・`svc` 525 など。書き込み先をオペランドから読む（比較・ストアは書かない、`ldp` 系は 2 つ、それ以外は最初のオペランド）と、218 関数の出力が変わり、goto が 24 増えた。`__sigaction` のように引数を 3 つしか取らない関数が x0〜x7 と v0〜v4 を入力に持ち、これまで「すべて壊す」で隠れていた偽の入力が呼び出し元に広がって、引数が増えたため（`__open_catalog` が 8 引数になる）。先に、引数レジスタをすべて読むとみなされている根元の関数（可変長引数の退避か、未対応の命令か）を特定する
 - [ ] 🟢 システムコールの続き（[ADR-0066](docs/adr/0066-lift-bsd-and-darwin-system-calls-from-one-linux-shaped-call.md)）：OpenBSD / NetBSD の AArch64・RISC-V の規約と番号表、Mach トラップの名前、32 ビットの Arm / x86（リフタが未対応）
   - 申し送り：FreeBSD は 15.0 の `libsys.so.7`（amd64 / arm64）で確かめた。Darwin・NetBSD・OpenBSD は単体テストだけ。FreeBSD の失敗時の `__error()` は、libsys 内の関数（引数の数が分からない）なので `/*undef*/0` の引数が付く（下の「引数の数が分からない呼び出し」と同じ問題）
 - [ ] 🟢 引数の数が分からない呼び出し（ポインタ経由、カタログにないインポート）の引数を絞る

@@ -1,8 +1,8 @@
 use crate::Arch;
 use crate::disasm::{Insn, hex_or_dec};
 use crate::lift::{
-    Address, AtomicOp, Binary, Compare, Condition, Effect, FloatCompare, FloatOp, FloatUnary, Reg,
-    Registers, Semantics, Unary, Value,
+    Address, AtomicOp, Binary, Compare, Condition, Effect, FloatCompare, FloatOp, FloatUnary, Name,
+    Reg, Registers, Semantics, Touches, Unary, Value,
 };
 
 const VEC_BASE: u8 = 32;
@@ -16,9 +16,11 @@ pub(super) fn registers(arch: Arch) -> Registers {
             "t3", "t4", "t5", "t6", "ft0", "ft1", "ft2", "ft3", "ft4", "ft5", "ft6", "ft7", "fs0",
             "fs1", "fa0", "fa1", "fa2", "fa3", "fa4", "fa5", "fa6", "fa7", "fs2", "fs3", "fs4",
             "fs5", "fs6", "fs7", "fs8", "fs9", "fs10", "fs11", "ft8", "ft9", "ft10", "ft11",
+            "scratch0", "scratch1", "scratch2",
         ],
         sp: 2,
         zero: 0,
+        scratch: 64,
         vec_base: VEC_BASE,
         vec_bits: 64,
         args: &[10, 11, 12, 13, 14, 15, 16, 17],
@@ -83,6 +85,30 @@ fn is_rounding_mode(s: &str) -> bool {
     matches!(s, "rne" | "rtz" | "rdn" | "rup" | "rmm" | "dyn")
 }
 
+/// The control and status registers user code reads and writes.
+fn state_register(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "fcsr" | "csr" => "fcsr",
+        "frm" | "rm" => "frm",
+        "fflags" | "flags" => "fflags",
+        "cycle" => "cycle",
+        "time" => "time",
+        "instret" => "instret",
+        "vlenb" => "vlenb",
+        _ => return None,
+    })
+}
+
+/// `__read_frm()` / `__write_frm(v)`
+fn state_call(dst: Option<Reg>, what: &str, csr: &str, arg: Option<Value>) -> Option<Effect> {
+    Some(Effect::Call {
+        dst,
+        name: Name::new(&format!("__{what}_{csr}"))?,
+        args: [arg, None, None],
+        touches: Touches::Processor,
+    })
+}
+
 fn atomic_bits(suffix: &str) -> Option<u32> {
     match suffix {
         "w" => Some(32),
@@ -95,9 +121,14 @@ pub(super) fn lower(i: &Insn, regs: Registers) -> Option<Semantics> {
     let word = regs.bits;
     let m = i.mnemonic.as_str();
     let mut ops: Vec<&str> = i.op_str.split(',').map(str::trim).collect();
+    let mut rounding = "dyn";
     if m.starts_with('f') && m.contains('.') && ops.last().is_some_and(|s| is_rounding_mode(s)) {
-        ops.pop();
+        rounding = ops.pop()?;
     }
+    let tmp = |k: u8, bits: u32| Reg {
+        id: regs.scratch + k,
+        bits,
+    };
     let r = |k: usize| reg(ops.get(k)?, regs);
     let num = |k: usize| hex_or_dec(ops.get(k)?);
     let v = |k: usize| r(k).map(Value::Reg).or_else(|| num(k).map(Value::Imm));
@@ -153,7 +184,8 @@ pub(super) fn lower(i: &Insn, regs: Registers) -> Option<Semantics> {
                 _ => 32,
             };
             let signed = m.contains("sext");
-            Effect::Extend(r(0)?, v(1)?, bits, signed)
+            // (the compressed ones have one operand)
+            Effect::Extend(r(0)?, v(ops.len() - 1)?, bits, signed)
         }
         "clz" | "clzw" | "ctz" | "ctzw" | "cpop" | "cpopw" | "rev8" | "orc.b" => {
             let bits = if m.ends_with('w') { 32 } else { word };
@@ -193,7 +225,8 @@ pub(super) fn lower(i: &Insn, regs: Registers) -> Option<Semantics> {
             )
         }
         "lb" | "lbu" | "lh" | "lhu" | "lw" | "lwu" | "ld" | "sb" | "sh" | "sw" | "sd" | "c.lw"
-        | "c.lwsp" | "c.ld" | "c.ldsp" | "c.sw" | "c.swsp" | "c.sd" | "c.sdsp" => {
+        | "c.lbu" | "c.lhu" | "c.lh" | "c.sb" | "c.sh" | "c.lwsp" | "c.ld" | "c.ldsp" | "c.sw"
+        | "c.swsp" | "c.sd" | "c.sdsp" => {
             let name = m.strip_prefix("c.").unwrap_or(m);
             let bits = match name.as_bytes()[1] {
                 b'b' => 8,
@@ -278,58 +311,41 @@ pub(super) fn lower(i: &Insn, regs: Registers) -> Option<Semantics> {
             signed: false,
         },
         "andn" | "orn" | "xnor" => {
-            let dst = r(0)?;
-            let a = v(1)?;
-            let b = r(2)?;
-            let mask = match m {
-                "andn" => {
-                    if b.id == dst.id || matches!(a, Value::Reg(ra) if ra.id == dst.id) {
-                        return None;
-                    }
-                    sem.effects.push(Effect::Unary {
-                        dst,
-                        op: Unary::Not,
-                        bits: word,
-                        src: Value::Reg(b),
-                        signed: false,
-                    });
-                    (Binary::And, a, Value::Reg(dst))
-                }
-                "orn" => {
-                    if b.id == dst.id || matches!(a, Value::Reg(ra) if ra.id == dst.id) {
-                        return None;
-                    }
-                    sem.effects.push(Effect::Unary {
-                        dst,
-                        op: Unary::Not,
-                        bits: word,
-                        src: Value::Reg(b),
-                        signed: false,
-                    });
-                    (Binary::Or, a, Value::Reg(dst))
-                }
-                _ => {
-                    sem.effects.push(Effect::Binary {
-                        dst: Some(dst),
-                        op: Binary::Xor,
-                        bits: word,
-                        a,
-                        b: Value::Reg(b),
-                        flags: false,
-                        signed: true,
-                    });
-                    (Binary::Xor, Value::Reg(dst), Value::Imm(-1))
-                }
+            let t = tmp(0, word);
+            let op = match m {
+                "andn" => Binary::And,
+                "orn" => Binary::Or,
+                _ => Binary::Xor,
             };
-            Effect::Binary {
-                dst: Some(dst),
-                op: mask.0,
+            sem.effects.push(Effect::Unary {
+                dst: t,
+                op: Unary::Not,
                 bits: word,
-                a: mask.1,
-                b: mask.2,
+                src: v(2)?,
+                signed: false,
+            });
+            Effect::Binary {
+                dst: Some(r(0)?),
+                op,
+                bits: word,
+                a: v(1)?,
+                b: Value::Reg(t),
                 flags: false,
                 signed: true,
             }
+        }
+        "czero.eqz" | "czero.nez" => {
+            let pred = if m == "czero.eqz" {
+                Compare::Eq
+            } else {
+                Compare::Ne
+            };
+            Effect::Select(
+                r(0)?,
+                Condition::Compare(pred, word, v(2)?, Value::Imm(0)),
+                Value::Imm(0),
+                v(1)?,
+            )
         }
         "bset" | "bseti" | "bclr" | "bclri" | "binv" | "binvi" | "bext" | "bexti" => {
             let dst = r(0)?;
@@ -377,8 +393,101 @@ pub(super) fn lower(i: &Insn, regs: Registers) -> Option<Semantics> {
                     },
                 }
             } else {
-                return None;
+                let int = |dst, op, a, b| Effect::Binary {
+                    dst: Some(dst),
+                    op,
+                    bits: word,
+                    a,
+                    b,
+                    flags: false,
+                    signed: false,
+                };
+                let t = tmp(0, word);
+                let src = Value::Reg(rs1);
+                if m == "bext" {
+                    sem.effects.push(int(t, Binary::Shr, src, bit));
+                    int(dst, Binary::And, Value::Reg(t), Value::Imm(1))
+                } else {
+                    sem.effects.push(int(t, Binary::Shl, Value::Imm(1), bit));
+                    match m {
+                        "bset" => int(dst, Binary::Or, src, Value::Reg(t)),
+                        "binv" => int(dst, Binary::Xor, src, Value::Reg(t)),
+                        _ => {
+                            sem.effects
+                                .push(int(t, Binary::Xor, Value::Reg(t), Value::Imm(-1)));
+                            int(dst, Binary::And, src, Value::Reg(t))
+                        }
+                    }
+                }
             }
+        }
+        // ---- Control and status registers
+        "frcsr" | "frrm" | "frflags" | "rdcycle" | "rdtime" | "rdinstret" | "csrr" => {
+            let csr = if m == "csrr" {
+                state_register(ops.get(1)?)?
+            } else if let Some(name) = m.strip_prefix("rd") {
+                name
+            } else {
+                state_register(&m[2..])?
+            };
+            state_call(Some(r(0)?), "read", csr, None)?
+        }
+        "fscsr" | "fsrm" | "fsflags" | "fsrmi" | "fsflagsi" | "csrw" | "csrwi" | "csrs"
+        | "csrsi" | "csrc" | "csrci" | "csrrw" | "csrrs" | "csrrc" | "csrrwi" | "csrrsi"
+        | "csrrci" => {
+            let new = v(ops.len() - 1)?;
+            // (an immediate is 5 bits)
+            let new = match new {
+                Value::Imm(n) => {
+                    sem.effects.push(Effect::Move(tmp(1, word), Value::Imm(n)));
+                    Value::Reg(tmp(1, word))
+                }
+                new => new,
+            };
+            let named = !m.starts_with("csr");
+            let op = m.strip_prefix("csrr").or(m.strip_prefix("csr"));
+            let op = op.map_or(b'w', |op| op.as_bytes()[0]);
+            let dst = (m.starts_with("csrr") || named && ops.len() == 2).then(|| r(0));
+            let dst = match dst {
+                Some(d) => Some(d?).filter(|d| d.id != regs.zero),
+                None => None,
+            };
+            let csr = if named {
+                state_register(m[2..].trim_end_matches('i'))?
+            } else {
+                state_register(ops.get(ops.len().checked_sub(2)?)?)?
+            };
+            // the new value is read before the register gets the old one
+            let (old, next) = (tmp(0, word), tmp(2, word));
+            if op != b'w' || dst.is_some() {
+                sem.effects.push(state_call(Some(old), "read", csr, None)?);
+            }
+            let binary = |op, dst, a, b| Effect::Binary {
+                dst: Some(dst),
+                op,
+                bits: word,
+                a,
+                b,
+                flags: false,
+                signed: false,
+            };
+            match op {
+                b'w' => sem.effects.push(Effect::Move(next, new)),
+                b's' => sem
+                    .effects
+                    .push(binary(Binary::Or, next, Value::Reg(old), new)),
+                _ => {
+                    sem.effects
+                        .push(binary(Binary::Xor, next, new, Value::Imm(-1)));
+                    let kept = binary(Binary::And, next, Value::Reg(old), Value::Reg(next));
+                    sem.effects.push(kept);
+                }
+            }
+            sem.effects
+                .push(state_call(None, "write", csr, Some(Value::Reg(next)))?);
+            sem.effects
+                .extend(dst.map(|d| Effect::Move(d, Value::Reg(old))));
+            return Some(sem);
         }
         // ---- Floating-point (F / D extensions)
         m if m.starts_with('f') && m.contains('.') => {
@@ -505,16 +614,46 @@ pub(super) fn lower(i: &Insn, regs: Registers) -> Option<Semantics> {
                             dst_bits: dw,
                             signed: !src_kind.ends_with('u'),
                         },
-                        (false, true) => Effect::FloatToInt {
-                            dst: r(0)?,
-                            src: Value::Reg(freg(ops.get(1)?, sw, regs)?),
-                            src_bits: sw,
-                            dst_bits: dw,
-                            signed: !dst_kind.ends_with('u'),
-                        },
+                        (false, true) => {
+                            let mut src = freg(ops.get(1)?, sw, regs)?;
+                            let round = match rounding {
+                                "rtz" => None,
+                                "rdn" => Some(FloatUnary::RintM),
+                                "rup" => Some(FloatUnary::RintP),
+                                "rmm" => Some(FloatUnary::RintA),
+                                _ => Some(FloatUnary::RintN),
+                            };
+                            if let Some(op) = round {
+                                let t = tmp(0, sw);
+                                sem.effects.push(Effect::FloatUnary {
+                                    dst: t,
+                                    op,
+                                    bits: sw,
+                                    src: Value::Reg(src),
+                                });
+                                src = t;
+                            }
+                            Effect::FloatToInt {
+                                dst: r(0)?,
+                                src: Value::Reg(src),
+                                src_bits: sw,
+                                dst_bits: dw,
+                                signed: !dst_kind.ends_with('u'),
+                            }
+                        }
                         _ => return None,
                     }
                 }
+                "fclass" => Effect::Call {
+                    dst: Some(r(0)?),
+                    name: Name::new(if bits == 32 {
+                        "__riscv_fclass_s"
+                    } else {
+                        "__riscv_fclass_d"
+                    })?,
+                    args: [Some(Value::Reg(freg(ops.get(1)?, bits, regs)?)), None, None],
+                    touches: Touches::Nothing,
+                },
                 "feq" | "flt" | "fle" | "fgt" | "fge" => {
                     let a = freg(ops.get(1)?, bits, regs)?;
                     let b = freg(ops.get(2)?, bits, regs)?;
@@ -587,6 +726,8 @@ pub(super) fn lower(i: &Insn, regs: Registers) -> Option<Semantics> {
             } else {
                 word
             };
+            // (the result of a 32-bit operation is sign-extended, whatever its operands are)
+            let word_op = bits < word;
             let (op, signed) = match name {
                 "add" | "addi" | "addw" | "addiw" | "addi16sp" | "addi4spn" => (Binary::Add, true),
                 "sub" | "subw" => (Binary::Sub, true),
@@ -633,7 +774,7 @@ pub(super) fn lower(i: &Insn, regs: Registers) -> Option<Semantics> {
                 a,
                 b,
                 flags: false,
-                signed,
+                signed: signed || word_op,
             }
         }
     };

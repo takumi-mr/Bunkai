@@ -6,6 +6,9 @@ pub struct Registers {
     pub names: &'static [&'static str],
     pub sp: u8,
     pub zero: u8,
+    /// The first of the registers at the end of `names` that no machine has. They hold what an
+    /// instruction computes on the way, when its destination is also one of its operands.
+    pub scratch: u8,
     /// First floating-point/SIMD register index in `names` (`u8::MAX` if absent).
     pub vec_base: u8,
     /// Width of each floating-point/SIMD register slot in bits.
@@ -324,6 +327,60 @@ pub enum Effect {
         bits: u32,
     },
     Fence,
+    /// `ccmp` / `ccmn` / `fccmp`: the flags of a comparison if `cond` holds, else `nzcv`.
+    CondCompare {
+        cond: Condition,
+        kind: CompareKind,
+        bits: u32,
+        a: Value,
+        b: Value,
+        /// N, Z, C and V from bit 3 down to bit 0.
+        nzcv: u8,
+    },
+    /// An operation without an operator in the IR (a system register, a memory tag), as a call
+    /// of a function with this name. An immediate is passed as 32 bits.
+    Call {
+        dst: Option<Reg>,
+        name: Name,
+        args: [Option<Value>; 3],
+        touches: Touches,
+    },
+}
+
+/// What an [`Effect::Call`] depends on and changes besides its arguments and result.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Touches {
+    Nothing,
+    /// State of the processor that no other effect sees (`fpsr`).
+    Processor,
+    Memory,
+}
+
+#[derive(Clone, Copy)]
+pub enum CompareKind {
+    Sub,
+    Add,
+    Float,
+}
+
+/// A short function name (an [`Effect`] is `Copy`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Name([u8; 32]);
+
+impl Name {
+    /// `None` if the name is too long.
+    pub fn new(name: &str) -> Option<Self> {
+        let mut bytes = [0; 32];
+        bytes
+            .get_mut(..name.len())?
+            .copy_from_slice(name.as_bytes());
+        Some(Self(bytes))
+    }
+
+    pub fn as_str(&self) -> &str {
+        let len = self.0.iter().position(|&b| b == 0).unwrap_or(self.0.len());
+        std::str::from_utf8(&self.0[..len]).unwrap_or("")
+    }
 }
 
 pub struct Semantics {

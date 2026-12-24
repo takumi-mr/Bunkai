@@ -113,6 +113,15 @@ fn long_minimum(e: &mut Expr) {
     }
 }
 
+/// The type of an operation on operands of two (unsigned, width) types.
+fn common(a: (bool, u32), b: (bool, u32)) -> (bool, u32) {
+    match a.1.cmp(&b.1) {
+        std::cmp::Ordering::Equal => (a.0 || b.0, a.1),
+        std::cmp::Ordering::Less => b,
+        std::cmp::Ordering::Greater => a,
+    }
+}
+
 impl Pass<'_> {
     /// `(long)p`
     fn number(&self, e: &mut Expr, have: &Kind) {
@@ -323,8 +332,70 @@ impl Pass<'_> {
         }
     }
 
+    /// Is an operand of this type unsigned after C's promotions, and how wide is it?
+    fn promoted(&self, t: &Ty) -> (bool, u32) {
+        let int = self.env.model.int;
+        let Kind::Int(bits) = kind(t, &self.env.model) else {
+            return (false, int);
+        };
+        let unsigned = match t {
+            Ty::UInt(_) => true,
+            Ty::Other(s) => {
+                s.contains("unsigned")
+                    || s.starts_with("uint")
+                    || matches!(s.as_str(), "size_t" | "DWORD" | "UINT" | "WPARAM")
+            }
+            _ => false,
+        };
+        (unsigned && bits >= int, bits.max(int))
+    }
+
+    /// [`Pass::promoted`] for the type C gives an integer expression.
+    fn sign(&self, e: &Expr) -> (bool, u32) {
+        use BinOp::*;
+        let int = self.env.model.int;
+        let with = |t: &Ty, signed: bool| match t {
+            Ty::Int(b) if !signed => self.promoted(&Ty::UInt(*b)),
+            t => self.promoted(t),
+        };
+        match e {
+            Expr::Var(v) => self.vars.get(v).map_or((false, int), |t| self.promoted(t)),
+            Expr::Cast { ty, signed, .. } | Expr::Deref { ty, signed, .. } => with(ty, *signed),
+            Expr::Int(v) => (false, if i32::try_from(*v).is_ok() { int } else { 64 }),
+            Expr::Un(UnOp::Neg | UnOp::Not, a) => self.sign(a),
+            Expr::Bin(Shl | LShr | AShr, a, _) => self.sign(a),
+            Expr::Bin(Add | Sub | Mul | SDiv | UDiv | SRem | URem | And | Or | Xor, a, b) => {
+                common(self.sign(a), self.sign(b))
+            }
+            _ => (false, int),
+        }
+    }
+
+    /// A signed operation on operands that C would take for unsigned: cast those that are.
+    fn make_signed(&self, op: BinOp, a: &mut Expr, b: &mut Expr) {
+        use BinOp::*;
+        let (x, y) = (self.sign(a), self.sign(b));
+        let whole = match op {
+            AShr => x,
+            SDiv | SRem | SLt | SLe | SGt | SGe => common(x, y),
+            _ => return,
+        };
+        if !whole.0 {
+            return;
+        }
+        if x == whole {
+            cast(a, Ty::Int(whole.1));
+        }
+        if op != AShr && y == whole {
+            cast(b, Ty::Int(whole.1));
+        }
+    }
+
     fn binary(&self, op: BinOp, a: &mut Expr, b: &mut Expr, x: Kind, y: Kind) -> Kind {
         use BinOp::*;
+        if let (Kind::Int(_), Kind::Int(_)) = (&x, &y) {
+            self.make_signed(op, a, b);
+        }
         let pointer = self.env.model.pointer;
         let wide = |k: &Kind| match k {
             Kind::Int(n) => *n,

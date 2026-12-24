@@ -1,7 +1,7 @@
 use crate::disasm::{Insn, hex_or_dec};
 use crate::lift::{
-    Address, AtomicOp, Binary, Condition, Effect, FloatOp, FloatUnary, Reg, Registers, Semantics,
-    Unary, Value,
+    Address, AtomicOp, Binary, CompareKind, Condition, Effect, FloatOp, FloatUnary, Name, Reg,
+    Registers, Semantics, Touches, Unary, Value,
 };
 
 pub(super) const REGISTERS: Registers = Registers {
@@ -11,10 +11,12 @@ pub(super) const REGISTERS: Registers = Registers {
         "x14", "x15", "x16", "x17", "x18", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26",
         "x27", "x28", "x29", "x30", "sp", "xzr", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7",
         "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20",
-        "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31",
+        "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "scratch0",
+        "scratch1", "scratch2",
     ],
     sp: 31,
     zero: 32,
+    scratch: SCRATCH,
     vec_base: 33,
     vec_bits: 128,
     args: &[0, 1, 2, 3, 4, 5, 6, 7],
@@ -27,6 +29,55 @@ pub(super) const REGISTERS: Registers = Registers {
 };
 
 const VEC_BASE: u8 = 33;
+const SCRATCH: u8 = VEC_BASE + 32;
+
+/// A register for a value an instruction needs on the way (see [`Registers::scratch`]).
+fn tmp(k: u8, bits: u32) -> Reg {
+    Reg {
+        id: SCRATCH + k,
+        bits,
+    }
+}
+
+/// `!v`, computed into a scratch register unless it is a constant.
+fn complement(effects: &mut Vec<Effect>, v: Value, bits: u32) -> Value {
+    match v {
+        Value::Imm(n) => Value::Imm(!n),
+        src => {
+            let dst = tmp(0, bits);
+            effects.push(Effect::Unary {
+                dst,
+                op: Unary::Not,
+                bits,
+                src,
+                signed: false,
+            });
+            Value::Reg(dst)
+        }
+    }
+}
+
+fn call(
+    dst: Option<Reg>,
+    name: &str,
+    args: [Option<Value>; 3],
+    touches: Touches,
+) -> Option<Effect> {
+    Some(Effect::Call {
+        dst,
+        name: Name::new(name)?,
+        args,
+        touches,
+    })
+}
+
+/// `a + n` sets the flags `a - -n` does, and only a subtraction reads as a comparison.
+fn add_as_sub(op: Binary, b: Value) -> (Binary, Value) {
+    match (op, b) {
+        (Binary::Add, Value::Imm(n)) if n > 0 => (Binary::Sub, Value::Imm(-n)),
+        same => same,
+    }
+}
 
 fn fp_reg_index(prefix: u8, rest: &str) -> Option<(u8, u32)> {
     let bits = match prefix {
@@ -341,6 +392,7 @@ fn memory(i: &Insn, load: bool, pair: bool, access: Option<(u32, bool)>) -> Opti
         ),
         None => return None,
     };
+    let mut overlap = None;
     for (j, r) in regs.into_iter().enumerate() {
         let addr = if j == 0 {
             address
@@ -350,9 +402,12 @@ fn memory(i: &Insn, load: bool, pair: bool, access: Option<(u32, bool)>) -> Opti
             };
             Address::Base(base, n.checked_add(i64::from(bits / 8))?)
         };
-        // A paired load computes both addresses before modifying either register.
-        if pair && load && matches!(addr, Address::Base(base, _) if r.id == base.id) {
-            return None;
+        // a paired load computes both addresses before it changes a register
+        if pair && load && j == 0 && matches!(addr, Address::Base(base, _) if r.id == base.id) {
+            let first = tmp(0, r.bits);
+            effects.push(Effect::Load(first, addr, bits, signed));
+            overlap = Some(Effect::Move(r, Value::Reg(first)));
+            continue;
         }
         effects.push(if load {
             Effect::Load(r, addr, bits, signed)
@@ -360,6 +415,7 @@ fn memory(i: &Insn, load: bool, pair: bool, access: Option<(u32, bool)>) -> Opti
             Effect::Store(Value::Reg(r), addr, bits)
         });
     }
+    effects.extend(overlap);
     effects.extend(update_after);
     Some(effects)
 }
@@ -392,6 +448,88 @@ fn broadcast_byte_pattern(lane_bits: u32, lanes: u32, imm: u64, lsl: u32) -> Opt
     Some(out as i128)
 }
 
+/// The bits of 2^n.
+fn power_of_two(n: i32, bits: u32) -> Option<i128> {
+    match bits {
+        32 => Some(i128::from(2f32.powi(n).to_bits())),
+        64 => Some(i128::from(2f64.powi(n).to_bits())),
+        _ => None,
+    }
+}
+
+/// `mov v0.s[1], w0` / `mov v0.s[1], v1.s[2]`
+fn insert_lane(
+    effects: &mut Vec<Effect>,
+    (dst, lane_bits, lane): (Reg, u32, u32),
+    src: &str,
+) -> Option<Effect> {
+    let src = match vec_lane(src) {
+        Some((from, bits, lane)) => {
+            let t = tmp(0, bits);
+            effects.push(Effect::SimdExtractLane {
+                dst: t,
+                src: from,
+                lane_bits: bits,
+                lane,
+                signed: false,
+            });
+            Value::Reg(t)
+        }
+        None => value(src)?,
+    };
+    Some(Effect::SimdInsertLane {
+        dst,
+        lane_bits,
+        lane,
+        src,
+    })
+}
+
+/// The immediate of `movi v0.4s, #0x80, lsl #24`, repeated over the register.
+fn modified_immediate(ops: &[&str], lane_bits: u32, lanes: u32, k: usize) -> Option<i128> {
+    let imm = u64::try_from(hex_or_dec(ops.get(k)?)?).ok()?;
+    let imm = match ops.get(k + 1) {
+        None => imm,
+        // shifts ones in
+        Some(s) if s.starts_with("msl") => {
+            let n: u32 = hex_or_dec(&s[3..])?.try_into().ok()?;
+            imm.checked_shl(n)? | ((1u64.checked_shl(n)?) - 1)
+        }
+        Some(s) => {
+            let (Binary::Shl, n) = shift(s)? else {
+                return None;
+            };
+            imm.checked_shl(n)?
+        }
+    };
+    broadcast_byte_pattern(lane_bits, lanes, imm, 0)
+}
+
+/// The system registers user code reads and writes, as the functions that stand for them.
+fn system_register(i: &str) -> Option<&'static str> {
+    Some(match i {
+        "fpcr" => "fpcr",
+        "fpsr" => "fpsr",
+        "ctr_el0" => "ctr_el0",
+        "dczid_el0" => "dczid_el0",
+        "cntvct_el0" => "cntvct_el0",
+        "cntfrq_el0" => "cntfrq_el0",
+        "midr_el1" => "midr_el1",
+        "tpidr2_el0" => "tpidr2_el0",
+        "id_aa64pfr0_el1" => "id_aa64pfr0_el1",
+        "id_aa64pfr1_el1" => "id_aa64pfr1_el1",
+        "id_aa64isar0_el1" => "id_aa64isar0_el1",
+        "id_aa64isar1_el1" => "id_aa64isar1_el1",
+        "id_aa64isar2_el1" => "id_aa64isar2_el1",
+        "id_aa64mmfr0_el1" => "id_aa64mmfr0_el1",
+        "id_aa64mmfr1_el1" => "id_aa64mmfr1_el1",
+        "id_aa64mmfr2_el1" => "id_aa64mmfr2_el1",
+        "id_aa64zfr0_el1" => "id_aa64zfr0_el1",
+        "rndr" => "rndr",
+        _ => return None,
+    })
+}
+
 pub(super) fn lower(i: &Insn) -> Option<Semantics> {
     let m = i.mnemonic.as_str();
     let ops: Vec<_> = i.op_str.split(',').map(str::trim).collect();
@@ -401,7 +539,9 @@ pub(super) fn lower(i: &Insn) -> Option<Semantics> {
     let mut sem = Semantics::effects(Vec::new());
     let effect = match m {
         "nop" | "bti" | "b" | "bl" | "ret" | "retaa" | "retab" | "brk" | "udf" | "clrex"
-        | "hint" | "paciasp" | "autiasp" | "paciaz" | "autiaz" | "pacibsp" | "autibsp" => {
+        | "hint" | "yield" | "wfe" | "wfi" | "sev" | "sevl" | "csdb" | "sb" | "ssbb" | "pssbb"
+        | "prfm" | "prfum" | "paciasp" | "autiasp" | "paciaz" | "autiaz" | "pacibsp"
+        | "autibsp" | "xpaclri" | "pacia1716" | "autia1716" | "chkfeat" => {
             return Some(sem);
         }
         "dmb" | "dsb" | "isb" => Effect::Fence,
@@ -440,15 +580,7 @@ pub(super) fn lower(i: &Insn) -> Option<Semantics> {
             {
                 Effect::Move(d, Value::Reg(s))
             } else if let Some((d, lane_bits, lane)) = vec_lane(ops.first()?) {
-                if ops.get(1).and_then(|o| vec_lane(o)).is_some() {
-                    return None;
-                }
-                Effect::SimdInsertLane {
-                    dst: d,
-                    lane_bits,
-                    lane,
-                    src: v(1)?,
-                }
+                insert_lane(&mut sem.effects, (d, lane_bits, lane), ops.get(1)?)?
             } else if let Some((sr, lane_bits, lane)) = ops.get(1).and_then(|o| vec_lane(o)) {
                 Effect::SimdExtractLane {
                     dst: r(0)?,
@@ -462,16 +594,6 @@ pub(super) fn lower(i: &Insn) -> Option<Semantics> {
             }
         }
         "movi" | "mvni" => {
-            let imm = u64::try_from(num(1)?).ok()?;
-            let lsl = match ops.get(2) {
-                Some(s) => {
-                    let (Binary::Shl, amt) = shift(s)? else {
-                        return None;
-                    };
-                    amt
-                }
-                None => 0,
-            };
             let (dst, lane_bits, lanes) = if let Some(vr) = vec_reg(ops.first()?) {
                 vr
             } else {
@@ -481,7 +603,7 @@ pub(super) fn lower(i: &Insn) -> Option<Semantics> {
                 }
                 (dr, dr.bits, 1)
             };
-            let pat = broadcast_byte_pattern(lane_bits, lanes, imm, lsl)?;
+            let pat = modified_immediate(&ops, lane_bits, lanes, 1)?;
             let val = if m == "mvni" { !pat } else { pat };
             Effect::Move(dst, Value::Imm(val))
         }
@@ -653,19 +775,31 @@ pub(super) fn lower(i: &Insn) -> Option<Semantics> {
                 "cmn" => Binary::Add,
                 _ => Binary::And,
             };
-            bin(
-                None,
-                op,
-                r(0)?.bits,
-                v(0)?,
-                shifted(ops.get(1)?, ops.get(2))?,
-                true,
-            )
+            let (op, b) = add_as_sub(op, shifted(ops.get(1)?, ops.get(2))?);
+            bin(None, op, r(0)?.bits, v(0)?, b, true)
         }
         "add" | "adds" | "sub" | "subs" | "and" | "ands" | "orr" | "eor" | "bic" | "bics"
         | "orn" | "eon" | "mul" | "lsl" | "lsr" | "asr" | "ror" | "udiv" | "sdiv" | "smulh"
         | "umulh" => {
-            if let (Some((d, lb, lanes)), Some((a, _, _))) =
+            if let Some((d, lane_bits, lanes)) = vec_reg(ops.first()?)
+                && matches!(m, "bic" | "orr" | "orn")
+                && let (a, b) = match ops.get(2).and_then(|o| vec_reg(o)) {
+                    Some((b, ..)) => (vec_reg(ops.get(1)?)?.0, Value::Reg(b)),
+                    // (the other operand is the destination)
+                    None => {
+                        let n = modified_immediate(&ops, lane_bits, lanes, 1)?;
+                        (d, Value::Imm(n))
+                    }
+                }
+            {
+                let b = if m == "orr" {
+                    b
+                } else {
+                    complement(&mut sem.effects, b, d.bits)
+                };
+                let op = if m == "bic" { Binary::And } else { Binary::Or };
+                bin(Some(d), op, d.bits, Value::Reg(a), b, false)
+            } else if let (Some((d, lb, lanes)), Some((a, _, _))) =
                 (vec_reg(ops.first()?), ops.get(1).and_then(|o| vec_reg(o)))
             {
                 let op = match m {
@@ -722,28 +856,7 @@ pub(super) fn lower(i: &Insn) -> Option<Semantics> {
                         "orn" => Binary::Or,
                         _ => Binary::Xor,
                     };
-                    // `bic` / `orn` / `eon` complement `rhs`; materialize into `dst` if `dst != rn`.
-                    // When `dst == rn`, compute complement in place via `Binary(Xor, rhs, -1)`? Not safe if `dst == rn`!
-                    // Handle via temp negation only when rhs is Value::Imm or `dst != rn`; wait: `dst` can safely hold `~rhs` only if `v(1)` isn't `dst`, or if `Value::Imm(k)`.
-                    let inv = match rhs {
-                        Value::Imm(k) => Value::Imm(!k),
-                        other => {
-                            if matches!(v(1)?, Value::Reg(rn) if rn.id == dst.id)
-                                || matches!(other, Value::Reg(rm) if rm.id == dst.id)
-                            {
-                                // Use a scratch register id? Keep it simple: only invert non-aliasing registers cleanly using an un-clobbered temp slot is unsafe; fallback.
-                                return None;
-                            }
-                            sem.effects.push(Effect::Unary {
-                                dst,
-                                op: Unary::Not,
-                                bits: dst.bits,
-                                src: other,
-                                signed: false,
-                            });
-                            Value::Reg(dst)
-                        }
-                    };
+                    let inv = complement(&mut sem.effects, rhs, dst.bits);
                     bin(Some(dst), op, dst.bits, v(1)?, inv, m == "bics")
                 } else {
                     let op = match m {
@@ -763,14 +876,13 @@ pub(super) fn lower(i: &Insn) -> Option<Semantics> {
                         "umulh" => Binary::UMulH,
                         _ => return None,
                     };
-                    bin(
-                        Some(dst),
-                        op,
-                        dst.bits,
-                        v(1)?,
-                        rhs,
-                        matches!(m, "adds" | "subs" | "ands"),
-                    )
+                    let flags = matches!(m, "adds" | "subs" | "ands");
+                    let (op, rhs) = if flags {
+                        add_as_sub(op, rhs)
+                    } else {
+                        (op, rhs)
+                    };
+                    bin(Some(dst), op, dst.bits, v(1)?, rhs, flags)
                 }
             }
         }
@@ -780,6 +892,37 @@ pub(super) fn lower(i: &Insn) -> Option<Semantics> {
             b: v(2)?,
             flags: m == "adcs",
         },
+        "sbc" | "sbcs" | "ngc" | "ngcs" => {
+            let dst = r(0)?;
+            let negate = m.starts_with("ngc");
+            let b = if negate { v(1)? } else { v(2)? };
+            // a - b - !carry
+            Effect::AddWithCarry {
+                dst,
+                a: if negate { Value::Imm(0) } else { v(1)? },
+                b: complement(&mut sem.effects, b, dst.bits),
+                flags: m.ends_with('s'),
+            }
+        }
+        "ccmp" | "ccmn" | "fccmp" | "fccmpe" => {
+            let a = r(0)?;
+            let (kind, b) = match m {
+                "ccmp" => (CompareKind::Sub, v(1)?),
+                "ccmn" => match add_as_sub(Binary::Add, v(1)?) {
+                    (Binary::Sub, b) => (CompareKind::Sub, b),
+                    (_, b) => (CompareKind::Add, b),
+                },
+                _ => (CompareKind::Float, v(1)?),
+            };
+            Effect::CondCompare {
+                cond: cc(ops.get(3)?)?,
+                kind,
+                bits: a.bits,
+                a: Value::Reg(a),
+                b,
+                nzcv: num(2)?.try_into().ok()?,
+            }
+        }
         "madd" | "msub" => Effect::MultiplyAdd(r(0)?, v(1)?, v(2)?, v(3)?, m == "msub"),
         "mneg" => Effect::MultiplyAdd(r(0)?, v(1)?, v(2)?, Value::Imm(0), true),
         "smull" | "umull" => {
@@ -817,6 +960,122 @@ pub(super) fn lower(i: &Insn) -> Option<Semantics> {
             )
         }
         "csel" | "fcsel" => Effect::Select(r(0)?, cc(ops.get(3)?)?, v(1)?, v(2)?),
+        "csinc" | "csinv" | "csneg" | "cinc" | "cinv" | "cneg" => {
+            let dst = r(0)?;
+            // `cinc x0, x1, eq` is `csinc x0, x1, x1, ne`
+            let short = !m.starts_with("cs");
+            let (a, b) = (v(1)?, if short { v(1)? } else { v(2)? });
+            let cond = cc(ops.get(if short { 2 } else { 3 })?)?;
+            let t = tmp(0, dst.bits);
+            sem.effects.push(match &m[m.len() - 3..] {
+                "inc" => bin(Some(t), Binary::Add, dst.bits, b, Value::Imm(1), false),
+                "neg" => bin(Some(t), Binary::Sub, dst.bits, Value::Imm(0), b, false),
+                _ => Effect::Unary {
+                    dst: t,
+                    op: Unary::Not,
+                    bits: dst.bits,
+                    src: b,
+                    signed: false,
+                },
+            });
+            if short {
+                Effect::Select(dst, cond, Value::Reg(t), a)
+            } else {
+                Effect::Select(dst, cond, a, Value::Reg(t))
+            }
+        }
+        // ---- System registers, caches and memory tags
+        "mrs" => {
+            let dst = r(0)?;
+            match *ops.get(1)? {
+                "tpidr_el0" | "tpidrro_el0" => call(
+                    Some(dst),
+                    "__builtin_thread_pointer",
+                    [None; 3],
+                    Touches::Nothing,
+                )?,
+                name => call(
+                    Some(dst),
+                    &format!("__read_{}", system_register(name)?),
+                    [None; 3],
+                    Touches::Processor,
+                )?,
+            }
+        }
+        "msr" => call(
+            None,
+            &format!("__write_{}", system_register(ops.first()?)?),
+            [Some(v(1)?), None, None],
+            Touches::Processor,
+        )?,
+        "dc" | "ic" => {
+            let op = *ops.first()?;
+            if !matches!(
+                op,
+                "zva" | "gva" | "gzva" | "cvac" | "cvau" | "cvap" | "civac" | "ivau"
+            ) {
+                return None;
+            }
+            call(
+                None,
+                &format!("__{m}_{op}"),
+                [Some(v(1)?), None, None],
+                Touches::Memory,
+            )?
+        }
+        "irg" | "gmi" => call(
+            Some(r(0)?),
+            if m == "irg" {
+                "__arm_mte_create_random_tag"
+            } else {
+                "__arm_mte_exclude_tag"
+            },
+            [
+                Some(v(1)?),
+                Some(if ops.len() > 2 {
+                    v(2)?
+                } else {
+                    Value::Reg(Reg {
+                        id: REGISTERS.zero,
+                        bits: 64,
+                    })
+                }),
+                None,
+            ],
+            Touches::Processor,
+        )?,
+        "ldg" | "stg" | "st2g" | "stzg" | "stz2g" => {
+            let (addr, pre, post) = parse_bracket_addr(i.op_str.split_once('[')?.1, false)?;
+            let Address::Base(base, off) = addr else {
+                return None;
+            };
+            sem.effects.extend(pre);
+            let at = tmp(0, 64);
+            sem.effects.push(bin(
+                Some(at),
+                Binary::Add,
+                64,
+                Value::Reg(base),
+                Value::Imm(off.into()),
+                false,
+            ));
+            let (name, dst, tagged) = match m {
+                "ldg" => ("__arm_mte_get_tag", Some(r(0)?), None),
+                "stg" => ("__arm_mte_set_tag", None, Some(v(0)?)),
+                "st2g" => ("__arm_mte_set_tag_2", None, Some(v(0)?)),
+                "stzg" => ("__arm_mte_set_tag_zero", None, Some(v(0)?)),
+                _ => ("__arm_mte_set_tag_zero_2", None, Some(v(0)?)),
+            };
+            let old = dst.map(Value::Reg);
+            sem.effects.push(call(
+                dst,
+                name,
+                [Some(Value::Reg(at)), tagged.or(old), None],
+                Touches::Memory,
+            )?);
+            sem.effects.extend(post);
+            return Some(sem);
+        }
         "cset" | "csetm" => Effect::Select(
             r(0)?,
             cc(ops.get(1)?)?,
@@ -825,9 +1084,24 @@ pub(super) fn lower(i: &Insn) -> Option<Semantics> {
         ),
         // ---- Floating-point
         "fmov" => {
-            let dst = r(0)?;
-            let src = float_value(ops.get(1)?, dst.bits)?;
-            Effect::Move(dst, src)
+            if let Some(lane) = vec_lane(ops.first()?) {
+                insert_lane(&mut sem.effects, lane, ops.get(1)?)?
+            } else if let Some((src, lane_bits, lane)) = vec_lane(ops.get(1)?) {
+                Effect::SimdExtractLane {
+                    dst: r(0)?,
+                    src,
+                    lane_bits,
+                    lane,
+                    signed: false,
+                }
+            } else if let Some((dst, lane_bits, lanes)) = vec_reg(ops.first()?) {
+                let one = u64::try_from(fp_imm(ops.get(1)?, lane_bits)?).ok()?;
+                let n = broadcast_byte_pattern(lane_bits, lanes, one, 0)?;
+                Effect::Move(dst, Value::Imm(n))
+            } else {
+                let dst = r(0)?;
+                Effect::Move(dst, float_value(ops.get(1)?, dst.bits)?)
+            }
         }
         "fadd" | "fsub" | "fmul" | "fdiv" | "fmin" | "fmax" | "fminnm" | "fmaxnm" | "fnmul" => {
             if let (Some((d, lb, lanes)), Some((a, _, _)), Some((b, _, _))) = (
@@ -932,24 +1206,65 @@ pub(super) fn lower(i: &Insn) -> Option<Semantics> {
                 dst_bits: dst.bits,
             }
         }
-        "scvtf" | "ucvtf" if ops.len() == 2 => {
+        "scvtf" | "ucvtf" => {
             let (dst, src) = (r(0)?, r(1)?);
-            Effect::IntToFloat {
+            let convert = Effect::IntToFloat {
                 dst,
                 src: Value::Reg(src),
                 src_bits: src.bits,
                 dst_bits: dst.bits,
                 signed: m == "scvtf",
+            };
+            match ops.get(2) {
+                None => convert,
+                // a fixed-point number with this many fraction bits
+                Some(_) => {
+                    sem.effects.push(convert);
+                    let n: i32 = num(2)?.try_into().ok()?;
+                    Effect::FloatBinary {
+                        dst,
+                        op: FloatOp::Mul,
+                        bits: dst.bits,
+                        a: Value::Reg(dst),
+                        b: Value::Imm(power_of_two(-n, dst.bits)?),
+                    }
+                }
             }
         }
         "fcvtzs" | "fcvtzu" | "fcvtas" | "fcvtau" | "fcvtms" | "fcvtmu" | "fcvtps" | "fcvtpu"
-        | "fcvtns" | "fcvtnu"
-            if ops.len() == 2 =>
-        {
+        | "fcvtns" | "fcvtnu" => {
             let (dst, src) = (r(0)?, r(1)?);
+            let t = tmp(0, src.bits);
+            let round = match m.as_bytes()[4] {
+                b'a' => Some(FloatUnary::RintA),
+                b'm' => Some(FloatUnary::RintM),
+                b'p' => Some(FloatUnary::RintP),
+                b'n' => Some(FloatUnary::RintN),
+                _ => None,
+            };
+            let mut value = src;
+            if ops.len() > 2 {
+                sem.effects.push(Effect::FloatBinary {
+                    dst: t,
+                    op: FloatOp::Mul,
+                    bits: src.bits,
+                    a: Value::Reg(src),
+                    b: Value::Imm(power_of_two(num(2)?.try_into().ok()?, src.bits)?),
+                });
+                value = t;
+            }
+            if let Some(op) = round {
+                sem.effects.push(Effect::FloatUnary {
+                    dst: t,
+                    op,
+                    bits: src.bits,
+                    src: Value::Reg(value),
+                });
+                value = t;
+            }
             Effect::FloatToInt {
                 dst,
-                src: Value::Reg(src),
+                src: Value::Reg(value),
                 src_bits: src.bits,
                 dst_bits: dst.bits,
                 signed: m.ends_with('s'),
@@ -968,10 +1283,7 @@ pub(super) fn lower(i: &Insn) -> Option<Semantics> {
         "dup" => {
             let (dst, lane_bits, lanes) = vec_reg(ops.first()?)?;
             let src = if let Some((sr, slb, slane)) = ops.get(1).and_then(|o| vec_lane(o)) {
-                let scratch = Reg {
-                    id: if dst.id == sr.id { return None } else { dst.id },
-                    bits: slb,
-                };
+                let scratch = tmp(0, slb);
                 sem.effects.push(Effect::SimdExtractLane {
                     dst: scratch,
                     src: sr,
@@ -990,18 +1302,36 @@ pub(super) fn lower(i: &Insn) -> Option<Semantics> {
                 src,
             }
         }
-        "ins" => {
-            let (dst, lane_bits, lane) = vec_lane(ops.first()?)?;
-            if ops.get(1).and_then(|o| vec_lane(o)).is_some() {
-                return None;
-            }
-            Effect::SimdInsertLane {
-                dst,
-                lane_bits,
-                lane,
-                src: v(1)?,
-            }
+        // bits of `n` where a mask is set, and those of `m` where it is not
+        "bsl" | "bit" | "bif" => {
+            let [(d, ..), (n, ..), (k, ..)] = [
+                vec_reg(ops.first()?)?,
+                vec_reg(ops.get(1)?)?,
+                vec_reg(ops.get(2)?)?,
+            ];
+            let (mask, set, clear) = match m {
+                "bsl" => (d, n, k),
+                "bit" => (k, n, d),
+                _ => (k, d, n),
+            };
+            let bits = d.bits;
+            let [mask, set, clear] = [mask, set, clear].map(Value::Reg);
+            let inverse = complement(&mut sem.effects, mask, bits);
+            let (yes, no) = (tmp(1, bits), tmp(2, bits));
+            sem.effects
+                .push(bin(Some(yes), Binary::And, bits, set, mask, false));
+            sem.effects
+                .push(bin(Some(no), Binary::And, bits, clear, inverse, false));
+            bin(
+                Some(d),
+                Binary::Or,
+                bits,
+                Value::Reg(yes),
+                Value::Reg(no),
+                false,
+            )
         }
+        "ins" => insert_lane(&mut sem.effects, vec_lane(ops.first()?)?, ops.get(1)?)?,
         "umov" | "smov" => {
             let (src, lane_bits, lane) = vec_lane(ops.get(1)?)?;
             Effect::SimdExtractLane {
@@ -1075,7 +1405,65 @@ pub(super) fn lower(i: &Insn) -> Option<Semantics> {
             if !pre.is_empty() || post.is_some() {
                 return None;
             }
+            // the value of a pair of registers, in one of 128 bits
+            let pair = |effects: &mut Vec<Effect>, t: Reg, lo: Reg, hi: Reg| {
+                effects.push(Effect::Move(t, Value::Imm(0)));
+                for (lane, r) in [lo, hi].into_iter().enumerate() {
+                    effects.push(Effect::SimdInsertLane {
+                        dst: t,
+                        lane_bits: r.bits,
+                        lane: lane as u32,
+                        src: Value::Reg(r),
+                    });
+                }
+            };
+            let halves = |t: Reg, lo: Reg, hi: Reg| {
+                [(0, lo), (1, hi)].map(|(lane, dst)| Effect::SimdExtractLane {
+                    dst,
+                    src: t,
+                    lane_bits: dst.bits,
+                    lane,
+                    signed: false,
+                })
+            };
             match base {
+                "ldxp" | "ldaxp" => {
+                    let (lo, hi) = (r(0)?, r(1)?);
+                    let t = tmp(0, 2 * lo.bits);
+                    sem.effects.push(Effect::AtomicLoad {
+                        dst: t,
+                        addr,
+                        bits: t.bits,
+                        signed: false,
+                    });
+                    sem.effects.extend(halves(t, lo, hi));
+                    return Some(sem);
+                }
+                "stxp" | "stlxp" => {
+                    let (lo, hi) = (r(1)?, r(2)?);
+                    let t = tmp(0, 2 * lo.bits);
+                    pair(&mut sem.effects, t, lo, hi);
+                    Effect::AtomicStore {
+                        status: Some(r(0)?),
+                        val: Value::Reg(t),
+                        addr,
+                        bits: t.bits,
+                    }
+                }
+                "casp" => {
+                    let (lo, hi) = (r(0)?, r(1)?);
+                    let (old, new) = (tmp(0, 2 * lo.bits), tmp(1, 2 * lo.bits));
+                    pair(&mut sem.effects, old, lo, hi);
+                    pair(&mut sem.effects, new, r(2)?, r(3)?);
+                    sem.effects.push(Effect::AtomicCas {
+                        expected_dst: old,
+                        desired: Value::Reg(new),
+                        addr,
+                        bits: old.bits,
+                    });
+                    sem.effects.extend(halves(old, lo, hi));
+                    return Some(sem);
+                }
                 "ldar" | "ldlar" | "ldapr" | "ldxr" | "ldaxr" => {
                     let dst = r(0)?;
                     let bits = if bits_override != 0 {

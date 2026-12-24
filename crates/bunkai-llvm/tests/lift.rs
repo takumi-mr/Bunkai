@@ -1527,6 +1527,68 @@ fn lifts_x87_packed_rounding_and_string_comparisons() {
     }
 }
 
+/// The IR of a single function, with every instruction lifted, and what LLVM makes of it.
+fn words_ir(arch: Arch, words: &[u32]) -> (String, Option<String>) {
+    let p = raw_arch(arch, &words_le(words));
+    let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+    assert_eq!(l.unlifted, 0, "{:?}", l.unlifted_mnemonics);
+    let optimized = llvm().then(|| bunkai_llvm::optimize(&l.ir).unwrap());
+    (l.ir, optimized)
+}
+
+#[test]
+fn aarch64_conditional_compares_and_selects() {
+    // cmp x0, #5; ccmp x1, #3, #4, ne; cset w0, eq; ret: x0 == 5 || x1 == 3
+    let code = [0xf100_141f, 0xfa43_1824, 0x1a9f_17e0, 0xd65f_03c0];
+    if let (_, Some(o)) = words_ir(Arch::Arm64, &code) {
+        assert!(
+            o.contains("icmp eq i64 %arg_x0, 5")
+                && o.contains("icmp eq i64 %arg_x1, 3")
+                && !o.contains("icmp slt"),
+            "{o}"
+        );
+    }
+    // cmp x0, #0; cneg x0, x0, lt; ret
+    let code = [0xf100_001f, 0xda80_a400, 0xd65f_03c0];
+    if let (_, Some(o)) = words_ir(Arch::Arm64, &code) {
+        assert!(o.contains("@llvm.abs.i64"), "{o}");
+    }
+}
+
+#[test]
+fn aarch64_operands_that_are_also_the_destination() {
+    // bic x0, x1, x0; ret
+    if let (_, Some(o)) = words_ir(Arch::Arm64, &[0x8a20_0020, 0xd65f_03c0]) {
+        assert!(o.contains("xor i64 %arg_x0, -1"), "{o}");
+    }
+    // ldp x0, x1, [x0]; add x0, x0, x1; ret: both words come from the pointer that was passed
+    let (ir, optimized) = words_ir(Arch::Arm64, &[0xa940_0400, 0x8b01_0000, 0xd65f_03c0]);
+    assert!(ir.contains("%scratch0"), "{ir}");
+    if let Some(o) = optimized {
+        assert!(o.contains("inttoptr i64 %arg_x0 to ptr"), "{o}");
+        assert_eq!(o.matches("load i64").count(), 2, "{o}");
+    }
+}
+
+#[test]
+fn system_registers_and_rounding_modes() {
+    // mrs x0, tpidr_el0; ret
+    let (ir, _) = words_ir(Arch::Arm64, &[0xd53b_d040, 0xd65f_03c0]);
+    assert!(ir.contains("call i64 @__builtin_thread_pointer()"), "{ir}");
+    // fcvtms x0, d0; ret
+    let (ir, _) = words_ir(Arch::Arm64, &[0x9e70_0000, 0xd65f_03c0]);
+    assert!(ir.contains("@llvm.floor."), "{ir}");
+    // frflags a0; ret
+    let (ir, _) = words_ir(Arch::RiscV64, &[0x0010_2573, 0x0000_8067]);
+    assert!(ir.contains("call i64 @__read_fflags()"), "{ir}");
+    // fcvt.l.d a0, fa0, rdn; ret
+    let (ir, _) = words_ir(Arch::RiscV64, &[0xc225_2553, 0x0000_8067]);
+    assert!(ir.contains("@llvm.floor."), "{ir}");
+    // andn a0, a0, a1; ret (Zbb)
+    let (ir, _) = words_ir(Arch::RiscV64, &[0x40b5_7533, 0x0000_8067]);
+    assert!(ir.contains("%scratch0"), "{ir}");
+}
+
 /// What works on many lanes is a pure call with the name of the intrinsic; two lanes are written
 /// out, and a register combined with itself is no input.
 #[test]

@@ -452,7 +452,7 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
     let model = o.model.unwrap_or(DataModel::LP64);
     let mut cl = classes(f);
     let slot_of = slot_classes(f, &mut cl);
-    let mut hints = type_hints(f, &mut cl, &model);
+    let mut hints = type_hints(f, &mut cl, &model, o.positional_floats);
     let (unsigned, load_signs) = signedness(f, &mut cl);
     let of_params = f.params.iter().map(|(n, t)| (n, t));
     let insts = f.blocks.iter().flat_map(|b| &b.insts);
@@ -465,7 +465,11 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
         }
         // a `float` is exactly that: the `double` of a library function it is extended to
         // (`fabs((double)x)`) says nothing about it
-        if is_float(t) && hints.get(n).is_some_and(|h| h != t) {
+        // nor does it about the integer converted from its result (`(long)ceil(x)`)
+        if hints
+            .get(n)
+            .is_some_and(|h| h != t && (is_float(t) || is_float(h)))
+        {
             hints.remove(n);
         }
     }
@@ -791,7 +795,12 @@ fn strip_const(t: &Ty) -> Ty {
 
 /// C types of values, learned from the library functions they are passed to or come from
 /// (`p = malloc(n)`, `strlen(s)`), spread over everything that is the same variable.
-fn type_hints(f: &ir::Func, c: &mut Classes, model: &DataModel) -> HashMap<String, Ty> {
+fn type_hints(
+    f: &ir::Func,
+    c: &mut Classes,
+    model: &DataModel,
+    positional: bool,
+) -> HashMap<String, Ty> {
     let mut best: HashMap<usize, Ty> = HashMap::new();
     let mut note = |c: &mut Classes, n: &str, t: Ty| {
         let x = c.node(n);
@@ -830,8 +839,12 @@ fn type_hints(f: &ir::Func, c: &mut Classes, model: &DataModel) -> HashMap<Strin
         {
             note(c, d, p.ret.clone());
         }
-        for (a, t) in args.iter().zip(&p.params) {
+        // the floating-point arguments come after the others, unless each has its position; the IR
+        // says their types
+        let params = p.params.iter().filter(|t| positional || !is_float(t));
+        for (a, t) in args.iter().zip(params) {
             if let Value::Local(n) = a
+                && !is_float(t)
                 && (proto::is_pointer(t) || matches!(t, Ty::Other(_)))
             {
                 note(c, n, t.clone());

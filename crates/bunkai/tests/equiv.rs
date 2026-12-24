@@ -208,6 +208,29 @@ const REQUIRED_CASES: &[(&str, &str)] = &[
            CHECK(name, p1, p2); CHECK(name, q1, q2);"#,
     ),
     (
+        "select_ops",
+        r#"long a = rnd(), b = rnd(), c = rnd() >> (it & 63); CHECK(name, select_ops(a, b, c), D(select_ops)(a, b, (long)(int)c));"#,
+    ),
+    (
+        "masks",
+        r#"long a = rnd(), b = rnd(), c = rnd(), d = rnd(); CHECK(name, masks(a, b, c, d), D(masks)(a, b, (long)(int)c, (long)(int)d));"#,
+    ),
+    (
+        "word_div",
+        r#"long a = rnd(), b = rnd() >> (it & 31), c = rnd(); CHECK(name, word_div(a, b, c), D(word_div)(a, b, c));"#,
+    ),
+    (
+        "wide_sub",
+        r#"uint64_t al = rnd(), ah = rnd(), bl = rnd(), bh = rnd(), lhs[4] = {0}, rhs[4] = {0};
+       wide_sub(((unsigned __int128)ah << 64) | al, ((unsigned __int128)bh << 64) | bl, lhs);
+       D(wide_sub)(al, ah, bl, bh, rhs);
+       CHECK(name, memcmp(lhs, rhs, sizeof lhs), 0);"#,
+    ),
+    (
+        "load_pair",
+        r#"long in[4] = { 0, rnd(), rnd(), rnd() }; in[0] = (long)in; CHECK(name, load_pair(in), D(load_pair)(in));"#,
+    ),
+    (
         "wide_compare",
         r#"long ah = rnd(), al = rnd(), bh = it & 1 ? ah : rnd(), bl = it & 2 ? al : rnd();
            CHECK(name, wide_compare(ah, al, bh, bl), D(wide_compare)(ah, al, bh, bl));"#,
@@ -329,6 +352,27 @@ const FLOAT_CASES: &[(&str, &str)] = &[
            CHECK(name, memcmp(&lhs, &rhs, sizeof lhs), 0);"#,
     ),
     (
+        "cond_chain",
+        r#"long a = it % 3 ? (long)(it % 23) - 11 : rnd(), b = it % 5 ? (long)(it % 19) - 9 : rnd(), c = it % 7 ? (long)(it % 60) - 12 : (long)(int)rnd(); double x = it % 17 ? fp_input(it) : __builtin_nan("");
+           CHECK(name, cond_chain(a, b, c, x), ((long (*)(long, long, long, double))d_cond_chain)(a, b, c, x));"#,
+    ),
+    (
+        "rounding",
+        r#"double x = fp_input(it) / 4 + (it % 3) * 0.5; float y = fp_input(it + 1);
+           CHECK(name, rounding(x, y), ((long (*)(double, float))d_rounding)(x, y));"#,
+    ),
+    (
+        "signs",
+        r#"double x = fp_input(it), y = fp_input(it + 1); long n = (int)rnd();
+           double lhs = signs(x, y, n), rhs = ((double (*)(long, double, double))d_signs)(n, x, y);
+           CHECK(name, memcmp(&lhs, &rhs, sizeof lhs), 0);"#,
+    ),
+    (
+        "cpu_ops",
+        r#"long a = rnd(), b = rnd(); double x = it % 3 ? fp_input(it) : (it % 41) / 2.0;
+           CHECK(name, cpu_ops(a, b, x), ((long (*)(long, long, double))d_cpu_ops)(a, b, x));"#,
+    ),
+    (
         "fp_format",
         r#"double x = fp_input(it); long n = rnd();
            CHECK(name, fp_format(s1, x, n), ((long (*)(char *, long, double))d_fp_format)(s2, n, x));
@@ -346,14 +390,12 @@ const BUILDS: &[(&[&str], &str)] = &[
 ];
 
 /// Cross compilers: how many functions of a build may be left out as not lifted.
-const CROSS_SKIPPED: &[(&str, usize)] = &[("aarch64", 12), ("riscv64", 4)];
+const CROSS_SKIPPED: &[(&str, usize)] = &[("aarch64", 0), ("riscv64", 1)];
 
 /// Differences that are known (see TODO.md): CPU, optimization, function.
-/// `walk` has instructions that are not lifted, so what it changes is unknown.
 /// `ld_trunc`: AArch64 and RISC-V `long double` is 128 bits wide, computed by libgcc
 /// (`__divtf3`), and its values are not passed to and from those calls.
 const KNOWN: &[(&str, &str, &str)] = &[
-    ("aarch64", "-O2", "walk_twice"),
     ("aarch64", "-O0", "ld_trunc"),
     ("aarch64", "-O1", "ld_trunc"),
     ("aarch64", "-O2", "ld_trunc"),
