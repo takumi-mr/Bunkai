@@ -1835,6 +1835,7 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
         tmp: 0,
         decls: Default::default(),
         flags: None,
+        uses_parity: false,
         unlifted: 0,
         unlifted_mn: Vec::new(),
         extra: String::new(),

@@ -301,7 +301,7 @@ impl Expr {
             r |= matches!(
                 e,
                 Expr::Deref { .. } | Expr::Pointee(_) | Expr::ObjcMessage { .. }
-            ) || (matches!(e, Expr::Call { .. }) && !e.is_result_of() && !e.is_reinterpret());
+            ) || (matches!(e, Expr::Call { .. }) && !e.is_result_of() && !e.is_pure_call());
         });
         r
     }
@@ -312,11 +312,17 @@ impl Expr {
             "f64_to_bits_i64" | "bits_to_f64_i64" | "f32_to_bits_i32" | "bits_to_f32_i32"
         )))
     }
+    /// An operation written as a call (`f64_to_bits_i64(x)`, `_mm_add_epi8(a, b)`): its value
+    /// depends on the arguments alone.
+    pub fn is_pure_call(&self) -> bool {
+        self.is_reinterpret()
+            || matches!(self, Expr::Call { callee, .. } if matches!(&**callee, Expr::Global(g) if crate::vector::is_pure(g)))
+    }
     pub fn has_call(&self) -> bool {
         let mut r = false;
         self.walk(&mut |e| {
             r |= matches!(e, Expr::ObjcMessage { .. })
-                || matches!(e, Expr::Call { .. }) && !e.is_result_of();
+                || matches!(e, Expr::Call { .. }) && !e.is_result_of() && !e.is_pure_call();
         });
         r
     }
@@ -639,7 +645,26 @@ fn prec(e: &Expr) -> u8 {
     }
 }
 
+/// The suffix of a constant of 64 bits.
+pub(crate) fn long_suffix() -> &'static str {
+    if crate::datamodel::current().int_name(64, true) == "long" {
+        "L"
+    } else {
+        "LL"
+    }
+}
+
 fn int(v: i128) -> String {
+    // C has no constants of more than 64 bits
+    if v != i128::from(v as i64) && v != i128::from(v as u64) {
+        let (hi, lo) = ((v >> 64) as i64, v as u64);
+        let hi = int(i128::from(hi));
+        return format!("((__int128){hi} << 64 | {lo:#x})");
+    }
+    // `-0xffff0001` negates an `unsigned int`: the constant has to be a wider one
+    if (-0xffff_ffff..-0x8000_0000).contains(&v) {
+        return format!("{}{}", format_args!("-{:#x}", -v), long_suffix());
+    }
     let pos = |v: i128| {
         if v < 10 {
             v.to_string()

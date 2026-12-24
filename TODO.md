@@ -81,8 +81,8 @@
 
 ### リフト
 
-- [ ] 🟡 x86-64 の未対応命令の残り：SSE のパックした整数・倍精度の演算（`punpck*`・`paddd`・`pcmpgt*`・`packuswb`・`mulpd`・`unpcklpd` など。tar 39 命令、python3.12 438 命令）、`fnstsw`
-  - 申し送り：`fs:[reg]`（initial-exec の TLS）・`bts` / `btr` / `btc`・`bsf` / `bsr` / `tzcnt` / `lzcnt` / `popcnt`・x87 の制御語と `fistp`・大きさが実行時に決まるスタックの確保に対応して、未リフト命令は bash 8 → 0、ls 31 → 0、find 15 → 0、tar 48 → 39、python3.12 1,869 → 438
+- [ ] 🟢 x86-64 の未対応命令の残り：ymm / zmm（上位の半分をモデル化していない。[ADR-0071](docs/adr/0071-lift-packed-x86-operations-to-pure-calls.md)）、`fnstenv` / `fldenv`、浮動小数点の例外フラグ（`fnstsw` は比較の結果だけを返す）
+  - 申し送り：libm の AVX2 / FMA 版の関数に ymm が残る。ymm を 2 つの `i128` に分けて持てば、128 ビットの表をそのまま使える
 - [ ] 🟢 AArch64 の `cnt`（ベクトルの population count。`-O2` の `__builtin_popcountl`）と、AArch64 / RISC-V の 128 ビットの `long double`（libgcc の `__divtf3` などとの間で q / 整数レジスタの組で受け渡す値を渡さない）。差分テストの `bits` / `ld_trunc` が既知の差分・スキップになっている
 - [ ] 🟡 グローバル変数の型を広げる：今は x86-64 で、1 つの整数の幅でだけ読み書きされるものに限る（[globals.rs](crates/bunkai-llvm/src/globals.rs)）
   - AArch64 / RISC-V（`adrp` + `ldr` のようにアドレスを組み立てる形）

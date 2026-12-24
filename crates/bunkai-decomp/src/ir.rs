@@ -239,6 +239,33 @@ fn format_float(v: f64) -> String {
     }
 }
 
+/// An x87 80-bit constant (its 20 hexadecimal digits) as a `long double` of C.
+fn long_double(digits: &str) -> Option<String> {
+    let bits = u128::from_str_radix(digits, 16).ok()?;
+    let (head, mantissa) = ((bits >> 64) as u32, bits as u64);
+    let sign = if head & 0x8000 != 0 { "-" } else { "" };
+    let exponent = (head & 0x7fff) as i32;
+    if exponent == 0x7fff {
+        let v = if mantissa << 1 == 0 {
+            "INFINITY"
+        } else {
+            "NAN"
+        };
+        return Some(format!("{sign}{v}"));
+    }
+    if mantissa == 0 {
+        return Some(format!("{sign}0.0L"));
+    }
+    let shift = mantissa.trailing_zeros();
+    let (m, e) = (mantissa >> shift, exponent - 16383 - 63 + shift as i32);
+    // in decimal where that is exact, otherwise as a hexadecimal constant
+    Some(if m < 1 << 53 && (-40..=60).contains(&e) {
+        format!("{sign}{}L", format_float(m as f64 * 2f64.powi(e)))
+    } else {
+        format!("{sign}{m:#x}p{e}L")
+    })
+}
+
 fn parse_value(s: &str) -> Value {
     let s = s.trim();
     if let Some(r) = s.strip_prefix('%') {
@@ -262,6 +289,9 @@ fn parse_value(s: &str) -> Value {
         && let Ok(bits) = u64::from_str_radix(&s[2..], 16)
     {
         return Value::Float(format_float(f64::from_bits(bits)));
+    }
+    if let Some(v) = s.strip_prefix("0xK").and_then(long_double) {
+        return Value::Float(v);
     }
     if (s.contains('.')
         || s.contains("e+")
@@ -731,8 +761,9 @@ fn lower_overflow(f: &mut Func) {
                         i.opty = Ty::Int(1);
                         i.op = Op::Call {
                             callee: Value::Global(format!(
-                                "__overflow_{}{op}",
-                                if signed { "s" } else { "u" }
+                                "__overflow_{}{op}_i{}",
+                                if signed { "s" } else { "u" },
+                                ty.bits()
                             )),
                             args: vec![a, b],
                         };
@@ -749,7 +780,6 @@ fn lower_overflow(f: &mut Func) {
 fn lower_cmpxchg(f: &mut Func) {
     use std::collections::{HashMap, HashSet};
     let mut pairs: HashMap<String, (Ty, Vec<Value>)> = HashMap::new();
-    let mut referenced: HashSet<String> = HashSet::new();
     for i in f.blocks.iter_mut().flat_map(|b| b.insts.iter_mut()) {
         if let Op::Other(t) = &i.op
             && let Some(rest) = t.strip_prefix("cmpxchg ")
@@ -773,60 +803,63 @@ fn lower_cmpxchg(f: &mut Func) {
     if pairs.is_empty() {
         return;
     }
+    // which parts of the result are used
+    let part = |i: &Inst| -> Option<(String, bool)> {
+        let Op::Other(t) = &i.op else { return None };
+        let (head, idx) = t.strip_prefix("extractvalue ")?.rsplit_once(',')?;
+        let name = head.rsplit_once(' ')?.1.trim().trim_start_matches('%');
+        Some((unquote(name), idx.trim() == "0"))
+    };
+    let old_used: HashSet<String> = f
+        .blocks
+        .iter()
+        .flat_map(|b| &b.insts)
+        .filter_map(part)
+        .filter(|p| p.1)
+        .map(|p| p.0)
+        .collect();
+    let referenced: HashSet<String> = f
+        .blocks
+        .iter()
+        .flat_map(|b| &b.insts)
+        .filter_map(part)
+        .map(|p| p.0)
+        .collect();
     for i in f.blocks.iter_mut().flat_map(|b| b.insts.iter_mut()) {
-        if let Op::Other(t) = &i.op
-            && let Some(t) = t.strip_prefix("extractvalue ")
-            && let Some((head, idx)) = t.rsplit_once(',')
-            && let Some(name) = head
-                .rsplit_once(' ')
-                .map(|(_, n)| n.trim().trim_start_matches('%'))
-        {
-            let clean = unquote(name);
-            if let Some((ty, args)) = pairs.get(&clean).cloned() {
-                referenced.insert(clean);
-                match idx.trim() {
-                    "0" => {
-                        i.ty = ty.clone();
-                        i.opty = ty;
-                        i.op = Op::Call {
-                            callee: Value::Global("__atomic_compare_exchange".into()),
-                            args,
-                        };
-                    }
-                    "1" => {
-                        i.ty = Ty::Int(1);
-                        i.opty = Ty::Int(1);
-                        i.op = Op::Call {
-                            callee: Value::Global("__atomic_compare_exchange_ok".into()),
-                            args,
-                        };
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    for i in f.blocks.iter_mut().flat_map(|b| b.insts.iter_mut()) {
-        if let Op::Other(t) = &i.op
-            && t.starts_with("cmpxchg ")
-            && let Some(d) = i.dest.clone()
-            && let Some((ty, args)) = pairs.get(&d).cloned()
-        {
-            if referenced.contains(&d) {
-                i.dest = None;
-                i.ty = Ty::Void;
-                i.op = Op::Dbg {
-                    var: String::new(),
-                    v: Value::Undef,
-                };
+        // the exchange happens once, where the instruction is; it gives the old value, or only
+        // whether it was the expected one
+        if let Some((d, args)) = i.dest.as_ref().and_then(|d| Some((d, pairs.get(d)?))) {
+            let (ty, args) = args.clone();
+            let only_ok = referenced.contains(d) && !old_used.contains(d);
+            let name = if only_ok {
+                "atomic_compare_exchange_ok"
             } else {
-                i.ty = ty.clone();
-                i.opty = ty;
-                i.op = Op::Call {
-                    callee: Value::Global("__atomic_compare_exchange".into()),
-                    args,
-                };
-            }
+                "atomic_compare_exchange"
+            };
+            i.op = Op::Call {
+                callee: Value::Global(format!("{name}_i{}", ty.bits())),
+                args,
+            };
+            i.ty = if only_ok { Ty::Int(1) } else { ty };
+            i.opty = i.ty.clone();
+            continue;
+        }
+        let Some((d, old)) = part(i) else { continue };
+        let Some((ty, args)) = pairs.get(&d) else {
+            continue;
+        };
+        if old || !old_used.contains(&d) {
+            i.ty = if old { ty.clone() } else { Ty::Int(1) };
+            i.opty = i.ty.clone();
+            i.op = Op::Copy(Value::Local(d));
+        } else {
+            i.ty = Ty::Int(1);
+            i.opty = ty.clone();
+            i.op = Op::Icmp {
+                pred: "eq".into(),
+                a: Value::Local(d),
+                b: args[1].clone(),
+            };
         }
     }
 }
@@ -934,7 +967,7 @@ fn parse_line(line: &str) -> Result<Item, String> {
                 ty,
                 Op::Bin {
                     op: "fsub".into(),
-                    a: Value::Float("0.0".into()),
+                    a: Value::Float("-0.0".into()),
                     b: v,
                 },
             )
@@ -1026,8 +1059,8 @@ fn parse_line(line: &str) -> Result<Item, String> {
                 let ptr = typed(p[0]).1;
                 let (ty, val) = typed(strip_atomic_ptr_suffix(p[1]));
                 let callee = match op_word {
-                    "xchg" => "__atomic_exchange".to_string(),
-                    other => format!("__atomic_fetch_{other}"),
+                    "xchg" => format!("atomic_exchange_i{}", ty.bits()),
+                    other => format!("atomic_fetch_{other}_i{}", ty.bits()),
                 };
                 inst(
                     dest,
@@ -1410,7 +1443,7 @@ entry:
         assert_eq!(funcs.len(), 1);
         let c = funcs[0].to_c();
         assert!(crate::undefined_vars(&funcs[0]).is_empty(), "{c}");
-        assert!(c.contains("__atomic_fetch_add"), "{c}");
-        assert!(c.contains("__atomic_compare_exchange_ok"), "{c}");
+        assert!(c.contains("atomic_fetch_add_i64("), "{c}");
+        assert!(c.contains("atomic_compare_exchange_ok_i32("), "{c}");
     }
 }
