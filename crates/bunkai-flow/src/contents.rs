@@ -3,7 +3,7 @@
 //! never written finds what the memory held at first.
 
 use crate::summary::{Label, Labels, covers, unite};
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// The first offset.
 pub const START: i64 = i64::MIN;
@@ -11,7 +11,7 @@ pub const START: i64 = i64::MIN;
 pub const END: i64 = i64::MAX;
 
 /// Where it begins, and what is there.
-type Range = (i64, Rc<Labels>);
+type Range = (i64, Arc<Labels>);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Contents {
@@ -41,7 +41,7 @@ fn next(a: &[Range], b: &[Range], i: &mut usize, j: &mut usize) -> bool {
 impl Contents {
     pub fn holding(labels: Labels) -> Contents {
         Contents {
-            ranges: vec![(START, Rc::new(labels))],
+            ranges: vec![(START, Arc::new(labels))],
         }
     }
 
@@ -75,14 +75,14 @@ impl Contents {
     }
 
     /// Changes the labels in `from..to`, with a boundary at both ends.
-    fn change(&mut self, from: i64, to: i64, f: impl Fn(&mut Rc<Labels>)) {
+    fn change(&mut self, from: i64, to: i64, f: impl Fn(&mut Arc<Labels>)) {
         if from >= to {
             return;
         }
         for at in [from, to] {
             let i = self.index(at);
             if at != END && self.ranges[i].0 != at {
-                let same = Rc::clone(&self.ranges[i].1);
+                let same = Arc::clone(&self.ranges[i].1);
                 self.ranges.insert(i + 1, (at, same));
             }
         }
@@ -96,8 +96,8 @@ impl Contents {
 
     /// `from..to` holds these labels and nothing else.
     pub fn replace(&mut self, from: i64, to: i64, labels: &Labels) {
-        let new = Rc::new(labels.clone());
-        self.change(from, to, |l| *l = Rc::clone(&new));
+        let new = Arc::new(labels.clone());
+        self.change(from, to, |l| *l = Arc::clone(&new));
     }
 
     /// `from..to` may hold these labels as well.
@@ -107,7 +107,7 @@ impl Contents {
         }
         self.change(from, to, |l| {
             if !covers(l, labels) {
-                unite(Rc::make_mut(l), labels);
+                unite(Arc::make_mut(l), labels);
             }
         });
     }
@@ -117,7 +117,7 @@ impl Contents {
         let (a, b) = (&self.ranges, &other.ranges);
         let (mut i, mut j) = (0, 0);
         loop {
-            if !Rc::ptr_eq(&a[i].1, &b[j].1) && !covers(&a[i].1, &b[j].1) {
+            if !Arc::ptr_eq(&a[i].1, &b[j].1) && !covers(&a[i].1, &b[j].1) {
                 return false;
             }
             if !next(a, b, &mut i, &mut j) {
@@ -138,14 +138,14 @@ impl Contents {
             let (x, y) = (&a[i].1, &b[j].1);
             let at = a[i].0.max(b[j].0);
             // most sets are shared, or hold the other
-            let both = if Rc::ptr_eq(x, y) || covers(x, y) {
-                Rc::clone(x)
+            let both = if Arc::ptr_eq(x, y) || covers(x, y) {
+                Arc::clone(x)
             } else if covers(y, x) {
-                Rc::clone(y)
+                Arc::clone(y)
             } else {
                 let mut both = (**x).clone();
                 unite(&mut both, y);
-                Rc::new(both)
+                Arc::new(both)
             };
             if out.last().is_none_or(|(_, last)| *last != both) {
                 out.push((at, both));

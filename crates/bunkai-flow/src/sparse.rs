@@ -3,7 +3,7 @@
 //! joining two of them then costs what is different, and not what is there.
 
 use crate::ir::VarId;
-use std::rc::Rc;
+use std::sync::Arc;
 
 const SIZE: usize = 32;
 
@@ -12,7 +12,7 @@ struct Piece<T> {
     /// which of the variables are there
     mask: u32,
     /// their values, in order
-    values: Vec<Rc<T>>,
+    values: Vec<Arc<T>>,
 }
 
 // by hand, because `T` does not have to be `Clone`
@@ -31,7 +31,7 @@ impl<T> Piece<T> {
         (self.mask & ((1 << bit) - 1)).count_ones() as usize
     }
 
-    fn get(&self, bit: usize) -> Option<&Rc<T>> {
+    fn get(&self, bit: usize) -> Option<&Arc<T>> {
         (self.mask & (1 << bit) != 0).then(|| &self.values[self.rank(bit)])
     }
 }
@@ -61,7 +61,7 @@ fn place(v: VarId) -> (usize, usize) {
 /// See the module. The last piece is never missing, so that equal maps look the same.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Sparse<T> {
-    pieces: Vec<Option<Rc<Piece<T>>>>,
+    pieces: Vec<Option<Arc<Piece<T>>>>,
 }
 
 impl<T> Default for Sparse<T> {
@@ -79,23 +79,23 @@ impl<T> Clone for Sparse<T> {
 }
 
 impl<T> Sparse<T> {
-    pub fn get(&self, v: VarId) -> Option<&Rc<T>> {
+    pub fn get(&self, v: VarId) -> Option<&Arc<T>> {
         let (at, bit) = place(v);
         self.pieces.get(at)?.as_ref()?.get(bit)
     }
 
-    pub fn insert(&mut self, v: VarId, value: Rc<T>) {
-        *self.entry(v, || Rc::clone(&value)) = Rc::clone(&value);
+    pub fn insert(&mut self, v: VarId, value: Arc<T>) {
+        *self.entry(v, || Arc::clone(&value)) = Arc::clone(&value);
     }
 
     /// The value of `v`, which is made when it is missing.
-    pub fn entry(&mut self, v: VarId, new: impl FnOnce() -> Rc<T>) -> &mut Rc<T> {
+    pub fn entry(&mut self, v: VarId, new: impl FnOnce() -> Arc<T>) -> &mut Arc<T> {
         let (at, bit) = place(v);
         if self.pieces.len() <= at {
             self.pieces.resize_with(at + 1, || None);
         }
-        let piece = Rc::make_mut(self.pieces[at].get_or_insert_with(|| {
-            Rc::new(Piece {
+        let piece = Arc::make_mut(self.pieces[at].get_or_insert_with(|| {
+            Arc::new(Piece {
                 mask: 0,
                 values: vec![],
             })
@@ -113,7 +113,7 @@ impl<T> Sparse<T> {
             return;
         }
         let (at, bit) = place(v);
-        if let Some(piece) = self.pieces[at].as_mut().map(Rc::make_mut) {
+        if let Some(piece) = self.pieces[at].as_mut().map(Arc::make_mut) {
             piece.values.remove(piece.rank(bit));
             piece.mask &= !(1 << bit);
         }
@@ -131,7 +131,7 @@ impl<T> Sparse<T> {
             if piece.mask & keep == 0 {
                 *slot = None;
             } else if piece.mask & !keep != 0 {
-                let piece = Rc::make_mut(piece);
+                let piece = Arc::make_mut(piece);
                 let mut bits = (0..SIZE).filter(|b| piece.mask & (1 << b) != 0);
                 piece
                     .values
@@ -150,38 +150,38 @@ impl<T> Sparse<T> {
 
     /// Every variable gets what `join` makes of its two values. `join` gives back one of them, not
     /// a copy, when that says all.
-    pub fn join(&mut self, other: &Sparse<T>, join: impl Fn(&Rc<T>, &Rc<T>) -> Rc<T>) {
+    pub fn join(&mut self, other: &Sparse<T>, join: impl Fn(&Arc<T>, &Arc<T>) -> Arc<T>) {
         if self.pieces.len() < other.pieces.len() {
             self.pieces.resize_with(other.pieces.len(), || None);
         }
         for (mine, theirs) in self.pieces.iter_mut().zip(&other.pieces) {
             let Some(b) = theirs else { continue };
             let Some(a) = mine else {
-                *mine = Some(Rc::clone(b));
+                *mine = Some(Arc::clone(b));
                 continue;
             };
-            if Rc::ptr_eq(a, b) {
+            if Arc::ptr_eq(a, b) {
                 continue;
             }
             let mask = a.mask | b.mask;
-            let values: Vec<Rc<T>> = (0..SIZE)
+            let values: Vec<Arc<T>> = (0..SIZE)
                 .filter(|bit| mask & (1 << bit) != 0)
                 .filter_map(|bit| match (a.get(bit), b.get(bit)) {
-                    (Some(x), Some(y)) if Rc::ptr_eq(x, y) => Some(Rc::clone(x)),
+                    (Some(x), Some(y)) if Arc::ptr_eq(x, y) => Some(Arc::clone(x)),
                     (Some(x), Some(y)) => Some(join(x, y)),
                     (x, y) => x.or(y).cloned(),
                 })
                 .collect();
             let is = |p: &Piece<T>| {
-                p.mask == mask && p.values.iter().zip(&values).all(|(x, y)| Rc::ptr_eq(x, y))
+                p.mask == mask && p.values.iter().zip(&values).all(|(x, y)| Arc::ptr_eq(x, y))
             };
             if is(a) {
                 continue;
             }
             *mine = Some(if is(b) {
-                Rc::clone(b)
+                Arc::clone(b)
             } else {
-                Rc::new(Piece { mask, values })
+                Arc::new(Piece { mask, values })
             });
         }
     }
@@ -194,13 +194,13 @@ mod tests {
     fn map(of: &[(u32, u32)]) -> Sparse<u32> {
         let mut m = Sparse::default();
         for (k, v) in of {
-            m.insert(VarId(*k), Rc::new(*v));
+            m.insert(VarId(*k), Arc::new(*v));
         }
         m
     }
 
-    fn max(a: &Rc<u32>, b: &Rc<u32>) -> Rc<u32> {
-        Rc::clone(if a >= b { a } else { b })
+    fn max(a: &Arc<u32>, b: &Arc<u32>) -> Arc<u32> {
+        Arc::clone(if a >= b { a } else { b })
     }
 
     #[test]
@@ -227,14 +227,14 @@ mod tests {
     fn a_join_takes_both_sides_and_shares_what_is_the_same() {
         let a = map(&[(1, 1), (2, 9), (40, 4)]);
         let mut b = a.clone();
-        b.insert(VarId(2), Rc::new(5));
-        b.insert(VarId(70), Rc::new(7));
+        b.insert(VarId(2), Arc::new(5));
+        b.insert(VarId(70), Arc::new(7));
         let mut j = b.clone();
         j.join(&a, max);
         assert_eq!(j, map(&[(1, 1), (2, 9), (40, 4), (70, 7)]));
         // the piece of `a` holds all that the joined one does
         let same = |x: &Sparse<u32>, i: usize| {
-            Rc::ptr_eq(x.pieces[i].as_ref().unwrap(), a.pieces[i].as_ref().unwrap())
+            Arc::ptr_eq(x.pieces[i].as_ref().unwrap(), a.pieces[i].as_ref().unwrap())
         };
         assert!(same(&j, 0) && same(&j, 1));
         // the copy did not change the original

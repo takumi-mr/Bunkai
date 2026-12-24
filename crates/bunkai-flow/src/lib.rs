@@ -7,6 +7,7 @@ pub mod contents;
 pub mod dataflow;
 pub mod ir;
 pub mod packages;
+mod schedule;
 pub mod scope;
 mod sparse;
 pub mod summary;
