@@ -10,12 +10,20 @@ fn standalone(ir: &str) -> String {
     let env = Env {
         signature: &signature,
         is_function: &is_function,
+        global: &|_| None,
         model,
     };
     for f in &mut fs {
         legalize(f, &env);
     }
-    unit::emit(fs, &signature, &is_function, &model, TypeStyle::Fixed)
+    unit::emit(
+        fs,
+        &signature,
+        &is_function,
+        &|_| None,
+        &model,
+        TypeStyle::Fixed,
+    )
 }
 
 #[test]
@@ -159,7 +167,14 @@ define i64 @g() {
     fs[1].structs = vec![with(0)];
     let signature = |name: &str| proto::lookup(name, &model);
     let is_function = |name: &str| proto::lookup(name, &model).is_some();
-    let out = unit::emit(fs, &signature, &is_function, &model, TypeStyle::Fixed);
+    let out = unit::emit(
+        fs,
+        &signature,
+        &is_function,
+        &|_| None,
+        &model,
+        TypeStyle::Fixed,
+    );
     assert_eq!(out.matches("struct s4 {").count(), 1, "{out}");
     let first = out.find("int64_t field_0;").expect(&out);
     let second = out.find("int64_t field_8;").expect(&out);

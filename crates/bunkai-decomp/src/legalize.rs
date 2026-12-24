@@ -18,7 +18,7 @@ use std::collections::HashMap;
 
 /// What C makes of a value.
 #[derive(Debug, Clone, PartialEq)]
-enum Kind {
+pub(crate) enum Kind {
     Int(u32),
     /// a pointer, with what it points to (`char` for all kinds of bytes, `void`,
     /// `struct s1`, `char *`, ...)
@@ -31,15 +31,25 @@ enum Kind {
 /// The pointee of byte pointers, which C compilers mix freely.
 const BYTES: &str = "char";
 
-fn pointee(spelled: &str) -> String {
+fn pointee(spelled: &str, model: &DataModel) -> String {
     let s = spelled.replace("const ", "");
+    // one name for each type: `long` is `int64_t` where it has 64 bits
+    let int = |bits: u32, u: &str| format!("{u}int{bits}_t");
     match s.trim() {
         "char" | "signed char" | "unsigned char" | "int8_t" | "uint8_t" => BYTES.into(),
+        "short" => int(model.short, ""),
+        "unsigned short" => int(model.short, "u"),
+        "int" => int(model.int, ""),
+        "unsigned" | "unsigned int" => int(model.int, "u"),
+        "long" => int(model.long, ""),
+        "unsigned long" => int(model.long, "u"),
+        "long long" => int(model.long_long, ""),
+        "unsigned long long" => int(model.long_long, "u"),
         s => s.replace("* *", "**"),
     }
 }
 
-fn kind(t: &Ty, model: &DataModel) -> Kind {
+pub(crate) fn kind(t: &Ty, model: &DataModel) -> Kind {
     match t {
         Ty::Void => Kind::Void,
         Ty::Bool => Kind::Int(1),
@@ -50,19 +60,21 @@ fn kind(t: &Ty, model: &DataModel) -> Kind {
             // a comment the language profiles put in front of a type
             let s = s.rsplit_once("*/").map_or(s, |(_, rest)| rest.trim());
             if let Some(to) = s.strip_suffix('*') {
-                Kind::Ptr(pointee(to.trim_end()))
+                Kind::Ptr(pointee(to.trim_end(), model))
             } else if let Some((element, _)) = s.split_once(" [") {
                 // an array stands for the address of its first element
-                Kind::Ptr(pointee(element))
+                Kind::Ptr(pointee(element, model))
             } else if proto::is_pointer(t) {
                 Kind::Ptr("void".into())
             } else {
                 match s {
                     "char" | "int8_t" | "uint8_t" | "unsigned char" | "signed char" => Kind::Int(8),
-                    "short" | "unsigned short" | "int16_t" | "uint16_t" => Kind::Int(16),
+                    "int16_t" | "uint16_t" => Kind::Int(16),
+                    "short" | "unsigned short" => Kind::Int(model.short),
                     "wchar_t" => Kind::Int(model.wchar * 8),
                     "int" | "unsigned" | "unsigned int" => Kind::Int(model.int),
                     "long" | "unsigned long" => Kind::Int(model.long),
+                    "wint_t" => Kind::Int(model.wchar * 8),
                     "DWORD" | "UINT" | "LONG" | "BOOL" | "HRESULT" | "int32_t" | "uint32_t" => {
                         Kind::Int(32)
                     }
@@ -82,12 +94,14 @@ pub struct Env<'a> {
     pub signature: &'a dyn Fn(&str) -> Option<Proto>,
     /// is a global name a function (and not data)?
     pub is_function: &'a dyn Fn(&str) -> bool,
+    /// the type a global variable is declared with, where the program says which
+    pub global: &'a dyn Fn(&str) -> Option<Ty>,
     pub model: DataModel,
 }
 
-struct Pass<'a> {
-    env: &'a Env<'a>,
-    vars: HashMap<String, Ty>,
+pub(crate) struct Pass<'a> {
+    pub(crate) env: &'a Env<'a>,
+    pub(crate) vars: HashMap<String, Ty>,
     structs: &'a [Struct],
     /// calls without a result found where a value goes, to be made beforehand
     hoisted: RefCell<Vec<Stmt>>,
@@ -122,7 +136,16 @@ fn common(a: (bool, u32), b: (bool, u32)) -> (bool, u32) {
     }
 }
 
-impl Pass<'_> {
+impl<'a> Pass<'a> {
+    pub(crate) fn new(f: &'a Function, env: &'a Env<'a>) -> Pass<'a> {
+        Pass {
+            env,
+            vars: f.params.iter().chain(&f.locals).cloned().collect(),
+            structs: &f.structs,
+            hoisted: RefCell::default(),
+        }
+    }
+
     /// `(long)p`
     fn number(&self, e: &mut Expr, have: &Kind) {
         if matches!(have, Kind::Ptr(_)) {
@@ -173,7 +196,7 @@ impl Pass<'_> {
 
     /// [`Pass::expr`] where a value is needed: what a function without a result
     /// leaves behind is unknown.
-    fn value(&self, e: &mut Expr) -> Kind {
+    pub(crate) fn value(&self, e: &mut Expr) -> Kind {
         let k = self.expr(e);
         if k != Kind::Void {
             return k;
@@ -193,9 +216,15 @@ impl Pass<'_> {
             Expr::Bool(_) => Kind::Int(1),
             Expr::Str(_) => Kind::Ptr(BYTES.into()),
             Expr::Global(g) if (self.env.is_function)(g) => Kind::Ptr("function".into()),
-            Expr::Global(_) => Kind::Ptr(BYTES.into()),
+            Expr::Global(g) => match (self.env.global)(g).map(|t| kind(&t, &model)) {
+                Some(Kind::Int(b @ (16 | 32 | 64))) => Kind::Ptr(format!("int{b}_t")),
+                _ => Kind::Ptr(BYTES.into()),
+            },
             // only read or written through, as the type it has
-            Expr::AddrOf(_) => Kind::Ptr(BYTES.into()),
+            Expr::AddrOf(x) => {
+                self.expr(x);
+                Kind::Ptr(BYTES.into())
+            }
             Expr::Undef | Expr::Raw(_) => Kind::Int(32),
             Expr::Un(op, a) => {
                 let k = self.value(a);
@@ -216,8 +245,13 @@ impl Pass<'_> {
                 self.binary(op, a, b, x, y)
             }
             Expr::Cast { ty, e: inner, .. } => {
-                self.value(inner);
-                kind(ty, &model)
+                let k = self.value(inner);
+                let to = kind(ty, &model);
+                // an address converts to an integer as wide, and from there to the others
+                if !matches!(&to, Kind::Ptr(_)) && to != Kind::Int(pointer) {
+                    self.number(inner, &k);
+                }
+                to
             }
             Expr::Deref { ty, ptr, .. } => match &mut **ptr {
                 Expr::Field(base, name) => {
@@ -234,7 +268,7 @@ impl Pass<'_> {
                 let t = self.field(base, name);
                 self.expr(base);
                 // the address of the field
-                t.map_or(Kind::Unknown, |t| Kind::Ptr(pointee(&t.c(true))))
+                t.map_or(Kind::Unknown, |t| Kind::Ptr(pointee(&t.c(true), &model)))
             }
             Expr::PtrAdd(p, o) => {
                 self.expr(p);
@@ -277,6 +311,7 @@ impl Pass<'_> {
                 // and so do the operations of LLVM written as calls (`smin_i32`)
                 let builtin = signature.is_none()
                     && matches!(&**callee, Expr::Global(g) if g.starts_with("__builtin_")
+                        || g == "raw_syscall"
                         || g.rsplit_once("_i").is_some_and(|(_, n)| n.parse::<u32>().is_ok()));
                 for (i, a) in args.iter_mut().enumerate() {
                     let k = self.value(a);
@@ -321,10 +356,10 @@ impl Pass<'_> {
                 self.value(a);
                 self.vars.get(v).map_or(Kind::Unknown, |t| kind(t, &model))
             }
-            Expr::Pointee(p) => {
-                self.value(p);
-                Kind::Unknown
-            }
+            Expr::Pointee(p) => match self.value(p) {
+                Kind::Ptr(to) => kind(&Ty::Other(to), &model),
+                _ => Kind::Unknown,
+            },
             Expr::Member(base, _) | Expr::InstanceOf(base, _) => {
                 self.expr(base);
                 Kind::Unknown
@@ -362,6 +397,15 @@ impl Pass<'_> {
             Expr::Var(v) => self.vars.get(v).map_or((false, int), |t| self.promoted(t)),
             Expr::Cast { ty, signed, .. } | Expr::Deref { ty, signed, .. } => with(ty, *signed),
             Expr::Int(v) => (false, if i32::try_from(*v).is_ok() { int } else { 64 }),
+            Expr::Index(p, _) | Expr::Pointee(p) => match &**p {
+                Expr::Var(v) => match self.vars.get(v) {
+                    Some(Ty::Other(t)) if t.ends_with('*') => {
+                        self.promoted(&Ty::Other(t[..t.len() - 1].trim_end().into()))
+                    }
+                    _ => (false, int),
+                },
+                _ => (false, int),
+            },
             Expr::Un(UnOp::Neg | UnOp::Not, a) => self.sign(a),
             Expr::Bin(Shl | LShr | AShr, a, _) => self.sign(a),
             Expr::Bin(Add | Sub | Mul | SDiv | UDiv | SRem | URem | And | Or | Xor, a, b) => {
@@ -409,6 +453,12 @@ impl Pass<'_> {
         }
         match op {
             LAnd | LOr => Kind::Int(1),
+            // addresses compare without a sign
+            SLt | SLe | SGt | SGe if matches!((&x, &y), (Kind::Ptr(_), _) | (_, Kind::Ptr(_))) => {
+                self.number(a, &x);
+                self.number(b, &y);
+                Kind::Int(1)
+            }
             Eq | Ne | SLt | SLe | SGt | SGe | ULt | ULe | UGt | UGe | FLt | FLe | FGt | FGe => {
                 match (&x, &y) {
                     (Kind::Ptr(_), Kind::Int(_)) if !zero(b) => self.number(a, &x),
@@ -426,11 +476,15 @@ impl Pass<'_> {
                     // a difference in elements was made so by `retype`
                     let elements =
                         op == Sub && p == q && self.counts_elements(a) && self.counts_elements(b);
-                    if op == Sub && !elements {
-                        if p != BYTES {
+                    if op == Sub && (!elements || p == BYTES) {
+                        // `char *` and `unsigned char *` have no difference in C
+                        let (s, t) = (self.byte_type(a), self.byte_type(b));
+                        let same = p == BYTES && q == BYTES && s == t;
+                        let plain = |t: &Option<String>| t.as_deref() == Some("char *");
+                        if p != BYTES || !(same || plain(&s)) {
                             self.bytes(a);
                         }
-                        if q != BYTES {
+                        if q != BYTES || !(same || plain(&t)) {
                             self.bytes(b);
                         }
                     }
@@ -456,6 +510,21 @@ impl Pass<'_> {
         }
     }
 
+    /// How the type of a pointer to bytes is spelled, if that is known.
+    fn byte_type(&self, e: &Expr) -> Option<String> {
+        match e {
+            Expr::Var(v) => match self.vars.get(v)? {
+                Ty::Other(t) => Some(t.replace("const ", "")),
+                _ => None,
+            },
+            Expr::Bin(BinOp::Add | BinOp::Sub, p, _) => self.byte_type(p),
+            Expr::PtrAdd(..) | Expr::Str(_) => Some("char *".into()),
+            Expr::Cast { ty, .. } => Some(ty.c(true)),
+            Expr::Global(g) => (self.env.global)(g).is_none().then(|| "char *".into()),
+            _ => None,
+        }
+    }
+
     /// The pointer `p` (to `to`) that a number is added to.
     fn offset(&self, p: &mut Expr, to: &str) -> Kind {
         if to == BYTES || to == "void" || self.counts_elements(p) {
@@ -465,7 +534,7 @@ impl Pass<'_> {
         Kind::Ptr(BYTES.into())
     }
 
-    fn stmts(&self, body: &mut Vec<Stmt>, ret: &Ty) {
+    pub(crate) fn stmts(&self, body: &mut Vec<Stmt>, ret: &Ty) {
         let model = self.env.model;
         let result = kind(ret, &model);
         let mut i = 0;
@@ -520,14 +589,7 @@ impl Pass<'_> {
 
 /// Add the casts C needs to `f`.
 pub fn legalize(f: &mut Function, env: &Env) {
-    let vars = f.params.iter().chain(&f.locals).cloned().collect();
-    let pass = Pass {
-        env,
-        vars,
-        structs: &f.structs,
-        hoisted: RefCell::default(),
-    };
     let mut body = std::mem::take(&mut f.body);
-    pass.stmts(&mut body, &f.ret);
+    Pass::new(f, env).stmts(&mut body, &f.ret);
     f.body = body;
 }

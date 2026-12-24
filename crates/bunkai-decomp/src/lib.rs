@@ -19,6 +19,7 @@ pub mod legalize;
 pub mod loops;
 mod neon;
 mod pointee;
+pub mod pointers;
 pub mod proto;
 pub mod reach;
 pub mod shortcircuit;

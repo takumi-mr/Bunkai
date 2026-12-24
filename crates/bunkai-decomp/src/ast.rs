@@ -215,8 +215,8 @@ pub enum Expr {
     /// `(v = e)`: an assignment whose value is used. Only the printer makes it (see
     /// `shortcircuit::merge_assigned`), so the analyses never meet one.
     Assign(String, Box<Expr>),
-    /// `*p`: what a variable declared as a pointer to the type read points to. Only the
-    /// printer makes it (see `pointee`), so the analyses never meet one.
+    /// `*p`: what a variable declared as a pointer to the type read points to. Only the last
+    /// passes make it (see `pointers` and `pointee`), so the analyses never meet one.
     Pointee(Box<Expr>),
 }
 
@@ -300,7 +300,7 @@ impl Expr {
         self.walk(&mut |e| {
             r |= matches!(
                 e,
-                Expr::Deref { .. } | Expr::Pointee(_) | Expr::ObjcMessage { .. }
+                Expr::Deref { .. } | Expr::Index(..) | Expr::Pointee(_) | Expr::ObjcMessage { .. }
             ) || (matches!(e, Expr::Call { .. }) && !e.is_result_of() && !e.is_pure_call());
         });
         r
