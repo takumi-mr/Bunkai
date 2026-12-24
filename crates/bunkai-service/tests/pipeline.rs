@@ -81,6 +81,10 @@ fn wait_for(svc: &Service, id: &str, status: PipelineStatus) -> bool {
 
 #[test]
 fn the_decompiler_is_prepared_after_the_file_is_open() {
+    if bunkai_llvm::opt::backend().is_none() {
+        eprintln!("skipped: LLVM opt not found");
+        return;
+    }
     let svc = Service::with_background_decompile();
     svc.open_path(&sample("hello_x64.elf"), &RawOptions::default())
         .unwrap();
@@ -107,6 +111,10 @@ fn the_decompiler_is_prepared_after_the_file_is_open() {
 
 #[test]
 fn the_preparation_can_be_stopped() {
+    if bunkai_llvm::opt::backend().is_none() {
+        eprintln!("skipped: LLVM opt not found");
+        return;
+    }
     let svc = Service::with_background_decompile();
     svc.open_path(&sample("hello_x64.elf"), &RawOptions::default())
         .unwrap();
