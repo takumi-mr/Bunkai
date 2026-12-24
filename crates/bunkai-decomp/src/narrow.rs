@@ -18,7 +18,9 @@ use crate::datamodel::DataModel;
 use crate::ir::{Func, Inst, Op, Term, Value};
 use crate::proto;
 use crate::split::{each_value, term_value};
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 /// The parameters and the results of functions of the binary that are 32 bits wide.
 #[derive(Debug, Clone, Default)]
@@ -33,40 +35,56 @@ pub struct Narrow {
 
 const LOW: i128 = 0xffff_ffff;
 
+/// A function of the library, as its prototype says.
+struct Library {
+    /// its integer parameters: is it one of 32 bits?
+    params: Vec<bool>,
+    variadic: bool,
+    /// it returns one of 32 bits
+    result: bool,
+}
+
+/// The [`Library`] functions met so far.
+type Met = RefCell<HashMap<String, Option<Rc<Library>>>>;
+
 /// What is known about the functions around the one looked at.
 struct Around<'a> {
     program: Option<&'a Narrow>,
     model: &'a DataModel,
+    met: &'a Met,
 }
 
 impl Around<'_> {
+    fn library(&self, name: &str) -> Option<Rc<Library>> {
+        if let Some(known) = self.met.borrow().get(name) {
+            return known.clone();
+        }
+        let int = |t: &Ty| matches!(t, Ty::Int(n) | Ty::UInt(n) if *n <= 32);
+        let found = proto::lookup(name, self.model).map(|p| {
+            let integers = p.params.iter().filter(|t| !crate::structure::is_float(t));
+            Rc::new(Library {
+                params: integers.map(int).collect(),
+                variadic: p.variadic,
+                result: int(&p.ret),
+            })
+        });
+        self.met.borrow_mut().insert(name.into(), found.clone());
+        found
+    }
+
     /// Does `callee` take only the low 32 bits of its integer argument `k`, or nothing of it?
     fn takes(&self, callee: &str, k: usize) -> bool {
         if let Some(own) = self.program.and_then(|p| p.params.get(callee)) {
             return own.get(k).copied().unwrap_or(false);
         }
-        proto::lookup(callee, self.model).is_some_and(|p| {
-            match integer(&p, k) {
-                Some(t) => is_int(t),
-                // it takes no such argument
-                None => !p.variadic,
-            }
-        })
+        // beyond its parameters it takes nothing
+        self.library(callee)
+            .is_some_and(|l| l.params.get(k).copied().unwrap_or(!l.variadic))
     }
 
     fn returns(&self, function: &str) -> bool {
         self.program.is_some_and(|p| p.results.contains(function))
     }
-}
-
-/// The type of the integer parameter `k`.
-fn integer(p: &proto::Proto, k: usize) -> Option<&Ty> {
-    let mut integers = p.params.iter().filter(|t| !crate::structure::is_float(t));
-    integers.nth(k)
-}
-
-fn is_int(t: &Ty) -> bool {
-    matches!(t, Ty::Int(n) | Ty::UInt(n) if *n <= 32)
 }
 
 /// Decides for all functions of a program. `unique`: the name stands for one function.
@@ -85,6 +103,7 @@ pub fn solve(
     if model.pointer != 64 {
         return n;
     }
+    let met = Met::default();
     let mut callers: HashMap<&str, BTreeSet<usize>> = HashMap::new();
     let named: HashMap<&str, usize> = (functions.iter().enumerate())
         .map(|(i, f)| (f.name.as_str(), i))
@@ -94,8 +113,12 @@ pub fn solve(
             let wide = |t: &Ty| *t == Ty::Int(64);
             let params = f.params.iter().map(|p| wide(&p.1)).collect();
             n.params.insert(f.name.clone(), params);
-            let known = proto::lookup(&f.name, model);
-            if wide(&f.ret) && known.is_none_or(|p| is_int(&p.ret)) {
+            let around = Around {
+                program: None,
+                model,
+                met: &met,
+            };
+            if wide(&f.ret) && around.library(&f.name).is_none_or(|l| l.result) {
                 n.results.insert(f.name.clone());
             }
         }
@@ -109,20 +132,31 @@ pub fn solve(
             }
         }
     }
+    let mut all: Vec<Values> = {
+        let around = Around {
+            program: Some(&n),
+            model,
+            met: &met,
+        };
+        functions.iter().map(|f| Values::of(f, &around)).collect()
+    };
     let mut pending: BTreeSet<usize> = (0..functions.len()).collect();
     while let Some(i) = pending.pop_first() {
         let f = functions[i];
         let around = Around {
             program: Some(&n),
             model,
+            met: &met,
         };
-        let values = Values::of(f, &around);
+        let values = &mut all[i];
+        values.again(&around);
         let own_result = n.results.contains(&f.name);
         let keeps_result = own_result && values.returns_narrow(&around);
         let wide_results: Vec<&str> = values
-            .calls()
-            .filter(|(d, g)| n.results.contains(*g) && !values.narrow.contains(*d))
-            .map(|(_, g)| g)
+            .made
+            .iter()
+            .filter(|(d, g)| n.results.contains(*g) && !values.narrow.contains(d))
+            .map(|(_, g)| *g)
             .collect();
         let params: Vec<bool> = f
             .params
@@ -159,6 +193,12 @@ struct Values<'a> {
     narrow: HashSet<&'a str>,
     /// parameters that nothing says the width of
     unused: HashSet<&'a str>,
+    /// value -> what it needs all of, if all of it is needed
+    needs: HashMap<&'a str, Vec<&'a str>>,
+    /// the arguments of direct calls: callee, position, value
+    given: Vec<(&'a str, usize, &'a str)>,
+    /// the results of direct calls, with the callee
+    made: Vec<(&'a str, &'a str)>,
 }
 
 /// Operations whose low 32 bits come from the low 32 bits of their operands.
@@ -174,15 +214,15 @@ impl<'a> Values<'a> {
             .collect();
         let number = |v: &Value| matches!(v, Value::Local(_) | Value::Int(_) | Value::Undef);
         // a function of the library is what its prototype says
-        let own = proto::lookup(&f.name, around.model);
+        let own = around.library(&f.name);
         let mut narrow: HashSet<&str> = f
             .params
             .iter()
             .filter(|p| p.1 == Ty::Int(64))
             .enumerate()
             .filter(|(k, _)| {
-                let known = own.as_ref().and_then(|p| integer(p, *k));
-                known.is_none_or(is_int)
+                let known = own.as_ref().and_then(|l| l.params.get(*k));
+                known.copied().unwrap_or(true)
             })
             .map(|(_, p)| p.0.as_str())
             .collect();
@@ -204,64 +244,56 @@ impl<'a> Values<'a> {
                 })
                 .map(|(d, _)| *d),
         );
-        let result = around.returns(&f.name);
-        loop {
-            let mut wide: Vec<&str> = vec![];
+        // what is needed as a whole, and what is if another value is
+        let mut wide: Vec<&str> = vec![];
+        let mut needs: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut uses = |v: &'a Value, low: bool, by: Option<&'a str>| {
+            if let Value::Local(n) = v
+                && !low
+                && narrow.contains(n.as_str())
             {
-                let mut uses = |v: &'a Value, low: bool| {
-                    if let Value::Local(n) = v
-                        && !low
-                        && narrow.contains(n.as_str())
-                    {
-                        wide.push(n);
-                    }
-                };
-                for i in insts() {
-                    let into = i.dest.as_deref().is_some_and(|d| narrow.contains(d));
-                    match &i.op {
-                        Op::Cast { op, v } => uses(v, op == "trunc" && i.ty.bits() <= 32),
-                        Op::Phi { incoming } => incoming.iter().for_each(|(v, _)| uses(v, into)),
-                        Op::Select { c, a, b } => {
-                            uses(c, false);
-                            uses(a, into);
-                            uses(b, into);
-                        }
-                        Op::Bin { op, a, b } => {
-                            let low = into && low_from_low(op);
-                            let masked = |by: &Value| {
-                                op == "and" && matches!(by, Value::Int(n) if (0..=LOW).contains(n))
-                            };
-                            let shifted =
-                                op == "shl" && matches!(b, Value::Int(n) if (32..64).contains(n));
-                            uses(a, low || masked(b) || shifted);
-                            uses(b, low || masked(a));
-                        }
-                        Op::Call { callee, args } => {
-                            uses(callee, false);
-                            for (k, a) in args.iter().enumerate() {
-                                let low = matches!(callee, Value::Global(g) if around.takes(g, k));
-                                uses(a, low);
-                            }
-                        }
-                        // says only where a variable of the source is
-                        Op::Dbg { .. } => {}
-                        op => op.values().into_iter().for_each(|v| uses(v, false)),
-                    }
-                }
-                for b in &f.blocks {
-                    match &b.term {
-                        Term::CondBr(v, ..) | Term::Switch { v, .. } => uses(v, false),
-                        Term::Ret(Some(v)) => uses(v, result),
-                        _ => {}
-                    }
+                match by {
+                    Some(d) => needs.entry(d).or_default().push(n),
+                    None => wide.push(n),
                 }
             }
-            if wide.is_empty() {
-                break;
+        };
+        for i in insts() {
+            let into = i.dest.as_deref().filter(|d| narrow.contains(d));
+            match &i.op {
+                Op::Cast { op, v } => uses(v, op == "trunc" && i.ty.bits() <= 32, None),
+                Op::Phi { incoming } => incoming.iter().for_each(|(v, _)| uses(v, false, into)),
+                Op::Select { c, a, b } => {
+                    uses(c, false, None);
+                    uses(a, false, into);
+                    uses(b, false, into);
+                }
+                Op::Bin { op, a, b } => {
+                    let into = into.filter(|_| low_from_low(op));
+                    let masked = |by: &Value| {
+                        op == "and" && matches!(by, Value::Int(n) if (0..=LOW).contains(n))
+                    };
+                    let shifted = op == "shl" && matches!(b, Value::Int(n) if (32..64).contains(n));
+                    uses(a, masked(b) || shifted, into);
+                    uses(b, masked(a), into);
+                }
+                Op::Call { callee, args } => {
+                    uses(callee, false, None);
+                    for (k, a) in args.iter().enumerate() {
+                        let low = matches!(callee, Value::Global(g) if around.takes(g, k));
+                        uses(a, low, None);
+                    }
+                }
+                // `Op::Dbg` says only where a variable of the source is
+                op => op.values().into_iter().for_each(|v| uses(v, false, None)),
             }
-            wide.iter().for_each(|n| {
-                narrow.remove(n);
-            });
+        }
+        for b in &f.blocks {
+            match &b.term {
+                Term::CondBr(v, ..) | Term::Switch { v, .. } => uses(v, false, None),
+                Term::Ret(Some(v)) => uses(v, around.returns(&f.name), None),
+                _ => {}
+            }
         }
         let used: HashSet<&str> = insts()
             .flat_map(|i| i.op.values())
@@ -277,23 +309,57 @@ impl<'a> Values<'a> {
         let params = f.params.iter().map(|p| p.0.as_str());
         let unused: HashSet<&str> = params.filter(|p| !used.contains(p)).collect();
         narrow.retain(|n| !unused.contains(n));
-        Values {
+        let (mut given, mut made) = (vec![], vec![]);
+        for i in insts() {
+            if let Op::Call {
+                callee: Value::Global(g),
+                args,
+            } = &i.op
+            {
+                made.extend(i.dest.as_deref().map(|d| (d, g.as_str())));
+                for (k, a) in args.iter().enumerate() {
+                    if let Value::Local(a) = a {
+                        given.push((g.as_str(), k, a.as_str()));
+                    }
+                }
+            }
+        }
+        let mut values = Values {
             f,
             defs,
             narrow,
             unused,
+            needs,
+            given,
+            made,
+        };
+        values.widen(wide);
+        values
+    }
+
+    /// All of these values is needed, and so all of what they are made of.
+    fn widen(&mut self, mut wide: Vec<&'a str>) {
+        while let Some(n) = wide.pop() {
+            if self.narrow.remove(n) {
+                wide.extend(self.needs.remove(n).unwrap_or_default());
+            }
         }
     }
 
-    /// The results of direct calls, with the callee.
-    fn calls(&self) -> impl Iterator<Item = (&'a str, &'a str)> + '_ {
-        self.defs.iter().filter_map(|(d, i)| match &i.op {
-            Op::Call {
-                callee: Value::Global(g),
-                ..
-            } => Some((*d, g.as_str())),
-            _ => None,
-        })
+    /// Take back what no longer holds, as less is known to be narrow around the function.
+    fn again(&mut self, around: &Around) {
+        let given = self.given.iter();
+        let mut wide: Vec<&str> = given
+            .filter(|(g, k, a)| self.narrow.contains(a) && !around.takes(g, *k))
+            .map(|(_, _, a)| *a)
+            .collect();
+        if !around.returns(&self.f.name) {
+            wide.extend(self.f.blocks.iter().filter_map(|b| match &b.term {
+                Term::Ret(Some(Value::Local(n))) => Some(n.as_str()),
+                _ => None,
+            }));
+        }
+        self.widen(wide);
     }
 
     /// Does the function return nothing but 32-bit values?
@@ -350,8 +416,7 @@ impl<'a> Values<'a> {
                             ..
                         } if around.returns(g)
                             || !around.program.is_some_and(|p| p.params.contains_key(g))
-                                && proto::lookup(g, around.model)
-                                    .is_some_and(|p| is_int(&p.ret)) =>
+                                && around.library(g).is_some_and(|l| l.result) =>
                         {
                             values = true;
                         }
@@ -370,7 +435,12 @@ pub(crate) fn apply(f: &Func, program: Option<&Narrow>, model: &DataModel) -> Op
     if model.pointer != 64 {
         return None;
     }
-    let around = Around { program, model };
+    let met = Met::default();
+    let around = Around {
+        program,
+        model,
+        met: &met,
+    };
     let values = Values::of(f, &around);
     let result = around.returns(&f.name);
     if values.narrow.is_empty() && !result {
