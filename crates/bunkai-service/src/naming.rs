@@ -256,7 +256,7 @@ impl Session {
             .filter(|x| x.kind == XrefKind::Data)
             .map(|x| {
                 x.func
-                    .map(&name)
+                    .map(name)
                     .unwrap_or_else(|| format!("data 0x{:x}", x.from))
             })
             .collect();

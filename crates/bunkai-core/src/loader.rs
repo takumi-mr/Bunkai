@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::str::FromStr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -64,14 +65,14 @@ impl TryFrom<String> for ExternalArch {
     type Error = &'static str;
 
     fn try_from(id: String) -> Result<Self, Self::Error> {
-        Self::try_from(id.as_str())
+        id.parse()
     }
 }
 
-impl TryFrom<&str> for ExternalArch {
-    type Error = &'static str;
+impl FromStr for ExternalArch {
+    type Err = &'static str;
 
-    fn try_from(id: &str) -> Result<Self, Self::Error> {
+    fn from_str(id: &str) -> Result<Self, Self::Err> {
         let valid_part = |part: &str| {
             part.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
                 && part.bytes().all(|b| {
@@ -113,7 +114,7 @@ impl Arch {
             "ppc64" | "powerpc64" => Arch::Ppc64,
             "riscv32" | "rv32" => Arch::RiscV32,
             "riscv64" | "rv64" => Arch::RiscV64,
-            _ => Arch::External(ExternalArch::try_from(s).ok()?),
+            _ => Arch::External(s.parse().ok()?),
         })
     }
 
