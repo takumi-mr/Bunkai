@@ -218,6 +218,31 @@ pub trait ScanObserver: Send + Sync {
     }
 }
 
+/// Counts the functions that a scan looked at on several threads. The count goes up and is told in
+/// one step, so an observer never hears a lower number after a higher one.
+pub struct Looked {
+    done: std::sync::Mutex<usize>,
+    total: usize,
+}
+
+impl Looked {
+    pub fn new(total: usize) -> Self {
+        Looked {
+            done: std::sync::Mutex::new(0),
+            total,
+        }
+    }
+
+    pub fn one_more(&self, observer: &dyn ScanObserver) {
+        let mut done = self
+            .done
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *done += 1;
+        observer.done(*done, self.total);
+    }
+}
+
 /// A [`ScanObserver`] in the options of a scan.
 #[derive(Clone)]
 pub struct Observer(pub Arc<dyn ScanObserver>);
@@ -592,8 +617,7 @@ impl Scanner {
             };
 
             // one function after the other would wait for `opt` each time: all cores share them
-            let looked = std::sync::atomic::AtomicUsize::new(0);
-            let total = candidates.len();
+            let looked = Looked::new(candidates.len());
             let stop = || opts.observer.as_ref().is_some_and(|o| o.0.cancelled());
             let taint = can_opt
                 .then(|| taint::Taint::new(prog, opts.cwe))
@@ -607,9 +631,8 @@ impl Scanner {
                         stopped.store(true, std::sync::atomic::Ordering::SeqCst);
                         return None;
                     }
-                    let n = looked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                     if let Some(o) = &opts.observer {
-                        o.0.done(n, total);
+                        looked.one_more(&*o.0);
                     }
                     let (ir_text, is_opt, frame_entry) =
                         if let Some(cached) = pre_opt.and_then(|m| m.0.get(&f.addr)) {
@@ -903,6 +926,24 @@ mod tests {
         fn cancelled(&self) -> bool {
             self.seen.load(std::sync::atomic::Ordering::SeqCst) >= self.stop_after
         }
+    }
+
+    #[test]
+    fn progress_is_told_in_order() {
+        #[derive(Default)]
+        struct Told(std::sync::Mutex<Vec<usize>>);
+        impl ScanObserver for Told {
+            fn done(&self, done: usize, _: usize) {
+                self.0.lock().unwrap().push(done);
+            }
+        }
+        let (told, looked) = (Told::default(), Looked::new(8000));
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| (0..1000).for_each(|_| looked.one_more(&told)));
+            }
+        });
+        assert!(told.0.into_inner().unwrap().into_iter().eq(1..=8000));
     }
 
     #[test]
