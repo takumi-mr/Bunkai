@@ -22,7 +22,7 @@ source .recv
 source .recvfrom
 source .recv_into
 source .recvmsg
-source .rfile.read*
+source field:rfile
 
 # ---- sanitizers: the result is safe whatever went in -------------------------
 sanitizer int
@@ -48,6 +48,12 @@ sanitizer hashlib.*
 sanitizer uuid.UUID
 sanitizer ipaddress.ip_address
 sanitizer ast.literal_eval
+sanitizer ldap.filter.escape_filter_chars
+sanitizer ldap3.utils.conv.escape_filter_chars
+
+# ---- lookups: the first argument selects the result, and does not flow into it ----
+lookup .get
+lookup .pop
 
 # ---- sinks: a tainted argument is a finding -----------------------------------
 # command injection (CWE-78)
@@ -94,6 +100,15 @@ sink yaml.unsafe_load arg=0 cwe=502 rule=unsafe-deserialization severity=critica
 # through the holes of FullLoader (CVE-2020-1747, CVE-2020-14343) after it
 sink yaml.load        arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.9 when=args<2,!Loader pkg=pyyaml<5.4
 sink yaml.load        arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.9 when=Loader=none pkg=pyyaml<5.4
+# loaders that build any object, in every version
+sink yaml.load        arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.95 when=Loader=yaml.UnsafeLoader
+sink yaml.load        arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.95 when=1=yaml.UnsafeLoader
+sink yaml.load        arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.95 when=Loader=yaml.Loader
+sink yaml.load        arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.95 when=1=yaml.Loader
+sink yaml.load        arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.95 when=Loader=yaml.CLoader
+sink yaml.load        arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.95 when=1=yaml.CLoader
+sink yaml.load        arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.9 when=Loader=yaml.FullLoader pkg=pyyaml<5.4
+sink yaml.load        arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.9 when=1=yaml.FullLoader pkg=pyyaml<5.4
 sink yaml.load_all    arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.9 when=args<2,!Loader pkg=pyyaml<5.4
 sink yaml.full_load   arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.9 pkg=pyyaml<5.4
 sink yaml.full_load_all arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.9 pkg=pyyaml<5.4
@@ -150,7 +165,11 @@ sink lxml.etree.fromstring arg=0 cwe=611 rule=xxe severity=medium confidence=0.5
 sink lxml.etree.XML   arg=0 cwe=611 rule=xxe severity=medium confidence=0.5 when=?parser
 sink lxml.etree.XML   arg=0 cwe=611 rule=xxe severity=medium confidence=0.5 when=args>1
 sink xml.dom.minidom.parseString arg=0 cwe=611 rule=xxe severity=medium confidence=0.4
-sink .search_s        arg=0|1 cwe=90 rule=ldap-injection severity=medium confidence=0.6
+# search(base, scope, filterstr): a name in the base needs its own escaping
+sink .search_s        arg=0|2|kw:base|kw:filterstr cwe=90 rule=ldap-injection severity=medium confidence=0.6
+sink .search_st       arg=0|2|kw:base|kw:filterstr cwe=90 rule=ldap-injection severity=medium confidence=0.6
+sink .search_ext      arg=0|2|kw:base|kw:filterstr cwe=90 rule=ldap-injection severity=medium confidence=0.6
+sink .search_ext_s    arg=0|2|kw:base|kw:filterstr cwe=90 rule=ldap-injection severity=medium confidence=0.6
 
 # ---- checks: wrong whatever the arguments hold ---------------------------------
 check requests.get     cwe=295 rule=tls-verify-disabled severity=medium confidence=0.9 when=verify=false
@@ -162,8 +181,11 @@ check requests.Session.request cwe=295 rule=tls-verify-disabled severity=medium 
 check httpx.get        cwe=295 rule=tls-verify-disabled severity=medium confidence=0.9 when=verify=false
 check ssl._create_unverified_context cwe=295 rule=tls-verify-disabled severity=medium confidence=0.9
 check .run             cwe=489 rule=debug-enabled severity=medium confidence=0.6 when=debug=true
-check hashlib.md5      cwe=327 rule=weak-hash severity=low confidence=0.6
-check hashlib.sha1     cwe=327 rule=weak-hash severity=low confidence=0.5
+# `usedforsecurity=False` says that the hash protects nothing
+check hashlib.md5      cwe=327 rule=weak-hash severity=low confidence=0.6 when=!usedforsecurity
+check hashlib.md5      cwe=327 rule=weak-hash severity=low confidence=0.6 when=usedforsecurity=true
+check hashlib.sha1     cwe=327 rule=weak-hash severity=low confidence=0.5 when=!usedforsecurity
+check hashlib.sha1     cwe=327 rule=weak-hash severity=low confidence=0.5 when=usedforsecurity=true
 check Crypto.Cipher.DES.new cwe=327 rule=weak-cipher severity=medium confidence=0.8
 check Crypto.Cipher.ARC4.new cwe=327 rule=weak-cipher severity=medium confidence=0.8
 check tempfile.mktemp  cwe=377 rule=insecure-temp-file severity=medium confidence=0.8
@@ -171,4 +193,4 @@ check telnetlib.Telnet cwe=319 rule=cleartext-protocol severity=low confidence=0
 check ftplib.FTP       cwe=319 rule=cleartext-protocol severity=low confidence=0.6
 # PyJWT 2.0 ignores `verify`
 check jwt.decode       cwe=347 rule=jwt-no-verify severity=high confidence=0.9 when=verify=false pkg=pyjwt<2.0
-check jwt.decode       cwe=347 rule=jwt-no-verify severity=high confidence=0.9 when=verify_signature=false
+check jwt.decode       cwe=347 rule=jwt-no-verify severity=high confidence=0.9 when=options.verify_signature=false

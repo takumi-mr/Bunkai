@@ -196,3 +196,86 @@ fn catalog_text_errors_name_the_line() {
     assert!(Catalog::parse("sink a when=nonsense\n").is_err());
     assert!(Catalog::parse("# only a comment\n\nsource x # note\n").is_ok());
 }
+
+/// How many findings a function with this body has.
+fn count(imports: &str, body: &str) -> usize {
+    let body = body.replace('\n', "\n    ");
+    one(&format!("import {imports}\ndef f():\n    {body}\n")).len()
+}
+
+#[test]
+fn a_condition_sees_names_dictionaries_and_positions() {
+    let n = |body: &str| count("yaml", body);
+    assert_eq!(n("yaml.load(input(), Loader=yaml.UnsafeLoader)"), 1);
+    assert_eq!(n("yaml.load(input(), yaml.Loader)"), 1);
+    assert_eq!(n("yaml.load(input(), yaml.SafeLoader)"), 0);
+    assert_eq!(n("k = yaml.CLoader\nyaml.load(input(), Loader=k)"), 1);
+
+    let n = |body: &str| count("jwt", body);
+    assert_eq!(n("jwt.decode(t, options={'verify_signature': False})"), 1);
+    assert_eq!(n("jwt.decode(t, options={'verify_signature': True})"), 0);
+    assert_eq!(n("jwt.decode(t, options={'verify_exp': False})"), 0);
+    assert_eq!(
+        n("o = {'verify_signature': False}\njwt.decode(t, options=o)"),
+        1
+    );
+    // changed before the call: no guess
+    assert_eq!(
+        n(
+            "o = {'verify_signature': False}\no['verify_signature'] = True\njwt.decode(t, options=o)"
+        ),
+        0
+    );
+
+    let n = |body: &str| count("hashlib", body);
+    assert_eq!(n("hashlib.md5(b)"), 1);
+    assert_eq!(n("hashlib.md5(b, usedforsecurity=True)"), 1);
+    assert_eq!(n("hashlib.md5(b, usedforsecurity=False)"), 0);
+}
+
+#[test]
+fn the_value_of_a_dictionary_still_flows() {
+    let n = |body: &str| count("os", body);
+    assert_eq!(n("d = {'a': input()}\nos.system(d['a'])"), 1);
+    assert_eq!(n("d = {input(): 'ls'}\nos.system(str(d))"), 1);
+}
+
+#[test]
+fn the_key_of_a_lookup_does_not_flow_into_the_result() {
+    let n = |body: &str| count("os", body);
+    assert_eq!(n("d = {'a': 'ls'}\nos.system(d.get(input()))"), 0);
+    // the default does, and so does what the table holds
+    assert_eq!(n("d = {'a': 'ls'}\nos.system(d.get('a', input()))"), 1);
+    assert_eq!(n("d = {'a': input()}\nos.system(d.get('a'))"), 1);
+}
+
+#[test]
+fn the_stream_of_a_request_handler_is_input() {
+    let f = one(
+        "import os\nclass H:\n    def handle(self):\n        os.system(self.rfile.readline().decode())\n        os.system(self.wfile.name)\n",
+    );
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0].source.as_deref(), Some("field:rfile"));
+}
+
+#[test]
+fn the_filter_of_an_ldap_search() {
+    let n = |body: &str| count("ldap, ldap.filter", body);
+    let pre = "s = ldap.initialize('x')\nu = input()\n";
+    assert_eq!(
+        n(&format!("{pre}s.search_s('ou=x', 2, '(uid=' + u + ')')")),
+        1
+    );
+    assert_eq!(
+        n(&format!(
+            "{pre}s.search_s('ou=x', 2, filterstr='(uid=' + u + ')')"
+        )),
+        1
+    );
+    assert_eq!(
+        n(&format!(
+            "{pre}s.search_s('ou=x', 2, ldap.filter.escape_filter_chars(u))"
+        )),
+        0
+    );
+}

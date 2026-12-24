@@ -315,6 +315,19 @@ fn contains_random_call(n: Node, src: &[u8]) -> bool {
     n.children(&mut cur).any(|c| contains_random_call(c, src))
 }
 
+/// `"".join(..)`. A `token` is often a word of a text (`token = random.choice(words)`), but
+/// one that is put together from random characters is a secret.
+fn is_joined(n: Node, src: &[u8]) -> bool {
+    n.kind() == "call"
+        && n.child_by_field_name("function").is_some_and(|f| {
+            f.kind() == "attribute"
+                && f.child_by_field_name("object")
+                    .and_then(|o| literal(o, src))
+                    .is_some_and(|s| s.is_empty())
+                && callee_name(n, src) == Some("join")
+        })
+}
+
 /// Is this a file of tests? There an `assert` is the way to check, and secrets and
 /// servers are not real.
 fn is_test_file(path: &str) -> bool {
@@ -611,7 +624,8 @@ impl Checker<'_> {
                     n.child_by_field_name("left"),
                     n.child_by_field_name("right"),
                 ) && let Some(name) = name_of(l, src)
-                    && is_secret_name(&name)
+                    && (is_secret_name(&name)
+                        || name.eq_ignore_ascii_case("token") && is_joined(r, src))
                     && contains_random_call(r, src)
                 {
                     self.add(

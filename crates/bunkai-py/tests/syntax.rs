@@ -180,3 +180,16 @@ app.run(host=HOST)
     );
     assert!(lines_in("tests/app.py", "bind-all-interfaces", text).is_empty());
 }
+
+#[test]
+fn a_bare_token_is_a_secret_when_it_is_put_together_from_random_characters() {
+    let r = rules(
+        r#"
+import random
+token = "".join(random.choice("abc") for _ in range(32))
+token = random.choice(words)
+token = " ".join(random.sample(words, 3))
+"#,
+    );
+    assert_eq!(r, [("weak-random-secret", 3)]);
+}

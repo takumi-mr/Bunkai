@@ -17,6 +17,8 @@
 //! source    input
 //! source    flask.request.*
 //! source    param:request                      # a parameter named `request`
+//! source    field:rfile                        # a field named `rfile`, of any object
+//! lookup    .get                               # the first argument only selects the result
 //! sanitizer shlex.quote
 //! sink      os.system         arg=0  cwe=78  rule=command-injection  severity=high
 //! sink      subprocess.run    arg=0  cwe=78  when=shell=true
@@ -34,6 +36,10 @@
 //!   holds when the keyword argument is that constant (`true`, `false`,
 //!   `none`, a number or a string); `!name` when it is absent,
 //!   `?name` when it is given;
+//!   A name with a dot is an entry of a dictionary (`options.verify=false`
+//!   for `options={"verify": False}`), a number is a positional argument
+//!   (`1=yaml.Loader`), and a value may be an outside name. A value that is
+//!   not written in the call is looked up in the code just before it;
 //!   `args<N` and `args>N` when there are fewer or more than N positional
 //!   arguments.
 //! - `cwe`, `rule`, `severity` (`info`, `low`, `medium`, `high`,
@@ -45,7 +51,7 @@
 use crate::callgraph::CallSite;
 use crate::ir::{Const, FuncId, Operand, Span, Unit};
 use crate::packages::{Packages, Range, Verdict};
-use crate::summary::{ArgPos, CallShape, Label, Policy, ProgramFlows};
+use crate::summary::{ArgPos, CallShape, Known, Label, Policy, ProgramFlows};
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -144,15 +150,34 @@ impl When {
         // `**mapping` may hold any keyword
         let spread = call.kwargs.iter().any(|(n, _)| n == "**");
         self.atoms.iter().all(|a| match a {
-            Atom::KwIs(k, c) => call
-                .kwargs
-                .iter()
-                .any(|(n, v)| n == k && *v == Operand::Const(c.clone())),
+            Atom::KwIs(k, c) => argument(call, k).is_some_and(|v| match (v, c) {
+                (Known::Const(v), c) => v == c,
+                (Known::Name(n), Const::Str(c)) => n == c,
+                _ => false,
+            }),
             Atom::KwAbsent(k) => !spread && !call.kwargs.iter().any(|(n, _)| n == k),
             Atom::KwGiven(k) => call.kwargs.iter().any(|(n, _)| n == k),
             Atom::FewerArgs(n) => call.args.len() < *n,
             Atom::MoreArgs(n) => call.args.len() > *n,
         })
+    }
+}
+
+/// What the argument that a condition names holds: `shell`, `1`, `options.verify`.
+fn argument<'a>(call: &CallShape<'a>, key: &str) -> Option<Known<'a>> {
+    let named = |list: &'a [(String, Operand)], key: &str| {
+        list.iter().find(|(n, _)| n == key).map(|(_, v)| v)
+    };
+    let find = |key: &str| match key.parse::<usize>() {
+        Ok(i) => call.args.get(i),
+        Err(_) => named(call.kwargs, key),
+    };
+    let Some((dict, entry)) = key.split_once('.') else {
+        return call.known(find(key)?);
+    };
+    match call.known(find(dict)?)? {
+        Known::Dict(entries) => call.known(named(entries, entry)?),
+        _ => None,
     }
 }
 
@@ -248,6 +273,7 @@ fn split_tag(name: &str) -> (&str, &str) {
 pub struct Catalog {
     sources: Vec<Source>,
     sanitizers: Vec<Pattern>,
+    lookups: Vec<Pattern>,
     sinks: Vec<Rule>,
     checks: Vec<Rule>,
 }
@@ -318,6 +344,7 @@ impl Catalog {
         Catalog {
             sources: self.sources.iter().filter(applies).cloned().collect(),
             sanitizers: self.sanitizers.clone(),
+            lookups: self.lookups.clone(),
             sinks: rules(&self.sinks),
             checks: rules(&self.checks),
         }
@@ -353,6 +380,7 @@ impl Catalog {
                     });
                 }
                 "sanitizer" => c.sanitizers.push(Pattern::new(name)),
+                "lookup" => c.lookups.push(Pattern::new(name)),
                 "sink" | "check" => {
                     let rule = parse_rule(name, &rest).map_err(err)?;
                     if kind == "sink" {
@@ -370,6 +398,19 @@ impl Catalog {
     fn is_source(&self, origin: &str) -> bool {
         let (base, _) = split_tag(origin);
         self.sources.iter().any(|s| s.pattern.matches(base))
+    }
+
+    /// `kind:name` when that is a source.
+    fn origin_of(&self, kind: &str, name: &str) -> Option<String> {
+        let is = |s: &Source| {
+            let rest = s.pattern.text.strip_prefix(kind);
+            rest.and_then(|r| r.strip_prefix(':'))
+                .is_some_and(|t| t == name || s.pattern.prefix && name.starts_with(t))
+        };
+        self.sources
+            .iter()
+            .any(is)
+            .then(|| format!("{kind}:{name}"))
     }
 }
 
@@ -459,11 +500,15 @@ impl Policy for Catalog {
     }
 
     fn param_origin(&self, param: &str) -> Option<String> {
-        let o = format!("param:{param}");
-        self.sources
-            .iter()
-            .any(|s| s.pattern.matches(&o))
-            .then_some(o)
+        self.origin_of("param", param)
+    }
+
+    fn field_origin(&self, field: &str) -> Option<String> {
+        self.origin_of("field", field)
+    }
+
+    fn is_lookup(&self, callee: &str) -> bool {
+        self.lookups.iter().any(|p| p.matches(callee))
     }
 }
 
