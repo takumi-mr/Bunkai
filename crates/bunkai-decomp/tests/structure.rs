@@ -354,7 +354,7 @@ entry:
             &ms[0],
             &ArityEnv {
                 known: &move |_| n,
-                ignore_indirect_args: ignore,
+                passed_along: ignore.then_some(0),
             },
         )
     };
@@ -383,7 +383,7 @@ entry:
         &ms[0],
         &ArityEnv {
             known: &|_| None,
-            ignore_indirect_args: true,
+            passed_along: Some(0),
         },
     );
     // rcx is only passed along in its own register

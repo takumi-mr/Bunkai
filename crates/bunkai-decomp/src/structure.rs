@@ -40,10 +40,11 @@ pub struct Options {
     pub texts: HashMap<u64, String>,
     /// sizes of `int`/`long`/pointers, for library prototypes (`None`: LP64)
     pub model: Option<DataModel>,
-    /// arguments handed to an indirect call, or passed on unchanged in the same register to a
-    /// callee of unknown arity, do not make a parameter "used" (for ABIs with so many argument
-    /// registers that most of them are only passed along, like Go's)
-    pub ignore_indirect_args: bool,
+    /// from this position on, arguments handed to an indirect call, or passed on unchanged in the
+    /// same register to a callee of unknown arity, do not make a parameter "used": `Some(0)` for
+    /// ABIs with so many argument registers that most of them are only passed along (like Go's),
+    /// and the first position a caller leaves unset (see [`unset_arguments`])
+    pub passed_along: Option<usize>,
     /// the function has at most this many parameters (known from the binary)
     pub max_params: Option<usize>,
     /// names of the parameters passed in integer registers, in the order of the registers
@@ -67,7 +68,26 @@ pub struct Options {
 pub struct ArityEnv<'a> {
     /// how many arguments a callee takes, when known
     pub known: &'a dyn Fn(&str) -> Option<usize>,
-    pub ignore_indirect_args: bool,
+    /// see [`Options::passed_along`]
+    pub passed_along: Option<usize>,
+}
+
+/// The first integer argument that no value was put in, of each call to a named function. The
+/// callee takes none from there on, whatever it hands on to others.
+pub fn unset_arguments(f: &ir::Func) -> Vec<(&str, usize)> {
+    let calls = f.blocks.iter().flat_map(|b| &b.insts);
+    calls
+        .filter_map(|i| match &i.op {
+            Op::Call {
+                callee: Value::Global(g),
+                args,
+            } => Some((
+                g.as_str(),
+                args.iter().position(|a| matches!(a, Value::Undef))?,
+            )),
+            _ => None,
+        })
+        .collect()
 }
 
 /// How many leading parameters a function really uses.
@@ -76,13 +96,13 @@ pub fn arity(f: &ir::Func) -> usize {
         f,
         &ArityEnv {
             known: &|_| None,
-            ignore_indirect_args: false,
+            passed_along: None,
         },
     )
 }
 
 /// Like [`arity`], but a parameter that is only handed to a callee as an argument the callee
-/// does not take (it takes fewer, or is called indirectly and `ignore_indirect_args`) is no use.
+/// does not take (it takes fewer, or is called indirectly, from `passed_along` on) is no use.
 pub fn arity_in(f: &ir::Func, env: &ArityEnv) -> usize {
     let mut used: HashSet<&str> = HashSet::new();
     // the arguments (numbered from 1, after the callee) that are a parameter handed on in its own
@@ -93,6 +113,11 @@ pub fn arity_in(f: &ir::Func, env: &ArityEnv) -> usize {
             .filter(|(k, a)| matches!(a, Value::Local(n) if f.params.get(*k).is_some_and(|p| p.0 == *n)))
             .map(|(k, _)| k + 1)
             .collect()
+    };
+    let along = |args: &[Value]| -> Vec<usize> {
+        let mut found = passed_on(args);
+        found.retain(|k| env.passed_along.is_some_and(|from| k - 1 >= from));
+        found
     };
     for b in &f.blocks {
         for i in &b.insts {
@@ -109,12 +134,11 @@ pub fn arity_in(f: &ir::Func, env: &ArityEnv) -> usize {
                     Some(n) => (n + 1..=args.len()).collect(),
                     // unknown callee: a parameter handed on in its own register is most
                     // likely just not touched (every Go function passes all nine along)
-                    None if env.ignore_indirect_args => passed_on(args),
-                    None => vec![],
+                    None => along(args),
                 },
                 // the same for an indirect call; a parameter moved to another register on the
                 // way is used (a wrapper passing its arguments on to a closure)
-                Op::Call { args, .. } if env.ignore_indirect_args => passed_on(args),
+                Op::Call { args, .. } => along(args),
                 _ => vec![],
             };
             for (k, v) in i.op.values().into_iter().enumerate() {
@@ -520,7 +544,7 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
             f,
             &ArityEnv {
                 known: &|n| o.arity.get(n).copied(),
-                ignore_indirect_args: o.ignore_indirect_args,
+                passed_along: o.passed_along,
             },
         )
         .min(o.max_params.unwrap_or(usize::MAX)),
@@ -1862,11 +1886,8 @@ impl<'a> S<'a> {
     /// with many argument registers) parameters passed straight on.
     fn trim_args(&self, a: &mut Vec<Expr>) {
         while match a.last() {
-            Some(Expr::Undef) => true,
-            Some(Expr::Var(v)) => {
-                self.o.ignore_indirect_args && self.params.values().any(|x| x == v)
-            }
-            _ => false,
+            Some(e) => self.no_argument(e),
+            None => false,
         } {
             a.pop();
         }
@@ -2042,7 +2063,12 @@ impl<'a> S<'a> {
     fn no_argument(&self, e: &Expr) -> bool {
         match e {
             Expr::Undef => true,
-            Expr::Var(v) => self.o.ignore_indirect_args && self.params.values().any(|x| x == v),
+            Expr::Var(v) => self.o.passed_along.is_some_and(|from| {
+                let mut params = self.f.params.iter();
+                params
+                    .position(|(n, _)| self.params.get(n) == Some(v))
+                    .is_some_and(|k| k >= from)
+            }),
             _ => false,
         }
     }

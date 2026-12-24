@@ -31,6 +31,8 @@ struct Analysis {
     modules: Mutex<HashMap<u64, ModuleSlot>>,
     /// see [`Arities`]
     arities: Mutex<HashMap<(String, u32), Option<usize>>>,
+    /// function -> the first argument that some call to it leaves unset, once all are known
+    unset: OnceLock<HashMap<String, usize>>,
     /// what all functions say together (`None`: too large to look at as one)
     whole: Mutex<Phase>,
     /// the whole is made in the background: a request does not wait for it, and does
@@ -78,6 +80,7 @@ fn analysis(p: &Program, lang: &dyn Lang) -> Arc<Analysis> {
             caps: lang.max_params(p),
             modules: Mutex::default(),
             arities: Mutex::default(),
+            unset: OnceLock::new(),
             whole: Mutex::new(Phase::Idle),
             background: AtomicBool::new(false),
             targets: OnceLock::new(),
@@ -89,6 +92,14 @@ fn analysis(p: &Program, lang: &dyn Lang) -> Arc<Analysis> {
 }
 
 impl Analysis {
+    /// See [`Options::passed_along`].
+    fn passed_along(&self, name: &str, lang: &dyn Lang) -> Option<usize> {
+        if lang.ignore_indirect_args() {
+            return Some(0);
+        }
+        self.unset.get()?.get(name).copied()
+    }
+
     /// The same module serves the structurer and arity inference. Keep locations
     /// so that a function first seen as a callee can still be displayed later.
     fn module(&self, p: &Program, f: &Function, lang: &dyn Lang) -> Result<ParsedModule, String> {
@@ -197,7 +208,9 @@ pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
             }
         }
     }
-    o.ignore_indirect_args = lang.ignore_indirect_args();
+    o.passed_along = module
+        .first()
+        .and_then(|m| analysis.passed_along(&m.name, lang));
     o.untyped_globals = !lang.typed_globals();
     // Microsoft x64 passes them in both
     o.positional_floats = lang.abi(p).positional();
@@ -537,6 +550,9 @@ struct Build {
     next: usize,
     /// keep each function as decompiled (the program is small enough)
     keep: bool,
+    /// the functions whose calls were looked at, and what [`Analysis::unset`] will be
+    looked: usize,
+    unset: HashMap<String, usize>,
     pointer: u32,
     signatures: HashMap<u64, (ast::Ty, Vec<(String, ast::Ty)>)>,
     pointers: HashMap<u64, Pointers>,
@@ -684,6 +700,28 @@ impl Analysis {
             .map(|&b| ast::Ty::Int(b))
     }
 
+    /// The arguments that the calls in the functions at `addrs` leave unset.
+    fn unset_in(&self, p: &Program, lang: &dyn Lang, addrs: &[u64]) -> Vec<(String, usize)> {
+        // there, an integer argument is unset where the callee takes a floating-point one
+        let positional = lang.abi(p).positional();
+        let found: Vec<Vec<(String, usize)>> = in_work_pool(|| {
+            addrs
+                .par_iter()
+                .filter_map(|a| p.functions.get(a))
+                .filter_map(|f| {
+                    let of = || self.module(p, f, lang).ok();
+                    let module = catch_unwind(AssertUnwindSafe(of)).ok()??;
+                    let unset = module.iter().flat_map(bunkai_decomp::unset_arguments);
+                    Some(unset.map(|(n, k)| (n.to_string(), k)).collect())
+                })
+                .collect()
+        });
+        if positional {
+            return vec![];
+        }
+        found.into_iter().flatten().collect()
+    }
+
     /// One step of the work: the first sets it up, and each next decompiles a chunk of
     /// functions on all cores.
     fn advance(&self, p: &Program, lang: &dyn Lang, background: bool) -> Advance {
@@ -706,6 +744,8 @@ impl Analysis {
                 addrs,
                 next: 0,
                 keep,
+                looked: 0,
+                unset: HashMap::new(),
                 pointer: model_for(p).pointer,
                 signatures: HashMap::new(),
                 pointers: HashMap::new(),
@@ -719,6 +759,24 @@ impl Analysis {
             return Advance::Done;
         };
         let total = b.addrs.len();
+        // the modules of a larger program do not all fit in memory, and the arguments are
+        // looked at before any function is decompiled
+        if b.keep && b.looked < total {
+            let end = (b.looked + CHUNK).min(total);
+            for (name, k) in self.unset_in(p, lang, &b.addrs[b.looked..end]) {
+                b.unset
+                    .entry(name)
+                    .and_modify(|n| *n = k.min(*n))
+                    .or_insert(k);
+            }
+            b.looked = end;
+            if end == total {
+                let _ = self.unset.set(std::mem::take(&mut b.unset));
+                // counted without them
+                self.arities.lock().unwrap().clear();
+            }
+            return Advance::More(end / 2, total);
+        }
         if b.next < total {
             let end = (b.next + CHUNK).min(total);
             let chunk: Vec<&Function> = b.addrs[b.next..end]
@@ -785,7 +843,8 @@ impl Analysis {
                 self.modules.lock().unwrap().clear();
             }
             if b.next < total {
-                return Advance::More(b.next, total);
+                let looked = if b.keep { total } else { b.next };
+                return Advance::More(b.next.midpoint(looked), total);
             }
         }
         let Phase::Building(b) = std::mem::replace(&mut *phase, Phase::Idle) else {
@@ -1199,7 +1258,7 @@ impl Arities<'_> {
                 m,
                 &bunkai_decomp::ArityEnv {
                     known: &|c| known.get(c).copied(),
-                    ignore_indirect_args: self.lang.ignore_indirect_args(),
+                    passed_along: self.analysis.passed_along(name, self.lang),
                 },
             );
             Some(
