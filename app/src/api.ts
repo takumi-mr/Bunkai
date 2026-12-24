@@ -22,6 +22,10 @@ async function body<T>(request: Promise<{ data?: T; error?: unknown; response: R
 const at = (addr: string) => ({ params: { path: { addr } } });
 
 export const api = {
+  /** what is open: a program, a source tree, or nothing */
+  target: () => body(client.GET("/api/target")),
+  sources: () => body(client.GET("/api/sources")),
+  sourceText: (path: string) => body(client.GET("/api/sources/text", { params: { query: { path } } })),
   info: () => body(client.GET("/api/info")),
   functions: () => body(client.GET("/api/functions")),
   func: (addr: string) => body(client.GET("/api/function/{addr}", at(addr))),

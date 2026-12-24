@@ -8,19 +8,28 @@ const POLL_MS = 250;
 
 export function useOpener() {
   const { loadAll, showToast, setBusy, setWorkspace } = useStore();
-  return async (src: { path: string } | { file: File }, raw: RawOptions = {}) => {
+  /** `folder`: the path is a directory of sources */
+  return async (src: { path: string; folder?: boolean } | { file: File }, raw: RawOptions = {}) => {
     const name = "path" in src ? src.path.split(/[\\/]/).pop() : src.file.name;
+    const asSources = "path" in src && !raw.arch && (src.folder || /\.py$/i.test(src.path));
     setBusy(i18n.t("open.analyzing", { name }));
     try {
-      if ("path" in src && useStore.getState().workspace) {
+      // a source tree is not copied into the workspace: it opens where it is
+      if ("path" in src && !asSources && useStore.getState().workspace) {
         // the file is copied into the workspace, where its libraries are looked for
         setWorkspace(await api.addToWorkspace(src.path, raw));
         showToast(i18n.t("open.added", { name }));
+        await loadAll();
       } else {
         const r = "path" in src ? await api.openPath(src.path, raw) : await api.openFile(src.file, raw);
-        showToast(i18n.t("open.opened", { name, count: r.functions }));
+        await loadAll();
+        const { sources } = useStore.getState();
+        showToast(
+          sources
+            ? i18n.t("open.openedSources", { name, count: sources.files.length })
+            : i18n.t("open.opened", { name, count: r.functions }),
+        );
       }
-      await loadAll();
     } catch (e) {
       const message = (e as Error).message;
       showToast(i18n.t(message === "cancelled" ? "open.cancelled" : "open.failed", { message, name }), 5000);

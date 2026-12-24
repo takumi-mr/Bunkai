@@ -125,7 +125,8 @@ export function SymbolPanel() {
             .filter(s => m(s.name))
             .map(s => ({ key: s.addr + s.name, go: s.addr, cells: [s.name, s.addr, String(s.size), s.perm] })),
         };
-      // the findings have a panel of their own
+      // these have panels of their own
+      case "files":
       case "protections":
       case "vulns":
         return { cols: [], rows: [] };

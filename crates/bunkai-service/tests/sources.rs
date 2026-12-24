@@ -189,6 +189,11 @@ fn a_directory_of_a_project_is_the_project() {
     d.write("app.py", APP);
     let svc = Service::new();
     svc.workspace_create(d.path()).unwrap();
+    // a script is not a binary of the workspace
+    let app = d.0.join("app.py");
+    let e = svc.workspace_add(app.to_str().unwrap(), &RawOptions::default());
+    assert!(e.err().unwrap().message.contains("source tree"));
+    assert!(svc.workspace().unwrap().files.is_empty());
     // it has no binary: this is the error of the project, not a source tree
     assert!(svc.open_path(d.path(), &RawOptions::default()).is_err());
     assert!(Path::new(d.path()).join("app.py").exists());
