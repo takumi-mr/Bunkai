@@ -277,10 +277,11 @@
   - 値の経路（どの文を通ったか）を結果に付ける（今は入力元・シンク・通った関数の最初の 1 つだけ）
   - `self.x = ...` のようなインスタンス属性、モジュール変数を介した流れ（オブジェクトは入れた値をすべて抱え込む近似）
   - `@staticmethod` / `@classmethod`、`getattr` / `eval` による呼び出しの確信度
+  - 深く入れ子になったソース（CPython の `Lib/test`）で、デバッグビルドの CLI がスタックを使い切って落ちる（Windows の 1 MB のスタック。64 MB のスレッドなら通り、リリースビルドは 1 MB でも通る）。構文木をたどる再帰に上限を置くか、大きいスタックのスレッドで動かす
   - 誤検出の確認：`open` や `.execute` は受け手の型を見ていないので、確信度を 0.5〜0.7 にしている
-- [ ] 🔴 依存のマニフェストを読む：`requirements*.txt`、`pyproject.toml`、`Pipfile.lock`、`poetry.lock`、`Dockerfile` の `pip install` 行から、パッケージとバージョン（固定か範囲）を取り出す。パッケージから入力元を選ぶ（Flask・Django などの request）
-- [ ] 🔴 カタログの項目にバージョンの条件を持たせ、危険なバージョンのときだけシンクにする（例：PyYAML 5.4 より前の Loader 指定なしの `yaml.load`、古い Jinja2 や Werkzeug）。バージョンが分からないときは確信度を下げて適用する
-  - 申し送り：カタログの `when=` は、引数の条件（キーワード引数の定数、引数の数）だけを持つ（`taint.rs`）。バージョンの条件は `When` の条件の種類として足し、マニフェストから得たパッケージのバージョンを `Policy` に渡す
+- [ ] 🟢 バージョン条件（カタログの `pkg=`）の拡充。入れたもの：PyYAML・NumPy・PyTorch・lxml・PyJWT
+  - Jinja2 / Werkzeug の古い版：サンドボックスの抜け穴（`SandboxedEnvironment` の `from_string`）などは、受け手の型が分からないと呼び出しに結び付けられない
+  - マニフェストはツリー全体で 1 つとして扱う。複数のプロジェクトが入ったツリーで固定版が食い違うと、確信度を下げて報告する。フォルダごとに分けることは未対応。`uv.lock`・`constraints.txt`・`setup.py` / `setup.cfg` は読まない
 - [ ] 🔴 構文木のパターンによる検出の続き：`hardcoded-credential`（CWE-798）と `weak-random-secret`（CWE-338）は入れた（`bunkai-py/src/syntax.rs`）。残り：`assert` による検査、`==` での秘密の比較（定数時間でない比較、CWE-208）、`0.0.0.0` への bind など。Python の標準ライブラリ全体（`/usr/lib/python3`）の確認では、2 つの規則の指摘は 0 件で、裸の `token` や `pwd` を秘密として扱って出た 3 件の誤検出は名前の条件を絞って除いた。実際のアプリのコードでの誤検出は未確認
 - [ ] 🔴 ソースの結果を API・MCP・GUI で扱う。場所のソース範囲（`span`）は、CLI（テキスト・JSON・SARIF）と API の型（`addr` は `null` になりうる）に入れた。GUI は型を合わせただけで、ソースの結果を表示する画面（ファイルを開く・行へ移る）は未実装
 - [ ] 🟡 評価：ADR-0014 と同じレイアウト（`bad` / `good` の関数、ファイル名に CWE）の Python スイートを `samples/` に作り、`bunkai vuln-eval` で採点する（ビルドは要らない）。CTF の問題のような小さなサーバのコードも入れる

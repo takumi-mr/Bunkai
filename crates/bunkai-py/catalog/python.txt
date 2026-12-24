@@ -14,8 +14,9 @@ source fileinput.*
 source flask.request.*
 source bottle.request.*
 source django.http.request.*
-source param:request
-source param:req
+# a parameter of that name is input only in a program with a web framework
+source param:request pkg=django|djangorestframework|rest-framework|django-ninja|ninja|flask|bottle|fastapi|starlette|aiohttp|sanic|pyramid|tornado|falcon|litestar|quart|webob|werkzeug|cherrypy|azure-functions|azure|functions-framework
+source param:req     pkg=django|djangorestframework|rest-framework|django-ninja|ninja|flask|bottle|fastapi|starlette|aiohttp|sanic|pyramid|tornado|falcon|litestar|quart|webob|werkzeug|cherrypy|azure-functions|azure|functions-framework
 # sockets and servers
 source .recv
 source .recvfrom
@@ -89,9 +90,18 @@ sink marshal.loads    arg=0 cwe=502 rule=unsafe-deserialization severity=high co
 sink shelve.open      arg=0 cwe=502 rule=unsafe-deserialization severity=high confidence=0.7
 sink jsonpickle.decode arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.9
 sink yaml.unsafe_load arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.95
-sink yaml.load        arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.9 when=args<2,!Loader
-sink yaml.load        arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.9 when=Loader=none
-sink yaml.load_all    arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.9 when=args<2,!Loader
+# without a Loader, PyYAML before 5.4 builds objects that run code: any before 5.1, and
+# through the holes of FullLoader (CVE-2020-1747, CVE-2020-14343) after it
+sink yaml.load        arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.9 when=args<2,!Loader pkg=pyyaml<5.4
+sink yaml.load        arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.9 when=Loader=none pkg=pyyaml<5.4
+sink yaml.load_all    arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.9 when=args<2,!Loader pkg=pyyaml<5.4
+sink yaml.full_load   arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.9 pkg=pyyaml<5.4
+sink yaml.full_load_all arg=0 cwe=502 rule=unsafe-deserialization severity=critical confidence=0.9 pkg=pyyaml<5.4
+# files with pickled objects: the safe default came with these versions
+sink numpy.load       arg=0|kw:file cwe=502 rule=unsafe-deserialization severity=critical confidence=0.8 when=args<3,!allow_pickle pkg=numpy<1.16.3
+sink numpy.load       arg=0|kw:file cwe=502 rule=unsafe-deserialization severity=critical confidence=0.9 when=allow_pickle=true
+sink torch.load       arg=0|kw:f cwe=502 rule=unsafe-deserialization severity=critical confidence=0.8 when=!weights_only pkg=torch<2.6
+sink torch.load       arg=0|kw:f cwe=502 rule=unsafe-deserialization severity=critical confidence=0.9 when=weights_only=false
 # SQL injection (CWE-89). A parameterized query keeps the values in another argument.
 sink .execute         arg=0 cwe=89 rule=sql-injection severity=high confidence=0.7
 sink .executemany     arg=0 cwe=89 rule=sql-injection severity=high confidence=0.7
@@ -131,7 +141,14 @@ sink markupsafe.Markup arg=0 cwe=79 rule=xss severity=medium confidence=0.8
 sink django.utils.safestring.mark_safe arg=0 cwe=79 rule=xss severity=medium confidence=0.8
 sink django.http.HttpResponse arg=0 cwe=79 rule=xss severity=medium confidence=0.4
 # XML external entities (CWE-611), LDAP injection (CWE-90), log forging is not covered
-sink lxml.etree.fromstring arg=0 cwe=611 rule=xxe severity=medium confidence=0.5
+# lxml 5.0 stopped resolving external entities by default
+sink lxml.etree.fromstring arg=0 cwe=611 rule=xxe severity=medium confidence=0.7 when=args<2,!parser pkg=lxml<5.0
+sink lxml.etree.XML   arg=0 cwe=611 rule=xxe severity=medium confidence=0.7 when=args<2,!parser pkg=lxml<5.0
+# with a parser of its own, the call is as safe as that parser
+sink lxml.etree.fromstring arg=0 cwe=611 rule=xxe severity=medium confidence=0.5 when=?parser
+sink lxml.etree.fromstring arg=0 cwe=611 rule=xxe severity=medium confidence=0.5 when=args>1
+sink lxml.etree.XML   arg=0 cwe=611 rule=xxe severity=medium confidence=0.5 when=?parser
+sink lxml.etree.XML   arg=0 cwe=611 rule=xxe severity=medium confidence=0.5 when=args>1
 sink xml.dom.minidom.parseString arg=0 cwe=611 rule=xxe severity=medium confidence=0.4
 sink .search_s        arg=0|1 cwe=90 rule=ldap-injection severity=medium confidence=0.6
 
@@ -152,5 +169,6 @@ check Crypto.Cipher.ARC4.new cwe=327 rule=weak-cipher severity=medium confidence
 check tempfile.mktemp  cwe=377 rule=insecure-temp-file severity=medium confidence=0.8
 check telnetlib.Telnet cwe=319 rule=cleartext-protocol severity=low confidence=0.6
 check ftplib.FTP       cwe=319 rule=cleartext-protocol severity=low confidence=0.6
-check jwt.decode       cwe=347 rule=jwt-no-verify severity=high confidence=0.9 when=verify=false
+# PyJWT 2.0 ignores `verify`
+check jwt.decode       cwe=347 rule=jwt-no-verify severity=high confidence=0.9 when=verify=false pkg=pyjwt<2.0
 check jwt.decode       cwe=347 rule=jwt-no-verify severity=high confidence=0.9 when=verify_signature=false

@@ -5,8 +5,9 @@
 //! language and the options, so the stages that only the rejected rules need never run.
 
 use crate::{Evidence, Finding, Location, Provenance, RuleMeta, Severity, SourceSpan};
+pub use bunkai_flow::Packages;
 use bunkai_flow::Span;
-pub use bunkai_py::Lowered;
+pub use bunkai_py::{Lowered, is_manifest};
 
 /// One source file.
 #[derive(Debug, Clone)]
@@ -116,6 +117,15 @@ pub fn lower(files: &[SourceFile]) -> Lowered {
     bunkai_py::lower(&py(files))
 }
 
+/// The packages that the dependency manifests among the files declare.
+pub fn packages(manifests: &[SourceFile]) -> Packages {
+    let mut out = Packages::default();
+    for m in manifests {
+        bunkai_py::read_manifest(&m.path, &m.text, &mut out);
+    }
+    out
+}
+
 /// The findings of the syntax rules among `rules`.
 pub fn run_syntax(files: &[SourceFile], rules: &[SourceRule]) -> Vec<Finding> {
     let ids: Vec<&str> = rules
@@ -149,8 +159,14 @@ pub fn run_syntax(files: &[SourceFile], rules: &[SourceRule]) -> Vec<Finding> {
         .collect()
 }
 
-/// The findings of the taint rules among `rules`, on the lowered files.
-pub fn run_taint(files: &[SourceFile], lowered: &Lowered, rules: &[SourceRule]) -> Vec<Finding> {
+/// The findings of the taint rules among `rules`, on the lowered files of a
+/// program that declares `packages`.
+pub fn run_taint(
+    files: &[SourceFile],
+    lowered: &Lowered,
+    packages: &Packages,
+    rules: &[SourceRule],
+) -> Vec<Finding> {
     let ids: Vec<&str> = rules
         .iter()
         .filter(|r| r.needs == Needs::AnalysisIr)
@@ -159,13 +175,14 @@ pub fn run_taint(files: &[SourceFile], lowered: &Lowered, rules: &[SourceRule]) 
     if ids.is_empty() {
         return vec![];
     }
-    bunkai_py::scan(lowered)
+    bunkai_py::scan_with_packages(lowered, packages)
         .into_iter()
         .filter(|f| ids.contains(&f.rule.as_str()))
         .map(|f| {
             let func = lowered.unit.functions.get(f.function.0 as usize);
+            let because = f.package.map(|p| format!(" ({p})")).unwrap_or_default();
             let note = match &f.source {
-                Some(src) => format!("a value from `{src}` reaches `{}`", f.sink),
+                Some(src) => format!("a value from `{src}` reaches `{}`{because}", f.sink),
                 None => format!("`{}` is called in a dangerous way", f.sink),
             };
             Finding {
@@ -173,7 +190,7 @@ pub fn run_taint(files: &[SourceFile], lowered: &Lowered, rules: &[SourceRule]) 
                 cwe: f.cwe,
                 severity: severity(f.severity),
                 confidence: f.confidence,
-                message: f.message,
+                message: f.message + &because,
                 location: Location {
                     addr: None,
                     func: None,

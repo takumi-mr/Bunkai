@@ -17,6 +17,8 @@ use std::sync::Arc;
 pub const FILES: Kind = Kind("source-files");
 /// the files lowered to the analysis IR ([`source::Lowered`])
 pub const ANALYSIS_IR: Kind = Kind("analysis-ir");
+/// the packages that the dependency manifests declare ([`source::Packages`])
+pub const PACKAGES: Kind = Kind("packages");
 /// what the syntax rules found (`Vec<Finding>`)
 pub const SYNTAX_FINDINGS: Kind = Kind("findings:syntax");
 /// what the taint rules found (`Vec<Finding>`)
@@ -26,6 +28,7 @@ pub const REPORT: Kind = Kind("report");
 
 struct Request {
     files: Vec<SourceFile>,
+    manifests: Vec<SourceFile>,
     rules: Vec<SourceRule>,
     min_confidence: f32,
 }
@@ -43,6 +46,23 @@ impl Stage<Request> for Lower {
     }
     fn run(&self, cx: &Request, store: &mut Store) -> Result<(), String> {
         store.put(ANALYSIS_IR, source::lower(&cx.files));
+        Ok(())
+    }
+}
+
+struct Manifests;
+impl Stage<Request> for Manifests {
+    fn name(&self) -> &'static str {
+        "manifests"
+    }
+    fn needs(&self) -> &[Need] {
+        &[Need::One(FILES)]
+    }
+    fn gives(&self) -> &[Kind] {
+        &[PACKAGES]
+    }
+    fn run(&self, cx: &Request, store: &mut Store) -> Result<(), String> {
+        store.put(PACKAGES, source::packages(&cx.manifests));
         Ok(())
     }
 }
@@ -73,15 +93,20 @@ impl Stage<Request> for Taint {
         "taint"
     }
     fn needs(&self) -> &[Need] {
-        &[Need::One(ANALYSIS_IR), Need::One(FILES)]
+        &[
+            Need::One(ANALYSIS_IR),
+            Need::One(PACKAGES),
+            Need::One(FILES),
+        ]
     }
     fn gives(&self) -> &[Kind] {
         &[TAINT_FINDINGS]
     }
     fn run(&self, cx: &Request, store: &mut Store) -> Result<(), String> {
         let lowered = store.need::<source::Lowered>(ANALYSIS_IR)?;
+        let packages = store.need::<source::Packages>(PACKAGES)?;
         let provenance = *store.need::<Provenance>(FILES)?;
-        let mut found = source::run_taint(&cx.files, &lowered, &cx.rules);
+        let mut found = source::run_taint(&cx.files, &lowered, &packages, &cx.rules);
         found.iter_mut().for_each(|f| f.provenance = provenance);
         store.put(TAINT_FINDINGS, found);
         Ok(())
@@ -137,6 +162,7 @@ fn route(rules: &[SourceRule]) -> Route<Request> {
     if wants(Needs::AnalysisIr) {
         needs.push(Need::One(TAINT_FINDINGS));
         stages.push(Box::new(Lower));
+        stages.push(Box::new(Manifests));
         stages.push(Box::new(Taint));
     }
     stages.push(Box::new(Collect { needs }));
@@ -150,9 +176,15 @@ pub struct SourceScan {
     pub cwe: Option<u32>,
 }
 
-/// Scans the files, language by language, with the rules that fit.
+/// Scans the files, language by language, with the rules that fit. The dependency
+/// manifests among them say which packages the program uses.
 pub fn scan_files(files: Vec<SourceFile>, opts: &SourceScan) -> Result<Report, String> {
     let mut out = Report::default();
+    let manifests: Vec<SourceFile> = files
+        .iter()
+        .filter(|f| source::is_manifest(&f.path))
+        .cloned()
+        .collect();
     for language in ["python"] {
         let mine: Vec<SourceFile> = files
             .iter()
@@ -165,6 +197,7 @@ pub fn scan_files(files: Vec<SourceFile>, opts: &SourceScan) -> Result<Report, S
         }
         let cx = Request {
             files: mine,
+            manifests: manifests.clone(),
             rules: rules.clone(),
             min_confidence: opts.min_confidence.clamp(0.0, 1.0),
         };
@@ -435,8 +468,9 @@ pub fn scan_decompiled(
     }
 }
 
-/// The source files under `path`: the file itself, or the files of a directory. Hidden
-/// directories and the places where installed packages live are left out.
+/// The source files under `path` and their dependency manifests: the file itself and the
+/// manifests next to it, or the files of a directory. Hidden directories and the places
+/// where installed packages live are left out.
 pub fn read_sources(path: &Path) -> Result<Vec<SourceFile>, String> {
     const SKIP: &[&str] = &[
         "node_modules",
@@ -469,7 +503,7 @@ pub fn read_sources(path: &Path) -> Result<Vec<SourceFile>, String> {
     }
     fn push(p: &Path, out: &mut Vec<SourceFile>) {
         let path = p.to_string_lossy().to_string();
-        if source::language_of(&path).is_none() {
+        if source::language_of(&path).is_none() && !source::is_manifest(&path) {
             return;
         }
         if std::fs::metadata(p).is_ok_and(|m| m.len() > LIMIT) {
@@ -484,6 +518,19 @@ pub fn read_sources(path: &Path) -> Result<Vec<SourceFile>, String> {
         walk(path, &mut out)?;
     } else if path.is_file() {
         push(path, &mut out);
+        let dir = match path.parent() {
+            Some(d) if !d.as_os_str().is_empty() => d,
+            _ => Path::new("."),
+        };
+        let mut near: Vec<_> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p != path && p.is_file() && source::is_manifest(&p.to_string_lossy()))
+            .collect();
+        near.sort();
+        near.iter().for_each(|p| push(p, &mut out));
     } else {
         return Err(format!("{}: no such file or directory", path.display()));
     }
@@ -515,8 +562,11 @@ mod tests {
         // a syntax rule alone never lowers the files
         assert_eq!(plan(Some(798)), ["syntax", "report"]);
         // a taint rule alone never reads the syntax
-        assert_eq!(plan(Some(78)), ["lower", "taint", "report"]);
-        assert_eq!(plan(None), ["syntax", "lower", "taint", "report"]);
+        assert_eq!(plan(Some(78)), ["lower", "manifests", "taint", "report"]);
+        assert_eq!(
+            plan(None),
+            ["syntax", "lower", "manifests", "taint", "report"]
+        );
     }
 
     #[test]
@@ -569,6 +619,34 @@ def f():\n    subprocess.call(request.args.get('a'), shell=True)\n";
         )
         .unwrap();
         assert!(strict.findings.is_empty());
+    }
+
+    #[test]
+    fn the_manifests_of_the_tree_decide_by_version() {
+        let dir = std::env::temp_dir().join(format!("bunkai-manifest-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let app = dir.join("app.py");
+        std::fs::write(&app, "import yaml\nyaml.load(input())\n").unwrap();
+        std::fs::write(dir.join("sub/notes.txt"), "pyyaml==5.3\n").unwrap();
+        let notes = |path: &Path| -> Vec<String> {
+            let files = read_sources(path).unwrap();
+            scan_files(files, &SourceScan::default())
+                .unwrap()
+                .findings
+                .into_iter()
+                .map(|f| f.evidence.note)
+                .collect()
+        };
+        assert!(notes(&dir)[0].contains("the version is not declared"));
+        std::fs::write(dir.join("requirements.txt"), "PyYAML==5.3\n").unwrap();
+        // for the directory, and for the file next to the manifest
+        for target in [dir.as_path(), app.as_path()] {
+            let n = notes(target);
+            assert!(n[0].contains("requirements.txt declares ==5.3"), "{n:?}");
+        }
+        std::fs::write(dir.join("requirements.txt"), "PyYAML==6.0.1\n").unwrap();
+        assert!(notes(&dir).is_empty() && notes(&app).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
