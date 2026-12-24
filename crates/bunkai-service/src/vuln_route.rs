@@ -445,7 +445,7 @@ pub fn scan_decompiled(
             .filter(|f| f.thunk_of.is_none())
             .collect(),
     };
-    let looked = std::sync::atomic::AtomicUsize::new(0);
+    let looked = bunkai_vuln::Looked::new(funcs.len());
     let stopped = std::sync::atomic::AtomicBool::new(false);
     let per: Vec<(bool, Vec<Finding>)> = funcs
         .par_iter()
@@ -455,8 +455,7 @@ pub fn scan_decompiled(
                     stopped.store(true, std::sync::atomic::Ordering::SeqCst);
                     return (false, vec![]);
                 }
-                let n = looked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                o.0.done(n, funcs.len());
+                looked.one_more(&*o.0);
             }
             match catch_unwind(AssertUnwindSafe(|| {
                 crate::decompile::recovered_findings(p, f, lang)
