@@ -499,6 +499,21 @@ fn clean(f: &mut Func) {
         }
     };
     for b in &mut f.blocks {
+        // the machine code of a copy belongs to what reads it first
+        let mut locs: HashMap<String, u32> = HashMap::new();
+        for i in &mut b.insts {
+            if let (Some(d), Op::Copy(_), Some(loc)) = (&i.dest, &i.op, i.loc) {
+                locs.insert(d.clone(), loc);
+                continue;
+            }
+            for v in i.op.values() {
+                if let Value::Local(n) = v
+                    && let Some(at) = locs.remove(n)
+                {
+                    i.loc = i.loc.map(|l| l.min(at));
+                }
+            }
+        }
         b.insts
             .retain(|i| !(i.dest.is_some() && matches!(i.op, Op::Copy(_))));
         for i in &mut b.insts {

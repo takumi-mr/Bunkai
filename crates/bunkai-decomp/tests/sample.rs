@@ -57,7 +57,7 @@ fn fib_is_recursive_and_main_calls_it() {
         return;
     };
     let fib = fs.iter().find(|f| f.name == "fib").unwrap().to_c();
-    assert!(fib.contains("int64_t fib(int64_t rdi)"), "{fib}");
+    assert!(fib.contains("int64_t fib(int32_t rdi)"), "{fib}");
     assert!(fib.contains("fib("), "{fib}");
     let main = fs.iter().find(|f| f.name == "main").unwrap().to_c();
     assert!(main.contains("puts(\"usage: hello <password>\")"), "{main}");
@@ -92,7 +92,7 @@ fn lines_map_back_to_addresses() {
         map[i].map(|l| base + l as u64 - 1)
     };
     // the condition spans `mov ebx, edi` .. `jg`: the line starts at the first of them; the return starts at `mov eax, ebx`
-    assert_eq!(line("if ((int32_t)rdi > 1)"), Some(0x1193));
+    assert_eq!(line("if (rdi > 1)"), Some(0x1193));
     assert_eq!(line("return"), Some(0x119a));
     // the markers never show up in the text
     assert!(!c.contains('\u{1}'));
