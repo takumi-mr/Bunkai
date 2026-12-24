@@ -194,6 +194,21 @@ const HANDLES: [&str; 12] = [
     "HLOCAL",
 ];
 
+/// The type of a variable of the C library that holds an address.
+pub fn variable(name: &str) -> Option<Ty> {
+    let t = match name {
+        "stdin" | "stdout" | "stderr" => "FILE *",
+        "environ" | "__environ" => "char **",
+        "optarg"
+        | "program_invocation_name"
+        | "program_invocation_short_name"
+        | "__progname"
+        | "__progname_full" => "char *",
+        _ => return None,
+    };
+    Some(Ty::Other(t.into()))
+}
+
 /// Is this a pointer type (`char *`, `FILE *`, `void *`, `HANDLE`)?
 pub fn is_pointer(t: &Ty) -> bool {
     matches!(t, Ty::Ptr)

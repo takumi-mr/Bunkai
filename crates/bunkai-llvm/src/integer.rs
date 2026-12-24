@@ -66,6 +66,15 @@ fn global_pointer(prog: &Program) -> Option<u64> {
         })
 }
 
+fn known_address(addr: Address, known: &Known) -> Option<u64> {
+    let a = match addr {
+        Address::Absolute(a) => i128::from(a),
+        Address::Base(r, off) => known.get(&r.id)? + i128::from(off),
+        _ => return None,
+    };
+    u64::try_from(a).ok()
+}
+
 /// Follows the addresses `adrp x0, page; add x0, x0, #off` / `auipc a5, hi` put in registers.
 fn track_known(known: &mut Known, effect: Effect) {
     let value = match effect {
@@ -1189,12 +1198,7 @@ impl Lifter<'_> {
     /// `.rodata` (`fld fa5, 0x7e0(a5)` reading `1.0`). A general register only gets one when
     /// nothing names the address (a named one is a `const` variable).
     fn read_only(&self, addr: Address, known: &Known, bits: u32, float: bool) -> Option<String> {
-        let a = match addr {
-            Address::Absolute(a) => i128::from(a),
-            Address::Base(r, off) => known.get(&r.id)? + i128::from(off),
-            _ => return None,
-        };
-        let a = u64::try_from(a).ok()?;
+        let a = known_address(addr, known)?;
         if self.prog.bin.info.endian != Endian::Little
             || !matches!(bits, 8 | 16 | 32 | 64 | 128)
             || !float && self.prog.labels.contains_key(&a)
@@ -1393,6 +1397,14 @@ impl Lifter<'_> {
                 }
                 if self.guard_at(addr, known) == Some(Guard::Variable) {
                     self.int_write(dst, "undef".into(), bits, signed, regs);
+                    return;
+                }
+                if bits == 64
+                    && let Some(a) = known_address(addr, known)
+                    && let Some(p) = self.got_entry(a)
+                {
+                    let v = self.calc(format!("ptrtoint ptr {p} to i64"));
+                    self.int_write(dst, v, bits, signed, regs);
                     return;
                 }
                 let (ptr, _) = self.int_address(addr, stack, regs);

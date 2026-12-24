@@ -1,10 +1,11 @@
 //! Decompilation of one function: lift → LLVM → structure (the glue shared by the CLI and the UI).
 
 use crate::profile::{self, Stage};
+use bunkai_core::strings::StringEntry;
 use bunkai_core::{Arch, Format, Function, Program};
 use bunkai_decomp::{
     DataModel, Layouts, Options, TypeStyle, ast, globals, ir, legalize, pointers, proto, sret,
-    structs, unit,
+    structs, structure, unit,
 };
 use bunkai_lang::Lang;
 use rayon::prelude::*;
@@ -132,6 +133,33 @@ fn syscall_table(p: &Program) -> Option<bunkai_decomp::syscall::Table> {
     }
 }
 
+/// The string at `a`, when it is a constant: in memory nothing writes to, up to its NUL.
+fn text(p: &Program, a: u64) -> Option<String> {
+    const LONGEST: usize = 1 << 16;
+    let s = p.bin.section_at(a)?;
+    if s.write || s.exec {
+        return None;
+    }
+    let bytes = p.bin.read(a, LONGEST)?;
+    let end = bytes.iter().position(|&b| b == 0)?;
+    String::from_utf8(bytes[..end].to_vec()).ok()
+}
+
+/// The literal to show for `s`, unless it is no constant (a buffer with a first value) or no
+/// string of C (it goes on with bytes that are no text).
+fn literal(p: &Program, lang: &dyn Lang, s: &StringEntry) -> Option<String> {
+    let whole = s.encoding != "ascii"
+        // the strings of Rust have a length and no NUL
+        || lang.id() == "rust"
+        || p.bin.wasm.is_some()
+        || p.bin.info.format == Format::Raw;
+    if whole {
+        Some(s.value.clone())
+    } else {
+        text(p, s.addr)
+    }
+}
+
 /// Options for the structurer: string literals by global name, argument counts of callees.
 pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
     let analysis = analysis(p, lang);
@@ -148,13 +176,27 @@ pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
                 Some(l) => bunkai_llvm::ident(l),
                 None => format!("g_{:x}", s.addr),
             };
-            strings.insert(n, s.value.clone());
-            addrs.insert(s.addr, s.value.clone());
+            let Some(text) = literal(p, lang, s) else {
+                continue;
+            };
+            strings.insert(n, text.clone());
+            addrs.insert(s.addr, text);
         }
         (Arc::new(strings), Arc::new(addrs))
     });
     o.strings = Arc::clone(strings);
     o.string_addrs = Arc::clone(addrs);
+    if lang.c_strings() {
+        let insts = module
+            .iter()
+            .flat_map(|f| f.blocks.iter().flat_map(|b| &b.insts));
+        for i in insts {
+            if let ir::Op::Call { args, .. } = &i.op {
+                let known = args.iter().filter_map(structure::address);
+                o.texts.extend(known.filter_map(|a| Some((a, text(p, a)?))));
+            }
+        }
+    }
     o.ignore_indirect_args = lang.ignore_indirect_args();
     o.untyped_globals = !lang.typed_globals();
     // Microsoft x64 passes them in both
@@ -308,9 +350,16 @@ fn global_type(
     lang: &dyn Lang,
     name: &str,
 ) -> Option<ast::Ty> {
-    whole
+    let found = whole
         .and_then(|w| w.globals.type_of(name))
-        .or_else(|| analysis.global(p, lang, name))
+        .or_else(|| analysis.global(p, lang, name));
+    match found {
+        // one value, which its use as an address tells less about than the library does
+        Some(t) if matches!(t, ast::Ty::Int(64)) || proto::is_pointer(&t) => {
+            Some(proto::variable(name).unwrap_or(t))
+        }
+        t => t,
+    }
 }
 
 /// The pointers in the signature of `d` as its own code tells them.
