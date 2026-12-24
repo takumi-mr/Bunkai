@@ -272,7 +272,7 @@
 方針は [ADR-0028](docs/adr/0028-analyze-vulnerabilities-on-a-shared-analysis-ir.md)（解析 IR・CFG・コールグラフ・関数要約・汚染解析を `bunkai-flow` に置く）、[ADR-0029](docs/adr/0029-scan-script-sources-for-vulnerabilities.md)（Python のソースと依存のマニフェストを対象にする。インストール済みのライブラリのコードは解析せず、カタログの要約で表す）、[ADR-0030](docs/adr/0030-parse-script-sources-with-tree-sitter.md)（tree-sitter で構文解析する）を参照してください。ネイティブより先に Python で解析 IR の設計を固めます。
 
 - [ ] 🟡 Python の汚染解析の精度（`bunkai-py` / `bunkai-flow` の `taint.rs`）。カタログと解析は入っている（コマンド注入・コード注入・デシリアライズ・SQL・パス・SSRF など。標準ライブラリ全体でスキャン 2 秒、148 件）。残り：
-  - Web フレームワークのルートのハンドラ：`@app.route('/<name>')` の引数、FastAPI の引数を入力元にする（デコレータは今は無視している。`request` という名前の引数だけは入力元にしている）
+  - ルートの引数の残り（Flask・Bottle・Sanic の URL の部分と、FastAPI の引数は入力元にした。`bunkai-py` の `routes.rs`）：Django の `urls.py` が渡す引数、`add_url_rule`、Flask-RESTful などのクラスのビュー。パスが変数のときは見ない。FastAPI の型は、別のファイルの `Enum` と、pydantic のモデルの `int` のフィールドを見分けられない（誤検出になる）
   - 無害化を CWE ごとに分ける（今は、どの無害化でもすべての注入のラベルが消える。`html.escape` を通した値を `os.system` に渡しても報告しない）
   - 値の経路（どの文を通ったか）を結果に付ける（今は入力元・シンク・通った関数の最初の 1 つだけ）
   - `self.x = ...` のようなインスタンス属性、モジュール変数を介した流れ（オブジェクトは入れた値をすべて抱え込む近似）
@@ -290,10 +290,11 @@
   - ソース表示に構文の色分けはない
   - [ ] プロジェクト：役割 `source`（元の場所を参照し、コピーしない）
   - 後に回したもの：フォルダのアップロード（zip）、ソースへのコメントと誤検出の印（行がずれるので、位置の持ち方を先に決める）
-- [ ] 🟡 Python の評価スイート（`samples/vuln_eval_py`、49 ケース）で分かった見逃しと誤検出を直す。今は欠陥 49 件のうち 38 件を検出し、安全な関数 73 個のうち 5 個を誤って報告する。一覧は `crates/bunkai-service/tests/vuln.rs` の `MISSED`・`FALSE_ALARMS`
+- [ ] 🟡 Python の評価スイート（`samples/vuln_eval_py`、51 ケース）で分かった見逃しと誤検出を直す。今は欠陥 51 件のうち 42 件を検出し、安全な関数 77 個のうち 4 個を誤って報告する。一覧は `crates/bunkai-service/tests/vuln.rs` の `MISSED`・`FALSE_ALARMS`
   - 受け手の型が要るもの：`pathlib` の `read_text`、`requests.Session().get`、Jinja2 の `env.from_string`、`ssl` のコンテキストの `check_hostname`・`verify_mode`、`lxml` の `XMLParser(resolve_entities=False)`
-  - 入力元：ルートの引数（Flask・FastAPI）、`BaseHTTPRequestHandler` の `self.path`（どのクラスにもある名前なので、基底クラスを見る必要がある）
-  - 値の検査：許可リストとの比較（`in`）、`commonpath`・`urlparse().hostname` による確認
+  - 入力元：`BaseHTTPRequestHandler` の `self.path`（どのクラスにもある名前なので、基底クラスを見る必要がある）
+  - 値の検査の残り（`if x in ALLOWED`・`re.fullmatch`・`isalnum` などは `checks.rs` が見る）：検査した値から作った別の値（`urlparse(url).hostname in ...`）、`commonpath`・`startswith` による確認、検査をまとめた関数
+  - 申し送り：許可リストかどうかは名前でも判断する（大文字の定数、`allowed_*`・`valid*` など）。利用者の入力を集めたリストがこの名前だと見逃す。Web アプリの実際のコードでの検出率と誤検出は未確認
   - ほかの見逃し：秘密を作る関数の名前が秘密を指さないとき（CWE-338）、Flask のビューが返す HTML（CWE-79）、用途の違う無害化とインスタンス属性（上の項目）
   - 申し送り：辞書のキーは追わない（`d[key] = v` のあとに `for k in d` で取り出した値）。`.get` / `.pop` の最初の引数は、受け手の型を見ずに結果へ流さないので、`session.get(url)` の応答は URL の汚染を引き継がない
   - 申し送り：ケースは採点の前に書き、結果に合わせて選んではいないが、カタログを知ったうえで書いた小さなスイートなので、数字は実際のアプリでの精度を表さない

@@ -17,6 +17,7 @@
 //! source    input
 //! source    flask.request.*
 //! source    param:request                      # a parameter named `request`
+//! source    url:*                              # an origin in `Function::inputs`
 //! source    field:rfile                        # a field named `rfile`, of any object
 //! lookup    .get                               # the first argument only selects the result
 //! sanitizer shlex.quote

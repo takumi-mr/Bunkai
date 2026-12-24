@@ -45,7 +45,9 @@ Python のソースを、`bunkai-flow` の解析 IR に変換するフロント�
 `scan(&lowered)` が、データフロー（カタログを `Policy` にして実行）から検出結果（`bunkai_flow::TaintFinding`）を作り、確信度の高い順に返します。カタログは [catalog/python.txt](catalog/python.txt) です（`python_catalog()`）。
 
 - **入力元**：`input`、`sys.argv`、`os.environ`、`flask.request.*`、ソケットの `.recv`、リクエストハンドラの `self.rfile`、`request` という名前の引数（Django などのビュー）など。
+- **ルートの引数**（[routes.rs](src/routes.rs)）：`@app.route("/<name>")` のような URL の部分（Flask・Bottle・Sanic。`<int:id>` のように文字列にならない変換は除く）と、FastAPI のビューの引数（型が `int`・`UUID`・`Enum` などのもの、`Depends(...)`、`pattern=` 付きは除く。プログラムのどこかで `fastapi` を import しているときだけ）。
 - **無害化**：`int`、`shlex.quote`、`html.escape`、`os.path.basename`、`werkzeug.utils.secure_filename` など。結果にラベルが残りません。
+- **`if` による検査**（[checks.rs](src/checks.rs)）：`if x in ALLOWED`、`if not re.fullmatch(r"[a-z]+", x): abort(400)`、`x.isalnum()`、`x == "a"` などを通ったあとの変数は、安全とみなします。リストは、書き下したもの、大文字の定数、`allowed_*` などの名前のものに限ります。`.*` のように何でも通すパターンは検査とみなしません。
 - **シンクの規則**：コマンド注入（78。`subprocess.*` は `shell=True` のとき）、コード注入（94）、テンプレート注入（1336）、安全でないデシリアライズ（502。`yaml.load` は Loader がない古い版か、`yaml.Loader` などを渡すとき）、SQL 注入（89。クエリ文字列の引数だけ）、パスの結合（22）、SSRF（918）、オープンリダイレクト（601）、XSS（79）。
 - **それだけで問題になる呼び出し（`check`）**：`verify=False`（295）、`app.run(debug=True)`（489）、弱いハッシュと暗号（327）、`tempfile.mktemp`（377）、JWT の検証なし（347）など。
 - **バージョンの条件（`pkg=`）**：`yaml.load`（PyYAML 5.4 より前）、`numpy.load`（1.16.3 より前）、`torch.load`（2.6 より前）、`lxml.etree.fromstring`（5.0 より前）、`jwt.decode(verify=False)`（PyJWT 2.0 より前）などは、危険なバージョンのときだけ報告します。

@@ -48,6 +48,7 @@ pub fn lower(files: &[Source]) -> Lowered {
         };
         l.run(root);
     }
+    crate::routes::drop_unused(&mut unit);
     Lowered {
         unit,
         syntax_errors,
@@ -560,6 +561,14 @@ impl<'u, 't> Lowerer<'u, 't> {
             params,
             Body::Stmts(body),
         );
+        // what the framework passes to a view
+        let inputs: Vec<(VarId, String)> = crate::routes::inputs(node, self.src)
+            .into_iter()
+            .filter_map(|(p, origin)| Some((self.unit.declared(scope, &p)?, origin)))
+            .collect();
+        if let Some(f) = self.unit.functions.last_mut() {
+            f.inputs = inputs;
+        }
     }
 
     fn lower_class(&mut self, node: Node<'t>, parent: ScopeId) {
@@ -654,6 +663,13 @@ impl<'u, 't> Lowerer<'u, 't> {
             "expression_statement" => {
                 for k in kids(n) {
                     self.simple(k);
+                    if k.kind() == "call"
+                        && let Some(f) = field(k, "function")
+                        && let Some(name) = self.dotted(f)
+                        && crate::checks::NO_RETURN.contains(&name.as_str())
+                    {
+                        self.seal(Terminator::Raise(None));
+                    }
                 }
             }
             "return_statement" => {
@@ -872,11 +888,13 @@ impl<'u, 't> Lowerer<'u, 't> {
             otherwise: other,
         });
         self.st.cur = then;
+        self.checked(cond, true);
         if let Some(b) = cons {
             self.block(b);
         }
         self.set_term(Terminator::Goto(join));
         self.st.cur = other;
+        self.checked(cond, false);
         match alts.split_first() {
             Some((a, rest)) if a.kind() == "elif_clause" => {
                 self.if_chain(field(*a, "condition"), field(*a, "consequence"), rest, join);
@@ -888,6 +906,20 @@ impl<'u, 't> Lowerer<'u, 't> {
                 self.set_term(Terminator::Goto(join));
             }
             None => self.set_term(Terminator::Goto(join)),
+        }
+    }
+
+    /// Marks the variables of this function that a condition with this outcome has checked:
+    /// `<checked>` is a sanitizer of the catalog.
+    fn checked(&mut self, cond: Option<Node<'t>>, truth: bool) {
+        let Some(cond) = cond else {
+            return;
+        };
+        for name in crate::checks::checked(cond, truth, self.src) {
+            if let Some(v) = self.unit.declared(self.st.scope, name) {
+                let ok = self.construct("<checked>", vec![Operand::Var(v)], cond);
+                self.assign(v, Rvalue::Use(ok), cond);
+            }
         }
     }
 
@@ -1398,10 +1430,12 @@ impl<'u, 't> Lowerer<'u, 't> {
             otherwise: other,
         });
         self.st.cur = then;
+        self.checked(Some(parts[1]), true);
         let a = self.expr(parts[0]);
         self.assign(result, Rvalue::Use(a), n);
         self.set_term(Terminator::Goto(join));
         self.st.cur = other;
+        self.checked(Some(parts[1]), false);
         let b = self.expr(parts[2]);
         self.assign(result, Rvalue::Use(b), n);
         self.set_term(Terminator::Goto(join));

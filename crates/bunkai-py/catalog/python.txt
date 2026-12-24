@@ -17,6 +17,10 @@ source django.http.request.*
 # a parameter of that name is input only in a program with a web framework
 source param:request pkg=django|djangorestframework|rest-framework|django-ninja|ninja|flask|bottle|fastapi|starlette|aiohttp|sanic|pyramid|tornado|falcon|litestar|quart|webob|werkzeug|cherrypy|azure-functions|azure|functions-framework
 source param:req     pkg=django|djangorestframework|rest-framework|django-ninja|ninja|flask|bottle|fastapi|starlette|aiohttp|sanic|pyramid|tornado|falcon|litestar|quart|webob|werkzeug|cherrypy|azure-functions|azure|functions-framework
+# the parameters of a view that the framework fills: the parts of the URL (Flask, Bottle,
+# Sanic), and what the function declares (FastAPI)
+source url:*
+source fastapi:*
 # sockets and servers
 source .recv
 source .recvfrom
@@ -48,6 +52,8 @@ sanitizer hashlib.*
 sanitizer uuid.UUID
 sanitizer ipaddress.ip_address
 sanitizer ast.literal_eval
+# a variable after an `if` that allows only harmless values (crates/bunkai-py/src/checks.rs)
+sanitizer <checked>
 sanitizer ldap.filter.escape_filter_chars
 sanitizer ldap3.utils.conv.escape_filter_chars
 
@@ -136,7 +142,7 @@ sink shutil.copy*     arg=* cwe=22 rule=path-traversal severity=medium confidenc
 sink shutil.move      arg=* cwe=22 rule=path-traversal severity=medium confidence=0.6
 sink shutil.rmtree    arg=0 cwe=22 rule=path-traversal severity=high confidence=0.7
 sink flask.send_file  arg=0 cwe=22 rule=path-traversal severity=high confidence=0.8
-sink flask.send_from_directory arg=1 cwe=22 rule=path-traversal severity=high confidence=0.8
+# flask.send_from_directory keeps the name below its directory
 # server-side request forgery (CWE-918)
 sink requests.get     arg=0|kw:url cwe=918 rule=ssrf severity=medium confidence=0.7
 sink requests.post    arg=0|kw:url cwe=918 rule=ssrf severity=medium confidence=0.7
