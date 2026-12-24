@@ -1,7 +1,7 @@
 //! WebAssembly core modules use file offsets for code and data addresses.
 
 use super::empty;
-use crate::arch::wasm::{WasmData, WasmFunction, WasmGlobal, WasmImage};
+use crate::arch::wasm::{WasmData, WasmFunction, WasmGlobal, WasmImage, WasmTag};
 use crate::loader::{
     Arch, Binary, Endian, Export, Format, Import, LoadError, Section, Symbol, SymbolKind,
 };
@@ -38,13 +38,18 @@ const FUNC_IMPORT: u64 = 1 << 40;
 const TABLE: u64 = 2 << 40;
 const MEMORY: u64 = 3 << 40;
 const GLOBAL_IMPORT: u64 = 4 << 40;
+const TAG: u64 = 5 << 40;
 
 fn load(path: &str, data: &[u8]) -> wasmparser::Result<Binary> {
-    let features = WasmFeatures::WASM2 - WasmFeatures::SIMD;
+    // Toolchains emit either form of exception handling, and the opcodes do not overlap.
+    let features = (WasmFeatures::WASM2 - WasmFeatures::SIMD)
+        | WasmFeatures::EXCEPTIONS
+        | WasmFeatures::LEGACY_EXCEPTIONS;
     let mut validator = Validator::new_with_features(features);
     let mut binary = empty(path, Format::Wasm, Arch::Wasm, Endian::Little, 32, 0);
     let mut image = WasmImage::default();
     let mut names = HashMap::new();
+    let mut tag_names = HashMap::new();
     let mut exports = Vec::new();
     let mut definitions = Vec::new();
     let mut bodies = Vec::new();
@@ -99,6 +104,14 @@ fn load(path: &str, data: &[u8]) -> wasmparser::Result<Binary> {
                     binary
                         .sections
                         .push(unbacked(format!(".memory.{}", addr - MEMORY), addr));
+                }
+            }
+            Payload::TagSection(reader) => {
+                for tag in reader {
+                    let addr = record_tag(&mut image, tag?.func_type_idx);
+                    binary
+                        .sections
+                        .push(unbacked(format!(".tag.{}", addr - TAG), addr));
                 }
             }
             Payload::GlobalSection(reader) => {
@@ -167,11 +180,14 @@ fn load(path: &str, data: &[u8]) -> wasmparser::Result<Binary> {
             Payload::CustomSection(section) => {
                 if let wasmparser::KnownCustom::Name(reader) = section.as_known() {
                     for subsection in reader {
-                        if let Ok(Name::Function(map)) = subsection {
-                            for naming in map.into_iter().map_while(Result::ok) {
-                                if !naming.name.is_empty() {
-                                    names.entry(naming.index).or_insert(naming.name);
-                                }
+                        let (map, names) = match subsection {
+                            Ok(Name::Function(map)) => (map, &mut names),
+                            Ok(Name::Tag(map)) => (map, &mut tag_names),
+                            _ => continue,
+                        };
+                        for naming in map.into_iter().map_while(Result::ok) {
+                            if !naming.name.is_empty() {
+                                names.entry(naming.index).or_insert(naming.name);
                             }
                         }
                     }
@@ -183,9 +199,24 @@ fn load(path: &str, data: &[u8]) -> wasmparser::Result<Binary> {
 
     let mut export_names = HashMap::new();
     for export in &exports {
-        if export.kind == ExternalKind::Func && !export.name.is_empty() {
-            export_names.entry(export.index).or_insert(export.name);
+        if export.name.is_empty() {
+            continue;
         }
+        match export.kind {
+            ExternalKind::Func => export_names.entry(export.index).or_insert(export.name),
+            ExternalKind::Tag => tag_names.entry(export.index).or_insert(export.name),
+            _ => continue,
+        };
+    }
+    for (index, tag) in image.tags.iter_mut().enumerate() {
+        if let Some(name) = tag_names.get(&(index as u32)) {
+            tag.name = (*name).to_owned();
+        } else if let Some(import) = binary.imports.iter().find(|i| i.slot == tag.addr) {
+            tag.name.clone_from(&import.name);
+        }
+        binary
+            .symbols
+            .push(symbol(tag.name.clone(), tag.addr, 0, SymbolKind::Object));
     }
     let mut readers = Vec::with_capacity(bodies.len());
     let mut allocations = Default::default();
@@ -226,6 +257,7 @@ fn load(path: &str, data: &[u8]) -> wasmparser::Result<Binary> {
             }
             ExternalKind::Memory => MEMORY + index as u64,
             ExternalKind::Global => image.globals[index].addr,
+            ExternalKind::Tag => image.tags[index].addr,
             _ => unreachable!("unsupported export was accepted by the validator"),
         };
         binary.exports.push(Export {
@@ -234,9 +266,11 @@ fn load(path: &str, data: &[u8]) -> wasmparser::Result<Binary> {
             forwarder: None,
         });
     }
+    image.index_data();
     for reader in readers {
-        image.decode_body(reader)?;
+        image.decode_body(reader, &mut binary.handlers)?;
     }
+    binary.handlers.sort_by_key(|h| h.start);
     image.resolve_indirect_calls();
     binary.info.entry = start.map_or(0, |index| image.functions[index as usize].addr);
     binary.info.libraries = binary
@@ -283,8 +317,20 @@ fn record_import(image: &mut WasmImage, ty: TypeRef) -> u64 {
             });
             addr
         }
+        TypeRef::Tag(ty) => record_tag(image, ty.func_type_idx),
         _ => unreachable!("unsupported import was accepted by the validator"),
     }
+}
+
+fn record_tag(image: &mut WasmImage, type_index: u32) -> u64 {
+    let index = image.tags.len();
+    let addr = TAG + index as u64;
+    image.tags.push(WasmTag {
+        addr,
+        type_index,
+        name: format!("tag_{index}"),
+    });
+    addr
 }
 
 fn record_element(

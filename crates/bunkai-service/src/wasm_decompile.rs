@@ -489,6 +489,14 @@ impl Building<'_> {
         use Operator::*;
         let height = self.validator.operand_stack_height();
         let exit = match op {
+            Try { .. }
+            | Catch { .. }
+            | CatchAll
+            | Delegate { .. }
+            | Rethrow { .. }
+            | TryTable { .. }
+            | Throw { .. }
+            | ThrowRef => return Err("exception handling is not supported yet".into()),
             If { .. } => Some(Exit::Branch {
                 cond: self.operand(height - 1)?,
                 then: self.source.index(self.insn.end())?,

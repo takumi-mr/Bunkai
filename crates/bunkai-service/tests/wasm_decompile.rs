@@ -407,3 +407,35 @@ fn does_not_repeat_an_end_that_does_work() {
         assert_eq!(text.matches(&format!("({n})")).count(), 1, "{n}\n{text}");
     }
 }
+
+#[test]
+fn refuses_only_the_functions_that_handle_exceptions() {
+    let source = r#"
+        (module
+          (tag $t)
+          (func $throws throw $t)
+          (func $standard (block $b (try_table (catch_all $b) call $throws)))
+          (func $legacy try call $throws catch_all end)
+          (func $plain (export "plain") (result i32) call $throws i32.const 7))
+    "#;
+    let binary = Binary::load(
+        "test.wasm",
+        wat::parse_str(source).unwrap(),
+        &LoadOptions::default(),
+    )
+    .unwrap();
+    let program = Program::analyze(binary).unwrap();
+    let lang = bunkai_lang::select(&program, None).unwrap();
+    for f in program.functions.values() {
+        let result = render(&program, f, lang, Default::default(), &|_| None, &[]);
+        if f.name == "plain" {
+            assert!(result.unwrap().text.contains("return 7"));
+        } else {
+            let error = result.err().unwrap();
+            assert!(
+                error.contains("exception handling is not supported"),
+                "{error}"
+            );
+        }
+    }
+}

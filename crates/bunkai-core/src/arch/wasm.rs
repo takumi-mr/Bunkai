@@ -1,14 +1,14 @@
 //! WebAssembly decoding and structured branch resolution.
 
 use crate::disasm::{Flow, Insn};
-use crate::loader::{Arch, Binary};
+use crate::loader::{Arch, Binary, Handler};
 use crate::plugin::{ArchPlugin, CodeDecoder, PluginInfo, PluginKind};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 use wasmparser::{
-    FuncToValidate, FuncType, FuncValidator, FuncValidatorAllocations, GlobalType, MemoryType,
-    Operator, OperatorsReader, TableType, ValidatorResources,
+    Catch, FuncToValidate, FuncType, FuncValidator, FuncValidatorAllocations, GlobalType,
+    MemoryType, Operator, OperatorsReader, TableType, ValidatorResources,
 };
 
 #[derive(Debug, Default)]
@@ -18,6 +18,7 @@ pub struct WasmImage {
     pub tables: Vec<TableType>,
     pub memories: Vec<MemoryType>,
     pub globals: Vec<WasmGlobal>,
+    pub tags: Vec<WasmTag>,
     pub data: Vec<WasmData>,
     /// Initial function entries for tables whose contents cannot change.
     pub(crate) static_tables: Vec<Option<BTreeMap<u32, u32>>>,
@@ -26,6 +27,19 @@ pub struct WasmImage {
     indirect_targets: HashMap<(u32, u32), Vec<u64>>,
     branch_tables: BTreeMap<u64, Vec<u64>>,
     insns: BTreeMap<u64, Insn>,
+    /// The known contents of memory 0, sorted by `start`.
+    initialized: Vec<InitializedMemory>,
+}
+
+/// The addresses in memory that a data segment sets.
+#[derive(Debug)]
+struct InitializedMemory {
+    start: u64,
+    end: u64,
+    /// the largest `end` up to this one in the sorted order
+    furthest_end: u64,
+    /// into `WasmImage::data`
+    index: usize,
 }
 
 #[derive(Debug)]
@@ -65,6 +79,14 @@ pub struct WasmGlobal {
     pub ty: GlobalType,
     /// File range of the initializer, if defined by the module.
     pub init: Option<Range<u64>>,
+}
+
+/// The kind of an exception. The parameters of its type are the values it carries.
+#[derive(Debug)]
+pub struct WasmTag {
+    pub addr: u64,
+    pub type_index: u32,
+    pub name: String,
 }
 
 #[derive(Debug)]
@@ -113,20 +135,36 @@ struct Frame {
     loop_body: Option<u64>,
     if_false: Option<u64>,
     end: u64,
+    protected: Option<Protected>,
+}
+
+/// The body of a `try` or `try_table`.
+#[derive(Default)]
+struct Protected {
+    start: u64,
+    /// unknown until the first `catch` or the end
+    end: Option<u64>,
+    /// the tag (`None` catches everything) and where the exception continues
+    catches: Vec<(Option<u32>, Destination)>,
+    /// Nested bodies whose exceptions a `delegate` passes to a frame further out, in order
+    /// and without overlaps.
+    skipped: Vec<Range<u64>>,
 }
 
 enum Destination {
     Label(usize),
     IfFalse(usize),
     End(usize),
+    Addr(u64),
 }
 
 impl Destination {
-    fn addr(self, frames: &[Frame]) -> u64 {
-        match self {
+    fn addr(&self, frames: &[Frame]) -> u64 {
+        match *self {
             Self::Label(i) => frames[i].loop_body.unwrap_or(frames[i].end),
             Self::IfFalse(i) => frames[i].if_false.unwrap_or(frames[i].end),
             Self::End(i) => frames[i].end,
+            Self::Addr(addr) => addr,
         }
     }
 }
@@ -142,6 +180,7 @@ impl WasmImage {
     pub(crate) fn decode_body(
         &mut self,
         mut reader: OperatorsReader<'_>,
+        handlers: &mut Vec<Handler>,
     ) -> wasmparser::Result<()> {
         let mut frames = vec![Frame::default()];
         let mut stack = vec![0];
@@ -182,6 +221,74 @@ impl WasmImage {
                     insn.flow = Flow::Jump;
                     fixups.push((addr, vec![Destination::End(id)]));
                 }
+                Operator::Try { .. } => {
+                    stack.push(frames.len());
+                    frames.push(Frame {
+                        protected: Some(Protected {
+                            start: next,
+                            ..Protected::default()
+                        }),
+                        ..Frame::default()
+                    });
+                }
+                Operator::TryTable { try_table } => {
+                    // The labels count from outside the block that `try_table` opens.
+                    let catches: Vec<_> = try_table
+                        .catches
+                        .iter()
+                        .map(|catch| {
+                            let (tag, depth) = catch_parts(catch);
+                            (tag, label(depth))
+                        })
+                        .collect();
+                    // There is room for one reference; the operands name every tag.
+                    insn.mem_ref = catches
+                        .iter()
+                        .find_map(|(tag, _)| Some(self.tags[(*tag)? as usize].addr));
+                    stack.push(frames.len());
+                    frames.push(Frame {
+                        protected: Some(Protected {
+                            start: next,
+                            catches,
+                            ..Protected::default()
+                        }),
+                        ..Frame::default()
+                    });
+                }
+                Operator::Catch { .. } | Operator::CatchAll => {
+                    let tag = match op {
+                        Operator::Catch { tag_index } => Some(tag_index),
+                        _ => None,
+                    };
+                    insn.mem_ref = tag.map(|tag| self.tags[tag as usize].addr);
+                    let id = *stack.last().unwrap();
+                    let body = frames[id].protected.as_mut().unwrap();
+                    body.end.get_or_insert(addr);
+                    body.catches.push((tag, Destination::Addr(next)));
+                    // Like `else`: reaching it means that the part before it has finished.
+                    insn.flow = Flow::Jump;
+                    fixups.push((addr, vec![Destination::End(id)]));
+                }
+                Operator::Delegate { relative_depth } => {
+                    let id = stack.pop().unwrap();
+                    frames[id].end = addr;
+                    let body = frames[id].protected.as_ref().unwrap().start..addr;
+                    let outer = stack.len() - 1 - relative_depth as usize;
+                    for &between in &stack[outer + 1..] {
+                        if let Some(p) = &mut frames[between].protected
+                            && p.end.is_none()
+                        {
+                            // This one covers the ones nested in it.
+                            p.skipped.retain(|inner| inner.end <= body.start);
+                            p.skipped.push(body.clone());
+                        }
+                    }
+                }
+                Operator::Throw { tag_index } => {
+                    insn.flow = Flow::Halt;
+                    insn.mem_ref = Some(self.tags[tag_index as usize].addr);
+                }
+                Operator::ThrowRef | Operator::Rethrow { .. } => insn.flow = Flow::Halt,
                 Operator::End => {
                     frames[stack.pop().unwrap()].end = addr;
                     if stack.is_empty() {
@@ -239,6 +346,7 @@ impl WasmImage {
             }
             self.insns.insert(addr, insn);
         }
+        self.record_handlers(&frames, handlers);
         for (addr, labels) in fixups {
             let insn = self.insns.get_mut(&addr).unwrap();
             let targets = labels.into_iter().map(|dest| dest.addr(&frames));
@@ -255,6 +363,32 @@ impl WasmImage {
         Ok(())
     }
 
+    /// The ranges nest like the bodies do, so an exception that the inner handlers do not
+    /// catch is also covered by the outer ones.
+    fn record_handlers(&self, frames: &[Frame], handlers: &mut Vec<Handler>) {
+        for frame in frames {
+            let Some(body) = &frame.protected else {
+                continue;
+            };
+            let end = body.end.unwrap_or(frame.end);
+            let mut parts = Vec::new();
+            let mut start = body.start;
+            for skipped in &body.skipped {
+                parts.push(start..skipped.start);
+                start = skipped.end;
+            }
+            parts.push(start..end);
+            for (tag, to) in &body.catches {
+                handlers.extend(parts.iter().filter(|p| !p.is_empty()).map(|p| Handler {
+                    start: p.start,
+                    end: p.end,
+                    target: to.addr(frames),
+                    catch: tag.map(|tag| self.tags[tag as usize].name.clone()),
+                }));
+            }
+        }
+    }
+
     /// The entries of a br_table in operand order, followed by the default.
     pub fn branch_table(&self, addr: u64) -> Option<&[u64]> {
         self.branch_tables.get(&addr).map(Vec::as_slice)
@@ -262,20 +396,44 @@ impl WasmImage {
 
     fn data_reference(&self, value: u32) -> Option<u64> {
         // An immediate in initialized memory may be a pointer passed on the stack.
-        for segment in self
-            .data
+        let value = u64::from(value);
+        let before = self.initialized.partition_point(|s| s.start <= value);
+        self.initialized[..before]
             .iter()
             .rev()
-            .filter(|s| s.memory_index == Some(0) && !s.file_range.is_empty())
-        {
-            // An unknown offset in a later segment could overwrite this address.
-            if let Some(delta) = value.checked_sub(segment.offset?)
-                && u64::from(delta) < segment.file_range.end - segment.file_range.start
-            {
-                return Some(segment.file_range.start + u64::from(delta));
+            .take_while(|s| value < s.furthest_end)
+            .filter(|s| value < s.end)
+            // The last segment in the module overwrites the others.
+            .max_by_key(|s| s.index)
+            .map(|s| self.data[s.index].file_range.start + (value - s.start))
+    }
+
+    /// Prepares the lookup of data references once every segment is known.
+    pub(crate) fn index_data(&mut self) {
+        let mut segments = Vec::new();
+        for (index, data) in self.data.iter().enumerate() {
+            if data.memory_index != Some(0) || data.file_range.is_empty() {
+                continue;
             }
+            let Some(start) = data.offset.map(u64::from) else {
+                // An unknown offset could overwrite any earlier segment.
+                segments.clear();
+                continue;
+            };
+            segments.push(InitializedMemory {
+                start,
+                end: start + (data.file_range.end - data.file_range.start),
+                furthest_end: 0,
+                index,
+            });
         }
-        None
+        segments.sort_by_key(|s| s.start);
+        let mut furthest_end = 0;
+        for s in &mut segments {
+            furthest_end = s.end.max(furthest_end);
+            s.furthest_end = furthest_end;
+        }
+        self.initialized = segments;
     }
 
     pub(crate) fn resolve_indirect_calls(&mut self) {
@@ -322,18 +480,42 @@ fn operator_text(op: &Operator<'_>) -> (String, String) {
                 .collect::<Vec<_>>();
             format!("[{}], default {}", depths.join(", "), targets.default())
         }
-        Operator::Block { blockty } | Operator::Loop { blockty } | Operator::If { blockty } => {
-            match blockty {
-                wasmparser::BlockType::Empty => String::new(),
-                wasmparser::BlockType::Type(ty) => ty.to_string(),
-                wasmparser::BlockType::FuncType(index) => format!("type {index}"),
-            }
+        Operator::Block { blockty }
+        | Operator::Loop { blockty }
+        | Operator::If { blockty }
+        | Operator::Try { blockty } => block_type(blockty),
+        Operator::TryTable { try_table } => {
+            let mut parts = vec![block_type(&try_table.ty)];
+            parts.retain(|ty| !ty.is_empty());
+            parts.extend(try_table.catches.iter().map(|catch| match catch {
+                Catch::One { tag, label } => format!("(catch {tag} {label})"),
+                Catch::OneRef { tag, label } => format!("(catch_ref {tag} {label})"),
+                Catch::All { label } => format!("(catch_all {label})"),
+                Catch::AllRef { label } => format!("(catch_all_ref {label})"),
+            }));
+            parts.join(" ")
         }
         Operator::F32Const { value } => format!("{:?}", f32::from_bits(value.bits())),
         Operator::F64Const { value } => format!("{:?}", f64::from_bits(value.bits())),
         _ => args,
     };
     (name, args)
+}
+
+fn block_type(ty: &wasmparser::BlockType) -> String {
+    match ty {
+        wasmparser::BlockType::Empty => String::new(),
+        wasmparser::BlockType::Type(ty) => ty.to_string(),
+        wasmparser::BlockType::FuncType(index) => format!("type {index}"),
+    }
+}
+
+/// The tag (`None` for every exception) and the depth of the label.
+fn catch_parts(catch: &Catch) -> (Option<u32>, u32) {
+    match *catch {
+        Catch::One { tag, label } | Catch::OneRef { tag, label } => (Some(tag), label),
+        Catch::All { label } | Catch::AllRef { label } => (None, label),
+    }
 }
 
 fn mnemonic(name: &str) -> String {

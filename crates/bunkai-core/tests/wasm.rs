@@ -160,3 +160,224 @@ fn invalid_and_unsupported_modules_report_load_errors() {
         assert!(error.to_string().contains("WebAssembly"), "{error}");
     }
 }
+
+/// The instructions where an exception raised in each block with a call can continue.
+fn handlers_of_calls(p: &Program, name: &str) -> Vec<Vec<String>> {
+    let func = p.functions.values().find(|f| f.name == name).unwrap();
+    let called = |b: &&bunkai_core::BasicBlock| b.insns.iter().any(|i| i.flow == Flow::Call);
+    func.blocks
+        .iter()
+        .filter(called)
+        .map(|b| {
+            let at = |t: &u64| func.insns().find(|i| i.addr == *t).unwrap();
+            b.handlers
+                .iter()
+                .map(|t| format!("{} {}", at(t).mnemonic, at(t).op_str))
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn try_table_leads_to_the_labels_outside_it() {
+    let p = Program::analyze(load(
+        r#"
+        (module
+          (type $payload (func (param i32)))
+          (import "env" "imported" (tag $imported (type $payload)))
+          (tag $own (export "own") (type $payload))
+          (tag $plain)
+          (func $may_throw)
+          (func $test (result i32)
+            (block $all
+              (block $caught (result i32)
+                (try_table (catch $own $caught) (catch_all $all)
+                  call $may_throw
+                  (block nop)
+                  i32.const 7
+                  throw $own)
+                i32.const 1)
+              return)
+            i32.const 2)
+          (func $again (result exnref)
+            (block $ref (result exnref)
+              (try_table (result i32) (catch_all_ref $ref)
+                i32.const 3)
+              unreachable)
+            throw_ref))
+    "#,
+    ))
+    .unwrap();
+    let image = p.bin.wasm.as_ref().unwrap();
+    let names: Vec<_> = image.tags.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["imported", "own", "plain"]);
+    assert_eq!(p.bin.imports[0].slot, image.tags[0].addr);
+    assert_eq!(p.bin.exports[0].addr, image.tags[1].addr);
+
+    let test = p.functions.values().find(|f| f.name == "test").unwrap();
+    let op = |name| test.insns().find(|i| i.mnemonic == name).unwrap();
+    assert_eq!(op("try_table").op_str, "(catch 1 0) (catch_all 1)");
+    assert_eq!(op("throw").flow, Flow::Halt);
+    assert_eq!(p.xrefs_from[&op("throw").addr][0].to, image.tags[1].addr);
+    // the ends of the two blocks that the labels name
+    let caught = p.bin.handlers.iter().find(|h| h.catch.is_some()).unwrap();
+    assert_eq!(caught.catch.as_deref(), Some("own"));
+    assert_eq!(caught.start, op("try_table").end());
+    let throwing = test
+        .blocks
+        .iter()
+        .find(|b| b.insns.last().unwrap().mnemonic == "throw");
+    let throwing = throwing.unwrap();
+    assert!(throwing.succs.is_empty());
+    assert_eq!(throwing.handlers.len(), 2);
+    let after = |addr: u64| test.insns().find(|i| i.addr > addr).unwrap();
+    assert_eq!(after(caught.target).mnemonic, "return");
+    let all = throwing.handlers.iter().max().unwrap();
+    assert_eq!(after(*all).op_str, "2");
+
+    let again = p.functions.values().find(|f| f.name == "again").unwrap();
+    let throw_ref = again.insns().find(|i| i.mnemonic == "throw_ref").unwrap();
+    assert_eq!(throw_ref.flow, Flow::Halt);
+    assert!(again.insns().any(|i| i.op_str == "i32 (catch_all_ref 0)"));
+}
+
+#[test]
+fn legacy_try_leads_to_its_catches() {
+    let p = Program::analyze(load(
+        r#"
+        (module
+          (tag $a (param i32))
+          (tag $b)
+          (func $may_throw)
+          (func $test
+            try
+              call $may_throw
+              i32.const 1
+              drop
+            catch $a
+              drop
+              i64.const 10
+              drop
+            catch $b
+              i64.const 20
+              drop
+            catch_all
+              rethrow 0
+            end
+            i32.const 5
+            drop))
+    "#,
+    ))
+    .unwrap();
+    assert_eq!(
+        handlers_of_calls(&p, "test"),
+        [["drop ", "i64.const 20", "rethrow 0"]]
+    );
+    let caught: Vec<_> = p.bin.handlers.iter().map(|h| h.catch.as_deref()).collect();
+    assert_eq!(caught, [Some("a"), Some("b"), None]);
+    let test = p.functions.values().find(|f| f.name == "test").unwrap();
+    // a part that finishes continues after the whole `try`, not in the next part
+    let end = test.insns().find(|i| i.mnemonic == "end").unwrap().addr;
+    let parts = test.insns().filter(|i| i.mnemonic.starts_with("catch"));
+    let continued: Vec<_> = parts.map(|i| (i.flow, i.target)).collect();
+    assert_eq!(continued, [(Flow::Jump, Some(end)); 3]);
+    let rethrow = test.insns().find(|i| i.mnemonic == "rethrow").unwrap();
+    assert_eq!(rethrow.flow, Flow::Halt);
+    // the bodies of the catches are not protected by this `try`
+    let block = test.blocks.iter().find(|b| b.start == rethrow.addr);
+    assert!(block.unwrap().handlers.is_empty());
+}
+
+#[test]
+fn delegate_skips_the_handlers_between() {
+    let p = Program::analyze(load(
+        r#"
+        (module
+          (func $may_throw)
+          (func $test
+            try
+              call $may_throw
+              try
+                call $may_throw
+                try
+                  call $may_throw
+                  try
+                    call $may_throw
+                  delegate 0
+                  call $may_throw
+                delegate 1
+                call $may_throw
+              catch_all
+                i32.const 2
+                drop
+                try
+                  call $may_throw
+                delegate 0
+              end
+            catch_all
+              i32.const 1
+              drop
+            end
+            try
+              try
+                call $may_throw
+              delegate 1
+            catch_all
+              i32.const 3
+              drop
+            end))
+    "#,
+    ))
+    .unwrap();
+    let outer = vec!["i32.const 1".to_string()];
+    let both = vec!["i32.const 2".to_string(), "i32.const 1".to_string()];
+    assert_eq!(
+        handlers_of_calls(&p, "test"),
+        [
+            outer.clone(),
+            both.clone(),
+            // three calls in a block, delegated past the inner `try`: one of them through
+            // another delegate
+            outer.clone(),
+            both,
+            // already in the inner catch, which its own `try` does not protect
+            outer,
+            // delegated to the caller
+            vec![],
+        ]
+    );
+}
+
+#[test]
+fn a_constant_refers_to_the_last_segment_that_sets_the_address() {
+    let p = Program::analyze(load(
+        r#"
+        (module
+          (import "env" "base" (global $base i32))
+          (memory 1)
+          (data (i32.const 0) "hidden")
+          (data (global.get $base) "somewhere")
+          (data (i32.const 64) "a long first text")
+          (data (i32.const 70) "SECOND")
+          (data (i32.const 72) "x")
+          (func $test
+            i32.const 0 drop
+            i32.const 64 drop
+            i32.const 71 drop
+            i32.const 72 drop
+            i32.const 77 drop
+            i32.const 81 drop))
+    "#,
+    ))
+    .unwrap();
+    let func = p.functions.values().next().unwrap();
+    let read: Vec<_> = func
+        .insns()
+        .filter(|i| i.mnemonic == "i32.const")
+        .map(|i| i.mem_ref.map(|r| p.bin.read(r, 1).unwrap()[0] as char))
+        .collect();
+    assert_eq!(
+        read,
+        [None, Some('a'), Some('E'), Some('x'), Some('t'), None]
+    );
+}

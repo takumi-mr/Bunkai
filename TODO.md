@@ -212,7 +212,7 @@
 
 - [ ] 🟡 Wasm のデコンパイル出力の簡約の続き。基本ブロックの中のスタック一時変数は式にまとめた（`wasm_simplify.rs`）が、ブロックをまたいで使われる一時変数（`if` の合流・ループのバックエッジ）はそのまま。前任ブロックが 1 つで定義も 1 つの値は畳めるが、構造化の前後どちらで行うかの設計が要る。`memory.copy` の第 4 引数が `"0, 0"` の文字列になっている点も直す
 - [ ] 🟡 Wasm の `goto` を減らす。Bunkai 自身のエミュレータ（`app/src/emu/bunkai_emu.wasm`、400 関数）で 161 関数に 1,943 個残っている。大半は、`switch` の複数の `case` が別々の途中の処理を共有している形。`structurize.rs` の `join_of` が合流点を 1 つしか選ばず、共有の多い処理が `case` の中に書かれるため。ネイティブと Java も使う処理なので、直すときは 3 つとも回帰を確認する
-- [ ] 🟡 例外処理の提案（`try_table` / `throw` など）を使うモジュールを読み込む。pyodide の `pyodide.asm.wasm` は `exceptions proposal not enabled` で開けない
+- [ ] 🟡 Wasm の例外処理をデコンパイルする。読み込みと逆アセンブルは対応済み（[ADR-0072](docs/adr/0072-accept-both-forms-of-webassembly-exception-handling.md)）。`try` / `try_table` / `throw` などを使う関数は `exception handling is not supported yet` のエラーになる（pyodide の `pyodide.asm.wasm` では 16,959 関数のうち 476。すべて旧形式の `try` / `catch` / `delegate`）。構造化には Java の `Exit::Region` を使える見込みだが、`delegate` と、`try_table` のように分岐先が `try` の外にある形は確かめていない
 - [ ] 🟢 検討：`reach.rs` を共有する（Wasm の整数型は符号を持たないことと、トラップしうる条件を消さないことを確認する）
 - [ ] 🟢 検討：`bunkai-java` の `cleanup.rs` にある CFG 上のジャンプの短絡や `&&` / `||` への結合を `bunkai-decomp` で共有する
 - [ ] 🟢 実行時に更新されるテーブルの `call_indirect` も解析する。現在はモジュール内で定義され、公開も書き換えもされないテーブルから候補を絞る
