@@ -343,3 +343,67 @@ fn subtracts_instead_of_adding_a_negative_number() {
         assert!(text.contains(part), "missing {part}\n{text}");
     }
 }
+
+/// Every way out of the function goes through the lines that put the stack pointer back.
+#[test]
+fn repeats_the_end_of_the_function_instead_of_jumping_to_it() {
+    let result = decompile(
+        r#"
+        (module
+          (global $sp (mut i32) (i32.const 1024))
+          (memory 1)
+          (func $a (param i32) (result i32) local.get 0)
+          (func $tail (param i32))
+          (func $test (param i32)
+            global.get $sp i32.const -16 i32.add global.set $sp
+            (block $done
+              (block $shared
+                (block $two
+                  (block $one
+                    local.get 0 br_table $one $two $done)
+                  i32.const 1 call $a br_if $shared
+                  i32.const 2 call $a br_if $done
+                  i32.const 3 call $tail
+                  br $shared)
+                i32.const 4 call $a br_if $done
+                i32.const 5 call $a br_if $shared
+                i32.const 6 call $tail
+                br $done)
+              i32.const 7 call $tail)
+            global.get $sp i32.const 16 i32.add global.set $sp))
+    "#,
+        "test",
+    );
+    let text = &result.text;
+    assert!(!text.contains("goto"), "{text}");
+    assert!(text.contains("global_0 = global_0 - 0x10;"), "{text}");
+    // only the end is repeated: not the calls
+    for n in 1..=7 {
+        assert_eq!(text.matches(&format!("({n})")).count(), 1, "{n}\n{text}");
+    }
+}
+
+#[test]
+fn does_not_repeat_an_end_that_does_work() {
+    let result = decompile(
+        r#"
+        (module
+          (func $f (param i32) (result i32) local.get 0)
+          (func $test (param i32) (result i32)
+            (block $done
+              (block $two
+                (block $one
+                  local.get 0 br_table $one $two $done)
+                i32.const 1 call $f br_if $done
+                i32.const 2 call $f drop br $done)
+              i32.const 3 call $f br_if $done
+              i32.const 4 call $f drop)
+            i32.const 5 call $f))
+    "#,
+        "test",
+    );
+    let text = &result.text;
+    for n in 1..=5 {
+        assert_eq!(text.matches(&format!("({n})")).count(), 1, "{n}\n{text}");
+    }
+}

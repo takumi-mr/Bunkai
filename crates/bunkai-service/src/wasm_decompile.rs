@@ -109,8 +109,7 @@ pub(crate) fn decompile(p: &Program, f: &Function) -> Result<ast::Function, Stri
     initializers.retain(|s| s.defines().any(|v| read.contains(v)));
     let used = source.mentioned();
     locals.retain(|name, _| used.contains(name));
-    let mut structurizer = Structurizer::new(Cfg::new(&edges));
-    initializers.extend(tidy(structurizer.run(&mut source, 0)));
+    initializers.extend(structured(source, edges));
     let ret = match signature.results() {
         [] => Ty::Void,
         [ty] => c_type(*ty),
@@ -127,8 +126,102 @@ pub(crate) fn decompile(p: &Program, f: &Function) -> Result<ast::Function, Stri
     })
 }
 
+/// The structured body. Most ways through a function meet in its last lines, which hides where
+/// they met before that. So this is also tried with these lines repeated on every way that leads
+/// there, and the body with fewer jumps is taken.
+fn structured(mut source: Blocks, mut edges: Vec<Vec<usize>>) -> Vec<Stmt> {
+    let build = |source: &mut Blocks, edges: &[Vec<usize>]| {
+        let body = tidy(Structurizer::new(Cfg::new(edges)).run(source, 0));
+        (count(&body, |s| matches!(s, Stmt::Goto(_))), body)
+    };
+    let (jumps, body) = build(&mut source, &edges);
+    if jumps == 0 || !source.repeat_endings(&mut edges) {
+        return body;
+    }
+    let (fewer, repeated) = build(&mut source, &edges);
+    if fewer < jumps { repeated } else { body }
+}
+
+fn count(body: &[Stmt], wanted: fn(&Stmt) -> bool) -> usize {
+    let mut n = 0;
+    for s in body {
+        s.walk(&mut |s| n += usize::from(wanted(s)));
+    }
+    n
+}
+
+/// Statements that a compiler puts at the end of every function (the stack pointer goes back):
+/// short, and without a call or an access to memory. They can be repeated without hiding that
+/// the ways through the function share work.
+fn is_ending(body: &[Stmt], end: &Stmt) -> bool {
+    let simple = |s: &Stmt| {
+        let mut plain = true;
+        s.each_expr_shallow(&mut |e| plain &= !e.has_call());
+        plain
+    };
+    let last = match end {
+        Stmt::Return(_) => simple(end),
+        // `__wasm_unreachable()`
+        Stmt::Expr(_) => true,
+        _ => false,
+    };
+    let own = |s: &&Stmt| !matches!(s, Stmt::Loc(_));
+    last && body.iter().filter(own).count() <= 2
+        && body.iter().filter(own).all(|s| {
+            simple(s)
+                && match s {
+                    Stmt::Assign(..) => true,
+                    // a global variable
+                    Stmt::Store { ptr, .. } => matches!(ptr, Expr::AddrOf(_)),
+                    _ => false,
+                }
+        })
+}
+
+/// Writes the end of the function instead of a jump to it.
+fn repeat_endings(body: &mut Vec<Stmt>) {
+    fn find(body: &mut [Stmt], endings: &mut HashMap<String, Vec<Stmt>>) {
+        for i in 0..body.len() {
+            if let Stmt::Label(label) = &body[i] {
+                let label = label.clone();
+                let rest = &body[i + 1..];
+                if let Some(end) = rest.iter().position(Stmt::is_terminator) {
+                    let kept = |s: &&Stmt| !matches!(s, Stmt::Label(_));
+                    let before: Vec<Stmt> = rest[..end].iter().filter(kept).cloned().collect();
+                    if is_ending(&before, &rest[end]) {
+                        let end = std::iter::once(rest[end].clone());
+                        endings.insert(label, before.into_iter().chain(end).collect());
+                    }
+                }
+            }
+            for nested in body[i].blocks_mut() {
+                find(nested, endings);
+            }
+        }
+    }
+    fn replace(body: &mut Vec<Stmt>, endings: &HashMap<String, Vec<Stmt>>) {
+        for mut s in std::mem::take(body) {
+            for nested in s.blocks_mut() {
+                replace(nested, endings);
+            }
+            match &s {
+                Stmt::Goto(label) if endings.contains_key(label) => {
+                    body.extend(endings[label].iter().cloned());
+                }
+                _ => body.push(s),
+            }
+        }
+    }
+    let mut endings = HashMap::new();
+    find(body, &mut endings);
+    if !endings.is_empty() {
+        replace(body, &endings);
+    }
+}
+
 /// The usual forms of `if` and loops, without the labels that nothing jumps to.
-fn tidy(body: Vec<Stmt>) -> Vec<Stmt> {
+fn tidy(mut body: Vec<Stmt>) -> Vec<Stmt> {
+    repeat_endings(&mut body);
     let mut body = structure::opt(body);
     let mut targets = HashSet::new();
     for s in &body {
@@ -183,6 +276,55 @@ impl Blocks {
 }
 
 impl Blocks {
+    /// Gives every way into a block that only ends the function its own copy of the block.
+    /// Returns whether there was one.
+    fn repeat_endings(&mut self, edges: &mut Vec<Vec<usize>>) -> bool {
+        let mut repeated = false;
+        for ending in 1..self.body.len() {
+            let Exit::End(end) = &self.exits[ending].1 else {
+                continue;
+            };
+            if !is_ending(&self.body[ending], end) {
+                continue;
+            }
+            // the first way in keeps the block
+            let mut first = true;
+            for from in 0..edges.len() {
+                for way in 0..edges[from].len() {
+                    if edges[from][way] != ending || std::mem::take(&mut first) {
+                        continue;
+                    }
+                    let copy = self.body.len();
+                    self.body.push(self.body[ending].clone());
+                    self.exits.push(self.exits[ending].clone());
+                    self.addrs.push(self.addrs[ending]);
+                    self.live.push(self.live[ending]);
+                    edges.push(vec![]);
+                    edges[from][way] = copy;
+                    if let Some(copies) = self.transfers.get(&(from, ending)) {
+                        let copies = copies.clone();
+                        self.transfers.insert((from, copy), copies);
+                    }
+                    match &mut self.exits[from].1 {
+                        Exit::Jump(to) => *to = copy,
+                        Exit::Branch { then, els, .. } => {
+                            // both arms may lead there: the copy is for one of them
+                            *(if *then == ending { then } else { els }) = copy;
+                        }
+                        Exit::Switch { groups, .. } => {
+                            for g in groups.iter_mut().filter(|g| g.0 == ending) {
+                                g.0 = copy;
+                            }
+                        }
+                        _ => {}
+                    }
+                    repeated = true;
+                }
+            }
+        }
+        repeated
+    }
+
     /// Fold the stack temporaries into expressions, then drop the ones nothing uses.
     fn simplify(&mut self) {
         for b in 0..self.body.len() {
@@ -308,7 +450,16 @@ impl Blocks {
 
 impl Source for Blocks {
     fn label(&self, b: usize) -> String {
-        format!("loc_{:x}", self.addrs[b])
+        let label = format!("loc_{:x}", self.addrs[b]);
+        // a copy of another block
+        match self.addrs[..b]
+            .iter()
+            .filter(|a| **a == self.addrs[b])
+            .count()
+        {
+            0 => label,
+            n => format!("{label}_{n}"),
+        }
     }
     fn block(&mut self, b: usize) -> Vec<Stmt> {
         self.body[b].clone()
@@ -543,7 +694,7 @@ impl Building<'_> {
             GlobalSet { global_index } => {
                 stmts.push(Stmt::Store {
                     ty: c_type(self.image.globals[*global_index as usize].ty.content_type),
-                    ptr: Expr::Name(format!("&global_{global_index}")),
+                    ptr: Expr::AddrOf(Box::new(Expr::Name(format!("global_{global_index}")))),
                     val: args.remove(0),
                 });
                 None
