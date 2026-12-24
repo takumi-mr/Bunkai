@@ -210,6 +210,11 @@ pub fn pointee_size(t: &Ty, m: &DataModel) -> Option<u64> {
     }
     match s.trim_start_matches("const ") {
         "char" | "unsigned char" | "signed char" => Some(1),
+        "int8_t" | "uint8_t" => Some(1),
+        "int16_t" | "uint16_t" => Some(2),
+        "int32_t" | "uint32_t" | "float" => Some(4),
+        "int64_t" | "uint64_t" | "double" => Some(8),
+        "long long" | "unsigned long long" => Some(m.long_long as u64 / 8),
         "short" | "unsigned short" => Some(m.short as u64 / 8),
         "int" | "unsigned" | "unsigned int" => Some(m.int as u64 / 8),
         "long" | "unsigned long" => Some(m.long as u64 / 8),

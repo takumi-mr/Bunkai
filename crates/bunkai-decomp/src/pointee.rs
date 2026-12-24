@@ -44,6 +44,12 @@ impl Uses {
             }
             self.through.entry(v.clone()).or_default().push(ty);
         } else {
+            if let Expr::PtrAdd(v, _) = ptr
+                && let Expr::Var(v) = &**v
+                && ty.bits() == 8
+            {
+                self.through.entry(v.clone()).or_default().push(ty);
+            }
             self.expr(ptr);
         }
     }
@@ -187,6 +193,14 @@ pub fn declare(f: &mut Function) {
     }
 }
 
+/// `v + i` read or written as the bytes `v` points to.
+fn byte_at(ptr: &Expr, ty: &Ty, pointee: &HashMap<String, Pointee>) -> Option<Expr> {
+    let Expr::PtrAdd(v, i) = ptr else { return None };
+    let Expr::Var(name) = &**v else { return None };
+    let p = pointee.get(name)?;
+    (p.ty == *ty && ty.bits() == 8 && !p.integer_base).then(|| Expr::Index(v.clone(), i.clone()))
+}
+
 /// The access width must be known in bytes. PtrAdd is always byte-based;
 /// an ordinary addition is byte-based only before an integer becomes a pointer.
 fn access<'a>(ptr: &'a Expr, ty: &Ty) -> Option<(&'a String, i128)> {
@@ -212,7 +226,9 @@ struct Pointee {
 }
 
 fn through(ptr: &Expr, ty: &Ty, pointee: &HashMap<String, Pointee>) -> Option<Expr> {
-    let (v, index) = access(ptr, ty)?;
+    let Some((v, index)) = access(ptr, ty) else {
+        return byte_at(ptr, ty, pointee);
+    };
     let p = pointee.get(v)?;
     if &p.ty != ty || (!p.integer_base && matches!(ptr, Expr::Bin(..))) {
         return None;

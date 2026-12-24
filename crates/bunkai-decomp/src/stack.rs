@@ -22,6 +22,21 @@ use std::collections::{HashMap, HashSet};
 /// Give the pieces of each byte array of `f` that are read and written as one type a
 /// variable of their own.
 pub fn split(f: &mut Function) {
+    let on_frame = addresses(f);
+    let bytes: HashMap<String, bool> = f
+        .params
+        .iter()
+        .chain(&f.locals)
+        .filter(|(v, _)| on_frame.contains_key(v))
+        .filter_map(|(v, t)| match t {
+            Ty::Other(t) if t == "uint8_t *" => Some((v.clone(), false)),
+            Ty::Other(t) if t == "char *" || t == "int8_t *" => Some((v.clone(), true)),
+            _ => None,
+        })
+        .collect();
+    if !bytes.is_empty() {
+        f.body.iter_mut().for_each(|s| through_bytes(s, &bytes));
+    }
     let arrays: Vec<(String, u64)> = f
         .locals
         .iter()
@@ -29,6 +44,137 @@ pub fn split(f: &mut Function) {
         .collect();
     for (array, size) in arrays {
         split_one(f, &array, size);
+    }
+}
+
+/// The variables that may hold an address in an array of the function; `true`: always the same.
+pub(crate) fn addresses(f: &Function) -> HashMap<String, bool> {
+    let mut sets: Vec<(String, Expr)> = vec![];
+    for s in &f.body {
+        s.walk(&mut |x| {
+            if let Stmt::Assign(v, e) = x {
+                sets.push((v.clone(), e.clone()));
+            }
+        });
+    }
+    let mut found: HashMap<String, bool> = f
+        .locals
+        .iter()
+        .filter(|(_, t)| byte_array(t).is_some())
+        .map(|(v, _)| (v.clone(), true))
+        .collect();
+    if found.is_empty() {
+        return found;
+    }
+    /// The variable `e` is an address from, and whether what is added to it is constant.
+    fn from(e: &Expr, found: &HashMap<String, bool>) -> Option<bool> {
+        match e {
+            Expr::Var(v) => found.get(v).copied(),
+            Expr::Cast { e, .. } => from(e, found),
+            Expr::Bin(BinOp::Add | BinOp::Sub, a, b) | Expr::PtrAdd(a, b) => {
+                match (from(a, found), from(b, found)) {
+                    (Some(one), None) => Some(one && matches!(**b, Expr::Int(_))),
+                    (None, None) => None,
+                    _ => Some(false),
+                }
+            }
+            Expr::Bin(_, a, b) | Expr::Cond(_, a, b) => {
+                from(a, found).or(from(b, found)).map(|_| false)
+            }
+            _ => None,
+        }
+    }
+    let arrays = found.clone();
+    loop {
+        let before = found.len();
+        for (v, e) in &sets {
+            if !found.contains_key(v) && from(e, &found).is_some() {
+                found.insert(v.clone(), true);
+            }
+        }
+        if found.len() == before {
+            break;
+        }
+    }
+    // those that are set once, to a place that does not depend on anything
+    let mut count: HashMap<&String, usize> = HashMap::new();
+    sets.iter()
+        .for_each(|(v, _)| *count.entry(v).or_default() += 1);
+    loop {
+        let moving: Vec<String> = sets
+            .iter()
+            .filter(|(v, e)| {
+                found.get(v) == Some(&true)
+                    && !arrays.contains_key(v)
+                    && (from(e, &found) != Some(true) || count[v] > 1)
+            })
+            .map(|(v, _)| v.clone())
+            .collect();
+        if moving.is_empty() {
+            break;
+        }
+        for v in moving {
+            found.insert(v, false);
+        }
+    }
+    for (v, _) in &f.params {
+        found.entry(v.clone()).and_modify(|one| *one = false);
+    }
+    found.retain(|v, _| !arrays.contains_key(v));
+    found
+}
+
+/// Write `v[i]` and `*v` as the reads and writes at an address they are, for the variables of
+/// `bytes` (`true`: read as signed).
+fn through_bytes(s: &mut Stmt, bytes: &HashMap<String, bool>) {
+    let place = |x: &Expr| -> Option<(Expr, bool)> {
+        let (p, i) = match x {
+            Expr::Pointee(p) => (p, None),
+            Expr::Index(p, i) => (p, Some(i)),
+            _ => return None,
+        };
+        let Expr::Var(v) = &**p else { return None };
+        let signed = *bytes.get(v)?;
+        Some(match i {
+            Some(i) => (Expr::PtrAdd(p.clone(), i.clone()), signed),
+            None => ((**p).clone(), signed),
+        })
+    };
+    if let Stmt::Store { ty, ptr, .. } = s
+        && let Expr::AddrOf(x) = ptr
+        && let Some((address, _)) = place(x)
+    {
+        *ptr = address;
+        *ty = Ty::Int(8);
+    }
+    let read = |e: &mut Expr| {
+        e.walk_mut(&mut |x| {
+            if let Some((address, signed)) = place(x) {
+                *x = Expr::Deref {
+                    ty: Ty::Int(8),
+                    signed,
+                    ptr: Box::new(address),
+                };
+            }
+        });
+    };
+    match s {
+        Stmt::Store { ptr, val, .. } => {
+            read(ptr);
+            read(val);
+        }
+        Stmt::Assign(_, e)
+        | Stmt::Results(_, e)
+        | Stmt::Expr(e)
+        | Stmt::If { cond: e, .. }
+        | Stmt::While { cond: e, .. }
+        | Stmt::DoWhile { cond: e, .. }
+        | Stmt::Switch { value: e, .. }
+        | Stmt::Return(Some(e)) => read(e),
+        _ => {}
+    }
+    for b in s.blocks_mut() {
+        b.iter_mut().for_each(|s| through_bytes(s, bytes));
     }
 }
 

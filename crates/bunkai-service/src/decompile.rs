@@ -3,7 +3,7 @@
 use crate::profile::{self, Stage};
 use bunkai_core::{Arch, Format, Function, Program};
 use bunkai_decomp::{
-    DataModel, Layouts, Options, TypeStyle, ast, ir, legalize, proto, sret, structs, unit,
+    DataModel, Layouts, Options, TypeStyle, ast, ir, legalize, pointers, proto, sret, structs, unit,
 };
 use bunkai_lang::Lang;
 use rayon::prelude::*;
@@ -36,17 +36,24 @@ struct Analysis {
     background: AtomicBool,
     /// see [`call_targets`]
     targets: OnceLock<HashMap<String, Option<u64>>>,
+    /// see [`Analysis::global`]
+    globals: OnceLock<HashMap<String, u32>>,
     /// string literals by global name and by address, see [`options`]
     strings: OnceLock<Literals>,
     /// see [`demangled`]
     names: OnceLock<Arc<HashMap<String, String>>>,
 }
 
+/// The pointer types of the result and of the parameters of a function.
+type Pointers = (Option<ast::Ty>, Vec<Option<ast::Ty>>);
+
 /// What is learnt by decompiling every function of a program.
 struct Whole {
     structs: Arc<structs::Table>,
     /// result and parameters of each function, before structures
     signatures: HashMap<u64, (ast::Ty, Vec<(String, ast::Ty)>)>,
+    /// the pointers among them, see [`pointers::signature`]
+    pointers: HashMap<u64, Pointers>,
     /// functions that look as if they returned nothing, but whose result is used
     valued: HashSet<u64>,
     /// each function as [`plain`] makes it, which is what the signatures were taken from
@@ -68,6 +75,7 @@ fn analysis(p: &Program, lang: &dyn Lang) -> Arc<Analysis> {
             whole: Mutex::new(Phase::Idle),
             background: AtomicBool::new(false),
             targets: OnceLock::new(),
+            globals: OnceLock::new(),
             strings: OnceLock::new(),
             names: OnceLock::new(),
         })
@@ -265,15 +273,50 @@ fn structure(
             is_function: &|name| {
                 targets.contains_key(name) || proto::lookup(name, &model).is_some()
             },
+            global: &|name| analysis.global(p, lang, name),
             model,
         };
         profile::time(Stage::Legalize, || {
-            for d in &mut fs {
+            for (i, d) in fs.iter_mut().enumerate() {
+                let own = match &whole {
+                    // as the callers see it
+                    Some(w) if i == 0 => w.pointers.get(&f.addr).cloned().unwrap_or_default(),
+                    _ => own_pointers(p, d, lang, &analysis, &model),
+                };
+                pointers::declare(d, &own, &env);
                 legalize::legalize(d, &env);
             }
         });
     }
     Ok((fs, table))
+}
+
+/// The pointers in the signature of `d` as its own code tells them.
+fn own_pointers(
+    p: &Program,
+    d: &ast::Function,
+    lang: &dyn Lang,
+    analysis: &Analysis,
+    model: &DataModel,
+) -> Pointers {
+    let targets = analysis.targets.get_or_init(|| call_targets(p, lang));
+    pointers::signature(
+        d,
+        &legalize::Env {
+            // what the other functions of the program take is not decided yet
+            signature: &|name| {
+                let own = targets.get(name).copied().flatten();
+                let own = own.and_then(|a| p.functions.get(&a));
+                match own.is_some_and(|f| f.thunk_of.is_none()) {
+                    true => None,
+                    false => proto::lookup(name, model),
+                }
+            },
+            is_function: &|name| targets.contains_key(name) || proto::lookup(name, model).is_some(),
+            global: &|name| analysis.global(p, lang, name),
+            model: *model,
+        },
+    )
 }
 
 /// The aggregates that `d` and the functions it calls return through a hidden argument.
@@ -300,16 +343,20 @@ fn signature(
     let own = whole.and_then(|w| {
         let addr = targets.get(name).copied().flatten()?;
         let (ret, params) = w.signatures.get(&addr)?;
+        let pointers = w.pointers.get(&addr);
         Some(proto::Proto {
             ret: w
                 .structs
                 .result_of(addr, ret, edits, model)
+                .or_else(|| pointers?.0.clone())
                 .unwrap_or_else(|| ret.clone()),
             params: params
                 .iter()
-                .map(|(n, t)| {
+                .enumerate()
+                .map(|(i, (n, t))| {
                     w.structs
                         .type_of(addr, n, edits, model)
+                        .or_else(|| pointers?.1.get(i)?.clone())
                         .unwrap_or_else(|| t.clone())
                 })
                 .collect(),
@@ -353,6 +400,7 @@ pub fn standalone(
         functions,
         &|name| signature(whole.as_deref(), targets, edits, &model, name),
         &|name| targets.contains_key(name) || proto::lookup(name, &model).is_some(),
+        &|name| analysis.global(p, lang, name),
         &model,
         style,
     ))
@@ -417,6 +465,7 @@ struct Build {
     keep: bool,
     pointer: u32,
     signatures: HashMap<u64, (ast::Ty, Vec<(String, ast::Ty)>)>,
+    pointers: HashMap<u64, Pointers>,
     facts: Vec<(u64, structs::Facts)>,
     used: HashSet<String>,
     plain: HashMap<u64, Vec<ast::Function>>,
@@ -487,6 +536,28 @@ pub fn advance(p: &Program, lang: &dyn Lang) -> Advance {
 }
 
 impl Analysis {
+    /// The type of the global variable a program prints as `name`, if it has a known width.
+    fn global(&self, p: &Program, lang: &dyn Lang, name: &str) -> Option<ast::Ty> {
+        let widths = self.globals.get_or_init(|| {
+            if !lang.typed_globals() {
+                return HashMap::new();
+            }
+            bunkai_llvm::globals::widths(p)
+                .iter()
+                .map(|(a, &bits)| {
+                    let name = match p.labels.get(a) {
+                        Some(l) => ast::global_name(&bunkai_llvm::ident(l)),
+                        None => format!("g_{a:x}"),
+                    };
+                    (name, bits)
+                })
+                .collect()
+        });
+        widths
+            .get(&ast::global_name(name))
+            .map(|&b| ast::Ty::Int(b))
+    }
+
     /// One step of the work: the first sets it up, and each next decompiles a chunk of
     /// functions on all cores.
     fn advance(&self, p: &Program, lang: &dyn Lang, background: bool) -> Advance {
@@ -511,6 +582,7 @@ impl Analysis {
                 keep,
                 pointer: model_for(p).pointer,
                 signatures: HashMap::new(),
+                pointers: HashMap::new(),
                 facts: vec![],
                 used: HashSet::new(),
                 plain: HashMap::new(),
@@ -545,26 +617,35 @@ impl Analysis {
                         .and_then(Result::ok)
                 })
                 .collect();
-            let done: Vec<Option<Vec<ast::Function>>> = in_work_pool(|| {
+            let model = model_for(p);
+            let done: Vec<Option<(Vec<ast::Function>, Pointers)>> = in_work_pool(|| {
                 jobs.into_par_iter()
                     .map(|job| {
                         let (module, o) = job?;
-                        catch_unwind(AssertUnwindSafe(|| decompile_module(p, lang, &module, &o)))
-                            .ok()
+                        catch_unwind(AssertUnwindSafe(|| {
+                            let fs = decompile_module(p, lang, &module, &o);
+                            // only C is written with these types
+                            let own = fs
+                                .first()
+                                .filter(|_| lang.id() == "c")
+                                .map(|d| own_pointers(p, d, lang, self, &model));
+                            (fs, own.unwrap_or_default())
+                        }))
+                        .ok()
                     })
                     .collect()
             });
             for (f, fs) in chunk.iter().zip(done) {
-                let Some(d) = fs.as_ref().and_then(|fs| fs.first()) else {
-                    continue;
-                };
+                let Some((fs, own)) = fs else { continue };
+                let Some(d) = fs.first() else { continue };
+                if own.0.is_some() || own.1.iter().any(Option::is_some) {
+                    b.pointers.insert(f.addr, own);
+                }
                 b.signatures
                     .insert(f.addr, (d.ret.clone(), d.params.clone()));
                 b.facts.push((f.addr, structs::facts(d, b.pointer)));
                 used_results(d, &mut b.used);
-                if b.keep
-                    && let Some(fs) = fs
-                {
+                if b.keep {
                     b.plain.insert(f.addr, fs);
                 }
             }
@@ -582,6 +663,7 @@ impl Analysis {
         let Build {
             pointer,
             mut signatures,
+            pointers,
             facts,
             used,
             plain,
@@ -609,6 +691,7 @@ impl Analysis {
                 )
             })),
             signatures,
+            pointers,
             valued,
             plain,
         })));

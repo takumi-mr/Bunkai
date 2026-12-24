@@ -9,6 +9,9 @@ use std::fmt::Write;
 
 /// Names the library headers would define, as far as the prototypes use them.
 const TYPEDEFS: &[(&str, &str)] = &[
+    // without `math.h`, whose functions the program may define or declare otherwise
+    ("NAN", "#define NAN __builtin_nanf(\"\")"),
+    ("INFINITY", "#define INFINITY __builtin_inff()"),
     ("ssize_t", "typedef intptr_t ssize_t;"),
     ("off_t", "typedef int64_t off_t;"),
     ("time_t", "typedef int64_t time_t;"),
@@ -43,10 +46,18 @@ fn intrinsic(name: &str) -> Option<String> {
         // what the kernel returns: an error as `-errno`, where `syscall` returns -1
         return Some(
             [
-                "#include <errno.h>",
                 "#include <sys/syscall.h>",
+                // under names of their own: the program may define `syscall` itself
+                "#ifdef __linux__",
+                "extern long unit_syscall(long, ...) __asm__(\"syscall\");",
+                "extern int *unit_errno(void) __asm__(\"__errno_location\");",
+                "#else",
+                "#include <errno.h>",
                 "#include <unistd.h>",
-                "static inline long raw_syscall7(long n, long a, long b, long c, long d, long e, long f, ...) { long r = syscall(n, a, b, c, d, e, f); return r == -1 ? -errno : r; }",
+                "#define unit_syscall syscall",
+                "#define unit_errno() (&errno)",
+                "#endif",
+                "static inline long raw_syscall7(long n, long a, long b, long c, long d, long e, long f, ...) { long r = unit_syscall(n, a, b, c, d, e, f); return r == -1 ? -*unit_errno() : r; }",
                 "#define raw_syscall(...) raw_syscall7(__VA_ARGS__, 0, 0, 0, 0, 0, 0)",
             ]
             .join("\n"),
@@ -161,7 +172,8 @@ fn mentions(text: &str, word: &str) -> bool {
 }
 
 /// The C file of `functions`, with the structures they use. `signature` gives the
-/// types of functions that are named but not among them.
+/// types of functions that are named but not among them, and `global` those of the global
+/// variables that are only named.
 ///
 /// The file compiles; it links only as far as the code does not read data of the
 /// binary or reach what could not be lifted (`__bunkai_unlifted`, an unresolved
@@ -170,6 +182,7 @@ pub fn emit(
     mut functions: Vec<Function>,
     signature: &dyn Fn(&str) -> Option<Proto>,
     is_function: &dyn Fn(&str) -> bool,
+    global: &dyn Fn(&str) -> Option<Ty>,
     model: &DataModel,
     style: TypeStyle,
 ) -> String {
@@ -293,7 +306,8 @@ pub fn emit(
             .filter(|n| !defined.contains(*n) && !external.contains(*n) && !called.contains(*n))
             .filter(|n| !typed.contains_key(*n))
         {
-            let _ = writeln!(body, "extern char {name};");
+            let ty = global(name).unwrap_or_else(|| Ty::Other("char".into()));
+            let _ = writeln!(body, "extern {} {name};", ty.c(ty.bits() > 8));
         }
         // as `Stmt::Store` writes them: signed, a byte unsigned
         for (name, ty) in &typed {
