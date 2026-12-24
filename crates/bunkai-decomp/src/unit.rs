@@ -87,12 +87,29 @@ fn intrinsic(name: &str) -> Option<String> {
         "umax" => two(&u, "return a > b ? a : b;"),
         "uadd_sat" => two(&u, &format!("{u} r = a + b; return r < a ? ({u})-1 : r;")),
         "usub_sat" => two(&u, "return a > b ? a - b : 0;"),
+        "sadd_sat" | "ssub_sat" => {
+            let (f, up) = if op == "sadd_sat" {
+                ("add", "b > 0")
+            } else {
+                ("sub", "b < 0")
+            };
+            let max = format!("({s})(({u})-1 >> 1)");
+            two(
+                &s,
+                &format!(
+                    "{s} r; return __builtin_{f}_overflow(a, b, &r) ? ({up} ? {max} : -{max} - 1) : r;"
+                ),
+            )
+        }
         "abs" => one(format!("return ({s})a < 0 ? ({u})(0 - a) : a;")),
         "ctpop" => one("return __builtin_popcountll(a);".to_string()),
         "ctlz" => one(format!(
             "return a ? __builtin_clzll(a) - (64 - {bits}) : {bits};"
         )),
         "cttz" => one(format!("return a ? __builtin_ctzll(a) : {bits};")),
+        "bitreverse" => one(format!(
+            "{u} r = 0; for (unsigned i = 0; i < {bits}; i++) r = r << 1 | (a >> i & 1); return r;"
+        )),
         "fshl" => format!(
             "static inline {u} {name}({u} a, {u} b, {u} n) {{ n &= {low}; return n ? ({u})(a << n | b >> ({bits} - n)) : a; }}"
         ),

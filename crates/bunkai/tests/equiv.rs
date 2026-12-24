@@ -79,6 +79,18 @@ const CASES: &[(&str, &str)] = &[
         r#"int a = (int)rnd(); CHECK(name, classify(a), (int)D(classify)(a));"#,
     ),
     (
+        "body_step",
+        r#"struct body x = { (int)rnd(), (float)fp_input(it), fp_input(it + 1), fp_input(it + 2), (float)fp_input(it + 3), (float)fp_input(it + 4) }, y = x, ox, oy; memset(&ox, 0, sizeof ox); memset(&oy, 0, sizeof oy); int n = (int)(rnd() & 63); CHECK(name, body_step(&x, &ox, n), D(body_step)(&y, &oy, (long)n)); CHECK(name, memcmp(&x, &y, sizeof x), 0); CHECK(name, memcmp(&ox, &oy, sizeof ox), 0);"#,
+    ),
+    (
+        "big_frame",
+        r#"int n = rnd() & 31; for (int k = 0; k < n; k++) s1[k] = "abcdefghiou xyz"[rnd() & 14]; s1[n] = 0; long a = rnd(); CHECK(name, big_frame(s1, a), D(big_frame)(s1, a));"#,
+    ),
+    (
+        "message",
+        r#"long a = rnd(); CHECK(name, strcmp(message(a), (const char *)D(message)(a)), 0);"#,
+    ),
+    (
         "length",
         r#"int n = rnd() & 31; for (int k = 0; k < n; k++) s1[k] = "abcdefghiou xyz"[rnd() & 14]; s1[n] = 0; memcpy(s2, s1, 64);CHECK(name, length(s1), D(length)(s2));"#,
     ),
@@ -305,6 +317,16 @@ const X86_CASES: &[(&str, &str)] = &[
     ),
 ];
 
+/// Packed operations of AArch64, which the other CPUs compute with loops.
+const NEON_CASES: &[(&str, &str)] = &[
+    ("neon_int", "NEON_INPUT(0); NEON_CALL"),
+    ("neon_shuffle", "NEON_INPUT(0); NEON_CALL"),
+    ("neon_shift", "NEON_INPUT(0); NEON_CALL"),
+    ("neon_wide", "NEON_INPUT(0); NEON_CALL"),
+    ("neon_float", "NEON_INPUT(1); NEON_CALL"),
+    ("neon_memory", "NEON_INPUT(0); NEON_CALL"),
+];
+
 const VEC: &str = r#"VEC_INPUT; VEC_CALL"#;
 
 /// Functions with `double` / `float` parameters and results. The recompiled function takes the
@@ -479,6 +501,7 @@ fn recompiled_functions_behave_like_the_originals() {
             .chain(REQUIRED_CASES)
             .chain(floats)
             .chain(x86)
+            .chain(NEON_CASES)
             .collect();
         // decompile and rebuild one function; false: something in it is not lifted
         let rebuild = |name: &str| -> bool {
@@ -492,6 +515,7 @@ fn recompiled_functions_behave_like_the_originals() {
                         .iter()
                         .chain(floats)
                         .chain(x86)
+                        .chain(NEON_CASES)
                         .any(|(case, _)| *case == name),
                     "{cpu} {flags:?}: {name} must be fully lifted\n{c}"
                 );
@@ -503,6 +527,8 @@ fn recompiled_functions_behave_like_the_originals() {
                     "-std=gnu11",
                     "-O1",
                     "-ffp-contract=off",
+                    // machine code copies a value as whatever type is handy
+                    "-fno-strict-aliasing",
                     "-w",
                     char_flag,
                     "-c",
@@ -522,6 +548,7 @@ fn recompiled_functions_behave_like_the_originals() {
             tests.push_str(&format!(
                 "extern long d_{name}();\n{{ const char *name = \"{name}\"; TEST(\"{name}\", {}); }}\n",
                 body.replace("VEC_CALL", &format!("{name}(v1, in); D({name})(v2, in); CHECK(name, memcmp(v1, v2, sizeof v1), 0);"))
+                    .replace("NEON_CALL", &format!("{name}(p1, bytes); D({name})(p2, bytes); for (int k = 0; k < 25; k++) SAME16(name, k);"))
             ));
         }
         assert!(

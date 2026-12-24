@@ -12,7 +12,14 @@ use std::fmt::Write;
 
 const NZCV: [&str; 4] = ["nf", "zf", "cf", "vf"];
 const MAX_FRAME_OFFSET: i64 = 1024 * 1024;
-type StackOffsets = [Option<i64>; 32];
+type StackOffsets = [Option<Place>; 32];
+/// What is known of a register while the stack pointer is followed.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    /// an offset from the stack pointer on entry
+    Stack(i64),
+    Constant(i64),
+}
 /// Registers holding a known address within a block: what `adrp` / `auipc` set, plus an offset.
 type Known = HashMap<u8, i128>;
 
@@ -117,10 +124,25 @@ fn fp_ty(bits: u32) -> &'static str {
     }
 }
 
-fn stack_offset(stack: &StackOffsets, value: Value) -> Option<i64> {
+fn place(stack: &StackOffsets, value: Value) -> Option<Place> {
     match value {
         Value::Reg(r) => stack.get(usize::from(r.id)).copied().flatten(),
+        Value::Imm(n) => n.try_into().ok().map(Place::Constant),
         _ => None,
+    }
+}
+
+fn stack_offset(stack: &StackOffsets, value: Value) -> Option<i64> {
+    match place(stack, value)? {
+        Place::Stack(off) => Some(off),
+        Place::Constant(_) => None,
+    }
+}
+
+fn sp_offset(stack: &StackOffsets, regs: Registers) -> Option<i64> {
+    match stack[usize::from(regs.sp)]? {
+        Place::Stack(off) => Some(off),
+        Place::Constant(_) => None,
     }
 }
 
@@ -133,27 +155,31 @@ fn displaced(stack: &StackOffsets, address: Address) -> Option<i64> {
 }
 
 fn track(stack: &mut StackOffsets, effect: Effect, regs: Registers) {
-    let (dst, off) = match effect {
+    let (dst, place) = match effect {
         Effect::Move(dst, v) if dst.bits == regs.bits && dst.id < regs.vec_base => {
-            (dst, stack_offset(stack, v))
+            (dst, place(stack, v))
         }
         Effect::Binary {
             dst: Some(dst),
-            op: op @ (Binary::Add | Binary::Sub),
+            op,
             bits,
             a,
-            b: Value::Imm(n),
+            b,
             ..
         } if bits == regs.bits && dst.id < regs.vec_base => {
-            let off = stack_offset(stack, a).and_then(|off| {
-                let n: i64 = n.try_into().ok()?;
-                if matches!(op, Binary::Add) {
-                    off.checked_add(n)
-                } else {
-                    off.checked_sub(n)
+            use Place::{Constant, Stack};
+            // a frame too large for one instruction: `lui t0, -1; add sp, sp, t0`
+            let sum = match (op, place(stack, a), place(stack, b)) {
+                (Binary::Add, Some(Stack(x)), Some(Constant(n)))
+                | (Binary::Add, Some(Constant(n)), Some(Stack(x))) => x.checked_add(n).map(Stack),
+                (Binary::Sub, Some(Stack(x)), Some(Constant(n))) => x.checked_sub(n).map(Stack),
+                (Binary::Add, Some(Constant(x)), Some(Constant(n))) => {
+                    x.checked_add(n).map(Constant)
                 }
-            });
-            (dst, off)
+                (Binary::Or, Some(Constant(x)), Some(Constant(n))) => Some(Constant(x | n)),
+                _ => None,
+            };
+            (dst, sum)
         }
         Effect::Move(dst, _)
         | Effect::Extend(dst, ..)
@@ -194,7 +220,7 @@ fn track(stack: &mut StackOffsets, effect: Effect, regs: Registers) {
     if dst.id != regs.zero
         && let Some(slot) = stack.get_mut(usize::from(dst.id))
     {
-        *slot = off;
+        *slot = place;
     }
 }
 
@@ -239,7 +265,7 @@ fn stack_entries(
         .map(|(k, b)| (b.start, k))
         .collect();
     let mut initial = [None; 32];
-    initial[usize::from(regs.sp)] = Some(0);
+    initial[usize::from(regs.sp)] = Some(Place::Stack(0));
     let mut entries = HashMap::from([(first, initial)]);
     let mut pending = VecDeque::from([first]);
     while let Some(addr) = pending.pop_front() {
@@ -470,6 +496,12 @@ fn frame_bounds(
                     high = high.max(off + i64::from(bits / 8));
                 }
                 track(&mut stack, effect, regs);
+            }
+            // what the function reserves, also where only a callee writes
+            if let Some(off) = sp_offset(&stack, regs)
+                && (-MAX_FRAME_OFFSET..0).contains(&off)
+            {
+                low = low.min(off);
             }
             if matches!(i.flow, Flow::Call | Flow::IndirectCall) {
                 track_call(&mut stack, abi);
@@ -1230,7 +1262,8 @@ impl Lifter<'_> {
             Effect::Select(dst, cond, a, b) => {
                 let bits = dst.bits;
                 let c = self.int_condition(cond, regs);
-                if dst.id >= regs.vec_base {
+                let constant = matches!((a, b), (Value::Imm(_), Value::Imm(_)));
+                if dst.id >= regs.vec_base && !constant {
                     let ft = fp_ty(bits);
                     let fa = self.fp_value(a, bits, regs);
                     let fb = self.fp_value(b, bits, regs);
@@ -1793,21 +1826,21 @@ impl Lifter<'_> {
                 true
             }
             Flow::Jump if let Some(target) = i.target => {
-                self.st.rsp = stack[usize::from(regs.sp)];
+                self.st.rsp = sp_offset(stack, regs);
                 let to = self.edge(target);
                 self.emit(format!("br label {to}"));
                 true
             }
             Flow::CondJump if let (Some(target), Some(cond)) = (i.target, sem.condition) => {
                 let cond = self.int_condition(cond, regs);
-                self.st.rsp = stack[usize::from(regs.sp)];
+                self.st.rsp = sp_offset(stack, regs);
                 let yes = self.edge(target);
                 let no = fall.map_or_else(|| self.dead_block(i.end()), Self::label);
                 self.emit(format!("br i1 {cond}, label {yes}, label {no}"));
                 true
             }
             Flow::Call | Flow::IndirectCall => {
-                self.st.rsp = stack[usize::from(regs.sp)];
+                self.st.rsp = sp_offset(stack, regs);
                 let target = i.target.filter(|_| i.flow == Flow::Call);
                 let callee = if let Some(target) = target {
                     self.func_ref(target)
@@ -1835,7 +1868,7 @@ impl Lifter<'_> {
                     (self.f.jump_tables.get(&i.addr), self.table_index.take()) =>
             {
                 // a `switch`: the destinations by index, anything else cannot happen
-                self.st.rsp = stack[usize::from(regs.sp)];
+                self.st.rsp = sp_offset(stack, regs);
                 let dead = self.dead_block(i.addr);
                 let cases: Vec<String> = t
                     .entries

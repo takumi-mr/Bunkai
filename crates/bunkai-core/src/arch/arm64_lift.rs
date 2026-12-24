@@ -4,6 +4,9 @@ use crate::lift::{
     Registers, Semantics, Touches, Unary, Value,
 };
 
+#[path = "arm64_neon.rs"]
+mod neon;
+
 pub(super) const REGISTERS: Registers = Registers {
     bits: 64,
     names: &[
@@ -12,7 +15,7 @@ pub(super) const REGISTERS: Registers = Registers {
         "x27", "x28", "x29", "x30", "sp", "xzr", "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7",
         "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20",
         "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "scratch0",
-        "scratch1", "scratch2",
+        "scratch1", "scratch2", "scratch3", "scratch4",
     ],
     sp: 31,
     zero: 32,
@@ -345,15 +348,9 @@ fn parse_bracket_addr(addr: &str, pair: bool) -> Option<(Address, Vec<Effect>, O
             Address::Indexed(base, index, scale)
         }
         (post_str, Some(0)) if parts.len() == 1 => {
-            let n = hex_or_dec(post_str.strip_prefix(',')?.trim())?;
-            post = Some(bin(
-                Some(base),
-                Binary::Add,
-                64,
-                Value::Reg(base),
-                Value::Imm(n),
-                false,
-            ));
+            // (`st1 {v0.16b}, [x0], x2`)
+            let n = value(post_str.strip_prefix(',')?.trim())?;
+            post = Some(bin(Some(base), Binary::Add, 64, Value::Reg(base), n, false));
             Address::Base(base, 0)
         }
         _ => return None,
@@ -537,6 +534,10 @@ pub(super) fn lower(i: &Insn) -> Option<Semantics> {
     let num = |k: usize| hex_or_dec(ops.get(k)?);
     let v = |k: usize| value(ops.get(k)?);
     let mut sem = Semantics::effects(Vec::new());
+    if let Some(effects) = neon::lower(m, &i.op_str) {
+        sem.effects = effects;
+        return Some(sem);
+    }
     let effect = match m {
         "nop" | "bti" | "b" | "bl" | "ret" | "retaa" | "retab" | "brk" | "udf" | "clrex"
         | "hint" | "yield" | "wfe" | "wfi" | "sev" | "sevl" | "csdb" | "sb" | "ssbb" | "pssbb"
@@ -1295,12 +1296,8 @@ pub(super) fn lower(i: &Insn) -> Option<Semantics> {
             } else {
                 v(1)?
             };
-            Effect::SimdDup {
-                dst,
-                lane_bits,
-                lanes,
-                src,
-            }
+            neon::repeat(&mut sem.effects, dst, (lane_bits, lanes), src);
+            return Some(sem);
         }
         // bits of `n` where a mask is set, and those of `m` where it is not
         "bsl" | "bit" | "bif" => {
@@ -1360,24 +1357,6 @@ pub(super) fn lower(i: &Insn) -> Option<Semantics> {
                 src,
                 widen_bits: dst.bits,
             }
-        }
-        "ld1" | "st1" => {
-            let clean = i.op_str.replace(['{', '}'], "");
-            let (left, addr_part) = clean.split_once('[')?;
-            let vec_op = left.trim_end().trim_end_matches(',').trim();
-            if vec_op.contains(',') {
-                return None;
-            }
-            let (vr, _, _) = vec_reg(vec_op)?;
-            let (addr, pre, post) = parse_bracket_addr(addr_part, false)?;
-            sem.effects.extend(pre);
-            sem.effects.push(if m == "ld1" {
-                Effect::Load(vr, addr, vr.bits, false)
-            } else {
-                Effect::Store(Value::Reg(vr), addr, vr.bits)
-            });
-            sem.effects.extend(post);
-            return Some(sem);
         }
         // ---- Loads & Stores (integer + scalar FP/SIMD)
         "ldr" | "ldur" | "str" | "stur" | "ldp" | "stp" | "ldrb" | "ldurb" | "strb" | "sturb"

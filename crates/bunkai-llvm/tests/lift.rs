@@ -1066,12 +1066,40 @@ fn aarch64_lifts_floating_point_and_neon() {
     assert!(l.ir.contains("fadd double"), "{}", l.ir);
     assert!(l.ir.contains("call double @llvm.fma.double"), "{}", l.ir);
     assert!(l.ir.contains("fcmp ogt double"), "{}", l.ir);
-    assert!(l.ir.contains("@llvm.ctpop.i8"), "{}", l.ir);
-    assert!(l.ir.contains("add i8"), "{}", l.ir);
+    assert!(l.ir.contains("@vcnt_u8(i64"), "{}", l.ir);
+    assert!(l.ir.contains("@vaddv_u8(i64"), "{}", l.ir);
     if llvm() {
         let opt = bunkai_llvm::optimize(&l.ir).unwrap();
         assert!(!opt.contains("alloca"), "{opt}");
     }
+}
+
+#[test]
+fn aarch64_lifts_packed_neon_to_calls() {
+    // the end of `strlen`: which of 16 bytes are zero, four bits each
+    let code = words_le(&[
+        0x6e21_8c00, // cmeq v0.16b, v0.16b, v1.16b
+        0x0f0c_8400, // shrn v0.8b, v0.8h, #4
+        0x9e66_0000, // fmov x0, d0
+        0xd65f_03c0, // ret
+    ]);
+    let p = raw_arch(Arch::Arm64, &code);
+    let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+    assert_eq!(l.unlifted, 0, "{:?}", l.unlifted_mnemonics);
+    assert!(l.ir.contains("@vceqq_u8(i128"), "{}", l.ir);
+    assert!(l.ir.contains("@vshrn_n_u16(i128"), "{}", l.ir);
+}
+
+#[test]
+fn riscv_reserves_the_whole_frame() {
+    // only a callee writes the buffer: nothing else shows how far down it goes
+    let code = words_le(&[
+        0xc001_0113, // addi sp, sp, -1024
+        0x0000_8067, // ret
+    ]);
+    let p = raw_arch(Arch::RiscV64, &code);
+    let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+    assert!(l.ir.contains("%frame = alloca [1088 x i8]"), "{}", l.ir);
 }
 
 #[test]

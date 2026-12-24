@@ -11,6 +11,9 @@ pub fn is_pure(name: &str) -> bool {
     if let Some(op) = name.strip_prefix("_mm_") {
         return !matches!(op, "getcsr" | "setcsr");
     }
+    if crate::neon::is_neon(name) {
+        return true;
+    }
     const MATH: &[&str] = &[
         "fabs",
         "sqrt",
@@ -61,10 +64,13 @@ pub fn is_pure(name: &str) -> bool {
             | "umax"
             | "uadd_sat"
             | "usub_sat"
+            | "sadd_sat"
+            | "ssub_sat"
             | "abs"
             | "ctpop"
             | "ctlz"
             | "cttz"
+            | "bitreverse"
             | "fshl"
             | "fshr"
     )
@@ -451,7 +457,7 @@ pub fn prototype(name: &str) -> Option<Proto> {
     let prefixes = [
         "_mm_", "atomic_", "__x87_", "__read_", "__write_", "__dc_", "__ic_", "__arm_", "__riscv_",
     ];
-    if !prefixes.iter().any(|p| name.starts_with(p)) {
+    if !prefixes.iter().any(|p| name.starts_with(p)) && !crate::neon::is_neon(name) {
         return None;
     }
     let text = definition(name)?;
@@ -497,7 +503,7 @@ pub fn definition(name: &str) -> Option<String> {
     if let Some(op) = name.strip_prefix("_mm_") {
         return packed(name, op);
     }
-    if let Some(d) = atomic(name) {
+    if let Some(d) = crate::neon::definition(name).or_else(|| atomic(name)) {
         return Some(d);
     }
     Some(match name {

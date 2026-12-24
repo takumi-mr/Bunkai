@@ -802,6 +802,9 @@ mod tests {
         restore(&mut f, None, &make);
         let c = text(&f);
         assert!(!c.contains("big_buf"), "{c}");
-        assert!(c.contains("*(struct Big *)(frame + 8) = make();"), "{c}");
+        assert!(
+            c.contains("*(struct Big *)((char *)frame + 8) = make();"),
+            "{c}"
+        );
     }
 }
