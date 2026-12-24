@@ -20,6 +20,10 @@ enum Place {
     /// an offset from the stack pointer on entry
     Stack(i64),
     Constant(i64),
+    /// an address the code is still putting together: what `adrp` / `auipc` set
+    Page(i64),
+    /// the address of a variable, which the IR names (see [`Lifter::named`])
+    Address(i64),
 }
 /// Registers holding a known address within a block: what `adrp` / `auipc` set, plus an offset.
 type Known = HashMap<u8, i128>;
@@ -138,14 +142,14 @@ fn place(stack: &StackOffsets, value: Value) -> Option<Place> {
 fn stack_offset(stack: &StackOffsets, value: Value) -> Option<i64> {
     match place(stack, value)? {
         Place::Stack(off) => Some(off),
-        Place::Constant(_) => None,
+        _ => None,
     }
 }
 
 fn sp_offset(stack: &StackOffsets, regs: Registers) -> Option<i64> {
     match stack[usize::from(regs.sp)]? {
         Place::Stack(off) => Some(off),
-        Place::Constant(_) => None,
+        _ => None,
     }
 }
 
@@ -170,7 +174,7 @@ fn track(stack: &mut StackOffsets, effect: Effect, regs: Registers) {
             b,
             ..
         } if bits == regs.bits && dst.id < regs.vec_base => {
-            use Place::{Constant, Stack};
+            use Place::{Address, Constant, Page, Stack};
             // a frame too large for one instruction: `lui t0, -1; add sp, sp, t0`
             let sum = match (op, place(stack, a), place(stack, b)) {
                 (Binary::Add, Some(Stack(x)), Some(Constant(n)))
@@ -178,6 +182,11 @@ fn track(stack: &mut StackOffsets, effect: Effect, regs: Registers) {
                 (Binary::Sub, Some(Stack(x)), Some(Constant(n))) => x.checked_sub(n).map(Stack),
                 (Binary::Add, Some(Constant(x)), Some(Constant(n))) => {
                     x.checked_add(n).map(Constant)
+                }
+                (Binary::Add, Some(Page(x) | Address(x)), Some(Constant(n)))
+                    if matches!(b, Value::Imm(_)) =>
+                {
+                    x.checked_add(n).map(Address)
                 }
                 (Binary::Or, Some(Constant(x)), Some(Constant(n))) => Some(Constant(x | n)),
                 _ => None,
@@ -227,6 +236,26 @@ fn track(stack: &mut StackOffsets, effect: Effect, regs: Registers) {
     }
 }
 
+/// Whether `i` puts the upper part of an address in a register, or a whole one (`adr`).
+fn sets_page(i: &Insn) -> bool {
+    matches!(i.mnemonic.as_str(), "adrp" | "adr" | "auipc")
+}
+
+/// [`track`] for `adrp`, `adr` and `auipc`: the constant is a place, not a number.
+fn track_page(stack: &mut StackOffsets, i: &Insn, effect: Effect) {
+    if sets_page(i)
+        && let Effect::Move(dst, Value::Imm(n)) = effect
+        && let Some(slot) = stack.get_mut(usize::from(dst.id))
+        && slot.is_some()
+    {
+        *slot = n.try_into().ok().map(if i.mnemonic == "adr" {
+            Place::Address
+        } else {
+            Place::Page
+        });
+    }
+}
+
 fn track_call(stack: &mut StackOffsets, abi: &Abi) {
     for &r in &abi.clobbered {
         if let Some(slot) = stack.get_mut(r) {
@@ -245,6 +274,7 @@ fn track_instruction(
     if let Some(sem) = sem {
         for &effect in &sem.effects {
             track(stack, effect, regs);
+            track_page(stack, i, effect);
         }
         if matches!(i.flow, Flow::Call | Flow::IndirectCall) {
             track_call(stack, abi);
@@ -633,6 +663,57 @@ impl Lifter<'_> {
         }
     }
 
+    /// Whether the address `a` is that of a variable or a function, which the IR refers to by name
+    /// as it does on x86-64. The code between functions (tables, landing pads) stays a number.
+    fn named(&self, a: i64) -> bool {
+        let a = a as u64;
+        self.prog.functions.contains_key(&a)
+            || self
+                .prog
+                .bin
+                .section_at(a)
+                .is_some_and(|s| !s.exec && s.addr != 0)
+    }
+
+    /// The address a register is set to by `add x0, x0, #off` after `adrp x0, page`, by name.
+    fn address_of(
+        &mut self,
+        effect: Effect,
+        stack: &StackOffsets,
+        regs: Registers,
+    ) -> Option<(Reg, String)> {
+        let Effect::Binary {
+            dst: Some(dst),
+            op: Binary::Add,
+            bits,
+            a: Value::Reg(a),
+            b: Value::Imm(n),
+            flags: false,
+            ..
+        } = effect
+        else {
+            return None;
+        };
+        if bits != regs.bits || dst.bits != bits {
+            return None;
+        }
+        let from = place(stack, Value::Reg(a))?;
+        let to = match from {
+            Place::Page(p) | Place::Address(p) => p.checked_add(n.try_into().ok()?)?,
+            _ => return None,
+        };
+        // `x1 = x0 + 8` where `x0` is a variable: a part of it
+        if matches!(from, Place::Address(_)) && !self.prog.labels.contains_key(&(to as u64)) {
+            return None;
+        }
+        self.named(to).then(|| (dst, self.name_address(to, regs)))
+    }
+
+    fn name_address(&mut self, a: i64, regs: Registers) -> String {
+        let g = self.global(a as u64);
+        self.calc(format!("ptrtoint ptr {g} to i{}", regs.bits))
+    }
+
     fn fp_value(&mut self, v: Value, bits: u32, regs: Registers) -> String {
         let iv = self.int_value(v, bits, regs);
         let ft = fp_ty(bits);
@@ -662,6 +743,17 @@ impl Lifter<'_> {
             && (self.frame_low..self.frame_low + self.frame_size).contains(&off)
         {
             return (self.stack_ptr(off), Some(off));
+        }
+        if let Address::Base(r, off) = addr
+            && let Some(at @ (Place::Page(a) | Place::Address(a))) = place(stack, Value::Reg(r))
+            && let Some(a) = a.checked_add(off)
+            // what follows a named variable is a part of it, unless it has a name of its own
+            && (off == 0
+                || matches!(at, Place::Page(_))
+                || self.prog.labels.contains_key(&(a as u64)))
+            && self.named(a)
+        {
+            return (self.global(a as u64), None);
         }
         let bits = regs.bits;
         let (base, disp) = match addr {
@@ -1839,8 +1931,20 @@ impl Lifter<'_> {
                 }
                 _ => None,
             };
-            self.effect(effect, stack, known, regs);
+            let whole = match effect {
+                Effect::Move(dst, Value::Imm(n)) if i.mnemonic == "adr" => i64::try_from(n)
+                    .ok()
+                    .filter(|&a| self.named(a))
+                    .map(|a| (dst, self.name_address(a, regs))),
+                effect => self.address_of(effect, stack, regs),
+            };
+            if let Some((dst, v)) = whole {
+                self.int_write(dst, v, regs.bits, false, regs);
+            } else {
+                self.effect(effect, stack, known, regs);
+            }
             track(stack, effect, regs);
+            track_page(stack, i, effect);
             track_known(known, effect);
             if let Some(dst) = guard {
                 known.insert(dst.id, GUARD);
