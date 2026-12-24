@@ -86,6 +86,15 @@ fn only_a_format_that_is_not_fixed_is_a_finding() {
     assert!(in_func(&all, "main", "format-string").is_empty());
 }
 
+/// `double-free` and `use-after-free` come from one detector: both can be asked for alone.
+#[test]
+fn a_double_free_can_be_asked_for_alone() {
+    let rules = bunkai_vuln::Scanner::builtin().rules();
+    for cwe in [415, 416] {
+        assert_eq!(rules.iter().filter(|r| r.cwe == cwe).count(), 1, "{cwe}");
+    }
+}
+
 /// The measurement on the suite of Python (`samples/vuln_eval_py`): what the rules get wrong
 /// today. A change that gets a case right takes it off the list; none may add to it.
 #[test]
@@ -172,7 +181,7 @@ fn the_suite_is_scored_per_cwe() {
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/vuln_eval");
     let r = evaluate(&root, &EvalOptions::default()).unwrap();
-    assert_eq!(r.cases, 23, "{r:#?}");
+    assert_eq!(r.cases, 33, "{r:#?}");
     assert!(r.skipped.is_empty(), "{:?}", r.skipped);
     let at = |cwe: u32, min: f32| {
         let c = r.scores.iter().find(|c| c.cwe == cwe).unwrap();
@@ -203,9 +212,17 @@ fn the_suite_is_scored_per_cwe() {
         "{stack:?}"
     );
     assert_eq!(stack.good_flagged, 0, "{stack:?}");
-    // a command from the environment or an argument, a block that is too small, a name that
+    // values that come from outside through buffers, calls and fields reach the command or the
+    // format; what is made of constants and numbers in the same way does not. (A global buffer
+    // that another function fills is not followed yet: 0.5 for the bad one and the good one.)
+    for (cwe, bad, of) in [(78, 8, 9), (134, 5, 5)] {
+        let s = at(cwe, 0.9);
+        assert_eq!((s.bad_detected, s.bad_total), (bad, of), "{cwe}: {s:?}");
+        assert_eq!(at(cwe, 0.7).good_flagged, 0, "{cwe}: {r:#?}");
+    }
+    // a block that is too small, a name that
     // is not reserved: found, and the constant commands and the safe sizes are not
-    for (cwe, bad) in [(78, 2), (122, 2), (377, 1)] {
+    for (cwe, bad) in [(122, 2), (377, 1)] {
         let s = at(cwe, 0.5);
         assert_eq!((s.bad_detected, s.bad_total), (bad, bad), "{cwe}: {s:?}");
         assert_eq!(s.good_flagged, 0, "{cwe}: {s:?}");

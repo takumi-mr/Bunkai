@@ -65,6 +65,7 @@ impl Body<'_> {
                 callee,
                 args,
                 kwargs,
+                refs: vec![],
             }));
         dst
     }
@@ -391,4 +392,154 @@ fn containers_absorb_what_is_stored_in_them() {
             (0, "sink".to_string(), ArgPos::Pos(0)),
         ])
     );
+}
+
+/// What the functions of C do with memory, for the tests below.
+const C: &str = "
+flow read     to=1 from=input
+flow strcpy   to=0 from=1
+flow strcat   to=0 from=1 append
+flow snprintf to=0 from=2+
+sanitizer system
+sink system arg=0 rule=command cwe=78
+";
+
+/// A call that is given the address of `mem` as argument `at`, out of `n`.
+fn with_memory(b: &mut Body, name: &str, n: usize, at: &[(u32, VarId)]) -> VarId {
+    let dst = b.named(name, vec![Operand::Const(Const::None); n]);
+    let last = b.f.block_mut(b.cur).stmts.last_mut().unwrap();
+    if let StmtKind::Call { refs, .. } = &mut last.kind {
+        *refs = at
+            .iter()
+            .map(|&(arg, var)| MemRef {
+                arg,
+                var,
+                whole: true,
+            })
+            .collect();
+    }
+    dst
+}
+
+/// What reaches `system` in each function.
+fn commands(u: &U, graph: &CallGraph) -> Vec<Labels> {
+    let r = analyze_with_policy(&u.unit, graph, &Catalog::parse(C).unwrap());
+    r.flows
+        .iter()
+        .flat_map(|f| &f.calls)
+        .filter(|c| c.callee == "system")
+        .map(|c| c.args[0].1.clone())
+        .collect()
+}
+
+#[test]
+fn a_function_writes_the_memory_it_is_given() {
+    let mut u = U::new();
+    u.func("f", &[], |b| {
+        let (buf, cmd) = (b.u.var("buf"), b.u.var("cmd"));
+        // read(0, buf, n); snprintf(cmd, n, "..", buf); system(cmd)
+        with_memory(b, "read", 3, &[(1, buf)]);
+        with_memory(b, "snprintf", 4, &[(0, cmd), (3, buf)]);
+        with_memory(b, "system", 1, &[(0, cmd)]);
+        // strcpy(cmd, "fixed"): what it held is gone
+        with_memory(b, "strcpy", 2, &[(0, cmd)]);
+        with_memory(b, "system", 1, &[(0, cmd)]);
+        // strcat(cmd, buf); strcat(cmd, "fixed"): what it held stays
+        with_memory(b, "strcat", 2, &[(0, cmd), (1, buf)]);
+        with_memory(b, "strcat", 2, &[(0, cmd)]);
+        with_memory(b, "system", 1, &[(0, cmd)]);
+        // a function that nothing is known of may have written anything
+        let other = b.u.var("other");
+        with_memory(b, "mystery", 1, &[(0, other)]);
+        with_memory(b, "system", 1, &[(0, other)]);
+    });
+    let read = Labels::from([origin("read")]);
+    assert_eq!(
+        commands(&u, &CallGraph::new(1)),
+        [
+            read.clone(),
+            Labels::new(),
+            read,
+            Labels::from([origin("mystery")])
+        ]
+    );
+}
+
+#[test]
+fn a_caller_sees_what_a_function_wrote_through_its_parameter() {
+    let mut u = U::new();
+    // fill(out) { read(0, out, n) }
+    let fill = u.func("fill", &["out"], |b| {
+        let mem = b.u.var("*out");
+        b.f.pointees.push((mem, 0));
+        with_memory(b, "read", 3, &[(1, mem)]);
+    });
+    // copy(out, s) { strcpy(out, s) }
+    let copy = u.func("copy", &["out", "s"], |b| {
+        let (out, s) = (b.u.var("*out"), b.u.var("*s"));
+        b.f.pointees.extend([(out, 0), (s, 1)]);
+        with_memory(b, "strcpy", 2, &[(0, out), (1, s)]);
+    });
+    let f = u.func("f", &[], |b| {
+        let (buf, cmd) = (b.u.var("buf"), b.u.var("cmd"));
+        with_memory(b, "fill", 1, &[(0, buf)]);
+        with_memory(b, "copy", 2, &[(0, cmd), (1, buf)]);
+        with_memory(b, "system", 1, &[(0, cmd)]);
+    });
+    let mut g = CallGraph::new(3);
+    for (stmt, callee) in [(0, fill), (1, copy)] {
+        let site = CallSite {
+            block: Function::ENTRY,
+            stmt,
+        };
+        g.add(Edge::direct(f, site, Target::Func(callee)));
+    }
+    assert_eq!(commands(&u, &g), [Labels::from([origin("read")])]);
+    let r = analyze_with_policy(&u.unit, &g, &Catalog::parse(C).unwrap());
+    assert_eq!(
+        r.summaries[copy.index()].param_outs[&0],
+        Labels::from([lbl(1)])
+    );
+}
+
+/// A variable that is set once is kept outside the blocks: a loop must still bring its last
+/// label back to the start.
+#[test]
+fn a_loop_brings_a_later_value_to_an_earlier_read() {
+    let mut u = U::new();
+    u.func("f", &[], |b| {
+        let (x, late) = (b.u.var("x"), b.u.var("late"));
+        let body = b.f.add_block();
+        b.f.block_mut(b.cur).term = Terminator::Goto(body);
+        b.cur = body;
+        b.f.block_mut(body).stmts.push(Stmt::new(StmtKind::Assign {
+            dst: x,
+            value: Rvalue::Use(v(late)),
+        }));
+        b.named("system", vec![v(x)]);
+        with_memory(b, "read", 2, &[(1, late)]);
+        b.f.block_mut(body).term = Terminator::Switch {
+            value: None,
+            targets: vec![body],
+        };
+    });
+    assert_eq!(
+        commands(&u, &CallGraph::new(1)),
+        [Labels::from([origin("read")])]
+    );
+}
+
+#[test]
+fn a_flow_entry_that_is_not_understood_names_its_line() {
+    for bad in [
+        "flow read",
+        "flow read to=1",
+        "flow read to=x from=input",
+        "flow f to=0 from=1 often",
+    ] {
+        assert!(
+            Catalog::parse(bad).unwrap_err().starts_with("line 1"),
+            "{bad}"
+        );
+    }
 }

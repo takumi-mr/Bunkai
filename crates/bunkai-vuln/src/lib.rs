@@ -11,6 +11,7 @@ mod memory;
 pub mod recovered;
 pub mod sarif;
 pub mod source;
+mod taint;
 
 use bunkai_core::{
     AnalysisPass, Arch, Function, Insn, PluginInfo, PluginKind, PluginRegistry, Program,
@@ -479,6 +480,11 @@ fn fmt_val(v: &ir::Value) -> String {
 pub trait Detector: Send + Sync {
     fn info(&self) -> RuleMeta;
 
+    /// Every rule the detector reports, when it is more than one.
+    fn rules(&self) -> Vec<RuleMeta> {
+        vec![self.info()]
+    }
+
     /// The families of programs that the rule is for: `native` (lifted machine code) and
     /// `jvm`. A scan runs only the rules that name the family of its program (ADR-0037);
     /// the rules for source files are in [`source`].
@@ -522,7 +528,7 @@ impl Scanner {
     }
 
     pub fn rules(&self) -> Vec<RuleMeta> {
-        self.detectors.iter().map(|d| d.info()).collect()
+        self.detectors.iter().flat_map(|d| d.rules()).collect()
     }
 
     /// Lift (and optimize, when available) target functions to LLVM IR and run all detectors.
@@ -589,7 +595,12 @@ impl Scanner {
             let looked = std::sync::atomic::AtomicUsize::new(0);
             let total = candidates.len();
             let stop = || opts.observer.as_ref().is_some_and(|o| o.0.cancelled());
-            let per_function: Vec<Option<(bool, Vec<Finding>)>> = candidates
+            let taint = can_opt
+                .then(|| taint::Taint::new(prog, opts.cwe))
+                .flatten()
+                .filter(|_| !active.is_empty());
+            type Scanned = (bool, Vec<Finding>, Option<taint::Piece>);
+            let per_function: Vec<Option<Scanned>> = candidates
                 .par_iter()
                 .map(|f| {
                     if stop() {
@@ -619,20 +630,27 @@ impl Scanner {
                     let parsed = ir::parse_module(&ir_text).ok()?;
                     let ir_fn = parsed.first()?;
                     let mut found = Vec::new();
+                    let mut piece = None;
                     if !active.is_empty() {
                         let ctx =
                             IrContext::new(prog, f, ir_fn, &ir_text, is_opt, &globals, frame_entry);
                         for det in &active {
                             det.check_ir(&ctx, &mut found);
                         }
+                        piece = taint.as_ref().filter(|_| is_opt).map(|t| t.lower(&ctx));
                     }
-                    Some((is_opt, found))
+                    Some((is_opt, found, piece))
                 })
                 .collect();
-            for (is_opt, found) in per_function.into_iter().flatten() {
+            let mut pieces = Vec::new();
+            for (is_opt, found, piece) in per_function.into_iter().flatten() {
                 analyzed_functions += 1;
                 used_opt |= is_opt;
                 findings.extend(found);
+                pieces.extend(piece);
+            }
+            if taint.is_some() {
+                taint::Taint::refine(prog, pieces, &mut findings);
             }
         } else {
             analyzed_functions = candidates.len();

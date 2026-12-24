@@ -194,6 +194,10 @@ impl Detector for UseAfterFree {
         Self::meta()
     }
 
+    fn rules(&self) -> Vec<RuleMeta> {
+        vec![Self::meta(), Self::meta_double()]
+    }
+
     fn check_ir(&self, ctx: &IrContext<'_>, out: &mut Vec<Finding>) {
         let rule = Self::meta();
         let rule_double = Self::meta_double();

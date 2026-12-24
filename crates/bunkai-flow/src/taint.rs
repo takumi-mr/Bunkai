@@ -29,11 +29,18 @@
 //! ```
 //!
 //! - `sink`: a finding when a source's value reaches the argument. `arg` is
-//!   `0` (a position), `kw:name`, `recv`, `*` (any), or several joined with
+//!   `0` (a position), `1+` (that and all after it), `kw:name`, `recv`, `*` (any), or several joined with
 //!   `|`; the default is `*`.
 //!   `except` names sources that do not matter to this sink (the address of the
 //!   request itself, for a redirect), and `unless` functions whose result it
 //!   takes safely (`io.BytesIO` is no path), joined with `|`.
+//! - `flow`: what a function does with values, for languages with pointers.
+//!   `to` is the argument whose memory it writes, or `ret`; `from` is `input`
+//!   (the outside: the function is then a source too), an argument, or `2+`
+//!   for that one and all after it. `append` keeps what the memory held. A
+//!   function with `flow` entries does nothing else: without a `to=ret`, its
+//!   result is clean.
+//!   `flow snprintf to=0 from=2+`, `flow read to=1 from=input`
 //! - `check`: a finding for every call that matches, whatever its arguments
 //!   hold. Use it for calls that are wrong by themselves.
 //! - `when`: conditions on the arguments, joined with `,`. `name=value`
@@ -55,8 +62,8 @@
 use crate::callgraph::CallSite;
 use crate::ir::{Const, FuncId, Operand, Span, Unit};
 use crate::packages::{Packages, Range, Verdict};
-use crate::summary::{ArgPos, CallShape, Known, Label, Policy, ProgramFlows};
-use std::collections::BTreeSet;
+use crate::summary::{ArgPos, CallShape, Effect, EffectFrom, Known, Label, Policy, ProgramFlows};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {
@@ -189,6 +196,8 @@ fn argument<'a>(call: &CallShape<'a>, key: &str) -> Option<Known<'a>> {
 enum ArgSel {
     Any,
     Pos(u32),
+    /// This position and all after it.
+    Rest(u32),
     Kw(String),
     Recv,
 }
@@ -198,6 +207,7 @@ impl ArgSel {
         match (self, p) {
             (ArgSel::Any, _) => true,
             (ArgSel::Pos(a), ArgPos::Pos(b)) => a == b,
+            (ArgSel::Rest(a), ArgPos::Pos(b)) => a <= b,
             (ArgSel::Kw(a), ArgPos::Kw(b)) => a == b,
             (ArgSel::Recv, ArgPos::Recv) => true,
             _ => false,
@@ -284,6 +294,7 @@ pub struct Catalog {
     lookups: Vec<Pattern>,
     sinks: Vec<Rule>,
     checks: Vec<Rule>,
+    effects: BTreeMap<String, Vec<Effect>>,
 }
 
 /// A rule of a catalog, as far as a report needs to say.
@@ -355,6 +366,7 @@ impl Catalog {
             lookups: self.lookups.clone(),
             sinks: rules(&self.sinks),
             checks: rules(&self.checks),
+            effects: self.effects.clone(),
         }
     }
 
@@ -388,6 +400,16 @@ impl Catalog {
                     });
                 }
                 "sanitizer" => c.sanitizers.push(Pattern::new(name)),
+                "flow" => {
+                    let effect = parse_effect(&rest).map_err(err)?;
+                    if effect.from == EffectFrom::Input {
+                        c.sources.push(Source {
+                            pattern: Pattern::new(name),
+                            packages: vec![],
+                        });
+                    }
+                    c.effects.entry(name.to_string()).or_default().push(effect);
+                }
                 "lookup" => c.lookups.push(Pattern::new(name)),
                 "sink" | "check" => {
                     let rule = parse_rule(name, &rest).map_err(err)?;
@@ -403,7 +425,23 @@ impl Catalog {
         Ok(c)
     }
 
-    fn is_source(&self, origin: &str) -> bool {
+    /// Whether the catalog says anything about a function.
+    pub fn knows(&self, name: &str) -> bool {
+        self.effects.contains_key(name)
+            || self.sources.iter().any(|s| s.pattern.matches(name))
+            || self.sanitizers.iter().any(|p| p.matches(name))
+            || self.is_watched(name)
+    }
+
+    /// Whether a value in this argument of `callee` matters to `rule`.
+    pub fn is_sink(&self, rule: &str, callee: &str, pos: &ArgPos) -> bool {
+        self.sinks
+            .iter()
+            .any(|r| r.rule == rule && r.matches(callee) && r.args.iter().any(|a| a.matches(pos)))
+    }
+
+    /// Whether a value of this origin comes from outside.
+    pub fn is_source(&self, origin: &str) -> bool {
         let (base, _) = split_tag(origin);
         self.sources.iter().any(|s| s.pattern.matches(base))
     }
@@ -420,6 +458,31 @@ impl Catalog {
             .any(is)
             .then(|| format!("{kind}:{name}"))
     }
+}
+
+fn parse_effect(words: &[&str]) -> Result<Effect, String> {
+    let number = |v: &str| v.parse().map_err(|_| format!("bad argument `{v}`"));
+    let (mut to, mut from, mut append) = (None, None, false);
+    for w in words {
+        match w.split_once('=') {
+            Some(("to", "ret")) => to = Some(None),
+            Some(("to", v)) => to = Some(Some(number(v)?)),
+            Some(("from", "input")) => from = Some(EffectFrom::Input),
+            Some(("from", v)) => {
+                from = Some(match v.strip_suffix('+') {
+                    Some(n) => EffectFrom::Rest(number(n)?),
+                    None => EffectFrom::Arg(number(v)?),
+                });
+            }
+            None if *w == "append" => append = true,
+            _ => return Err(format!("unknown word `{w}`")),
+        }
+    }
+    Ok(Effect {
+        to: to.ok_or("`flow` needs `to`")?,
+        from: from.ok_or("`flow` needs `from`")?,
+        append,
+    })
 }
 
 fn parse_rule(name: &str, words: &[&str]) -> Result<Rule, String> {
@@ -450,6 +513,10 @@ fn parse_rule(name: &str, words: &[&str]) -> Result<Rule, String> {
                         _ => {
                             if let Some(n) = a.strip_prefix("kw:") {
                                 Ok(ArgSel::Kw(n.to_string()))
+                            } else if let Some(n) = a.strip_suffix('+') {
+                                n.parse()
+                                    .map(ArgSel::Rest)
+                                    .map_err(|_| format!("bad argument `{a}`"))
                             } else {
                                 a.parse()
                                     .map(ArgSel::Pos)
@@ -490,7 +557,19 @@ fn parse_rule(name: &str, words: &[&str]) -> Result<Rule, String> {
 
 impl Policy for Catalog {
     fn is_sanitizer(&self, callee: &str) -> bool {
-        self.sanitizers.iter().any(|p| p.matches(callee))
+        let (base, _) = split_tag(callee);
+        self.sanitizers.iter().any(|p| p.matches(base))
+    }
+
+    fn effects(&self, callee: &str) -> Option<&[Effect]> {
+        self.effects.get(split_tag(callee).0).map(Vec::as_slice)
+    }
+
+    fn is_watched(&self, callee: &str) -> bool {
+        self.sinks
+            .iter()
+            .chain(&self.checks)
+            .any(|r| r.pattern.matches(split_tag(callee).0))
     }
 
     fn refine(&self, callee: &str, call: &CallShape) -> Option<String> {

@@ -1,0 +1,222 @@
+# The catalog of native code: what the functions of the C library do with the values and the
+# memory they are given. The format is described in crates/bunkai-flow/src/taint.rs.
+#
+# Names have no leading underscores, version or `isoc99_` (see `norm` in src/taint/lower.rs). The
+# functions that are not here may do anything: a value that goes through them is neither known to
+# come from outside nor known to be harmless.
+#
+# The arguments of a constant format that do not hold a string are taken out before this applies.
+
+# ---- values from outside ----------------------------------------------------
+# the arguments of `main`
+source argv
+flow getenv          to=ret from=input
+flow secure_getenv   to=ret from=input
+flow getpass         to=ret from=input
+flow readline        to=ret from=input
+flow gets            to=0   from=input
+flow gets            to=ret from=input
+flow fgets           to=0   from=input
+flow fgets           to=ret from=input
+flow fgets_chk       to=0   from=input
+flow fgets_chk       to=ret from=input
+flow fgetc           to=ret from=input
+flow getc            to=ret from=input
+flow getchar         to=ret from=input
+flow read            to=1   from=input
+flow read_chk        to=1   from=input
+flow pread           to=1   from=input
+flow recv            to=1   from=input
+flow recv_chk        to=1   from=input
+flow recvfrom        to=1   from=input
+flow recvfrom_chk    to=1   from=input
+flow fread           to=0   from=input
+flow fread_chk       to=0   from=input
+flow getline         to=0   from=input
+flow getdelim        to=0   from=input
+flow scanf           to=1   from=input
+flow scanf           to=2   from=input
+flow scanf           to=3   from=input
+flow scanf           to=4   from=input
+flow scanf           to=5   from=input
+flow fscanf          to=2   from=input
+flow fscanf          to=3   from=input
+flow fscanf          to=4   from=input
+flow fscanf          to=5   from=input
+
+# ---- copies -----------------------------------------------------------------
+flow strcpy          to=0   from=1
+flow strcpy          to=ret from=1
+flow strcpy_chk      to=0   from=1
+flow strcpy_chk      to=ret from=1
+flow stpcpy          to=0   from=1
+flow stpcpy_chk      to=0   from=1
+flow strncpy         to=0   from=1
+flow strncpy         to=ret from=1
+flow strncpy_chk     to=0   from=1
+flow strncpy_chk     to=ret from=1
+flow strlcpy         to=0   from=1
+flow memcpy          to=0   from=1
+flow memcpy          to=ret from=1
+flow memcpy_chk      to=0   from=1
+flow memcpy_chk      to=ret from=1
+flow memmove         to=0   from=1
+flow memmove         to=ret from=1
+flow memmove_chk     to=0   from=1
+flow memmove_chk     to=ret from=1
+flow mempcpy         to=0   from=1
+flow strcat          to=0   from=1  append
+flow strcat          to=ret from=0
+flow strcat          to=ret from=1
+flow strcat_chk      to=0   from=1  append
+flow strcat_chk      to=ret from=0
+flow strcat_chk      to=ret from=1
+flow strncat         to=0   from=1  append
+flow strncat         to=ret from=0
+flow strncat         to=ret from=1
+flow strncat_chk     to=0   from=1  append
+flow strncat_chk     to=ret from=0
+flow strncat_chk     to=ret from=1
+flow strlcat         to=0   from=1  append
+flow strdup          to=ret from=0
+flow strndup         to=ret from=0
+flow realloc         to=ret from=0
+flow sprintf         to=0   from=1+
+flow sprintf_chk     to=0   from=3+
+flow snprintf        to=0   from=2+
+flow snprintf_chk    to=0   from=4+
+flow asprintf        to=0   from=1+
+flow asprintf_chk    to=0   from=2+
+flow sscanf          to=2   from=0
+flow sscanf          to=3   from=0
+flow sscanf          to=4   from=0
+flow sscanf          to=5   from=0
+flow gettext         to=ret from=0
+flow dgettext        to=ret from=1
+flow dcgettext       to=ret from=1
+
+# ---- a pointer into the argument --------------------------------------------
+flow strchr          to=ret from=0
+flow strrchr         to=ret from=0
+flow strchrnul       to=ret from=0
+flow strstr          to=ret from=0
+flow strcasestr      to=ret from=0
+flow strpbrk         to=ret from=0
+flow memchr          to=ret from=0
+flow basename        to=ret from=0
+flow dirname         to=ret from=0
+flow strtok          to=ret from=0
+flow strsep          to=ret from=0
+
+# ---- the result is a number, or fresh memory, and nothing is written ----------
+sanitizer strlen
+sanitizer strnlen
+sanitizer strcmp
+sanitizer strncmp
+sanitizer strcasecmp
+sanitizer strncasecmp
+sanitizer memcmp
+sanitizer bcmp
+sanitizer strspn
+sanitizer strcspn
+sanitizer atoi
+sanitizer atol
+sanitizer atoll
+sanitizer atof
+sanitizer malloc
+sanitizer calloc
+sanitizer free
+sanitizer getpid
+sanitizer getppid
+sanitizer getuid
+sanitizer geteuid
+sanitizer getgid
+sanitizer getegid
+sanitizer rand
+sanitizer random
+sanitizer sleep
+sanitizer usleep
+sanitizer open
+sanitizer close
+sanitizer fopen
+sanitizer fclose
+sanitizer fflush
+sanitizer puts
+sanitizer fputs
+sanitizer putchar
+sanitizer fputc
+sanitizer write
+sanitizer send
+sanitizer access
+sanitizer unlink
+sanitizer perror
+sanitizer exit
+sanitizer abort
+sanitizer stack_chk_fail
+sanitizer pclose
+sanitizer printf_chk
+sanitizer fprintf_chk
+sanitizer printf
+sanitizer vprintf
+sanitizer fprintf
+sanitizer vfprintf
+sanitizer dprintf
+sanitizer vdprintf
+sanitizer dprintf_chk
+sanitizer syslog
+sanitizer vsyslog
+sanitizer syslog_chk
+sanitizer system
+sanitizer popen
+sanitizer execl
+sanitizer execlp
+sanitizer execle
+sanitizer execv
+sanitizer execvp
+sanitizer execve
+# the memory is all the same byte
+flow memset          to=0   from=1
+flow memset          to=ret from=1
+flow memset_chk      to=0   from=1
+flow bzero           to=0   from=1
+
+# ---- where a value from outside does harm: the rules of src/detectors.rs --------
+sink system          arg=0  rule=command-injection
+sink popen           arg=0  rule=command-injection
+sink wsystem         arg=0  rule=command-injection
+sink execl           arg=0  rule=command-injection
+sink execlp          arg=0  rule=command-injection
+sink execle          arg=0  rule=command-injection
+sink execv           arg=0  rule=command-injection
+sink execvp          arg=0  rule=command-injection
+sink execve          arg=0  rule=command-injection
+sink WinExec         arg=0  rule=command-injection
+sink ShellExecuteA   arg=2  rule=command-injection
+sink ShellExecuteW   arg=2  rule=command-injection
+sink printf          arg=0  rule=format-string
+sink vprintf         arg=0  rule=format-string
+sink fprintf         arg=1  rule=format-string
+sink vfprintf        arg=1  rule=format-string
+sink dprintf         arg=1  rule=format-string
+sink vdprintf        arg=1  rule=format-string
+sink sprintf         arg=1  rule=format-string
+sink vsprintf        arg=1  rule=format-string
+sink snprintf        arg=2  rule=format-string
+sink vsnprintf       arg=2  rule=format-string
+sink asprintf        arg=1  rule=format-string
+sink vasprintf       arg=1  rule=format-string
+sink syslog          arg=1  rule=format-string
+sink vsyslog         arg=1  rule=format-string
+sink printf_chk      arg=1  rule=format-string
+sink fprintf_chk     arg=2  rule=format-string
+sink dprintf_chk     arg=2  rule=format-string
+sink sprintf_chk     arg=3  rule=format-string
+sink snprintf_chk    arg=4  rule=format-string
+sink syslog_chk      arg=2  rule=format-string
+sink strcpy          arg=1  rule=unbounded-copy
+sink stpcpy          arg=1  rule=unbounded-copy
+sink strcat          arg=1  rule=unbounded-copy
+sink wcscpy          arg=1  rule=unbounded-copy
+sink wcscat          arg=1  rule=unbounded-copy
+sink sprintf         arg=1+ rule=unbounded-copy
+sink vsprintf        arg=1+ rule=unbounded-copy

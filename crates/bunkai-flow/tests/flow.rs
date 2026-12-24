@@ -164,6 +164,7 @@ fn call_statements_define_and_use() {
         },
         args: vec![Operand::Const(Const::Int(1)), var(a)],
         kwargs: vec![("n".into(), var(r))],
+        refs: vec![],
     });
     assert_eq!(s.def(), Some(r));
     let mut u = Vec::new();

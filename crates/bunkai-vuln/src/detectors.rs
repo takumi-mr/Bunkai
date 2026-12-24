@@ -371,7 +371,7 @@ impl Detector for BannedFunction {
 pub struct UnboundedCopy;
 
 /// (callee, index of the source or format, is it a format)
-const COPIES: &[(&str, usize, bool)] = &[
+pub(crate) const COPIES: &[(&str, usize, bool)] = &[
     ("strcpy", 1, false),
     ("stpcpy", 1, false),
     ("strcat", 1, false),
@@ -460,7 +460,7 @@ impl Detector for UnboundedCopy {
 pub struct FormatString;
 
 /// (callee, index of the format)
-const FORMATTERS: &[(&str, usize)] = &[
+pub(crate) const FORMATTERS: &[(&str, usize)] = &[
     ("printf", 0),
     ("vprintf", 0),
     ("fprintf", 1),
@@ -857,7 +857,7 @@ impl Detector for HeapOverflow {
 pub struct CommandInjection;
 
 /// (callee, index of the command)
-const COMMANDS: &[(&str, usize)] = &[
+pub(crate) const COMMANDS: &[(&str, usize)] = &[
     ("system", 0),
     ("popen", 0),
     ("wsystem", 0),

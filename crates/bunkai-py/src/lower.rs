@@ -1345,6 +1345,7 @@ impl<'u, 't> Lowerer<'u, 't> {
                 callee: Callee::Named(name.into()),
                 args,
                 kwargs,
+                refs: vec![],
             },
             n,
         );
@@ -1559,6 +1560,7 @@ impl<'u, 't> Lowerer<'u, 't> {
                 callee,
                 args,
                 kwargs,
+                refs: vec![],
             },
             n,
         );
