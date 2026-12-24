@@ -369,9 +369,6 @@ fn split_one(f: &mut Function, array: &str, size: u64) {
             pieces.insert(k, first.ty.clone());
         }
     }
-    if pieces.is_empty() {
-        return;
-    }
     let taken: HashSet<String> = f
         .params
         .iter()
@@ -388,8 +385,24 @@ fn split_one(f: &mut Function, array: &str, size: u64) {
         }
         names.insert(*k, n);
     }
-    let name_at = |e: &Expr| -> Option<String> { names.get(&uses.offset(e, array)?).cloned() };
-    rewrite(&mut f.body, &name_at);
+    // where `e` points into the array: the variable there, or a plain `frame + k`
+    let place_at = |e: &Expr| -> Option<Place> {
+        let k = uses.offset(e, array)?;
+        if let Some(n) = names.get(&k) {
+            return Some(Place::Variable(n.clone()));
+        }
+        let whole = Expr::Var(array.to_string());
+        match e {
+            Expr::Var(_) => None,
+            _ if k < 0 => None,
+            _ if k == 0 => Some(Place::Address(whole)),
+            _ => Some(Place::Address(Expr::PtrAdd(
+                Box::new(whole),
+                Box::new(Expr::Int(k)),
+            ))),
+        }
+    };
+    rewrite(&mut f.body, &place_at);
     // the new variables, and none for an address that no longer is read
     loop {
         let mut read: HashSet<String> = HashSet::new();
@@ -424,26 +437,32 @@ fn drop_assignments(body: &mut Vec<Stmt>, gone: &dyn Fn(&String) -> bool) {
     }
 }
 
-fn rewrite(body: &mut Vec<Stmt>, name_at: &dyn Fn(&Expr) -> Option<String>) {
+enum Place {
+    Variable(String),
+    Address(Expr),
+}
+
+fn rewrite(body: &mut Vec<Stmt>, place_at: &dyn Fn(&Expr) -> Option<Place>) {
     let mut out = Vec::with_capacity(body.len());
     for mut s in body.drain(..) {
         for b in s.blocks_mut() {
-            rewrite(b, name_at);
+            rewrite(b, place_at);
         }
         match s {
             Stmt::Store { ptr, mut val, ty } => {
-                fix(&mut val, name_at);
-                match name_at(&ptr) {
-                    Some(n) => out.push(Stmt::Assign(n, val)),
+                fix(&mut val, place_at);
+                match place_at(&ptr) {
+                    Some(Place::Variable(n)) => out.push(Stmt::Assign(n, val)),
+                    Some(Place::Address(ptr)) => out.push(Stmt::Store { ty, ptr, val }),
                     None => {
                         let mut ptr = ptr;
-                        fix(&mut ptr, name_at);
+                        fix(&mut ptr, place_at);
                         out.push(Stmt::Store { ty, ptr, val });
                     }
                 }
             }
             mut s => {
-                s.each_expr_mut(&mut |e| fix(e, name_at));
+                s.each_expr_mut(&mut |e| fix(e, place_at));
                 out.push(s);
             }
         }
@@ -452,17 +471,28 @@ fn rewrite(body: &mut Vec<Stmt>, name_at: &dyn Fn(&Expr) -> Option<String>) {
 }
 
 /// Reads of the pieces in `e`, as their variables.
-fn fix(e: &mut Expr, name_at: &dyn Fn(&Expr) -> Option<String>) {
-    e.walk_mut(&mut |x| {
-        let n = match x {
-            Expr::Deref { ptr, .. } => name_at(ptr),
-            Expr::Index(p, i) if matches!(**i, Expr::Int(_)) => {
-                name_at(&Expr::PtrAdd(p.clone(), i.clone()))
+fn fix(e: &mut Expr, place_at: &dyn Fn(&Expr) -> Option<Place>) {
+    e.walk_mut(&mut |x| match x {
+        Expr::Deref { ptr, .. } => match place_at(ptr) {
+            Some(Place::Variable(n)) => *x = Expr::Var(n),
+            Some(Place::Address(a)) => **ptr = a,
+            None => {}
+        },
+        Expr::Index(p, i) if matches!(**i, Expr::Int(_)) => {
+            if let Some(Place::Variable(n)) = place_at(&Expr::PtrAdd(p.clone(), i.clone())) {
+                *x = Expr::Var(n);
             }
-            _ => None,
-        };
-        if let Some(n) = n {
-            *x = Expr::Var(n);
         }
+        // `frame + 0x440 - 0x38`
+        Expr::Bin(op @ (BinOp::Add | BinOp::Sub), p, k) => {
+            if let (Expr::PtrAdd(base, a), Expr::Int(b)) = (&**p, &**k)
+                && let Expr::Int(a) = **a
+                && let sum = if *op == BinOp::Add { a + b } else { a - b }
+                && sum > 0
+            {
+                *x = Expr::PtrAdd(base.clone(), Box::new(Expr::Int(sum)));
+            }
+        }
+        _ => {}
     });
 }

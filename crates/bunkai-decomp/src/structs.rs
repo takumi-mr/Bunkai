@@ -33,11 +33,30 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 /// Offsets beyond this are more likely addresses than field offsets.
 const MAX_OFFSET: i128 = 0x1000;
 
-/// Offset -> (width in bits, signed).
-type Layout = BTreeMap<u64, (u32, bool)>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Signed,
+    Unsigned,
+    Float,
+}
 
-/// (offset, width, signedness of a read)
-type Access = (i128, u32, Option<bool>);
+/// Offset -> (width in bits, kind of number).
+type Layout = BTreeMap<u64, (u32, Kind)>;
+
+/// (offset, width, what a read says of the number)
+type Access = (i128, u32, Read);
+
+#[derive(Debug, Clone, Copy)]
+struct Read {
+    /// `None`: a write
+    signed: Option<bool>,
+    /// read or written as a floating-point number
+    float: bool,
+}
+
+fn is_float(ty: &Ty) -> bool {
+    matches!(ty, Ty::Other(s) if matches!(s.as_str(), "float" | "double"))
+}
 
 /// `v`, `v + k`: the variable and the constant offset an address is made of.
 fn split(e: &Expr) -> Option<(&str, i128)> {
@@ -131,11 +150,11 @@ impl Uses {
         x
     }
 
-    fn access(&mut self, ptr: &Expr, bits: u32, signed: Option<bool>) {
+    fn access(&mut self, ptr: &Expr, bits: u32, read: Read) {
         if let Some((v, k)) = split(ptr)
             && let Some(&x) = self.var.get(v)
         {
-            self.accesses.push((x, (k, bits, signed)));
+            self.accesses.push((x, (k, bits, read)));
         }
     }
 
@@ -145,7 +164,11 @@ impl Uses {
         for x in found {
             match &x {
                 Expr::Deref { ty, signed, ptr } => {
-                    self.access(ptr, access_width(ty, pointer), Some(*signed));
+                    let read = Read {
+                        signed: Some(*signed),
+                        float: is_float(ty),
+                    };
+                    self.access(ptr, access_width(ty, pointer), read);
                 }
                 Expr::Bin(op, a, b) => {
                     let constant_offset = matches!(op, BinOp::Add | BinOp::Sub)
@@ -250,7 +273,11 @@ pub fn facts(f: &Function, pointer: u32) -> Facts {
         .collect();
     for s in &statements {
         if let Stmt::Store { ty, ptr, .. } = s {
-            uses.access(ptr, access_width(ty, pointer), None);
+            let write = Read {
+                signed: None,
+                float: is_float(ty),
+            };
+            uses.access(ptr, access_width(ty, pointer), write);
         }
         for name in s.defines() {
             let value = match s {
@@ -403,6 +430,8 @@ struct Seen {
     bits: u32,
     /// is any read of that width signed (`None`: none seen)
     signed: Option<bool>,
+    /// is any access of that width one of a floating-point number
+    float: bool,
     /// the narrowest write
     written: Option<u32>,
 }
@@ -412,10 +441,12 @@ impl Seen {
         if other.bits > self.bits {
             self.bits = other.bits;
             self.signed = other.signed;
-        } else if other.bits == self.bits
-            && let Some(s) = other.signed
-        {
-            self.signed = Some(self.signed.unwrap_or(false) | s);
+            self.float = other.float;
+        } else if other.bits == self.bits {
+            self.float |= other.float;
+            if let Some(s) = other.signed {
+                self.signed = Some(self.signed.unwrap_or(false) | s);
+            }
         }
         self.written = match (self.written, other.written) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -433,8 +464,7 @@ struct Shape {
 }
 
 impl Shape {
-    /// `signed` is `None` for a write.
-    fn add(&mut self, (offset, bits, signed): Access) {
+    fn add(&mut self, (offset, bits, Read { signed, float }): Access) {
         let Some(bytes) = matches!(bits, 8 | 16 | 32 | 64).then(|| i128::from(bits / 8)) else {
             self.broken = true;
             return;
@@ -446,6 +476,7 @@ impl Shape {
         let seen = Seen {
             bits,
             signed,
+            float,
             written: signed.is_none().then_some(bits),
         };
         self.fields
@@ -498,7 +529,14 @@ impl Shape {
         Some(
             self.fields
                 .iter()
-                .map(|(&o, f)| (o, (f.bits, f.signed.unwrap_or(f.bits > 8))))
+                .map(|(&o, f)| {
+                    let kind = match f.signed.unwrap_or(f.bits > 8) {
+                        _ if f.float => Kind::Float,
+                        true => Kind::Signed,
+                        false => Kind::Unsigned,
+                    };
+                    (o, (f.bits, kind))
+                })
                 .collect(),
         )
     }
@@ -922,9 +960,36 @@ pub fn field_type_of(text: &str, model: &DataModel) -> Result<(String, u32, Opti
 
 // ------------------------------------------------------------------ apply
 
-/// The variable of the field an address points to, with the field's name, the
-/// signedness of its declared type (`None`: not an integer) and its width.
-type Found<'a> = dyn Fn(&Expr) -> Option<(String, String, Option<bool>, u32)> + 'a;
+/// The field an address points to.
+struct Found {
+    var: String,
+    name: String,
+    /// the signedness of its declared type (`None`: not an integer)
+    signed: Option<bool>,
+    float: bool,
+    bits: u32,
+}
+
+impl Found {
+    fn address(self) -> Expr {
+        Expr::Field(Box::new(Expr::Var(self.var)), self.name)
+    }
+
+    /// Whether an access as `ty` must read or write the bits as they are, instead of
+    /// converting the number: `*(int *)&p->field_8`.
+    fn reinterprets(&self, ty: &Ty) -> bool {
+        self.float != is_float(ty) || (self.float && self.bits != ty.bits())
+    }
+
+    /// The address as one of another type.
+    fn address_as(self, ty: &Ty) -> Expr {
+        Expr::Cast {
+            ty: Ty::Other(format!("{} *", ty.c(true))),
+            signed: true,
+            e: Box::new(self.address()),
+        }
+    }
+}
 
 fn default_field(offset: u64) -> String {
     format!("field_{offset:x}")
@@ -1071,7 +1136,7 @@ impl Table {
             let mut fields: BTreeMap<_, _> = class
                 .layout
                 .iter()
-                .map(|(&offset, &(bits, signed))| {
+                .map(|(&offset, &(bits, kind))| {
                     let said = user.and_then(|e| e.fields.get(&offset)).filter(|e| {
                         !e.added
                             || e.ty
@@ -1102,8 +1167,14 @@ impl Table {
                         })
                         .unwrap_or_else(|| match class.links.get(&offset) {
                             Some(&t) => (pointer_to(t), None),
-                            None if signed => (Ty::Int(bits), Some(true)),
-                            None => (Ty::UInt(bits), Some(false)),
+                            None => match kind {
+                                Kind::Signed => (Ty::Int(bits), Some(true)),
+                                Kind::Unsigned => (Ty::UInt(bits), Some(false)),
+                                Kind::Float => {
+                                    let name = if bits == 32 { "float" } else { "double" };
+                                    (Ty::Other(name.into()), None)
+                                }
+                            },
                         });
                     let field = Field {
                         offset,
@@ -1161,14 +1232,24 @@ impl Table {
             let offset = u64::try_from(offset).ok()?;
             self.classes[*k].layout.get(&offset)?;
             let (field, signed) = described[k].get(&offset)?;
-            Some((v.to_string(), field.name.clone(), *signed, field.bits))
+            Some(Found {
+                var: v.to_string(),
+                name: field.name.clone(),
+                signed: *signed,
+                float: is_float(&field.ty),
+                bits: field.bits,
+            })
         };
-        let at = |v: String, name: String| Expr::Field(Box::new(Expr::Var(v)), name);
         let rewrite = |e: &mut Expr| match e {
             Expr::Deref { ty, signed, ptr } => {
-                if let Some((v, name, declared, width)) = field(ptr) {
+                if let Some(found) = field(ptr) {
+                    if found.reinterprets(ty) {
+                        **ptr = found.address_as(ty);
+                        return;
+                    }
                     let (bits, signed) = (ty.bits(), *signed);
-                    **ptr = at(v, name);
+                    let (width, declared) = (found.bits, found.signed);
+                    **ptr = found.address();
                     // a read of part of the field, or one that extends differently
                     // from the others, says so
                     if bits < width || (bits < pointer && declared.is_some_and(|d| d != signed)) {
@@ -1189,9 +1270,9 @@ impl Table {
                 if *op == BinOp::Add
                     && let Expr::Int(k) = **b
                     && k != 0
-                    && let Some((v, name, ..)) = field(&Expr::Bin(*op, a.clone(), b.clone()))
+                    && let Some(found) = field(&Expr::Bin(*op, a.clone(), b.clone()))
                 {
-                    *e = at(v, name);
+                    *e = found.address();
                 } else {
                     **a = Expr::Cast {
                         ty: Ty::Other("char *".into()),
@@ -1203,12 +1284,18 @@ impl Table {
             _ => {}
         };
         // stores first need their address, which is not wrapped in a `Deref`
-        fn stores(body: &mut [Stmt], field: &Found<'_>) {
+        fn stores(body: &mut [Stmt], field: &dyn Fn(&Expr) -> Option<Found>) {
             for s in body {
-                if let Stmt::Store { ptr, .. } = s
-                    && let Some((v, name, ..)) = field(ptr)
+                if let Stmt::Store { ptr, val, ty } = s
+                    && let Some(found) = field(ptr)
                 {
-                    *ptr = Expr::Field(Box::new(Expr::Var(v)), name);
+                    // all bits clear are the number 0 too
+                    let zero = matches!(val, Expr::Int(0)) && found.bits == ty.bits();
+                    *ptr = if found.reinterprets(ty) && !zero {
+                        found.address_as(ty)
+                    } else {
+                        found.address()
+                    };
                 }
                 for b in s.blocks_mut() {
                     stores(b, field);

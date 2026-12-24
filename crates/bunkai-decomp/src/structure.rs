@@ -454,6 +454,19 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
     let slot_of = slot_classes(f, &mut cl);
     let mut hints = type_hints(f, &mut cl, &model, o.positional_floats);
     let (unsigned, load_signs) = signedness(f, &mut cl);
+    // a value and its extension share a hint, which must not extend the other way
+    for i in f.blocks.iter().flat_map(|b| &b.insts) {
+        if let (Some(d), Op::Cast { op, .. }) = (&i.dest, &i.op)
+            && let Some(h) = hints.get(d)
+            && h.bits() < i.ty.bits()
+            && matches!(
+                (op.as_str(), h),
+                ("zext", Ty::Int(_)) | ("sext", Ty::UInt(_))
+            )
+        {
+            hints.remove(d);
+        }
+    }
     let of_params = f.params.iter().map(|(n, t)| (n, t));
     let insts = f.blocks.iter().flat_map(|b| &b.insts);
     let of_insts = insts.filter_map(|i| Some((i.dest.as_ref()?, &i.ty)));
@@ -1710,7 +1723,7 @@ fn intrinsic(n: &str, args: &mut Vec<Expr>) -> String {
         "copysign" => format!("copysign{l}"),
         "sin" | "cos" | "log2" | "exp2" | "roundeven" => format!("{base}{l}"),
         "bitreverse" => format!("bitreverse_i{width}"),
-        "fshl" | "fshr" if args.len() == 3 && args[0] == args[1] => {
+        "fshl" | "fshr" if args.len() == 3 && args[0] == args[1] && width != "128" => {
             args.remove(1);
             format!(
                 "__builtin_rotate{}{width}",
@@ -1749,16 +1762,10 @@ impl<'a> S<'a> {
             }
         };
         self.vars.insert(n.to_string(), v.clone());
-        // a value and its extension share a hint, which must not cut the wider one
-        let own = self.local_ty.get(n);
-        let whole = |t: &&Ty| {
-            !matches!(t, Ty::Int(_) | Ty::UInt(_)) || own.is_none_or(|o| o.bits() <= t.bits())
-        };
         let ty = self
             .hints
             .get(n)
-            .filter(whole)
-            .or(own)
+            .or_else(|| self.local_ty.get(n))
             .cloned()
             .unwrap_or(Ty::Int(64));
         self.var_ty.push((v.clone(), ty));

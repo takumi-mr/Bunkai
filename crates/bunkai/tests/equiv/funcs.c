@@ -54,6 +54,24 @@ F int popcount(unsigned long v) { int c = 0; while (v) { v &= v - 1; c++; } retu
 F long fib(long n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); }
 F int classify(int c) { switch (c & 15) { case 0: return 10; case 1: return 25; case 2: return 7; case 3: return 99; case 4: return -4; case 5: return 18; case 9: return 3; default: return c; } }
 
+// a structure with floating-point fields, also copied and cleared as integers
+struct body { int id; float mass; double x, speed; float angle, spin; };
+F long body_step(struct body *b, struct body *old, int n) {
+    old->mass = b->mass; old->speed = b->speed; old->spin = b->spin;
+    b->x += b->speed * n; b->angle = b->angle * 0.5f + b->mass;
+    if (b->id & 1) { b->spin = 0; b->speed = 0; }
+    union { float f; int i; } u = { .f = b->mass };
+    return u.i ^ b->id;
+}
+// more stack than one instruction can reserve, which only the library writes
+F long big_frame(const char *s, long n) {
+    long kept = n * 3; unsigned char buf[6000];
+    memset(buf, (int)n, sizeof buf); strcpy((char *)buf + 5000, s);
+    long r = kept; for (int i = 4990; i < 5030; i += 3) r = r * 31 + buf[i];
+    return r + buf[17];
+}
+// two literals that start alike
+F const char *message(long n) { return n % 3 ? "the file could not be opened for reading" : "the file could not be opened for writing"; }
 F size_t length(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
 F unsigned hash(const unsigned char *s) { unsigned h = 2166136261u; while (*s) h = (h ^ *s++) * 16777619u; return h; }
 F int vowels(const char *s) { int n = 0; for (; *s; s++) if (*s == 'a' || *s == 'e' || *s == 'i' || *s == 'o' || *s == 'u') n++; return n; }

@@ -46,6 +46,33 @@ out:
 }
 
 #[test]
+fn a_floating_point_field_keeps_its_type() {
+    // `+8` is also read as an integer: the bits, not the number
+    let out = c(r#"
+@g = global float 0.0
+@h = global float 0.0
+
+define i32 @f(ptr %p, double %x) {
+entry:
+  %a = getelementptr i8, ptr %p, i64 8
+  %f = load float, ptr %a
+  store float 1.5, ptr @g
+  store float %f, ptr @h
+  %b = getelementptr i8, ptr %p, i64 16
+  store double %x, ptr %b
+  store i32 7, ptr %p
+  %c = getelementptr i8, ptr %p, i64 8
+  %i = load i32, ptr %c
+  ret i32 %i
+}
+"#);
+    assert!(out.contains("float field_8;"), "{out}");
+    assert!(out.contains("double field_10;"), "{out}");
+    assert!(out.contains("p->field_10 = x;"), "{out}");
+    assert!(out.contains("*(int32_t *)&p->field_8"), "{out}");
+}
+
+#[test]
 fn stores_are_fields_too() {
     let out = c(r#"
 define void @set(i64 %rdi, i64 %rsi) {
