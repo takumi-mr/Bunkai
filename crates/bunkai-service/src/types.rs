@@ -291,7 +291,7 @@ pub struct Linked {
 pub struct WorkspaceFile {
     pub id: String,
     pub path: String,
-    /// `binary`, `library` or `debug`
+    /// `binary`, `library`, `debug`, or `source`: a tree of scripts that is read where it is
     pub role: String,
     /// the file inside the archive at `path` that this entry is (a native library of an APK)
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -285,11 +285,10 @@
 - [ ] 🟢 構文木の規則（`bunkai-py/src/syntax.rs`）の精度。規則は 5 つ（CWE-798・338・703・208・1327）
   - 申し送り：CPython 3.12 の標準ライブラリと pip などの `site-packages`（計 2,665 ファイル）で、CWE-703・208・1327 の指摘は 0 件。Web アプリのコードでの検出率と誤検出は未確認
   - `signature` や `digest` という名前の `==` 比較は、ファイルの照合や型の比較と区別できないので対象外
-- [ ] 🟡 ソースのツリーをプロジェクトで扱う（[ADR-0068](docs/adr/0068-open-source-trees-as-a-second-kind-of-target.md)）。Service・API・MCP・GUI は対応した
-  - 申し送り：デスクトップ版でソースを開くと、開いていたワークスペースは閉じる。ワークスペースに `.py` は追加できない（役割 `source` ができるまで）。画面の確認はブラウザ版（Chrome）だけで、デスクトップ版の「ソースのフォルダを開く」は未確認
-  - ソース表示に構文の色分けはない
-  - [ ] プロジェクト：役割 `source`（元の場所を参照し、コピーしない）
-  - 後に回したもの：フォルダのアップロード（zip）、ソースへのコメントと誤検出の印（行がずれるので、位置の持ち方を先に決める）
+- [ ] 🟢 ソースのツリーの扱いの残り（[ADR-0068](docs/adr/0068-open-source-trees-as-a-second-kind-of-target.md)）
+  - フォルダのアップロード（zip）
+  - ソースへのコメントと誤検出の印（行がずれるので、位置の持ち方を先に決める）
+  - ソース表示の構文の色分け
 - [ ] 🟡 Python の評価スイート（`samples/vuln_eval_py`、54 ケース）で分かった見逃しと誤検出を直す。今は欠陥 54 件のうち 45 件を検出し、安全な関数 83 個のうち 4 個を誤って報告する。一覧は `crates/bunkai-service/tests/vuln.rs` の `MISSED`・`FALSE_ALARMS`
   - 受け手の型が要るもの：`pathlib` の `read_text`、`requests.Session().get`、Jinja2 の `env.from_string`、`ssl` のコンテキストの `check_hostname`・`verify_mode`、`lxml` の `XMLParser(resolve_entities=False)`
   - 入力元：`BaseHTTPRequestHandler` の `self.path`（どのクラスにもある名前なので、基底クラスを見る必要がある）

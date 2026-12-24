@@ -8,15 +8,14 @@ const POLL_MS = 250;
 
 export function useOpener() {
   const { loadAll, showToast, setBusy, setWorkspace } = useStore();
-  /** `folder`: the path is a directory of sources */
-  return async (src: { path: string; folder?: boolean } | { file: File }, raw: RawOptions = {}) => {
+  /** `alone`: leave the workspace instead of adding to it */
+  return async (src: { path: string; alone?: boolean } | { file: File }, raw: RawOptions = {}) => {
     const name = "path" in src ? src.path.split(/[\\/]/).pop() : src.file.name;
-    const asSources = "path" in src && !raw.arch && (src.folder || /\.py$/i.test(src.path));
     setBusy(i18n.t("open.analyzing", { name }));
     try {
-      // a source tree is not copied into the workspace: it opens where it is
-      if ("path" in src && !asSources && useStore.getState().workspace) {
-        // the file is copied into the workspace, where its libraries are looked for
+      if ("path" in src && !src.alone && useStore.getState().workspace) {
+        // a file is copied into the workspace, where its libraries are looked for; sources
+        // are only referred to
         setWorkspace(await api.addToWorkspace(src.path, raw));
         showToast(i18n.t("open.added", { name }));
         await loadAll();

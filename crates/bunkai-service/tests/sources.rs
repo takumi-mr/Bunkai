@@ -17,6 +17,7 @@ impl Dir {
         Dir(d)
     }
     fn write(&self, file: &str, text: &str) {
+        std::fs::create_dir_all(self.0.join(file).parent().unwrap()).unwrap();
         std::fs::write(self.0.join(file), text).unwrap();
     }
     fn path(&self) -> &str {
@@ -183,20 +184,125 @@ fn an_uploaded_script_is_a_tree_of_one_file() {
     assert_eq!(svc.target().kind, TargetKind::Program);
 }
 
+/// What the form of the GUI sends when no architecture is chosen.
+#[test]
+fn an_empty_architecture_is_none() {
+    let d = Dir::new("form");
+    d.write("app.py", APP);
+    let form = RawOptions {
+        arch: Some(String::new()),
+        base: Some("0x0".into()),
+        big_endian: false,
+    };
+    let app = d.0.join("app.py");
+    let svc = Service::new();
+    svc.open_path(app.to_str().unwrap(), &form).unwrap();
+    assert_eq!(svc.target().kind, TargetKind::Sources);
+    svc.open_bytes("app.py", APP.into(), &form).unwrap();
+    assert_eq!(svc.target().kind, TargetKind::Sources);
+    svc.workspace_create(d.0.join("work").to_str().unwrap())
+        .unwrap();
+    let w = svc.workspace_add(app.to_str().unwrap(), &form).unwrap();
+    assert_eq!(w.files[0].role, "source");
+}
+
 #[test]
 fn a_directory_of_a_project_is_the_project() {
     let d = Dir::new("project");
     d.write("app.py", APP);
     let svc = Service::new();
     svc.workspace_create(d.path()).unwrap();
-    // a script is not a binary of the workspace
-    let app = d.0.join("app.py");
-    let e = svc.workspace_add(app.to_str().unwrap(), &RawOptions::default());
-    assert!(e.err().unwrap().message.contains("source tree"));
-    assert!(svc.workspace().unwrap().files.is_empty());
-    // it has no binary: this is the error of the project, not a source tree
+    // it has no files: this is the error of the project, not a source tree
     assert!(svc.open_path(d.path(), &RawOptions::default()).is_err());
     assert!(Path::new(d.path()).join("app.py").exists());
+}
+
+#[test]
+fn a_workspace_refers_to_sources_where_they_are() {
+    let d = Dir::new("role");
+    d.write("app/main.py", APP);
+    d.write("app/lib/util.py", "x = 1\n");
+    d.write("empty/readme.txt", "no scripts");
+    std::fs::copy(ELF, d.0.join("hello.elf")).unwrap();
+    let raw = RawOptions::default();
+    let at = |name: &str| d.0.join(name).to_str().unwrap().to_string();
+    let svc = Service::new();
+    svc.workspace_create(&at("work")).unwrap();
+
+    let w = svc.workspace_add(&at("app"), &raw).unwrap();
+    assert_eq!(w.current.as_deref(), Some("app"));
+    assert_eq!((w.files.len(), w.files[0].role.as_str()), (1, "source"));
+    assert_eq!(svc.target().kind, TargetKind::Sources);
+    assert_eq!(found(&svc), ["command-injection main.py:2"]);
+    // nothing was copied
+    assert!(!d.0.join("work/app").exists());
+    assert!(svc.workspace_add(&at("app"), &raw).is_err());
+    assert!(svc.workspace_add(&at("empty"), &raw).is_err());
+    assert_eq!(svc.workspace().unwrap().files.len(), 1);
+
+    // one script is a tree as well; a binary goes next to them, and is what opens first
+    svc.workspace_add(&at("app/lib/util.py"), &raw).unwrap();
+    svc.workspace_add(&at("hello.elf"), &raw).unwrap();
+    assert_eq!(svc.target().kind, TargetKind::Program);
+    svc.workspace_select("app").unwrap();
+    assert_eq!(found(&svc), ["command-injection main.py:2"]);
+    svc.open_path(&at("work"), &raw).unwrap();
+    assert_eq!(svc.target().kind, TargetKind::Program);
+    assert_eq!(
+        svc.workspace().unwrap().current.as_deref(),
+        Some("hello.elf")
+    );
+
+    let e = svc.workspace_replace("app", &at("app")).err().unwrap();
+    assert!(e.message.contains("source tree"), "{}", e.message);
+    svc.workspace_select("app").unwrap();
+    let w = svc.workspace_remove("app").unwrap();
+    assert_eq!((w.files.len(), w.current), (2, None));
+    assert_eq!(svc.target().kind, TargetKind::None);
+    assert!(d.0.join("app/main.py").exists());
+}
+
+#[test]
+fn sources_inside_the_workspace_are_never_deleted() {
+    let d = Dir::new("inside");
+    d.write("app/main.py", APP);
+    d.write("one.py", APP);
+    let raw = RawOptions::default();
+    let svc = Service::new();
+    svc.workspace_create(d.path()).unwrap();
+    svc.workspace_add(d.0.join("app").to_str().unwrap(), &raw)
+        .unwrap();
+    svc.workspace_add(d.0.join("one.py").to_str().unwrap(), &raw)
+        .unwrap();
+    // the directory of the workspace itself
+    let w = svc.workspace_add(d.path(), &raw).unwrap();
+    let whole = w.current.unwrap();
+    assert_eq!(svc.sources().unwrap().files.len(), 2);
+    for id in ["app", "one.py", whole.as_str()] {
+        svc.workspace_remove(id).unwrap();
+    }
+    assert!(d.0.join("app/main.py").exists() && d.0.join("one.py").exists());
+    assert!(svc.workspace().unwrap().files.is_empty());
+}
+
+#[test]
+fn a_workspace_opens_when_its_sources_were_moved_away() {
+    let d = Dir::new("moved");
+    d.write("app/main.py", APP);
+    let work = d.0.join("work");
+    let work = work.to_str().unwrap();
+    let svc = Service::new();
+    svc.workspace_create(work).unwrap();
+    svc.workspace_add(d.0.join("app").to_str().unwrap(), &RawOptions::default())
+        .unwrap();
+    std::fs::rename(d.0.join("app"), d.0.join("elsewhere")).unwrap();
+
+    let svc = Service::new();
+    let w = svc.workspace_open(work).unwrap();
+    assert_eq!((w.files.len(), w.current), (1, None));
+    assert_eq!(svc.target().kind, TargetKind::None);
+    assert!(svc.workspace_select("app").is_err());
+    assert!(svc.workspace_remove("app").unwrap().files.is_empty());
 }
 
 #[test]

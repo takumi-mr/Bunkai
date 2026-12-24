@@ -112,12 +112,15 @@ bunkai project new work.bunkai
 bunkai project add work.bunkai app                    # 実行ファイル
 bunkai project add work.bunkai libfoo.so --library
 bunkai project add work.bunkai app.debug --debug-for app
+bunkai project add work.bunkai path/to/python-app     # Python のソース（元の場所を参照するだけで、コピーしない）
 bunkai project analyze work.bunkai                    # 解析結果と要約をキャッシュ
 bunkai project info work.bunkai
 bunkai serve work.bunkai                              # 最初の実行ファイルを開く
 ```
 
-プロジェクト経由で開いたファイルの名前とコメントは、プロジェクトの中に保存します（追加時点の `<file>.bunkai.json` は引き継ぎます）。`--debug-for` で登録した ELF のデバッグファイル、Mach-O の `.dSYM` バンドルまたはその中の DWARF ファイル、PE の PDB は、対象バイナリの識別情報を照合してから解析に使います。登録済みデバッグファイルの内容が変わると解析キャッシュを更新します。GUI はプロジェクトの最初の実行ファイルを開きます。
+プロジェクト経由で開いたファイルの名前とコメントは、プロジェクトの中に保存します（追加時点の `<file>.bunkai.json` は引き継ぎます）。`--debug-for` で登録した ELF のデバッグファイル、Mach-O の `.dSYM` バンドルまたはその中の DWARF ファイル、PE の PDB は、対象バイナリの識別情報を照合してから解析に使います。登録済みデバッグファイルの内容が変わると解析キャッシュを更新します。GUI はプロジェクトの最初の実行ファイルを開きます（なければ最初のソース）。
+
+Python のソース（スクリプトかフォルダ）は元の場所を参照するだけなので、元のフォルダを移動すると開けなくなります。プロジェクトから外しても、ソースは削除しません。
 
 ### AI エージェントから使う（MCP）
 

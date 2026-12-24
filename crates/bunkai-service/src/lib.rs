@@ -105,6 +105,11 @@ impl RawOptions {
         *self == RawOptions::default()
     }
 
+    /// No architecture is given (a form sends an empty one), so the file says what it is.
+    pub fn is_detected(&self) -> bool {
+        self.arch.as_deref().is_none_or(str::is_empty)
+    }
+
     pub fn to_load_options(&self) -> Result<LoadOptions> {
         let raw_arch = match self.arch.as_deref().filter(|a| !a.is_empty()) {
             Some(a) => Some(Arch::parse(a).ok_or_else(|| Error::bad(format!("unknown arch {a}")))?),
@@ -699,7 +704,7 @@ impl Service {
             return Ok(opened);
         }
         // with an architecture, the file is code whatever its name says
-        if raw.arch.is_none() && vuln_route::is_source_target(std::path::Path::new(path)) {
+        if raw.is_detected() && vuln_route::is_source_target(std::path::Path::new(path)) {
             let opened = self.set_sources(sources::Sources::open(path)?);
             self.set_workspace(None);
             return Ok(opened);
@@ -853,31 +858,37 @@ impl Service {
         Ok(self.workspace_info(&p))
     }
 
-    /// Open a workspace; its main binary is analysed when it has one.
+    /// Open a workspace; its main binary is analysed when it has one. Sources that were moved
+    /// away leave nothing open, so that their entry can still be removed.
     pub fn workspace_open(&self, dir: &str) -> Result<Workspace> {
         let p = project::Project::open(std::path::Path::new(dir))?;
         *self.inner.write().unwrap() = None;
         *self.current.write().unwrap() = None;
         if let Ok(main) = p.main_entry() {
-            self.open_entry(&p, main)?;
+            let opened = self.open_entry(&p, main);
+            if main.role != project::Role::Source {
+                opened?;
+            }
         }
         self.set_workspace(Some(p.dir()));
         Ok(self.workspace_info(&p))
     }
 
-    /// Put a file into the open workspace. A binary is analysed right away.
+    /// Put a file into the open workspace. A binary is analysed right away. A script or a
+    /// directory is opened as a source tree, and stays where it is.
     pub fn workspace_add(&self, path: &str, raw: &RawOptions) -> Result<Workspace> {
         let mut p = self.workspace_project()?;
-        if raw.arch.is_none() && vuln_route::is_source_target(std::path::Path::new(path)) {
-            return Err(Error::bad(format!(
-                "{path} is a source tree, which is opened by itself"
-            )));
-        }
+        let sources = raw.is_detected() && vuln_route::is_source_target(std::path::Path::new(path));
         let (id, role) = {
-            let e = p.import(std::path::Path::new(path), None, raw.clone())?;
+            let e = if sources {
+                let kind = Some(project::Role::Source);
+                p.import(std::path::Path::new(path), kind, RawOptions::default())?
+            } else {
+                p.import(std::path::Path::new(path), None, raw.clone())?
+            };
             (e.id.clone(), e.role)
         };
-        if role == project::Role::Binary {
+        if matches!(role, project::Role::Binary | project::Role::Source) {
             let e = p.entry(&id)?.clone();
             self.open_entry(&p, &e)?;
         }
@@ -919,9 +930,16 @@ impl Service {
         Ok(self.workspace_info(&p))
     }
 
-    /// Analyse one file of a project; annotations are persisted in the project.
+    /// Analyse one file of a project; annotations are persisted in the project. A source tree
+    /// is read where it is.
     pub fn open_entry(&self, p: &project::Project, e: &project::Entry) -> Result<Opened> {
         let _job = self.open_job(&e.id);
+        if e.role == project::Role::Source {
+            let tree = sources::Sources::open(&p.file_path(e).to_string_lossy())?;
+            let opened = self.set_sources(tree);
+            *self.current.write().unwrap() = Some(e.id.clone());
+            return Ok(opened);
+        }
         let prog = p.open_program(e)?;
         let opened = self.set_linked(prog, Some(p.annotations_path(e)), Some(&p.libraries()));
         *self.current.write().unwrap() = Some(e.id.clone());
@@ -937,7 +955,7 @@ impl Service {
     /// Analyse bytes (uploads); annotations live in memory. A script opens as a source tree
     /// of one file.
     pub fn open_bytes(&self, name: &str, data: Vec<u8>, raw: &RawOptions) -> Result<Opened> {
-        if raw.arch.is_none() && bunkai_vuln::source::language_of(name).is_some() {
+        if raw.is_detected() && bunkai_vuln::source::language_of(name).is_some() {
             let opened = self.set_sources(sources::Sources::from_bytes(name, data)?);
             self.set_workspace(None);
             return Ok(opened);

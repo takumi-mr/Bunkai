@@ -31,7 +31,7 @@ export function OpenDialog() {
   const browseFolder = async () => {
     const { open: pick } = await import("@tauri-apps/plugin-dialog");
     const path = await pick({ multiple: false, directory: true, title: t("open.folder") });
-    if (typeof path === "string") await open({ path, folder: true });
+    if (typeof path === "string") await open({ path });
   };
 
   return (

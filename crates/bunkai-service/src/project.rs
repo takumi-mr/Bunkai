@@ -28,6 +28,8 @@ pub enum Role {
     Library,
     /// debug information (not read yet, only recorded)
     Debug,
+    /// a script or a directory of them, read where it is (ADR-0068)
+    Source,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -176,13 +178,14 @@ impl Project {
             .ok_or_else(|| Error::not_found(format!("no file '{id}' in the project")))
     }
 
-    /// The file to show when the project itself is opened.
+    /// The file to show when the project itself is opened: a binary, or else a source tree.
     pub fn main_entry(&self) -> Result<&Entry> {
         self.manifest
             .files
             .iter()
             .find(|e| e.role == Role::Binary)
-            .ok_or_else(|| Error::not_found("the project has no binary"))
+            .or_else(|| self.manifest.files.iter().find(|e| e.role == Role::Source))
+            .ok_or_else(|| Error::not_found("the project has no binary and no sources"))
     }
 
     /// Where the libraries of the project's binaries are: its library files.
@@ -252,6 +255,9 @@ impl Project {
         of: Option<&str>,
         raw: RawOptions,
     ) -> Result<&Entry> {
+        if role == Role::Source {
+            return self.add_sources(file, of, raw);
+        }
         let dsym;
         let file = if role == Role::Debug
             && file.is_dir()
@@ -269,7 +275,9 @@ impl Project {
         }
         match (role, of) {
             (Role::Debug, Some(of)) => {
-                self.entry(of)?;
+                if self.entry(of)?.role == Role::Source {
+                    return Err(Error::bad(format!("{of} is a source tree, not a binary")));
+                }
             }
             (Role::Debug, None) => {
                 return Err(Error::bad("a debug file needs the file it describes"));
@@ -327,6 +335,39 @@ impl Project {
         }
         self.save()?;
         Ok(&self.manifest.files[first])
+    }
+
+    /// Register a script or a directory of them. The project only refers to it: nothing is
+    /// copied, and there is nothing to keep about it.
+    fn add_sources(&mut self, tree: &Path, of: Option<&str>, raw: RawOptions) -> Result<&Entry> {
+        if of.is_some() || !raw.is_default() {
+            return Err(Error::bad("a source tree has no options"));
+        }
+        // absolute: `.` has no name
+        let tree = std::path::absolute(tree).map_err(|e| io(tree, e))?;
+        // this fails when there is nothing to scan
+        crate::sources::Sources::open(&tree.to_string_lossy())?;
+        let mut path = stored_path(&self.dir, &tree)?;
+        if path.is_empty() {
+            path.push('.');
+        }
+        if self.manifest.files.iter().any(|e| e.path == path) {
+            return Err(Error::bad(format!("{path} is already in the project")));
+        }
+        let name = tree
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or_else(|| Error::bad("not a file name"))?;
+        self.manifest.files.push(Entry {
+            id: self.free_id(&name),
+            path,
+            role: Role::Source,
+            of: None,
+            member: None,
+            raw,
+        });
+        self.save()?;
+        Ok(&self.manifest.files[self.manifest.files.len() - 1])
     }
 
     /// An id not used yet, built from a file name. Compared without case: ids are file
@@ -402,8 +443,12 @@ impl Project {
 
     /// Put a file into the project's directory (a copy, unless it is there
     /// already) and register it. The role is guessed from the name when not
-    /// given, so a library lands next to the binary that loads it.
+    /// given, so a library lands next to the binary that loads it. A source tree stays where
+    /// it is.
     pub fn import(&mut self, file: &Path, role: Option<Role>, raw: RawOptions) -> Result<&Entry> {
+        if role == Some(Role::Source) {
+            return self.add(file, Role::Source, None, raw);
+        }
         if !file.is_file() {
             return Err(Error::not_found(format!("no file at {}", file.display())));
         }
@@ -435,7 +480,9 @@ impl Project {
     /// as opposed to a file that is only referred to.
     fn owns(&self, e: &Entry) -> bool {
         let path = Path::new(&e.path);
-        path.is_relative()
+        // the sources are the author's, also when they are below the project's directory
+        e.role != Role::Source
+            && path.is_relative()
             && !path
                 .components()
                 .any(|c| matches!(c, std::path::Component::ParentDir))
@@ -495,6 +542,11 @@ impl Project {
                 e.path
             )));
         }
+        if e.role == Role::Source {
+            return Err(Error::bad(format!(
+                "{id} is a source tree: it is read where it is, there is nothing to replace"
+            )));
+        }
         if !self.owns(&e) {
             return Err(Error::bad(format!(
                 "{} is outside the project: remove it and add the new file",
@@ -520,6 +572,9 @@ impl Project {
 
     /// The cached results of a file, if they still describe it.
     pub fn cached(&self, e: &Entry) -> Option<Cached> {
+        if e.role == Role::Source {
+            return None;
+        }
         let cached = self.read_summary(e)?;
         let data = self.read_entry(e).ok()?;
         (cached.analyzer == env!("CARGO_PKG_VERSION")
@@ -571,6 +626,12 @@ impl Project {
             return Err(Error::bad(
                 "debug files are analysed with their target binary",
             ));
+        }
+        if e.role == Role::Source {
+            return Err(Error::bad(format!(
+                "{} is a source tree, not a program",
+                e.id
+            )));
         }
         let path = self.display_path(e);
         let data = self.read_entry(e)?;

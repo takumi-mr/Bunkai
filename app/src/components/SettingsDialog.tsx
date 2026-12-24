@@ -48,7 +48,10 @@ export function SettingsDialog() {
     const { confirm } = await import("@tauri-apps/plugin-dialog");
     // the API tells no file a debug file belongs to, so the hint shows whenever there is one
     const hasDebug = workspace?.files.some(f => f.role === "debug" && f.id !== id);
-    const text = t("settings.removeConfirm", { id }) + (hasDebug ? `\n${t("settings.removeDebug")}` : "");
+    const isSource = workspace?.files.some(f => f.role === "source" && f.id === id);
+    const text = isSource
+      ? t("settings.removeSourceConfirm", { id })
+      : t("settings.removeConfirm", { id }) + (hasDebug ? `\n${t("settings.removeDebug")}` : "");
     if (!(await confirm(text, { title: t("settings.remove"), kind: "warning" }))) return;
     setBusy(id);
     try {
@@ -135,9 +138,9 @@ export function SettingsDialog() {
                 {workspace.files.map(f => (
                   <li key={f.id}>
                     <span title={f.path}>
-                      {t(`header.role.${f.role as "binary" | "library" | "debug"}`)} {f.id}
+                      {t(`header.role.${f.role as "binary" | "library" | "debug" | "source"}`)} {f.id}
                     </span>
-                    <button onClick={() => replace(f.id)}>{t("settings.replace")}</button>
+                    {f.role !== "source" && <button onClick={() => replace(f.id)}>{t("settings.replace")}</button>}
                     <button onClick={() => remove(f.id)}>{t("settings.remove")}</button>
                   </li>
                 ))}

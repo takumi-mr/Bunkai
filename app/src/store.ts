@@ -140,7 +140,8 @@ export const useStore = create<State>((set, get) => ({
     let info: Info;
     try {
       if ((await api.target()).kind === "sources") {
-        const sources = await api.sources();
+        // sources are a part of the open workspace, or were opened by themselves
+        const [sources, workspace] = await Promise.all([api.sources(), api.workspace().catch(() => null)]);
         sourceRequest++;
         set({
           session: get().session + 1,
@@ -156,8 +157,7 @@ export const useStore = create<State>((set, get) => ({
           hist: [],
           hpos: -1,
           openDialog: false,
-          // opening a source tree leaves the workspace
-          workspace: null,
+          workspace,
           workspaceDialog: false,
           vulns: null,
           vuln: null,
