@@ -181,14 +181,19 @@ pub struct SourceScan {
 ///
 /// It runs on a thread with a stack for the deepest syntax tree that the front end takes.
 pub fn scan_files(files: Vec<SourceFile>, opts: &SourceScan) -> Result<Report, String> {
+    on_deep_stack(|| scan_files_here(&files, opts))?
+}
+
+/// Runs `f` on a thread with a stack for the deepest syntax tree that the front end takes.
+pub(crate) fn on_deep_stack<T: Send>(f: impl FnOnce() -> T + Send) -> Result<T, String> {
     const STACK: usize = 256 << 20;
     std::thread::scope(|s| {
         std::thread::Builder::new()
             .stack_size(STACK)
-            .spawn_scoped(s, || scan_files_here(&files, opts))
+            .spawn_scoped(s, f)
             .map_err(|e| e.to_string())?
             .join()
-            .map_err(|_| "the scan failed".to_string())?
+            .map_err(|_| "the scan failed".to_string())
     })
 }
 

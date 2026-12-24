@@ -265,7 +265,7 @@
 
 ## 脆弱性解析
 
-方式は [ADR-0014](docs/adr/0014-detect-vulnerabilities-on-lifted-ir.md) を参照してください。検出器を変えたら、`task vuln:eval -- samples/vuln_eval` で、CWE ごとの検出率が下がらず、誤検出が増えていないことを確認します。
+方式は [ADR-0014](docs/adr/0014-detect-vulnerabilities-on-lifted-ir.md) を参照してください。検出器を変えたら、`task vuln:eval -- samples/vuln_eval`（Python は `samples/vuln_eval_py`）で、CWE ごとの検出率が下がらず、誤検出が増えていないことを確認します。
 
 ### 共通の解析基盤と Python のソース
 
@@ -290,7 +290,12 @@
   - ソース表示に構文の色分けはない
   - [ ] プロジェクト：役割 `source`（元の場所を参照し、コピーしない）
   - 後に回したもの：フォルダのアップロード（zip）、ソースへのコメントと誤検出の印（行がずれるので、位置の持ち方を先に決める）
-- [ ] 🟡 評価：ADR-0014 と同じレイアウト（`bad` / `good` の関数、ファイル名に CWE）の Python スイートを `samples/` に作り、`bunkai vuln-eval` で採点する（ビルドは要らない）。CTF の問題のような小さなサーバのコードも入れる
+- [ ] 🔴 Python の評価スイート（`samples/vuln_eval_py`、49 ケース）で分かった見逃しと誤検出を直す。今は欠陥 49 件のうち 33 件を検出し、安全な関数 73 個のうち 8 個を誤って報告する。一覧は `crates/bunkai-service/tests/vuln.rs` の `MISSED`・`FALSE_ALARMS`
+  - カタログの誤りと不足：`.search_s` のフィルタは 3 番目の引数なのに `arg=0|1` を見ている（CWE-90）。`jwt.decode(options={"verify_signature": False})` の辞書の中を見ていない（CWE-347）。`yaml.load` の `Loader=yaml.UnsafeLoader`（CWE-502）。`token` だけの名前を秘密とみなさない（CWE-338）。`hashlib.md5(usedforsecurity=False)` を報告する（CWE-327）
+  - 受け手の型が要るもの：`pathlib` の `read_text`、`requests.Session().get`、Jinja2 の `env.from_string`、`ssl` のコンテキストの `check_hostname`・`verify_mode`、`lxml` の `XMLParser(resolve_entities=False)`
+  - 入力元：ルートの引数（Flask・FastAPI）、`BaseHTTPRequestHandler` の `self.path`。カタログの `.rfile.read*` は、`self.rfile.readline()` をそのまま `os.system` に渡しても一致しない
+  - 値の検査：許可リストとの比較（`in`）、定数の辞書の `get`、`commonpath`・`urlparse().hostname` による確認
+  - 申し送り：ケースは採点の前に書き、結果に合わせて選んではいないが、カタログを知ったうえで書いた小さなスイートなので、数字は実際のアプリでの精度を表さない
 - [ ] 🟢 既知の脆弱性との照合（SCA）：マニフェストのパッケージとバージョンを、OSV などのデータベースと照らし合わせる。データを同梱するか、ネットワークで問い合わせるか（パッケージ名を外部に送る。オプトインにするか）を ADR で決める
 - [ ] 🟢 インストール済みの依存（`--with-deps <venv>` など）も解析する。要約をパッケージとバージョンごとにキャッシュする
   - 申し送り：ADR-0029 では既定で解析しないと決めた（大きなフレームワークで遅くなり、精度も下がるため）。カタログの要約で足りない場面が出てから検討する

@@ -258,7 +258,7 @@ tasks:
       - echo "written to {{.OUT}}"
 
   vuln:eval:
-    desc: "Detection and false-alarm rates of the vulnerability detectors on a Juliet-style suite (needs gcc): task vuln:eval -- samples/vuln_eval"
+    desc: "Detection and false-alarm rates of the vulnerability detectors on a Juliet-style suite (C needs gcc, Python nothing): task vuln:eval -- samples/vuln_eval, or samples/vuln_eval_py"
     deps: [build]
     cmds:
       - '"{{.BIN}}" vuln-eval {{.CLI_ARGS}}'

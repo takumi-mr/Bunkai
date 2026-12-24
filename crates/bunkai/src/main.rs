@@ -189,15 +189,17 @@ enum Cmd {
         #[arg(long, default_value = "auto")]
         lang: String,
     },
-    /// Measure the vulnerability detectors on a labelled suite (NIST Juliet layout): build each
-    /// `CWE<n>_*.c` case, scan it, and report detection and false-alarm rates per CWE
+    /// Measure the vulnerability detectors on a labelled suite (NIST Juliet layout): scan each
+    /// `CWE<n>_*` case (C is built first, Python is scanned as it is), and report detection and
+    /// false-alarm rates per CWE
     VulnEval {
-        /// the suite's directory (`CWE<n>_*.c` at any depth, and `testcasesupport/`)
+        /// the suite's directory (`CWE<n>_*.c`, `CWE<n>_*.py` or directories of Python files
+        /// named `CWE<n>_*`, at any depth, and `testcasesupport/`)
         dir: String,
         /// only the cases about this CWE (`134` or `CWE-134`; `120` includes 121, 122, ...)
         #[arg(long)]
         cwe: Option<String>,
-        /// the C compiler
+        /// the C compiler (for the cases in C)
         #[arg(long, default_value = "gcc")]
         cc: String,
         /// the `-O` level of the build

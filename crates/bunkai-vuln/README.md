@@ -44,6 +44,13 @@
 
 実行は `bunkai vuln-eval <スイートのディレクトリ>`（`task vuln:eval -- <ディレクトリ>`）です。各ケースを `-DINCLUDEMAIN` で実行ファイルにビルドして（既定は `gcc -O0 -fno-builtin`。`--cc` と `--opt` で変える。`testcasesupport/` のヘッダと `.c` を使う）、スキャンして採点します。ビルドできなかったケースは `skipped` に理由つきで残ります。リポジトリには、このレイアウトで書いた小さなスイート（[samples/vuln_eval](../../samples/vuln_eval)）が入っていて、テストで使っています。
 
+Python のケースは、`CWE<n>_<名前>_<番号>.py` のファイルか、同じ形の名前のフォルダ（複数のファイルと、バージョンが関わるときの `requirements.txt`）です。ビルドせずにそのままスキャンします。リポジトリのスイートは [samples/vuln_eval_py](../../samples/vuln_eval_py) です。ケースを書くときの決まりは次のとおりです。
+
+- 指摘は、それを囲む `bad` / `good` の関数のうち最も内側のものに数えます。クラスも関数と同じに扱うので、`BadHandler` のメソッドの指摘は `BadHandler` のものになります。どれにも囲まれない指摘は数えません。
+- 値が関数をまたぐとき、指摘の場所は、外からの値を渡す呼び出し元になることがあります。呼び出し元と呼び出し先の両方に `bad` / `good` を付けます。
+- `_good` で終わる名前は「呼ぶだけの関数」として数えないので、`good_quoted` のように書きます。
+- 今の見逃しと誤検出は、`bunkai-service` の `tests/vuln.rs` が一覧（`MISSED`・`FALSE_ALARMS`）で持ちます。直したら一覧から消します。
+
 `opt` が `strcpy` を `memcpy` に、`printf("x\n")` を `puts` に書き換えて、探している呼び出しが消えないように、スキャンでは呼び出しに `nobuiltin` を付けてから最適化します。
 
 ## 結果の出自
