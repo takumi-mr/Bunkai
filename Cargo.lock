@@ -519,6 +519,8 @@ name = "bunkai-py"
 version = "0.3.0"
 dependencies = [
  "bunkai-flow",
+ "serde_json",
+ "toml",
  "tree-sitter",
  "tree-sitter-python",
 ]

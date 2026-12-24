@@ -9,5 +9,7 @@ workspace = true
 
 [dependencies]
 bunkai-flow = { version = "0.3.0", path = "../bunkai-flow" } # x-release-please-version
+serde_json = "1.0.157"
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde"] }
 tree-sitter = "0.27"
 tree-sitter-python = "0.25"

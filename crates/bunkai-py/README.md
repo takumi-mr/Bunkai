@@ -48,7 +48,18 @@ Python のソースを、`bunkai-flow` の解析 IR に変換するフロント�
 - **無害化**：`int`、`shlex.quote`、`html.escape`、`os.path.basename`、`werkzeug.utils.secure_filename` など。結果にラベルが残りません。
 - **シンクの規則**：コマンド注入（78。`subprocess.*` は `shell=True` のとき）、コード注入（94）、テンプレート注入（1336）、安全でないデシリアライズ（502。`yaml.load` は Loader がないとき）、SQL 注入（89。クエリ文字列の引数だけ）、パスの結合（22）、SSRF（918）、オープンリダイレクト（601）、XSS（79）。
 - **それだけで問題になる呼び出し（`check`）**：`verify=False`（295）、`app.run(debug=True)`（489）、弱いハッシュと暗号（327）、`tempfile.mktemp`（377）、JWT の検証なし（347）など。
+- **バージョンの条件（`pkg=`）**：`yaml.load`（PyYAML 5.4 より前）、`numpy.load`（1.16.3 より前）、`torch.load`（2.6 より前）、`lxml.etree.fromstring`（5.0 より前）、`jwt.decode(verify=False)`（PyJWT 2.0 より前）などは、危険なバージョンのときだけ報告します。
 - 実装は `bunkai-flow` にあります。ここにあるのは、Python の名前のカタログと、変換・呼び出しの解決につなぐ関数だけです。
+
+## 依存のマニフェスト
+
+[manifest.rs](src/manifest.rs) の `read_manifest` が、`requirements*.txt`（と `requirements/` の中の `.txt`）・`pyproject.toml`（PEP 621 / PEP 735 / Poetry）・`Pipfile.lock`・`poetry.lock`・`Dockerfile` の `pip install` から、パッケージとバージョンを `bunkai_flow::Packages` に集めます。`scan_with_packages(&lowered, &packages)` が、それに合わせてカタログを絞ります。
+
+- 宣言されたバージョンがすべて条件に入るなら、そのまま報告します。すべて外れるなら報告しません。
+- 範囲の一部だけが入るとき、バージョンが分からないとき、マニフェストがないときは、確信度を 0.7 倍にして報告します。
+- 固定されたバージョン（`==`、ロックファイル）があれば、ゆるい範囲より優先します。
+- `request` / `req` という名前の引数は、マニフェストがあるのに Web フレームワークが宣言も `import` もされていなければ、入力元にしません。
+- 開発用・任意の依存も数え、環境マーカーと `!=` は無視します。
 
 ## これから
 

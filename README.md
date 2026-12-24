@@ -59,7 +59,7 @@ task build                                 # target/release/bunkai を作るだ�
 ./target/release/bunkai vuln-eval samples/vuln_eval                  # 検出器の検出率・誤検出率（Juliet 形式のスイート。gcc が要る）
 ./target/release/bunkai vuln    samples/hello_x64.elf --format sarif   # 脆弱性の候補（gets / strcpy / sprintf / 書式文字列 / スタックのバッファ）
 ./target/release/bunkai vuln    samples/vuln_recovered.elf --decompiled   # デコンパイル結果への規則（コード中のパスワード・時刻による乱数の種）
-./target/release/bunkai vuln    <.py ファイルかディレクトリ>             # Python のソースの脆弱性（コマンド注入・SQL・埋め込まれた秘密など。場所はファイル・行・列）
+./target/release/bunkai vuln    <.py ファイルかディレクトリ>             # Python のソースの脆弱性（コマンド注入・SQL・埋め込まれた秘密など。場所はファイル・行・列。requirements.txt などのバージョンも見る）
 # 長いスキャンは Ctrl+C で止められる（見終えた関数までの結果を出す。もう一度で終了）
 ```
 

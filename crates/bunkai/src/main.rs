@@ -918,7 +918,10 @@ fn main() -> Result<()> {
                 };
                 let files =
                     bunkai_service::vuln_route::read_sources(path).map_err(anyhow::Error::msg)?;
-                if files.is_empty() {
+                if !files
+                    .iter()
+                    .any(|f| bunkai_vuln::source::language_of(&f.path).is_some())
+                {
                     return Err(anyhow!("no source files under {file}"));
                 }
                 let report = bunkai_service::vuln_route::scan_files(

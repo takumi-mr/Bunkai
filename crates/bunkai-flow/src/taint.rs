@@ -21,6 +21,8 @@
 //! sink      os.system         arg=0  cwe=78  rule=command-injection  severity=high
 //! sink      subprocess.run    arg=0  cwe=78  when=shell=true
 //! check     requests.get      cwe=295  when=verify=false  rule=tls-verify-disabled
+//! source    param:request     pkg=django|flask
+//! sink      yaml.load         arg=0  cwe=502  pkg=pyyaml<5.4
 //! ```
 //!
 //! - `sink`: a finding when a source's value reaches the argument. `arg` is
@@ -30,13 +32,19 @@
 //!   hold. Use it for calls that are wrong by themselves.
 //! - `when`: conditions on the arguments, joined with `,`. `name=value`
 //!   holds when the keyword argument is that constant (`true`, `false`,
-//!   `none`, a number or a string); `!name` when it is absent;
-//!   `args<N` when there are fewer than N positional arguments.
+//!   `none`, a number or a string); `!name` when it is absent,
+//!   `?name` when it is given;
+//!   `args<N` and `args>N` when there are fewer or more than N positional
+//!   arguments.
 //! - `cwe`, `rule`, `severity` (`info`, `low`, `medium`, `high`,
 //!   `critical`), `confidence` (0 to 1): the finding's fields.
+//! - `pkg`: on a sink or check, the versions of a package for which the call
+//!   is dangerous; on a source, the packages (joined with `|`) that supply
+//!   it. [`Catalog::for_packages`] applies them to a program.
 
 use crate::callgraph::CallSite;
 use crate::ir::{Const, FuncId, Operand, Span, Unit};
+use crate::packages::{Packages, Range, Verdict};
 use crate::summary::{ArgPos, CallShape, Label, Policy, ProgramFlows};
 use std::collections::BTreeSet;
 
@@ -82,7 +90,9 @@ impl Pattern {
 enum Atom {
     KwIs(String, Const),
     KwAbsent(String),
+    KwGiven(String),
     FewerArgs(usize),
+    MoreArgs(usize),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -94,16 +104,21 @@ struct When {
 
 impl When {
     fn parse(text: &str) -> Result<When, String> {
+        let count = |n: &str| {
+            n.parse()
+                .map_err(|_| format!("bad argument count in `{text}`"))
+        };
         let mut atoms = Vec::new();
         for part in text.split(',') {
             let part = part.trim();
             if let Some(n) = part.strip_prefix('!') {
                 atoms.push(Atom::KwAbsent(n.to_string()));
+            } else if let Some(n) = part.strip_prefix('?') {
+                atoms.push(Atom::KwGiven(n.to_string()));
             } else if let Some(n) = part.strip_prefix("args<") {
-                let n = n
-                    .parse()
-                    .map_err(|_| format!("bad argument count in `{part}`"))?;
-                atoms.push(Atom::FewerArgs(n));
+                atoms.push(Atom::FewerArgs(count(n)?));
+            } else if let Some(n) = part.strip_prefix("args>") {
+                atoms.push(Atom::MoreArgs(count(n)?));
             } else if let Some((k, v)) = part.split_once('=') {
                 let c = match v {
                     "true" => Const::Bool(true),
@@ -134,7 +149,9 @@ impl When {
                 .iter()
                 .any(|(n, v)| n == k && *v == Operand::Const(c.clone())),
             Atom::KwAbsent(k) => !spread && !call.kwargs.iter().any(|(n, _)| n == k),
+            Atom::KwGiven(k) => call.kwargs.iter().any(|(n, _)| n == k),
             Atom::FewerArgs(n) => call.args.len() < *n,
+            Atom::MoreArgs(n) => call.args.len() > *n,
         })
     }
 }
@@ -168,6 +185,43 @@ struct Rule {
     cwe: u32,
     severity: Severity,
     confidence: f32,
+    package: Option<Affected>,
+    /// What [`Catalog::for_packages`] found out about `package`.
+    note: Option<String>,
+}
+
+/// The versions of a package that an entry is for.
+#[derive(Debug, Clone, PartialEq)]
+struct Affected {
+    name: String,
+    /// The range as written.
+    text: String,
+    range: Range,
+}
+
+impl Affected {
+    fn parse(text: &str) -> Result<Affected, String> {
+        let bad = || format!("bad package `{text}`");
+        let at = text.find(['<', '>', '=', '~', '!']).ok_or_else(bad)?;
+        let (name, spec) = text.split_at(at);
+        let range = Range::parse(spec).filter(|_| !name.is_empty());
+        Ok(Affected {
+            name: name.to_string(),
+            text: spec.to_string(),
+            range: range.ok_or_else(bad)?,
+        })
+    }
+}
+
+/// What is left of the confidence of an entry for some versions of a package
+/// when the version the program runs with is not known.
+const UNKNOWN_VERSION: f32 = 0.7;
+
+#[derive(Debug, Clone, PartialEq)]
+struct Source {
+    pattern: Pattern,
+    /// The packages that supply it; empty when it does not depend on one.
+    packages: Vec<String>,
 }
 
 impl Rule {
@@ -192,7 +246,7 @@ fn split_tag(name: &str) -> (&str, &str) {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Catalog {
-    sources: Vec<Pattern>,
+    sources: Vec<Source>,
     sanitizers: Vec<Pattern>,
     sinks: Vec<Rule>,
     checks: Vec<Rule>,
@@ -222,6 +276,53 @@ impl Catalog {
         out
     }
 
+    /// The catalog as it applies to a program with these packages.
+    ///
+    /// An entry for some versions of a package goes away when the program
+    /// declares only other versions, and loses confidence when the version is
+    /// not known. A source of some packages goes away when the program has
+    /// manifests, and neither declares nor imports any of them.
+    pub fn for_packages(&self, packages: &Packages) -> Catalog {
+        let rules = |all: &[Rule]| -> Vec<Rule> {
+            all.iter()
+                .filter_map(|r| {
+                    let mut r = r.clone();
+                    let Some(a) = &r.package else {
+                        return Some(r);
+                    };
+                    let affected = format!("affects {}{}", a.name, a.text);
+                    let (found, unsure) = match packages.check(&a.name, &a.range) {
+                        Verdict::No => return None,
+                        Verdict::Yes(d) => (Some(d), false),
+                        Verdict::Maybe(d) => (d, true),
+                    };
+                    r.note = Some(match found {
+                        Some(d) if d.spec.is_empty() => {
+                            format!("{affected}; {} declares no version", d.from)
+                        }
+                        Some(d) => format!("{affected}; {} declares {}", d.from, d.spec),
+                        None => format!("{affected}; the version is not declared"),
+                    });
+                    if unsure {
+                        r.confidence *= UNKNOWN_VERSION;
+                    }
+                    Some(r)
+                })
+                .collect()
+        };
+        let applies = |s: &&Source| {
+            packages.is_empty()
+                || s.packages.is_empty()
+                || s.packages.iter().any(|p| packages.uses(p))
+        };
+        Catalog {
+            sources: self.sources.iter().filter(applies).cloned().collect(),
+            sanitizers: self.sanitizers.clone(),
+            sinks: rules(&self.sinks),
+            checks: rules(&self.checks),
+        }
+    }
+
     /// Reads the catalog text; an error names the line.
     pub fn parse(text: &str) -> Result<Catalog, String> {
         let mut c = Catalog::default();
@@ -238,7 +339,19 @@ impl Catalog {
             };
             let rest: Vec<&str> = words.collect();
             match kind {
-                "source" => c.sources.push(Pattern::new(name)),
+                "source" => {
+                    let mut packages = vec![];
+                    for w in &rest {
+                        let Some(p) = w.strip_prefix("pkg=") else {
+                            return Err(err(format!("expected pkg=names, found `{w}`")));
+                        };
+                        packages.extend(p.split('|').map(str::to_string));
+                    }
+                    c.sources.push(Source {
+                        pattern: Pattern::new(name),
+                        packages,
+                    });
+                }
                 "sanitizer" => c.sanitizers.push(Pattern::new(name)),
                 "sink" | "check" => {
                     let rule = parse_rule(name, &rest).map_err(err)?;
@@ -256,7 +369,7 @@ impl Catalog {
 
     fn is_source(&self, origin: &str) -> bool {
         let (base, _) = split_tag(origin);
-        self.sources.iter().any(|p| p.matches(base))
+        self.sources.iter().any(|s| s.pattern.matches(base))
     }
 }
 
@@ -269,6 +382,8 @@ fn parse_rule(name: &str, words: &[&str]) -> Result<Rule, String> {
         cwe: 0,
         severity: Severity::Medium,
         confidence: 0.8,
+        package: None,
+        note: None,
     };
     for w in words {
         let Some((k, v)) = w.split_once('=') else {
@@ -312,6 +427,7 @@ fn parse_rule(name: &str, words: &[&str]) -> Result<Rule, String> {
                     .filter(|c| (0.0..=1.0).contains(c))
                     .ok_or_else(|| format!("bad confidence `{v}`"))?;
             }
+            "pkg" => r.package = Some(Affected::parse(v)?),
             "when" => r.when = Some(When::parse(v)?),
             _ => return Err(format!("unknown key `{k}`")),
         }
@@ -344,7 +460,10 @@ impl Policy for Catalog {
 
     fn param_origin(&self, param: &str) -> Option<String> {
         let o = format!("param:{param}");
-        self.sources.iter().any(|p| p.matches(&o)).then_some(o)
+        self.sources
+            .iter()
+            .any(|s| s.pattern.matches(&o))
+            .then_some(o)
     }
 }
 
@@ -367,6 +486,9 @@ pub struct TaintFinding {
     /// When the value reaches the sink through a function of the unit, the
     /// first one.
     pub via: Option<FuncId>,
+    /// For a call that only some versions of a package make dangerous, those
+    /// versions and what the program declares.
+    pub package: Option<String>,
 }
 
 /// Finds the calls where a source's value reaches a sink, and the calls the
@@ -415,6 +537,7 @@ pub fn scan(unit: &Unit, flows: &ProgramFlows, catalog: &Catalog) -> Vec<TaintFi
                             source: Some(source),
                             sink: base.to_string(),
                             via: call.via,
+                            package: rule.note.clone(),
                         });
                     }
                 }
@@ -436,6 +559,7 @@ pub fn scan(unit: &Unit, flows: &ProgramFlows, catalog: &Catalog) -> Vec<TaintFi
                         source: None,
                         sink: base.to_string(),
                         via: None,
+                        package: rule.note.clone(),
                     });
                 }
             }

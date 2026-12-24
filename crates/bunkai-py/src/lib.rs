@@ -3,12 +3,14 @@
 //! IR of `bunkai-flow`.
 
 mod lower;
+mod manifest;
 mod resolve;
 mod syntax;
 
+pub use manifest::{is_manifest, read_manifest};
 pub use syntax::{SyntaxFinding, SyntaxRule, scan_syntax, syntax_rules};
 
-use bunkai_flow::{CallGraph, Catalog, ProgramFlows, Span, TaintFinding, Unit};
+use bunkai_flow::{CallGraph, Catalog, Packages, ProgramFlows, Span, TaintFinding, Unit};
 use std::sync::OnceLock;
 
 /// One Python source file.
@@ -82,12 +84,33 @@ pub fn python_catalog() -> &'static Catalog {
 /// Scans a lowered unit: the data flow of every function with the catalog as
 /// its policy (so that sanitizers and argument conditions apply), then the
 /// calls where a source's value reaches a sink, and the calls the catalog
-/// flags by themselves. The most likely findings come first.
+/// flags by themselves. The most likely findings come first. Nothing is known
+/// about the versions of the packages.
 pub fn scan(lowered: &Lowered) -> Vec<TaintFinding> {
-    scan_with(lowered, python_catalog(), MIN_CONFIDENCE)
+    scan_with_packages(lowered, &Packages::default())
 }
 
-/// Like [`scan`], with another catalog and the lowest confidence an edge of
+/// Like [`scan`], for a program that declares these packages (see
+/// [`read_manifest`]): the entries of the catalog for some versions of a
+/// package follow the declared ones, and the packages select the sources.
+pub fn scan_with_packages(lowered: &Lowered, packages: &Packages) -> Vec<TaintFinding> {
+    let mut packages = packages.clone();
+    // an import shows that a package is used when the manifests forget it
+    for origin in lowered
+        .unit
+        .symbols
+        .iter()
+        .filter_map(|s| s.origin.as_ref())
+    {
+        if let Some(module) = origin.split('.').next().filter(|m| !m.is_empty()) {
+            packages.import(module);
+        }
+    }
+    let catalog = python_catalog().for_packages(&packages);
+    scan_with(lowered, &catalog, MIN_CONFIDENCE)
+}
+
+/// Like [`scan`], with another catalog, used as it is, and the lowest confidence an edge of
 /// the call graph may have.
 pub fn scan_with(lowered: &Lowered, catalog: &Catalog, min_confidence: f32) -> Vec<TaintFinding> {
     let graph = call_graph(lowered).with_min_confidence(min_confidence);
