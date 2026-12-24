@@ -9,7 +9,8 @@ const ARCHES = ["x86", "x86_64", "arm", "thumb", "arm64", "mips", "mips64", "ppc
 
 export function OpenDialog() {
   const { t } = useTranslation();
-  const { info, setOpenDialog, workspace } = useStore();
+  const { info, sources, setOpenDialog, workspace } = useStore();
+  const canClose = info || sources;
   const open = useOpener();
   const [over, setOver] = useState(false);
   const [raw, setRaw] = useState<RawOptions>({ arch: "", base: "0x0", big_endian: false });
@@ -27,8 +28,14 @@ export function OpenDialog() {
     }
   };
 
+  const browseFolder = async () => {
+    const { open: pick } = await import("@tauri-apps/plugin-dialog");
+    const path = await pick({ multiple: false, directory: true, title: t("open.folder") });
+    if (typeof path === "string") await open({ path, folder: true });
+  };
+
   return (
-    <div className="overlay" onClick={e => e.target === e.currentTarget && info && setOpenDialog(false)}>
+    <div className="overlay" onClick={e => e.target === e.currentTarget && canClose && setOpenDialog(false)}>
       <div className="card">
         <h2>{t("open.title")}</h2>
         {workspace && <div className="dim">{t("open.into", { path: workspace.path })}</div>}
@@ -50,6 +57,11 @@ export function OpenDialog() {
           <br />
           {t("open.or")} <a onClick={browse}>{t("open.browse")}</a>
         </div>
+        {isTauri && (
+          <div className="dim">
+            <a onClick={browseFolder}>{t("open.folder")}</a> {t("open.folderNote")}
+          </div>
+        )}
         <div className="row2">
           <label>{t("open.rawArch")}</label>
           <select value={raw.arch ?? ""} onChange={e => setRaw({ ...raw, arch: e.target.value })}>
@@ -74,7 +86,7 @@ export function OpenDialog() {
           </label>
         </div>
         <div className="row2 end">
-          {info && <button onClick={() => setOpenDialog(false)}>{t("common.close")}</button>}
+          {canClose && <button onClick={() => setOpenDialog(false)}>{t("common.close")}</button>}
         </div>
       </div>
     </div>

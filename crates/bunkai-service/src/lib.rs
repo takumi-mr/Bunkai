@@ -868,6 +868,11 @@ impl Service {
     /// Put a file into the open workspace. A binary is analysed right away.
     pub fn workspace_add(&self, path: &str, raw: &RawOptions) -> Result<Workspace> {
         let mut p = self.workspace_project()?;
+        if raw.arch.is_none() && vuln_route::is_source_target(std::path::Path::new(path)) {
+            return Err(Error::bad(format!(
+                "{path} is a source tree, which is opened by itself"
+            )));
+        }
         let (id, role) = {
             let e = p.import(std::path::Path::new(path), None, raw.clone())?;
             (e.id.clone(), e.role)

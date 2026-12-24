@@ -10,6 +10,7 @@ export function Header() {
   const { t, i18n } = useTranslation();
   const {
     info,
+    sources,
     back,
     fwd,
     go,
@@ -136,17 +137,20 @@ export function Header() {
       <span className="file">
         {info
           ? `${info.path.split(/[\\/]/).pop()} — ${info.format.toUpperCase()} ${info.arch} ${info.bits}-bit ${info.endian}`
-          : t("header.noFile")}
+          : sources
+            ? t("header.sources", { name: sources.path.split(/[\\/]/).findLast(Boolean), count: sources.files.length })
+            : t("header.noFile")}
       </span>
       <span className="sp" />
-      <button title={t("header.back")} onClick={back}>
+      <button disabled={!info} title={t("header.back")} onClick={back}>
         ◀
       </button>
-      <button title={t("header.forward")} onClick={fwd}>
+      <button disabled={!info} title={t("header.forward")} onClick={fwd}>
         ▶
       </button>
       <input
         className="goto"
+        disabled={!info}
         placeholder={t("header.goPlaceholder")}
         value={q}
         onChange={e => setQ(e.target.value)}
@@ -178,10 +182,10 @@ export function Header() {
         {t("pipeline.title")}
       </button>
       <button onClick={() => setOpenDialog(true)}>{t(workspace ? "header.add" : "header.open")}</button>
-      <button onClick={importProject} title={t("header.importTitle")}>
+      <button disabled={!info} onClick={importProject} title={t("header.importTitle")}>
         {t("header.import")}
       </button>
-      <button onClick={exportProject} title={t("header.exportTitle")}>
+      <button disabled={!info} onClick={exportProject} title={t("header.exportTitle")}>
         {t("header.export")}
       </button>
       <button onClick={() => showToast(t("header.help"), 6000)}>?</button>

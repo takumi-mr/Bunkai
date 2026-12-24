@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../api";
+import { useOpener } from "../hooks";
 import { useStore } from "../store";
 import type { Workspace } from "../types";
 
@@ -18,8 +19,10 @@ function legacy(): string[] {
 /** The first screen of the desktop app: pick a workspace or make one. */
 export function WorkspaceDialog() {
   const { t } = useTranslation();
-  const { info, workspaceDialog, setWorkspace, setWorkspaceDialog, loadAll, showToast, setBusy } = useStore();
+  const { info, sources, workspaceDialog, setWorkspace, setWorkspaceDialog, loadAll, showToast, setBusy } = useStore();
   const [paths, setPaths] = useState<string[]>([]);
+  const openTarget = useOpener();
+  const canClose = (info || sources) && workspaceDialog;
 
   // the list lives in the app's settings; an older list in local storage is moved there once
   useEffect(() => {
@@ -69,17 +72,23 @@ export function WorkspaceDialog() {
     if (typeof path === "string") await enter(path, make);
   };
 
+  const pickSources = async () => {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const path = await open({ directory: true, multiple: false, title: t("open.folder") });
+    if (typeof path === "string") await openTarget({ path, folder: true });
+  };
+
   return (
-    <div
-      className="overlay"
-      onClick={e => e.target === e.currentTarget && info && workspaceDialog && setWorkspaceDialog(false)}
-    >
+    <div className="overlay" onClick={e => e.target === e.currentTarget && canClose && setWorkspaceDialog(false)}>
       <div className="card">
         <h2>{t("workspace.title")}</h2>
         <div className="dim">{t("workspace.lead")}</div>
         <div className="row2">
           <button onClick={() => pick(true)}>{t("workspace.create")}</button>
           <button onClick={() => pick(false)}>{t("workspace.open")}</button>
+        </div>
+        <div className="dim">
+          <a onClick={pickSources}>{t("open.folder")}</a> {t("workspace.sourcesNote")}
         </div>
         {paths.length > 0 && (
           <>
@@ -96,7 +105,7 @@ export function WorkspaceDialog() {
           </>
         )}
         <div className="row2 end">
-          {info && workspaceDialog && <button onClick={() => setWorkspaceDialog(false)}>{t("common.close")}</button>}
+          {canClose && <button onClick={() => setWorkspaceDialog(false)}>{t("common.close")}</button>}
         </div>
       </div>
     </div>

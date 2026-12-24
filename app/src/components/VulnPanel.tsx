@@ -3,10 +3,9 @@ import { useTranslation } from "react-i18next";
 import { api } from "../api";
 import { usePipeline } from "../hooks";
 import { useStore } from "../store";
-import type { VulnFinding, VulnSeverity } from "../types";
-import { big } from "../util";
+import type { VulnFinding } from "../types";
+import { big, bySeverity } from "../util";
 
-const RANK: Record<VulnSeverity, number> = { critical: 0, high: 1, medium: 2, low: 3 };
 const LEVELS = [0, 0.3, 0.5, 0.7, 0.9];
 
 /** the place a finding is reported at: `name+0x10` */
@@ -17,7 +16,7 @@ const where = (f: VulnFinding) => {
 
 export function VulnPanel() {
   const { t } = useTranslation();
-  const { vulns, vulnsBusy, scanVulns, vuln, selectVuln, go } = useStore();
+  const { vulns, vulnsBusy, scanVulns, vuln, selectVuln, go, sources, openSource } = useStore();
   const [min, setMin] = useState(0.5);
   const [cwe, setCwe] = useState("");
   const [q, setQ] = useState("");
@@ -44,27 +43,34 @@ export function VulnPanel() {
           (!cwe || f.cwe === cwe) &&
           (!needle ||
             f.message.toLowerCase().includes(needle) ||
-            (f.location.func_name ?? "").toLowerCase().includes(needle)),
+            (f.location.func_name ?? "").toLowerCase().includes(needle) ||
+            (f.location.span?.file ?? "").toLowerCase().includes(needle)),
       )
       .sort(
         (a, b) =>
-          RANK[a.f.severity] - RANK[b.f.severity] ||
-          b.f.confidence - a.f.confidence ||
+          bySeverity(a.f, b.f) ||
+          // the findings of sources have no address, and come in the order of files and lines
+          (!a.f.location.addr && !b.f.location.addr ? a.i - b.i : 0) ||
           (big(a.f.location.addr ?? "0x0") < big(b.f.location.addr ?? "0x0") ? -1 : 1),
       );
   }, [vulns, min, cwe, q]);
 
-  const functions = useMemo(
-    () => new Set(shown.map(({ f }) => f.location.func ?? f.location.addr ?? "")).size,
+  // the functions, or the files of a source tree, that the shown findings are in
+  const places = useMemo(
+    () => new Set(shown.map(({ f }) => f.location.func ?? f.location.addr ?? f.location.span?.file ?? "")).size,
     [shown],
   );
   const sel = vuln !== null ? vulns?.findings[vuln] : undefined;
   const rule = sel && vulns?.rules.find(r => r.id === sel.rule);
 
+  const show = (f: VulnFinding) => {
+    const { addr, span } = f.location;
+    if (addr) void go(addr);
+    else if (sources && span) void openSource(span.file, span.line);
+  };
   const open = (i: number) => {
     selectVuln(i);
-    const a = vulns!.findings[i].location.addr;
-    if (a) void go(a);
+    show(vulns!.findings[i]);
   };
 
   return (
@@ -72,7 +78,7 @@ export function VulnPanel() {
       <div className="vbar">
         <button
           disabled={vulnsBusy}
-          title={t("vulns.scanTitle")}
+          title={t(sources ? "vulns.scanSourcesTitle" : "vulns.scanTitle")}
           onClick={() => {
             setStopping(false);
             void scanVulns().finally(() => setStopping(false));
@@ -116,10 +122,16 @@ export function VulnPanel() {
         <input className="filter" placeholder={t("vulns.filter")} value={q} onChange={e => setQ(e.target.value)} />
       )}
       {!vulns ? (
-        <div className="empty">{vulnsBusy ? t("vulns.scanning") : t("vulns.notScanned")}</div>
+        <div className="empty">
+          {vulnsBusy ? t("vulns.scanning") : t(sources ? "vulns.notScannedSources" : "vulns.notScanned")}
+        </div>
       ) : (
         <>
-          <div className="vsum">{t("vulns.summary", { count: shown.length, functions })}</div>
+          <div className="vsum">
+            {sources
+              ? t("vulns.summaryFiles", { count: shown.length, files: places })
+              : t("vulns.summary", { count: shown.length, functions: places })}
+          </div>
           {vulns.stopped && <div className="hint">{t("vulns.stopped", { count: vulns.analyzed_functions })}</div>}
           <div className="list vlist">
             {shown.length === 0 && <div className="empty">{t("vulns.none")}</div>}
@@ -145,7 +157,7 @@ export function VulnPanel() {
                 <dd>{rule ? `${rule.name} (${sel.rule})` : sel.rule}</dd>
                 <dt>{t("vulns.where")}</dt>
                 <dd>
-                  <span className="tok addr" onClick={() => sel.location.addr && void go(sel.location.addr)}>
+                  <span className="tok addr" onClick={() => show(sel)}>
                     {where(sel)}
                   </span>
                 </dd>

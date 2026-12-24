@@ -19,6 +19,8 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { WorkspaceDialog } from "./components/WorkspaceDialog";
 import { PipelineBadge, PipelineOverlay } from "./components/PipelineView";
 import { PromptModal } from "./components/PromptModal";
+import { SourcePanel } from "./components/SourcePanel";
+import { SourceView } from "./components/SourceView";
 import { SymbolPanel } from "./components/SymbolPanel";
 import { findInsn } from "./insn";
 import { useStore, type CenterTab } from "./store";
@@ -104,7 +106,9 @@ export default function App() {
       if (
         (e.target instanceof Element &&
           e.target.closest("input, textarea, select, [contenteditable], .python-console")) ||
-        st.prompt
+        st.prompt ||
+        // the keys act on a program
+        st.sources
       )
         return;
       const k = e.key;
@@ -161,30 +165,40 @@ export default function App() {
   return (
     <div id="app">
       <Header />
-      <main style={{ gridTemplateColumns: `${lw}px 4px 1fr 4px ${rw}px` }}>
-        <SymbolPanel />
-        <Splitter onDrag={x => setLw(Math.max(160, x))} />
-        <section className="panel">
-          <div className="tabs">
-            {CTABS.map(tab => (
-              <div key={tab} className={"tab" + (s.ctab === tab ? " on" : "")} onClick={() => s.setCTab(tab)}>
-                {t(`tabs.${tab}`)}
-              </div>
-            ))}
-          </div>
-          {s.ctab === "listing" && <Listing />}
-          {s.ctab === "decompile" && <DecompileView />}
-          {s.ctab === "graph" && <FunctionGraph />}
-          {s.ctab === "callgraph" && <CallGraph />}
-          {s.ctab === "hex" && <HexView />}
-          <PythonConsole active={s.ctab === "python"} />
-          {emuOpen && <EmuPanel />}
-        </section>
-        <Splitter onDrag={x => setRw(Math.max(160, window.innerWidth - x))} />
-        <Inspector />
-      </main>
+      {s.sources ? (
+        <main style={{ gridTemplateColumns: `${lw}px 4px 1fr` }}>
+          <SourcePanel />
+          <Splitter onDrag={x => setLw(Math.max(160, x))} />
+          <section className="panel">
+            <SourceView />
+          </section>
+        </main>
+      ) : (
+        <main style={{ gridTemplateColumns: `${lw}px 4px 1fr 4px ${rw}px` }}>
+          <SymbolPanel />
+          <Splitter onDrag={x => setLw(Math.max(160, x))} />
+          <section className="panel">
+            <div className="tabs">
+              {CTABS.map(tab => (
+                <div key={tab} className={"tab" + (s.ctab === tab ? " on" : "")} onClick={() => s.setCTab(tab)}>
+                  {t(`tabs.${tab}`)}
+                </div>
+              ))}
+            </div>
+            {s.ctab === "listing" && <Listing />}
+            {s.ctab === "decompile" && <DecompileView />}
+            {s.ctab === "graph" && <FunctionGraph />}
+            {s.ctab === "callgraph" && <CallGraph />}
+            {s.ctab === "hex" && <HexView />}
+            <PythonConsole active={s.ctab === "python"} />
+            {emuOpen && <EmuPanel />}
+          </section>
+          <Splitter onDrag={x => setRw(Math.max(160, window.innerWidth - x))} />
+          <Inspector />
+        </main>
+      )}
       <footer>
-        <span>{s.cur ?? "—"}</span>
+        <span>{s.sources ? (s.source?.path ?? "—") : (s.cur ?? "—")}</span>
         <span>{s.func ? t("footer.inFunction", { name: s.func.name ?? s.func.addr }) : ""}</span>
         <span>{s.busy}</span>
         <PipelineBadge />

@@ -8,6 +8,8 @@ import type {
   FuncSummary,
   Info,
   PackageInfo,
+  SourceText,
+  SourceTree,
   StringEntry,
   Symbols,
   VulnReport,
@@ -15,7 +17,7 @@ import type {
 } from "./types";
 import { hex } from "./util";
 
-export type LeftTab = "functions" | "imports" | "exports" | "strings" | "sections" | "vulns" | "protections";
+export type LeftTab = "files" | "functions" | "imports" | "exports" | "strings" | "sections" | "vulns" | "protections";
 export type CenterTab = "listing" | "decompile" | "graph" | "callgraph" | "hex" | "python";
 
 interface PromptState {
@@ -25,9 +27,15 @@ interface PromptState {
   resolve: (v: string | null) => void;
 }
 
+/** a file of the source tree that is shown, at a line when one was asked for */
+type OpenSource = SourceText & { line?: number };
+
 interface State {
   session: number;
   info: Info | null;
+  /** the open source tree; then there is no program, and `info` is `null` */
+  sources: SourceTree | null;
+  source: OpenSource | null;
   funcs: FuncSummary[];
   syms: Symbols | null;
   strings: StringEntry[];
@@ -62,6 +70,8 @@ interface State {
   loadAll(): Promise<void>;
   scanVulns(): Promise<void>;
   selectVuln(i: number | null): void;
+  /** show a file of the source tree */
+  openSource(path: string, line?: number): Promise<void>;
   go(addr: string, push?: boolean): Promise<void>;
   back(): void;
   fwd(): void;
@@ -93,10 +103,14 @@ interface State {
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
+/** the last request for a source file: an older answer is dropped */
+let sourceRequest = 0;
 
 export const useStore = create<State>((set, get) => ({
   session: 0,
   info: null,
+  sources: null,
+  source: null,
   funcs: [],
   syms: null,
   strings: [],
@@ -125,9 +139,37 @@ export const useStore = create<State>((set, get) => ({
   async loadAll() {
     let info: Info;
     try {
+      if ((await api.target()).kind === "sources") {
+        const sources = await api.sources();
+        sourceRequest++;
+        set({
+          session: get().session + 1,
+          sources,
+          source: null,
+          info: null,
+          pkg: null,
+          funcs: [],
+          syms: null,
+          strings: [],
+          func: null,
+          cur: null,
+          hist: [],
+          hpos: -1,
+          openDialog: false,
+          // opening a source tree leaves the workspace
+          workspace: null,
+          workspaceDialog: false,
+          vulns: null,
+          vuln: null,
+          ltab: "files",
+        });
+        const first = sources.files.find(f => f.kind === "script");
+        if (first) await get().openSource(first.path);
+        return;
+      }
       info = await api.info();
     } catch {
-      set({ info: null, openDialog: true });
+      set({ info: null, sources: null, source: null, openDialog: true });
       return;
     }
     const [funcs, syms, strings, pkg] = await Promise.all([
@@ -139,6 +181,9 @@ export const useStore = create<State>((set, get) => ({
     set({
       session: get().session + 1,
       info,
+      sources: null,
+      source: null,
+      ltab: get().ltab === "files" ? "functions" : get().ltab,
       pkg,
       funcs,
       syms,
@@ -161,7 +206,20 @@ export const useStore = create<State>((set, get) => ({
     if (get().vulnsBusy) return;
     set({ vulnsBusy: true });
     try {
-      set({ vulns: await api.vulns(), vuln: null });
+      const { session } = get();
+      const vulns = await api.vulns();
+      // another file was opened meanwhile
+      if (get().session !== session) return;
+      set({ vulns, vuln: null });
+      const { sources, source } = get();
+      // the scan read the files again, and they had changed
+      if (sources && vulns.revision !== sources.revision) {
+        const tree = await api.sources();
+        if (get().session !== session) return;
+        set({ sources: tree });
+        if (source && tree.files.some(f => f.path === source.path)) await get().openSource(source.path);
+        else set({ source: null });
+      }
     } catch (e) {
       get().showToast(i18n.t("vulns.failed", { message: (e as Error).message }), 5000);
     } finally {
@@ -170,6 +228,26 @@ export const useStore = create<State>((set, get) => ({
   },
   selectVuln(vuln) {
     set({ vuln });
+  },
+  async openSource(path, line) {
+    const { source, sources, session } = get();
+    const request = ++sourceRequest;
+    if (source?.path === path && source.revision === sources?.revision) {
+      set({ source: { ...source, line } });
+      return;
+    }
+    try {
+      const text = await api.sourceText(path);
+      if (request !== sourceRequest || get().session !== session) return;
+      set({ source: { ...text, line } });
+      // another client of the service scanned the tree, and the files had changed
+      if (text.revision !== get().sources?.revision) {
+        set({ sources: await api.sources(), vulns: null, vuln: null });
+        get().showToast(i18n.t("sources.changed"), 5000);
+      }
+    } catch (e) {
+      get().showToast((e as Error).message, 5000);
+    }
   },
 
   async go(addr, push = true) {

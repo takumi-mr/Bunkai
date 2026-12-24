@@ -244,3 +244,16 @@ header button.on { border-color: var(--acc); color: var(--acc); }
 .python-output .error { color: var(--red); }
 .card.about h2 { display: flex; align-items: center; gap: 8px; }
 .card.about .notices { white-space: pre-wrap; font-family: var(--mono); font-size: 11px; max-height: 50vh; overflow: auto; background: var(--bg); padding: 8px; border: 1px solid var(--line); }
+
+/* source trees */
+.srow { display: flex; gap: 8px; padding: 2px 8px; cursor: pointer; white-space: nowrap; }
+.srow:hover { background: var(--bg3); } .srow.cur { background: var(--sel); }
+.srow > :first-child { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.srow .fc { color: var(--yellow); }
+.source { font-size: 12.5px; line-height: 18px; }
+.sl { position: absolute; left: 0; top: 0; min-width: 100%; display: flex; white-space: pre; tab-size: 4; }
+.sl:hover { background: #23262e; } .sl.sel { background: var(--sel); }
+.sl .mk { width: 3ch; flex: none; text-align: center; color: var(--dim); user-select: none; }
+.sl .mk.critical, .sl .mk.high { color: var(--red); cursor: pointer; }
+.sl .mk.medium { color: var(--yellow); cursor: pointer; } .sl .mk.low { color: var(--blue); cursor: pointer; }
+.sl .ln { width: 5ch; flex: none; margin-right: 2ch; text-align: right; color: #5c6370; user-select: none; }
