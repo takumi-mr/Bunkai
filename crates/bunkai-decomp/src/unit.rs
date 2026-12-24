@@ -137,6 +137,15 @@ fn declaration(ty: &Ty, name: &str) -> String {
     format!("{t}{space}{name}")
 }
 
+/// The declaration of a global variable: a byte is unsigned.
+fn variable(ty: &Ty, name: &str) -> String {
+    let t = ty.c(ty.bits() > 8);
+    match t.split_once(" [") {
+        Some((element, len)) => format!("{element} {name}[{len}"),
+        None => format!("{t} {name}"),
+    }
+}
+
 fn prototype(name: &str, p: &Proto) -> String {
     let mut params: Vec<String> = p.params.iter().map(|t| t.c(true)).collect();
     if p.variadic {
@@ -237,6 +246,16 @@ pub fn emit(
                             note(ty, ptr);
                         }
                     });
+                    // `g.field_8`, `g[i]`
+                    e.walk(&mut |y| {
+                        let mut x = y;
+                        while let Expr::Index(p, _) | Expr::Member(p, _) = x {
+                            x = p;
+                        }
+                        if let (Expr::Index(..) | Expr::Member(..), Expr::Name(n)) = (y, x) {
+                            named.insert(n.clone());
+                        }
+                    });
                     e.walk(&mut |y| match y {
                         Expr::Call { callee, .. } => {
                             if let Expr::Global(g) = &**callee {
@@ -307,10 +326,14 @@ pub fn emit(
             .filter(|n| !typed.contains_key(*n))
         {
             let ty = global(name).unwrap_or_else(|| Ty::Other("char".into()));
-            let _ = writeln!(body, "extern {} {name};", ty.c(ty.bits() > 8));
+            let _ = writeln!(body, "extern {};", variable(&ty, name));
         }
         // as `Stmt::Store` writes them: signed, a byte unsigned
         for (name, ty) in &typed {
+            if let Some(ty) = global(name) {
+                let _ = writeln!(body, "extern {};", variable(&ty, name));
+                continue;
+            }
             let signed = ty.bits() > 8;
             let _ = writeln!(body, "extern {} {name};", ty.c(signed));
         }

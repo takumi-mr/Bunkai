@@ -69,7 +69,7 @@ fn show_addresses(f: &mut Function, array: &str) {
 }
 
 /// What is done with a place.
-enum Use {
+pub(crate) enum Use {
     Read(Ty, bool),
     Write(Ty),
     /// its address goes on, converted to this type
@@ -77,25 +77,33 @@ enum Use {
 }
 
 /// A place in the array: `rest` is what is added when the program runs.
-struct Site {
-    what: Use,
-    offset: i128,
-    rest: Option<Expr>,
+pub(crate) struct Site {
+    /// which array, or which global variable
+    pub(crate) root: String,
+    pub(crate) what: Use,
+    pub(crate) offset: i128,
+    pub(crate) rest: Option<Expr>,
     /// the whole of an argument, of an assigned or of a returned value
-    whole: bool,
+    pub(crate) whole: bool,
 }
 
-struct Walk<'a> {
-    array: &'a str,
+/// What an address starts from, the offset, and what is added when the program runs.
+type Address = (String, i128, Option<Expr>);
+
+pub(crate) struct Walk<'a> {
+    /// the name of the array, or of the global variable, that an expression is the address of
+    pub(crate) root: &'a dyn Fn(&Expr) -> Option<String>,
     /// what a place is replaced with
-    place: &'a mut dyn FnMut(Site) -> Option<Expr>,
+    pub(crate) place: &'a mut dyn FnMut(Site) -> Option<Expr>,
 }
 
 impl Walk<'_> {
     /// The offset of the address `e` and what is added to it when the program runs.
-    fn address(&self, e: &Expr) -> Option<(i128, Option<Expr>)> {
+    fn address(&self, e: &Expr) -> Option<Address> {
+        if let Some(root) = (self.root)(e) {
+            return Some((root, 0, None));
+        }
         match e {
-            Expr::Var(v) if v == self.array => Some((0, None)),
             Expr::Cast { ty, e, .. } if bytes(ty) => {
                 let mut inner = &**e;
                 while let Expr::Cast { ty, e, .. } = inner {
@@ -107,9 +115,11 @@ impl Walk<'_> {
                 self.address(inner)
             }
             Expr::Bin(BinOp::Add, a, b) | Expr::PtrAdd(a, b) => {
-                let (k, rest, other) = match (self.address(a), self.address(b)) {
-                    (Some((k, rest)), None) => (k, rest, b),
-                    (None, Some((k, rest))) if matches!(e, Expr::Bin(..)) => (k, rest, a),
+                let (root, k, rest, other) = match (self.address(a), self.address(b)) {
+                    (Some((root, k, rest)), None) => (root, k, rest, b),
+                    (None, Some((root, k, rest))) if matches!(e, Expr::Bin(..)) => {
+                        (root, k, rest, a)
+                    }
                     _ => return None,
                 };
                 // `frame + (i + 8)`
@@ -118,27 +128,23 @@ impl Walk<'_> {
                     (Some(r), Some(o)) => Some(Expr::bin(BinOp::Add, r, o)),
                     (r, o) => r.or(o),
                 };
-                Some((k + constant, rest))
+                Some((root, k + constant, rest))
             }
             Expr::Bin(BinOp::Sub, a, b) => {
                 let Expr::Int(b) = **b else { return None };
-                let (k, rest) = self.address(a)?;
-                Some((k - b, rest))
+                let (root, k, rest) = self.address(a)?;
+                Some((root, k - b, rest))
             }
             _ => None,
         }
     }
 
-    fn site(
-        &mut self,
-        what: Use,
-        (offset, mut rest): (i128, Option<Expr>),
-        whole: bool,
-    ) -> Option<Expr> {
+    fn site(&mut self, what: Use, (root, offset, mut rest): Address, whole: bool) -> Option<Expr> {
         if let Some(r) = &mut rest {
             self.expr(r, false);
         }
         (self.place)(Site {
+            root,
             what,
             offset,
             rest,
@@ -151,10 +157,10 @@ impl Walk<'_> {
             Expr::Deref { ty, signed, ptr } => self
                 .address(ptr)
                 .map(|a| (Use::Read(ty.clone(), *signed), a)),
-            Expr::Index(p, i) if matches!(&**p, Expr::Var(v) if v == self.array) => {
+            Expr::Index(p, i) if matches!(**p, Expr::Var(_)) => (self.root)(p).map(|root| {
                 let (k, rest) = apart(i);
-                Some((Use::Read(Ty::Int(8), false), (k, rest)))
-            }
+                (Use::Read(Ty::Int(8), false), (root, k, rest))
+            }),
             Expr::Cast { ty, e: x, .. } => {
                 self.address(x).map(|a| (Use::Address(Some(ty.clone())), a))
             }
@@ -206,7 +212,7 @@ impl Walk<'_> {
         }
     }
 
-    fn stmts(&mut self, body: &mut [Stmt]) {
+    pub(crate) fn stmts(&mut self, body: &mut [Stmt]) {
         for s in body {
             match s {
                 Stmt::Store { ty, ptr, val } => {
@@ -301,7 +307,7 @@ fn apart(e: &Expr) -> (i128, Option<Expr>) {
 }
 
 /// A type a field can have, and its size.
-fn scalar(ty: &Ty) -> Option<i128> {
+pub(crate) fn scalar(ty: &Ty) -> Option<i128> {
     match ty {
         Ty::Int(b @ (8 | 16 | 32 | 64)) | Ty::UInt(b @ (8 | 16 | 32 | 64)) => {
             Some(i128::from(b / 8))
@@ -313,7 +319,7 @@ fn scalar(ty: &Ty) -> Option<i128> {
 }
 
 /// What a pointer type points to, as a field.
-fn target(ty: &Ty) -> Option<Ty> {
+pub(crate) fn target(ty: &Ty) -> Option<Ty> {
     let Ty::Other(t) = ty else { return None };
     let to = t.strip_suffix('*')?.trim_end();
     Some(match to {
@@ -331,17 +337,17 @@ fn target(ty: &Ty) -> Option<Ty> {
 
 /// What is known of one offset.
 #[derive(Default)]
-struct At {
+pub(crate) struct At {
     /// (type, whether that says its sign, how often)
     types: Vec<(Ty, bool, usize)>,
     /// something follows it: its address goes on, or an index is added
-    array: bool,
+    pub(crate) array: bool,
     /// it is read or written itself
-    direct: bool,
+    pub(crate) direct: bool,
 }
 
 impl At {
-    fn add(&mut self, ty: Ty, sure: bool) {
+    pub(crate) fn add(&mut self, ty: Ty, sure: bool) {
         match self.types.iter_mut().find(|t| t.0 == ty && t.1 == sure) {
             Some(t) => t.2 += 1,
             None => self.types.push((ty, sure, 1)),
@@ -368,23 +374,24 @@ impl At {
     }
 }
 
-struct Field {
-    ty: Ty,
+#[derive(Debug, Clone)]
+pub(crate) struct Field {
+    pub(crate) ty: Ty,
     /// the number of elements of an array
-    len: Option<i128>,
+    pub(crate) len: Option<i128>,
 }
 
 impl Field {
-    fn size(&self) -> i128 {
+    pub(crate) fn size(&self) -> i128 {
         scalar(&self.ty).unwrap_or(1)
     }
-    fn end(&self, start: i128) -> i128 {
+    pub(crate) fn end(&self, start: i128) -> i128 {
         start + self.size() * self.len.unwrap_or(1)
     }
 }
 
 /// The fields of an array of `size` bytes with these uses.
-fn layout(at: &BTreeMap<i128, At>, size: i128) -> BTreeMap<i128, Field> {
+pub(crate) fn layout(at: &BTreeMap<i128, At>, size: i128) -> BTreeMap<i128, Field> {
     let mut fields: BTreeMap<i128, Field> = BTreeMap::new();
     let mut wanted: Vec<(i128, Ty, usize)> = at
         .iter()
@@ -450,11 +457,12 @@ fn layout(at: &BTreeMap<i128, At>, size: i128) -> BTreeMap<i128, Field> {
 }
 
 fn structure(f: &mut Function, array: &str, size: i128) {
+    let root = |e: &Expr| matches!(e, Expr::Var(v) if v == array).then(|| array.to_string());
     let mut at: BTreeMap<i128, At> = BTreeMap::new();
     let mut wide = false;
     let mut body = std::mem::take(&mut f.body);
     Walk {
-        array,
+        root: &root,
         place: &mut |s: Site| {
             let a = at.entry(s.offset).or_default();
             a.array |= s.rest.is_some();
@@ -532,7 +540,7 @@ fn structure(f: &mut Function, array: &str, size: i128) {
         e: Box::new(e),
     };
     Walk {
-        array,
+        root: &root,
         place: &mut |s: Site| {
             let place = find(s.offset, s.rest.as_ref());
             Some(match s.what {
