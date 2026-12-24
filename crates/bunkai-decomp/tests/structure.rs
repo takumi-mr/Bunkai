@@ -391,6 +391,53 @@ entry:
 }
 
 #[test]
+fn a_register_a_caller_leaves_unset_is_no_parameter() {
+    use bunkai_decomp::ArityEnv;
+    // rdx only goes on to a handler, at each turn of a loop
+    let ms = bunkai_decomp::ir::parse_module(
+        r#"
+define i64 @each(i64 %arg_rdi, i64 %arg_rsi, i64 %arg_rdx) {
+entry:
+  %p = inttoptr i64 %arg_rdi to ptr
+  br label %loop
+loop:
+  %n = phi i64 [ 0, %entry ], [ %m, %loop ]
+  %x = phi i64 [ %arg_rdx, %entry ], [ %n, %loop ]
+  %r = call i64 %p(i64 %n, i64 %arg_rsi, i64 %x)
+  %m = add i64 %n, 1
+  %c = icmp ult i64 %m, 10
+  br i1 %c, label %loop, label %done
+done:
+  ret i64 %r
+}
+define i64 @caller(i64 %arg_rdi) {
+entry:
+  %r = call i64 @each(i64 %arg_rdi, i64 1, i64 undef)
+  ret i64 %r
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(bunkai_decomp::unset_arguments(&ms[1]), [("each", 2)]);
+    let taken = |passed_along| {
+        let env = ArityEnv {
+            known: &|_| None,
+            passed_along,
+        };
+        bunkai_decomp::arity_in(&ms[0], &env)
+    };
+    assert_eq!(taken(None), 3);
+    assert_eq!(taken(Some(2)), 2);
+    let o = Options {
+        passed_along: Some(2),
+        ..Options::default()
+    };
+    let out = bunkai_decomp::decompile_func(&ms[0], &o).to_c();
+    assert!(out.contains("each(int64_t rdi, int64_t rsi)"), "{out}");
+    assert!(out.contains(", rsi)"), "{out}");
+}
+
+#[test]
 fn overflow_intrinsics_become_an_operation_and_a_flag() {
     let out = c(r#"
 declare { i64, i1 } @llvm.umul.with.overflow.i64(i64, i64)
