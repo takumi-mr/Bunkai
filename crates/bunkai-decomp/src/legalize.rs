@@ -284,6 +284,11 @@ impl<'a> Pass<'a> {
                     self.expr(base);
                     kind(t.as_ref().unwrap_or(ty), &model)
                 }
+                Expr::AddrOf(x) => {
+                    self.expr(x);
+                    let t = self.global_place(x);
+                    kind(t.as_ref().unwrap_or(ty), &model)
+                }
                 p => {
                     self.value(p);
                     kind(ty, &model)
@@ -574,6 +579,7 @@ impl<'a> Pass<'a> {
                 Stmt::Store { ty, ptr, val } => {
                     let field = match ptr {
                         Expr::Field(base, name) => self.field(base, name),
+                        Expr::AddrOf(x) => self.global_place(x),
                         _ => None,
                     };
                     self.expr(ptr);

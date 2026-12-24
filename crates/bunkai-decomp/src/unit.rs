@@ -142,6 +142,7 @@ fn variable(ty: &Ty, name: &str) -> String {
     let t = ty.c(ty.bits() > 8);
     match t.split_once(" [") {
         Some((element, len)) => format!("{element} {name}[{len}"),
+        None if t.ends_with('*') => format!("{t}{name}"),
         None => format!("{t} {name}"),
     }
 }

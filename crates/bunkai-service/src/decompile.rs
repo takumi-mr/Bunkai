@@ -358,6 +358,8 @@ fn global_type(
         Some(t) if matches!(t, ast::Ty::Int(64)) || proto::is_pointer(&t) => {
             Some(proto::variable(name).unwrap_or(t))
         }
+        // a variable of another file
+        None => proto::variable(name),
         t => t,
     }
 }

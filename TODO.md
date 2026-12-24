@@ -87,10 +87,10 @@
 - [ ] 🟢 AArch64 / RISC-V の 128 ビットの `long double`（libgcc の `__divtf3` などとの間で q / 整数レジスタの組で受け渡す値を渡さない）。差分テストの `ld_trunc` が既知の差分になっている
 - [ ] 🟢 RISC-V の V 拡張と、キャリーなし乗算（`clmul`）
 - [ ] 🟡 グローバル変数の型を広げる：全関数の読み書きから、スカラー・配列・構造体に分ける（[globals.rs](crates/bunkai-decomp/src/globals.rs)）。全関数を見る前は、x86-64 で 1 つの整数の幅でだけ読み書きされるものに限る（[bunkai-llvm の globals.rs](crates/bunkai-llvm/src/globals.rs)）
-  - AArch64 / RISC-V（`adrp` + `ldr` のようにアドレスを組み立てる形）
   - 構造体の配列（`table[i].name`）と、変数のアドレスを渡した先の関数が読み書きする形
   - 申し送り：シンボル表にないグローバル変数は、`lea` で取ったアドレスを入れたレジスタを関数の中で追い（後続のブロック・レジスタのコピーを含む。呼び出しの引数・戻り値・保存・演算に使われたら打ち切る）、その読み書きの幅を使う。シンボルを隠して答え合わせすると、1 つの幅に決まるスカラーは bash 0 → 220 / 516、perl 0 → 21 / 54、tar 0 → 4 / 5、python 96 → 96 / 107、誤り 0、配列・構造体に幅を付けたもの 0。配布されている bash・ls・find は `.dynsym` にデータオブジェクトがあるので出力は変わらない
   - アドレスが関数に渡るものにも、直接の読み書きの幅が 1 つなら幅を付けると、bash のスカラーは 220 → 442 / 516 になるが、先頭のフィールドだけを直接読む構造体・配列 147 個のうち 15 個（`current_user`・`trap_list` など。python では `Py*_Type` など 10 個）に誤った幅が付く。渡す先が libc の関数ならプロトタイプから幅や型が分かるので、その分を先に使う
+- [ ] 🟢 AArch64 / RISC-V のグローバル変数の名前の残り：アドレスの追跡はブロックの中だけなので、ページを別のブロックで作って使い回すコード（最適化した libc で多い）は数値のまま。GOT のスロットにある TLS のオフセット（`TPREL64`。libc の `errno`）は、スロットの変数として表示する
 - [ ] 🟡 浮動小数点の引数と戻り値の残り
   - 済んでいること：x86-64 の System V・AArch64・RISC-V（[ADR-0049](docs/adr/0049-give-x86-64-functions-floating-point-parameters-and-results.md)、[ADR-0050](docs/adr/0050-give-aarch64-and-riscv-functions-floating-point-parameters-and-results.md)）、Microsoft x64（[ADR-0051](docs/adr/0051-keep-microsoft-x64-floating-point-arguments-in-their-positions.md)）
   - ポインタ経由の呼び出しと、カタログにないインポート：浮動小数点の引数を渡さず、戻り値も受け取らない（呼び出し後の xmm0 は `undef`）

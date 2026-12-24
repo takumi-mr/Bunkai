@@ -1,4 +1,4 @@
-//! The symbol versions a dynamically linked ELF needs.
+//! What a dynamically linked ELF says about its libraries: symbol versions, slots of the GOT.
 
 use bunkai_core::{Binary, LoadOptions};
 
@@ -10,6 +10,19 @@ fn load(name: &str) -> Binary {
         &LoadOptions::default(),
     )
     .unwrap()
+}
+
+#[test]
+fn slots_of_the_got_are_known_before_the_program_runs() {
+    let b = load("got.so");
+    let shared = b.symbols.iter().find(|s| s.name == "shared").unwrap().addr;
+    // the slot itself has a packed relocation (`DT_RELR`)
+    assert!(b.got.values().any(|&a| a == shared), "{:x?}", b.got);
+    let mut imports = b.got_imports.values();
+    let stdout = imports.next().unwrap();
+    assert_eq!((stdout.name.as_str(), stdout.function), ("stdout", false));
+    // `__cxa_finalize` is weak, and may stay null
+    assert_eq!(imports.next(), None);
 }
 
 #[test]

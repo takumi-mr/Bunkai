@@ -170,23 +170,32 @@ fn load_got(b: &mut Binary, e: &elf::Elf, data: &[u8]) {
             }
         }
     }
-    for slot in packed_relocations(b, e, data) {
+    for slot in packed_relocations(b, data, e) {
         if got.contains(slot)
-            && let Some(v) = b.read(slot, 8)
-            && let Ok(v) = v.try_into()
+            && let Some(&[target]) = words(b, data, slot, 8).as_deref()
         {
-            b.got.entry(slot).or_insert(match b.info.endian {
-                Endian::Little => u64::from_le_bytes(v),
-                Endian::Big => u64::from_be_bytes(v),
-            });
+            b.got.entry(slot).or_insert(target);
         }
     }
+}
+
+/// The 64-bit words in the `size` bytes at `a`. `Binary::read` has nothing to read from yet:
+/// the binary gets its data once the loader is done.
+fn words(b: &Binary, data: &[u8], a: u64, size: u64) -> Option<Vec<u64>> {
+    let s = b.sections.iter().find(|s| s.contains(a))?;
+    let from = s.file_offset.checked_add(a - s.addr)?;
+    let bytes = data.get(from.try_into().ok()?..from.checked_add(size)?.try_into().ok()?)?;
+    let word = |w: &[u8; 8]| match b.info.endian {
+        Endian::Little => u64::from_le_bytes(*w),
+        Endian::Big => u64::from_be_bytes(*w),
+    };
+    Some(bytes.as_chunks().0.iter().map(word).collect())
 }
 
 /// The places `DT_RELR` lists: each holds an address of the binary itself, which the loader
 /// moves to where it put the binary. An even word is such a place, and an odd one has a bit for
 /// each of the 63 words that follow the last one.
-fn packed_relocations(b: &Binary, e: &elf::Elf, data: &[u8]) -> Vec<u64> {
+fn packed_relocations(b: &Binary, data: &[u8], e: &elf::Elf) -> Vec<u64> {
     const DT_RELRSZ: u64 = 35;
     const DT_RELR: u64 = 36;
     let find = |tag: u64| {
@@ -196,17 +205,10 @@ fn packed_relocations(b: &Binary, e: &elf::Elf, data: &[u8]) -> Vec<u64> {
     let (Some(at), Some(size)) = (find(DT_RELR), find(DT_RELRSZ)) else {
         return vec![];
     };
-    if !e.is_64 || size > data.len() as u64 {
+    if !e.is_64 {
         return vec![];
     }
-    let table = b.read(at, size as usize).unwrap_or_default();
-    unpack(table.chunks_exact(8).map(|word| {
-        let word = word.try_into().unwrap_or_default();
-        match b.info.endian {
-            Endian::Little => u64::from_le_bytes(word),
-            Endian::Big => u64::from_be_bytes(word),
-        }
-    }))
+    unpack(words(b, data, at, size).unwrap_or_default().into_iter())
 }
 
 fn unpack(table: impl Iterator<Item = u64>) -> Vec<u64> {
