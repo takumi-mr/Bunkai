@@ -65,6 +65,8 @@ pub struct Options {
     pub syscalls: Option<crate::syscall::Table>,
     /// the callees that take a variable number of arguments (see [`crate::varargs`])
     pub variadics: HashMap<String, Variadic>,
+    /// which parameters and results are 32 bits wide, once all functions were looked at
+    pub narrow: Option<Arc<crate::narrow::Narrow>>,
 }
 
 /// What a call to a function of the binary with a variable number of arguments has to pass.
@@ -323,13 +325,37 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
         known: &|n| o.arity.get(n).copied(),
         passed_along: o.passed_along,
     };
+    let model = o.model.unwrap_or(DataModel::LP64);
+    let taken = crate::along::untaken(f, &|name| integers_taken(name, &f.name, o, &model));
+    let f = taken.as_ref().unwrap_or(f);
     let less = crate::along::without(f, &env);
-    let mut func = structure_best(less.as_ref().unwrap_or(f), o);
+    let f = less.as_ref().unwrap_or(f);
+    let narrow = crate::narrow::apply(f, o.narrow.as_deref(), &model);
+    let mut func = structure_best(narrow.as_ref().unwrap_or(f), o);
     if !o.untyped_globals {
         typed_globals(&mut func, &f.globals);
     }
     crate::tidy::inline_addresses(&mut func);
     func
+}
+
+/// How many integer arguments the callee `name` takes, if that is known: what
+/// [`S::trim_call`] keeps of them.
+fn integers_taken(name: &str, own: &str, o: &Options, model: &DataModel) -> Option<usize> {
+    if o.positional_floats
+        || name == own
+        || name.starts_with("llvm.")
+        || name.starts_with("__bunkai")
+        || o.variadics.contains_key(name)
+        || PRINTF.iter().any(|p| p.0 == name)
+    {
+        return None;
+    }
+    match proto::lookup(name, model) {
+        Some(p) if p.variadic => None,
+        Some(p) => Some(p.int_params()),
+        None => known_arity(name).or_else(|| o.arity.get(name).copied()),
+    }
 }
 
 /// Reads and writes of a global variable of known width as that width (and as the signedness its
@@ -565,9 +591,11 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
         // a `float` is exactly that: the `double` of a library function it is extended to
         // (`fabs((double)x)`) says nothing about it
         // nor does it about the integer converted from its result (`(long)ceil(x)`)
+        // and half of an address is a number
+        let half = matches!(t, Ty::Bool) || matches!(t, Ty::Int(b) if *b < model.pointer);
         if hints
             .get(n)
-            .is_some_and(|h| h != t && (is_float(t) || is_float(h)))
+            .is_some_and(|h| h != t && (is_float(t) || is_float(h) || half && proto::is_pointer(h)))
         {
             hints.remove(n);
         }

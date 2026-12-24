@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 /// Most operations (phis and debug values aside) of a block that is repeated.
 pub const MAX_INSTS: usize = 8;
 
-fn each_value(op: &mut Op, f: &mut impl FnMut(&mut Value)) {
+pub(crate) fn each_value(op: &mut Op, f: &mut impl FnMut(&mut Value)) {
     match op {
         Op::Bin { a, b, .. } | Op::Icmp { a, b, .. } | Op::Fcmp { a, b, .. } => {
             f(a);
@@ -43,7 +43,7 @@ fn each_value(op: &mut Op, f: &mut impl FnMut(&mut Value)) {
     }
 }
 
-fn term_value(t: &mut Term) -> Option<&mut Value> {
+pub(crate) fn term_value(t: &mut Term) -> Option<&mut Value> {
     match t {
         Term::CondBr(c, ..) => Some(c),
         Term::Switch { v, .. } => Some(v),

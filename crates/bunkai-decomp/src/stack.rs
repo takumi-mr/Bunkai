@@ -584,19 +584,7 @@ fn split_one(f: &mut Function, array: &str, size: u64) {
     }
     // what is only written says nothing
     crate::structure::remove_dead(&mut f.body);
-    let mut left: HashSet<String> = HashSet::new();
-    for s in &f.body {
-        s.walk(&mut |x| {
-            left.extend(x.defines().cloned());
-            x.each_expr_shallow(&mut |e| {
-                e.walk(&mut |y| {
-                    if let Expr::Var(v) = y {
-                        left.insert(v.clone());
-                    }
-                });
-            });
-        });
-    }
+    let left = crate::tidy::variables(&f.body);
     for k in keys {
         if left.contains(&names[&k]) {
             f.locals.push((names[&k].clone(), pieces[&k].clone()));

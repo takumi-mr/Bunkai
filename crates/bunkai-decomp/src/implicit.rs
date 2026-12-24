@@ -283,5 +283,11 @@ fn strip(e: &mut Expr) {
 pub fn leave_out(f: &mut Function, env: &Env) {
     let mut body = std::mem::take(&mut f.body);
     Pass::new(f, env).leave_out(&mut body, &f.ret);
+    // what was only computed for an argument that is gone
+    let before = crate::tidy::variables(&body);
+    crate::structure::remove_dead(&mut body);
+    let left = crate::tidy::variables(&body);
+    f.locals
+        .retain(|(v, _)| left.contains(v) || !before.contains(v));
     f.body = body;
 }

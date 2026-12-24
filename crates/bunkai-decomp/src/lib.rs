@@ -21,6 +21,7 @@ pub mod implicit;
 pub mod ir;
 pub mod legalize;
 pub mod loops;
+pub mod narrow;
 mod neon;
 mod pointee;
 pub mod pointers;

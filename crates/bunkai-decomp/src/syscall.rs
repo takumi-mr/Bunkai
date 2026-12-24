@@ -1,6 +1,8 @@
 //! Names of system calls by number, for the calls the lifter makes of them
 //! (`__bunkai_syscall(number, ...)`, printed as `raw_syscall(SYS_write, ...)`).
 
+use crate::datamodel::DataModel;
+use crate::ir::{Func, Op, Value};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -61,6 +63,52 @@ pub fn name(table: Table, n: i128) -> Option<&'static str> {
         }
     };
     t.get(&n).copied()
+}
+
+/// How many arguments the call of `called` takes, when the first two are `args`: as many as the
+/// library function of the same name (`write`: three).
+fn arguments(called: &str, args: [Option<&Value>; 2], model: &DataModel) -> Option<usize> {
+    if called == "futex" {
+        // the library has none; the operation says it, apart from its flags
+        return match args[1] {
+            Some(Value::Int(op)) => match op & 0x7f {
+                // wait, lock: also a timeout
+                0 | 6 => Some(4),
+                // wake, unlock
+                1 | 7 => Some(3),
+                _ => None,
+            },
+            _ => None,
+        };
+    }
+    crate::proto::lookup(called, model)
+        .filter(|p| !p.variadic)
+        .map(|p| p.params.len())
+}
+
+/// Leave out what the registers held beyond the arguments of the system calls of `f`, so that it
+/// does not look used.
+pub fn trim(f: &mut Func, table: Table, model: &DataModel) {
+    let mut any = false;
+    for i in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+        if let Op::Call {
+            callee: Value::Global(g),
+            args,
+        } = &mut i.op
+            && g == "__bunkai_syscall"
+            && let Some(Value::Int(n)) = args.first()
+            && let Some(called) = name(table, *n)
+            && let Some(n) = arguments(called, [args.get(1), args.get(2)], model)
+        {
+            for a in args.iter_mut().skip(1 + n) {
+                any |= *a != Value::Undef;
+                *a = Value::Undef;
+            }
+        }
+    }
+    if any {
+        crate::along::sweep(f);
+    }
 }
 
 #[cfg(test)]
