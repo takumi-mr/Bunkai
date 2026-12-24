@@ -230,10 +230,34 @@ fn inline(stmts: &mut [Stmt], i: usize, live: u32, edge_reads: &HashSet<String>)
     done
 }
 
-/// Evaluate what became constant once its operands were folded in (`2 & 31`, `(uint64_t)1`).
+/// The value of `(int32_t)0xffffffff`, when it is an `int`: that is signed without the cast.
+fn signed_constant(e: &Expr) -> Option<i128> {
+    let Expr::Cast {
+        ty: Ty::Int(bits @ (32 | 64)),
+        signed: true,
+        e,
+    } = e
+    else {
+        return None;
+    };
+    let Expr::Int(v) = **e else { return None };
+    let sign = 1i128 << (bits - 1);
+    let v = ((v & ((1i128 << bits) - 1)) ^ sign) - sign;
+    (v.abs() < 1 << 31).then_some(v)
+}
+
+/// Evaluate what became constant once its operands were folded in (`2 & 31`, `(uint64_t)1`,
+/// `x < (int32_t)0xffffffff`).
 fn fold_constants(s: &mut Stmt) {
     s.each_expr_mut(&mut |e| {
         e.walk_mut(&mut |x| {
+            if let Expr::Bin(BinOp::SLt | BinOp::SLe | BinOp::SGt | BinOp::SGe, a, b) = x {
+                for side in [a, b] {
+                    if let Some(v) = signed_constant(side) {
+                        **side = Expr::Int(v);
+                    }
+                }
+            }
             let folded = match x {
                 Expr::Bin(BinOp::And, a, b) => match (&**a, &**b) {
                     (Expr::Int(a), Expr::Int(b)) => Some(a & b),

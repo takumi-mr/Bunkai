@@ -5,6 +5,7 @@ use bunkai_core::arch::wasm::WasmImage;
 use bunkai_core::{Flow, Function, Insn, Program};
 use bunkai_decomp::ast::{self, BinOp, Expr, Stmt, Ty};
 use bunkai_decomp::cfg::Cfg;
+use bunkai_decomp::structure;
 use bunkai_decomp::structurize::{Exit, Source, Structurizer};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use wasmparser::{
@@ -93,8 +94,6 @@ pub(crate) fn decompile(p: &Program, f: &Function) -> Result<ast::Function, Stri
     }
 
     source.simplify();
-    let used = source.mentioned();
-    locals.retain(|name, _| !name.starts_with('s') || used.contains(name));
     let edges: Vec<_> = f
         .blocks
         .iter()
@@ -105,8 +104,13 @@ pub(crate) fn decompile(p: &Program, f: &Function) -> Result<ast::Function, Stri
                 .collect::<Result<Vec<_>, _>>()
         })
         .collect::<Result<_, _>>()?;
+    // a local starts as zero, which only matters where that zero can be read
+    let read = source.read_at_entry(&edges);
+    initializers.retain(|s| s.defines().any(|v| read.contains(v)));
+    let used = source.mentioned();
+    locals.retain(|name, _| used.contains(name));
     let mut structurizer = Structurizer::new(Cfg::new(&edges));
-    initializers.extend(structurizer.run(&mut source, 0));
+    initializers.extend(tidy(structurizer.run(&mut source, 0)));
     let ret = match signature.results() {
         [] => Ty::Void,
         [ty] => c_type(*ty),
@@ -121,6 +125,31 @@ pub(crate) fn decompile(p: &Program, f: &Function) -> Result<ast::Function, Stri
         slots: vec![],
         structs: vec![],
     })
+}
+
+/// The usual forms of `if` and loops, without the labels that nothing jumps to.
+fn tidy(body: Vec<Stmt>) -> Vec<Stmt> {
+    let mut body = structure::opt(body);
+    let mut targets = HashSet::new();
+    for s in &body {
+        s.walk(&mut |s| {
+            if let Stmt::Goto(label) = s {
+                targets.insert(label.clone());
+            }
+        });
+    }
+    structure::prune_labels(&mut body, &targets);
+    // a branch with nothing but a label in it is empty now
+    structure::opt(body)
+}
+
+/// The variables that `e` reads.
+fn reads(e: &Expr, names: &mut HashSet<String>) {
+    e.walk(&mut |x| {
+        if let Expr::Var(v) = x {
+            names.insert(v.clone());
+        }
+    });
 }
 
 struct Blocks {
@@ -204,6 +233,48 @@ impl Blocks {
                 (other, _) => other,
             };
             self.exits[b] = (loc, exit);
+        }
+    }
+
+    /// The variables that some path reads before it sets them.
+    fn read_at_entry(&self, edges: &[Vec<usize>]) -> HashSet<String> {
+        // going back over a statement: what it sets is not needed before it, what it reads is
+        fn back<'s>(stmts: impl DoubleEndedIterator<Item = &'s Stmt>, live: &mut HashSet<String>) {
+            for s in stmts.rev() {
+                for v in s.defines() {
+                    live.remove(v);
+                }
+                s.each_expr_shallow(&mut |e| reads(e, live));
+            }
+        }
+        let mut before = vec![HashSet::new(); self.body.len()];
+        loop {
+            let mut changed = false;
+            for b in (0..self.body.len()).rev() {
+                let mut live = HashSet::new();
+                for &to in &edges[b] {
+                    let mut along: HashSet<String> = before[to].clone();
+                    if let Some(copies) = self.transfers.get(&(b, to)) {
+                        back(copies.iter(), &mut along);
+                    }
+                    live.extend(along);
+                }
+                match &self.exits[b].1 {
+                    Exit::Branch { cond: e, .. } | Exit::Switch { value: e, .. } => {
+                        reads(e, &mut live);
+                    }
+                    Exit::End(s) => back(std::iter::once(s), &mut live),
+                    _ => {}
+                }
+                back(self.body[b].iter(), &mut live);
+                if live != before[b] {
+                    before[b] = live;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return before.swap_remove(0);
+            }
         }
     }
 
@@ -406,6 +477,23 @@ impl Building<'_> {
         Ok(())
     }
 
+    /// The right operand of an addition, when it is a small negative constant that was just
+    /// pushed: compilers subtract by adding one. The push goes, and the constant comes back
+    /// without its sign.
+    fn take_negative(&mut self, arg: &Expr, wide: bool) -> Option<i128> {
+        const MOST: i128 = 1 << 20;
+        let body = &mut self.source.body[self.block];
+        let (Expr::Var(arg), Some(Stmt::Assign(pushed, Expr::Int(v)))) = (arg, body.last()) else {
+            return None;
+        };
+        let k = (1i128 << if wide { 64 } else { 32 }) - v;
+        if arg != pushed || !(1..=MOST).contains(&k) {
+            return None;
+        }
+        body.pop();
+        Some(k)
+    }
+
     fn return_value(&self, base: u32) -> Stmt {
         let mut values = self
             .results
@@ -430,6 +518,9 @@ impl Building<'_> {
             .collect::<Result<Vec<_>, _>>()?;
         let mut stmts = vec![Stmt::Loc(self.loc)];
         let expr = match op {
+            I32Add | I64Add if let Some(k) = self.take_negative(&args[1], matches!(op, I64Add)) => {
+                Some(Expr::bin(BinOp::Sub, args.remove(0), Expr::Int(k)))
+            }
             Drop => None,
             I32Const { value } => Some(Expr::Int(i128::from(*value as u32))),
             I64Const { value } => Some(Expr::Int(i128::from(*value as u64))),
