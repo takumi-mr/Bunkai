@@ -42,7 +42,8 @@ fn by_product(insns: &[Insn], k: usize) -> bool {
                     .is_some_and(|n| n.flow == Flow::CondJump || n.mnemonic.starts_with("cmov")))
 }
 
-fn left(f: &Function, blocks: &[Block], result: Set) -> Left {
+fn left(f: &Function, blocks: &[Block], summaries: &Summaries, c: Convention) -> Left {
+    let result = c.result;
     /// where the value comes from
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     enum From {
@@ -70,6 +71,8 @@ fn left(f: &Function, blocks: &[Block], result: Set) -> Left {
             }
             match s.transfer {
                 Transfer::Ret => returned.extend(now.iter().copied()),
+                // a callee that leaves the register alone keeps what is in it
+                Transfer::Call if summaries.of(s.target, c).writes & result == 0 => {}
                 Transfer::Call => now = BTreeSet::from([From::Step(k, n)]),
                 Transfer::Tail | Transfer::Branch => {
                     out.calls.insert(s.target);
@@ -183,7 +186,7 @@ fn find(prog: &Program, summaries: &Summaries, c: Convention) -> HashSet<u64> {
                 });
             }
         }
-        lefts.push((addr, left(f, &blocks, c.result)));
+        lefts.push((addr, left(f, &blocks, summaries, c)));
     }
 
     // whose callers are not all in the program
