@@ -1126,6 +1126,53 @@ entry:
 }
 
 #[test]
+fn a_piece_that_is_reached_from_the_end_of_the_frame_stays_in_it() {
+    // the copy goes to `+16`, below the address that `%top` holds, and `%i` counts from `+32`
+    let out = c(r#"
+declare void @copy(ptr, i64)
+
+define i64 @f(i64 %a, i64 %i) {
+entry:
+  %frame = alloca [64 x i8]
+  %end = getelementptr i8, ptr %frame, i64 64
+  %top = ptrtoint ptr %end to i64
+  %p8 = getelementptr i8, ptr %frame, i64 8
+  store i64 %a, ptr %p8
+  %to = add i64 %top, -48
+  %q = inttoptr i64 %to to ptr
+  call void @copy(ptr %q, i64 %top)
+  %p19 = getelementptr i8, ptr %frame, i64 19
+  %b = load i8, ptr %p19
+  %x = zext i8 %b to i64
+  %y = load i64, ptr %p8
+  %r = add i64 %x, %y
+  ret i64 %r
+}
+"#);
+    assert!(out.contains("frame_8 = a;"), "{out}");
+    assert!(!out.contains("frame_13"), "{out}");
+}
+
+#[test]
+fn a_type_narrower_than_the_variable_is_not_its_type() {
+    let out = c(r#"
+declare i64 @vmovn_u16(i128)
+
+define i128 @f(i128 %a, i128 %b) {
+entry:
+  %n = call i64 @vmovn_u16(i128 %a)
+  %w = zext i64 %n to i128
+  %m = call i64 @vmovn_u16(i128 %b)
+  %h = zext i64 %m to i128
+  %s = shl i128 %h, 64
+  %r = or i128 %s, %w
+  ret i128 %r
+}
+"#);
+    assert!(!out.contains("    long v"), "{out}");
+}
+
+#[test]
 fn a_variable_only_read_through_as_one_type_points_to_it() {
     // `%q` is only read and written through as `i8`; `%s` is also given to a call, so
     // it stays an integer

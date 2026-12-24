@@ -813,6 +813,10 @@ pub fn expr(e: &Expr, min: u8) -> String {
         Expr::Deref { ty, signed, ptr } => match &**ptr {
             Expr::Field(base, name) => format!("{}->{name}", expr(base, 16)),
             Expr::AddrOf(x) => expr(x, 14),
+            // a field read as another type: `*(int *)&p->field_8`
+            Expr::Cast { e, .. } if matches!(**e, Expr::Field(..)) => {
+                format!("*({} *){}", ty.c(*signed), expr(e, 14))
+            }
             _ => format!("*({} *){}", ty.c(*signed), expr(ptr, 14)),
         },
         Expr::Field(base, name) => format!("&{}->{name}", expr(base, 16)),

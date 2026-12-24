@@ -209,7 +209,7 @@ for f in db.functions()[:10]:
 
 ### デコンパイラ（LLVM IR へのリフト）
 
-x86-64、AArch64、RISC-V（RV32 / RV64）の関数を LLVM IR に変換し、LLVM の最適化で式にまとめます（制御構造の復元と疑似 C は `bunkai decompile`）。AArch64 と RISC-V は、整数・スカラーの浮動小数点・アトミックの命令、システムレジスタの読み書きに対応します（AArch64 は NEON の一部、RISC-V は圧縮命令と Zba / Zbb / Zbs / Zicond を含む）。未対応の命令は、元のアドレスを引数に取る `__bunkai_unlifted` の呼び出しとして残ります。x86-64 の System V（Linux など）、AArch64、RISC-V では、関数の `double` / `float` の引数と戻り値も復元し、整数の引数の後に並べます。
+x86-64、AArch64、RISC-V（RV32 / RV64）の関数を LLVM IR に変換し、LLVM の最適化で式にまとめます（制御構造の復元と疑似 C は `bunkai decompile`）。AArch64 と RISC-V は、整数・スカラーの浮動小数点・アトミックの命令、システムレジスタの読み書きに対応します（AArch64 は NEON、RISC-V は圧縮命令と Zba / Zbb / Zbs / Zicond を含む）。未対応の命令は、元のアドレスを引数に取る `__bunkai_unlifted` の呼び出しとして残ります。x86-64 の System V（Linux など）、AArch64、RISC-V では、関数の `double` / `float` の引数と戻り値も復元し、整数の引数の後に並べます。
 
 ```sh
 bunkai lift samples/hello_x64.elf main            # 最適化した IR

@@ -523,6 +523,13 @@ impl Lifter<'_> {
                 let v = self.join(&lanes, 32);
                 self.write(dst, &v, 128, i)
             }),
+            "permilpd" => run!({
+                let a = self.read(one()?, 128, i)?;
+                let n = imm?;
+                let lanes = [self.lane(&a, n & 1, 64), self.lane(&a, n >> 1 & 1, 64)];
+                let v = self.join(&lanes, 64);
+                self.write(dst, &v, 128, i)
+            }),
             "movddup" => run!({
                 let s = one()?;
                 let v = if is_xmm(s) {

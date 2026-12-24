@@ -57,6 +57,11 @@ struct Uses {
     through: HashMap<String, Vec<Access>>,
     /// variables read otherwise, or set to something else
     other: HashSet<String>,
+    /// variables that always hold one address: the array's end on AArch64 and RISC-V, from
+    /// which the code counts down (`v1 = frame + 0x330; *(int *)(v1 - 0x20)`)
+    bases: HashMap<String, i128>,
+    /// the lowest offset that a variable holding an address may start from (`v = frame + i`)
+    starts: HashMap<String, i128>,
 }
 
 /// The type a read gives: `*(unsigned char *)p` reads a `uint8_t`.
@@ -69,19 +74,122 @@ pub(crate) fn read_ty(ty: &Ty, signed: bool) -> Ty {
 
 impl Uses {
     /// The offset into `array` that `e` is the address of.
-    fn offset(e: &Expr, array: &str) -> Option<i128> {
+    fn offset(&self, e: &Expr, array: &str) -> Option<i128> {
         match e {
             Expr::Var(v) if v == array => Some(0),
+            Expr::Var(v) => self.bases.get(v).copied(),
             Expr::PtrAdd(p, k) | Expr::Bin(BinOp::Add, p, k) => match &**k {
-                Expr::Int(k) => Some(Self::offset(p, array)? + k),
+                Expr::Int(k) => Some(self.offset(p, array)? + k),
+                _ => None,
+            },
+            Expr::Bin(BinOp::Sub, p, k) => match &**k {
+                Expr::Int(k) => Some(self.offset(p, array)? - k),
                 _ => None,
             },
             Expr::Cast {
                 e,
-                ty: Ty::Ptr | Ty::Other(_),
+                ty: Ty::Ptr | Ty::Other(_) | Ty::Int(64),
                 ..
-            } => Self::offset(e, array),
+            } => self.offset(e, array),
             _ => None,
+        }
+    }
+
+    /// The lowest offset that `frame + 8 * i - 16` may reach: `i` is not negative, but what is
+    /// taken from it may be taken before it is scaled.
+    fn indexed(&self, e: &Expr, array: &str) -> Option<i128> {
+        fn taken(e: &Expr) -> i128 {
+            match e {
+                Expr::Int(k) => (*k).min(0),
+                Expr::Bin(BinOp::Add, a, b) | Expr::PtrAdd(a, b) => taken(a) + taken(b),
+                Expr::Bin(BinOp::Sub, a, b) => match &**b {
+                    Expr::Int(k) => taken(a) - k,
+                    _ => taken(a),
+                },
+                Expr::Bin(BinOp::Shl, a, b) => match &**b {
+                    Expr::Int(k) if (0..32).contains(k) => taken(a) << k,
+                    _ => 0,
+                },
+                Expr::Bin(BinOp::Mul, a, b) => match &**b {
+                    Expr::Int(k) if (0..1 << 32).contains(k) => taken(a) * k,
+                    _ => 0,
+                },
+                Expr::Cast { e, .. } => taken(e),
+                _ => 0,
+            }
+        }
+        if let Some(k) = self.offset(e, array) {
+            return Some(k);
+        }
+        match e {
+            Expr::Var(v) => self.starts.get(v).copied(),
+            Expr::Cast { e, .. } => self.indexed(e, array),
+            Expr::Bin(BinOp::Add, a, b) | Expr::PtrAdd(a, b) => {
+                match (self.indexed(a, array), self.indexed(b, array)) {
+                    (Some(k), None) => Some(k + taken(b)),
+                    (None, Some(k)) => Some(k + taken(a)),
+                    _ => None,
+                }
+            }
+            Expr::Bin(BinOp::Sub, a, b) => match &**b {
+                Expr::Int(k) => Some(self.indexed(a, array)? - k),
+                _ => self.indexed(a, array).map(|_| 0),
+            },
+            _ => None,
+        }
+    }
+
+    /// Learn which variables hold one address, following those set from another.
+    fn find_bases(&mut self, f: &Function, array: &str) {
+        let mut set: HashMap<String, Vec<Option<Expr>>> = HashMap::new();
+        for s in &f.body {
+            s.walk(&mut |x| match x {
+                Stmt::Assign(v, e) => set.entry(v.clone()).or_default().push(Some(e.clone())),
+                x => {
+                    for v in x.defines() {
+                        set.entry(v.clone()).or_default().push(None);
+                    }
+                }
+            });
+        }
+        for (v, _) in &f.params {
+            set.remove(v);
+        }
+        loop {
+            let found: Vec<(String, i128)> = set
+                .iter()
+                .filter(|(v, _)| !self.bases.contains_key(*v))
+                .filter_map(|(v, es)| {
+                    let k = self.offset(es[0].as_ref()?, array)?;
+                    es.iter()
+                        .all(|e| e.as_ref().and_then(|e| self.offset(e, array)) == Some(k))
+                        .then(|| (v.clone(), k))
+                })
+                .collect();
+            if found.is_empty() {
+                break;
+            }
+            self.bases.extend(found);
+        }
+        // a variable that keeps counting down reaches the start of the array
+        for round in 0.. {
+            let mut lower: Vec<(String, i128)> = vec![];
+            for (v, es) in &set {
+                let k = es
+                    .iter()
+                    .filter_map(|e| self.indexed(e.as_ref()?, array))
+                    .min();
+                let old = self.starts.get(v).copied();
+                if let Some(k) = k.map(|k| k.max(0))
+                    && old.is_none_or(|o| k < o)
+                {
+                    lower.push((v.clone(), if round < 8 { k } else { 0 }));
+                }
+            }
+            if lower.is_empty() {
+                return;
+            }
+            self.starts.extend(lower);
         }
     }
 
@@ -92,7 +200,7 @@ impl Uses {
                     ty: read_ty(ty, *signed),
                     read: true,
                 };
-                if let Some(k) = Self::offset(ptr, array) {
+                if let Some(k) = self.offset(ptr, array) {
                     self.at.entry(k).or_default().push(access);
                     return;
                 }
@@ -101,6 +209,11 @@ impl Uses {
                     return;
                 }
                 self.expr(ptr, array);
+            }
+            // computed when the program runs
+            e if self.offset(e, array).is_none() && self.indexed(e, array).is_some() => {
+                self.escapes.push(self.indexed(e, array).unwrap_or(0));
+                self.indices(e, array);
             }
             Expr::Index(p, i) if matches!(&**p, Expr::Var(v) if v == array) => match &**i {
                 Expr::Int(k) => self.at.entry(*k).or_default().push(Access {
@@ -112,8 +225,8 @@ impl Uses {
                     self.expr(i, array);
                 }
             },
-            e if Self::offset(e, array).is_some() => {
-                self.escapes.push(Self::offset(e, array).unwrap_or(0));
+            e if self.offset(e, array).is_some() => {
+                self.escapes.push(self.offset(e, array).unwrap_or(0));
             }
             Expr::Var(v) => {
                 if v == array {
@@ -125,6 +238,18 @@ impl Uses {
         }
     }
 
+    /// What an address found by `indexed` reads besides the array's own address.
+    fn indices(&mut self, e: &Expr, array: &str) {
+        each_child(e, &mut |x| {
+            if self.offset(x, array).is_some() {
+            } else if self.indexed(x, array).is_some() {
+                self.indices(x, array);
+            } else {
+                self.expr(x, array);
+            }
+        });
+    }
+
     fn stmts(&mut self, body: &[Stmt], array: &str) {
         for s in body {
             match s {
@@ -133,7 +258,7 @@ impl Uses {
                         ty: ty.clone(),
                         read: false,
                     };
-                    if let Some(k) = Self::offset(ptr, array) {
+                    if let Some(k) = self.offset(ptr, array) {
                         self.at.entry(k).or_default().push(access);
                     } else if let Expr::Var(v) = ptr {
                         self.through.entry(v.clone()).or_default().push(access);
@@ -142,7 +267,7 @@ impl Uses {
                     }
                     self.expr(val, array);
                 }
-                Stmt::Assign(v, e) => match Self::offset(e, array) {
+                Stmt::Assign(v, e) => match self.offset(e, array) {
                     Some(k) => self.set_to.entry(v.clone()).or_default().push(k),
                     None => {
                         self.other.insert(v.clone());
@@ -198,6 +323,7 @@ pub(crate) fn each_child(e: &Expr, f: &mut dyn FnMut(&Expr)) {
 
 fn split_one(f: &mut Function, array: &str, size: u64) {
     let mut uses = Uses::default();
+    uses.find_bases(f, array);
     uses.stmts(&f.body, array);
     let params: HashSet<&String> = f.params.iter().map(|(n, _)| n).collect();
     // variables that only hold the address of one piece
@@ -243,9 +369,6 @@ fn split_one(f: &mut Function, array: &str, size: u64) {
             pieces.insert(k, first.ty.clone());
         }
     }
-    if pieces.is_empty() {
-        return;
-    }
     let taken: HashSet<String> = f
         .params
         .iter()
@@ -262,58 +385,84 @@ fn split_one(f: &mut Function, array: &str, size: u64) {
         }
         names.insert(*k, n);
     }
-    let name_at = |e: &Expr| -> Option<String> {
-        let k = Uses::offset(e, array).or_else(|| match e {
-            Expr::Var(v) => aliases.get(v).copied(),
-            _ => None,
-        })?;
-        names.get(&k).cloned()
+    // where `e` points into the array: the variable there, or a plain `frame + k`
+    let place_at = |e: &Expr| -> Option<Place> {
+        let k = uses.offset(e, array)?;
+        if let Some(n) = names.get(&k) {
+            return Some(Place::Variable(n.clone()));
+        }
+        let whole = Expr::Var(array.to_string());
+        match e {
+            Expr::Var(_) => None,
+            _ if k < 0 => None,
+            _ if k == 0 => Some(Place::Address(whole)),
+            _ => Some(Place::Address(Expr::PtrAdd(
+                Box::new(whole),
+                Box::new(Expr::Int(k)),
+            ))),
+        }
     };
-    rewrite(&mut f.body, &name_at);
-    // the new variables, and none for what no longer is read
-    let mut read: HashSet<String> = HashSet::new();
-    for s in &f.body {
-        s.walk(&mut |x| {
-            x.each_expr_shallow(&mut |e| {
-                e.walk(&mut |y| {
-                    if let Expr::Var(v) = y {
-                        read.insert(v.clone());
-                    }
+    rewrite(&mut f.body, &place_at);
+    // the new variables, and none for an address that no longer is read
+    loop {
+        let mut read: HashSet<String> = HashSet::new();
+        for s in &f.body {
+            s.walk(&mut |x| {
+                x.each_expr_shallow(&mut |e| {
+                    e.walk(&mut |y| {
+                        if let Expr::Var(v) = y {
+                            read.insert(v.clone());
+                        }
+                    });
                 });
             });
-            read.extend(x.defines().cloned());
-        });
+        }
+        let before = f.locals.len();
+        let gone = |n: &String| (n == array || uses.bases.contains_key(n)) && !read.contains(n);
+        f.locals.retain(|(n, _)| !gone(n));
+        if f.locals.len() == before {
+            break;
+        }
+        drop_assignments(&mut f.body, &gone);
     }
-    f.locals
-        .retain(|(n, _)| !(n == array || aliases.contains_key(n)) || read.contains(n));
     for k in keys {
         f.locals.push((names[&k].clone(), pieces[&k].clone()));
     }
 }
 
-fn rewrite(body: &mut Vec<Stmt>, name_at: &dyn Fn(&Expr) -> Option<String>) {
+fn drop_assignments(body: &mut Vec<Stmt>, gone: &dyn Fn(&String) -> bool) {
+    body.retain(|s| !matches!(s, Stmt::Assign(v, _) if gone(v)));
+    for b in body.iter_mut().flat_map(Stmt::blocks_mut) {
+        drop_assignments(b, gone);
+    }
+}
+
+enum Place {
+    Variable(String),
+    Address(Expr),
+}
+
+fn rewrite(body: &mut Vec<Stmt>, place_at: &dyn Fn(&Expr) -> Option<Place>) {
     let mut out = Vec::with_capacity(body.len());
     for mut s in body.drain(..) {
         for b in s.blocks_mut() {
-            rewrite(b, name_at);
+            rewrite(b, place_at);
         }
         match s {
             Stmt::Store { ptr, mut val, ty } => {
-                fix(&mut val, name_at);
-                match name_at(&ptr) {
-                    Some(n) => out.push(Stmt::Assign(n, val)),
+                fix(&mut val, place_at);
+                match place_at(&ptr) {
+                    Some(Place::Variable(n)) => out.push(Stmt::Assign(n, val)),
+                    Some(Place::Address(ptr)) => out.push(Stmt::Store { ty, ptr, val }),
                     None => {
                         let mut ptr = ptr;
-                        fix(&mut ptr, name_at);
+                        fix(&mut ptr, place_at);
                         out.push(Stmt::Store { ty, ptr, val });
                     }
                 }
             }
-            // the address of a piece that is a variable now
-            Stmt::Assign(v, e)
-                if name_at(&Expr::Var(v.clone())).is_some() && name_at(&e).is_some() => {}
             mut s => {
-                s.each_expr_mut(&mut |e| fix(e, name_at));
+                s.each_expr_mut(&mut |e| fix(e, place_at));
                 out.push(s);
             }
         }
@@ -322,17 +471,28 @@ fn rewrite(body: &mut Vec<Stmt>, name_at: &dyn Fn(&Expr) -> Option<String>) {
 }
 
 /// Reads of the pieces in `e`, as their variables.
-fn fix(e: &mut Expr, name_at: &dyn Fn(&Expr) -> Option<String>) {
-    e.walk_mut(&mut |x| {
-        let n = match x {
-            Expr::Deref { ptr, .. } => name_at(ptr),
-            Expr::Index(p, i) if matches!(**i, Expr::Int(_)) => {
-                name_at(&Expr::PtrAdd(p.clone(), i.clone()))
+fn fix(e: &mut Expr, place_at: &dyn Fn(&Expr) -> Option<Place>) {
+    e.walk_mut(&mut |x| match x {
+        Expr::Deref { ptr, .. } => match place_at(ptr) {
+            Some(Place::Variable(n)) => *x = Expr::Var(n),
+            Some(Place::Address(a)) => **ptr = a,
+            None => {}
+        },
+        Expr::Index(p, i) if matches!(**i, Expr::Int(_)) => {
+            if let Some(Place::Variable(n)) = place_at(&Expr::PtrAdd(p.clone(), i.clone())) {
+                *x = Expr::Var(n);
             }
-            _ => None,
-        };
-        if let Some(n) = n {
-            *x = Expr::Var(n);
         }
+        // `frame + 0x440 - 0x38`
+        Expr::Bin(op @ (BinOp::Add | BinOp::Sub), p, k) => {
+            if let (Expr::PtrAdd(base, a), Expr::Int(b)) = (&**p, &**k)
+                && let Expr::Int(a) = **a
+                && let sum = if *op == BinOp::Add { a + b } else { a - b }
+                && sum > 0
+            {
+                *x = Expr::PtrAdd(base.clone(), Box::new(Expr::Int(sum)));
+            }
+        }
+        _ => {}
     });
 }
