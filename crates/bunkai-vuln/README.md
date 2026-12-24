@@ -61,7 +61,10 @@
 [source.rs](src/source.rs) が、Python のソースを調べる規則を持ちます（[ADR-0029](../../docs/adr/0029-scan-script-sources-for-vulnerabilities.md)）。結果の場所は、アドレスではなくソースの範囲（`Location::span`：ファイル・行・列）です。SARIF では artifact の `region` になります。
 
 - 規則（`SourceRule`）は、対象の言語と、経路に求めるもの（`Needs`）を宣言します。`Syntax` は構文木だけで調べるもの、`AnalysisIr` は解析 IR とデータフローを使うものです。`select` が言語と `--cwe` に合う規則だけを選び、その規則が必要とするステージだけが走ります（`bunkai-service` の `vuln_route.rs`、[ADR-0037](../../docs/adr/0037-compose-analysis-as-typed-stages-chosen-by-language.md)）。たとえば `--cwe 798` では、ファイルを解析 IR に落とす処理は走りません。
-- 構文木の規則（`bunkai-py` の `syntax.rs`）：`hardcoded-credential`（CWE-798。代入・キーワード引数・辞書の項目・`==` での比較に書かれた秘密。`password` `secret` `api_key` など、名前が秘密を指すもの。`PASSWORD_ENV` のような変数名や `https://` を含む値、空文字、説明文は除く）、`weak-random-secret`（CWE-338。秘密を作る代入や関数の戻り値に `random` モジュールを使う。`random.SystemRandom` と `secrets` は対象外）。
+- 構文木の規則（`bunkai-py` の `syntax.rs`）：`hardcoded-credential`（CWE-798。代入・キーワード引数・辞書の項目・`==` での比較に書かれた秘密。`password` `secret` `api_key` など、名前が秘密を指すもの。`PASSWORD_ENV` のような変数名や `https://` を含む値、空文字、説明文は除く）、`weak-random-secret`（CWE-338。秘密を作る代入や関数の戻り値に `random` モジュールを使う。`random.SystemRandom` と `secrets` は対象外）。次の 3 つはテストのファイル（`test_*.py`・`tests/` など）では調べません。
+  - `assert-security-check`（CWE-703）：`assert user.is_admin` のように、権限・認証・秘密の確認を `assert` で書いたもの（`python -O` で消える）。型を絞るだけの `assert x is not None` は除く。
+  - `timing-unsafe-comparison`（CWE-208）：秘密を `==` / `!=` で変数や呼び出しの結果と比べるもの。確認用の 2 つ目の入力（`password2` など）との比較と、`__eq__` の中は除く。
+  - `bind-all-interfaces`（CWE-1327）：`0.0.0.0`・`::`・空文字のアドレスで待ち受けるもの。タプルで渡したポート 0 は除く。
 - データフローの規則は `bunkai-py` のカタログ（`catalog/python.txt`）の規則です。依存のマニフェスト（`requirements.txt` など）があれば、`manifests` ステージがパッケージとバージョンを読み、危険なバージョンのときだけ報告する規則に使います（[bunkai-py](../bunkai-py/README.md)）。
 - ネイティブ側の検出器は `Detector::languages()`（既定は `native` と `jvm`）で対象の系統を宣言し、`Scanner` はプログラムの系統に合うものだけを走らせます。
 
