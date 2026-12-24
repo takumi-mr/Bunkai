@@ -217,6 +217,7 @@ mod tests {
             name: "check".into(),
             ret: Ty::Int(32),
             params: vec![],
+            variadic: false,
             locals: vec![],
             slots: vec![],
             body,

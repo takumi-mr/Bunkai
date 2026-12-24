@@ -176,6 +176,7 @@ mod tests {
             name: "f".into(),
             ret: Ty::Int(32),
             params: vec![("p".into(), Ty::Int(64))],
+            variadic: false,
             locals: vec![("v".into(), Ty::Ptr), ("x".into(), Ty::Int(32))],
             slots: vec![],
             body,

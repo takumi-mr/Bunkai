@@ -16,12 +16,18 @@ pub mod opt;
 mod syscall;
 
 use bunkai_core::disasm::{Flow, Insn};
-use bunkai_core::{AnalysisPass, PluginInfo, PluginKind, PluginRegistry, Program};
+use bunkai_core::{AnalysisPass, Function, PluginInfo, PluginKind, PluginRegistry, Program};
 use std::collections::BTreeMap;
 
 pub use abi::{Abi, FloatSig};
 pub use lift::{Lifted, ident, lift, lift_abi, lift_with};
 pub use opt::optimize;
+
+/// How many named parameters the function has, if it takes a variable number of arguments after
+/// them (`void die(const char *fmt, ...)`: 1).
+pub fn named_parameters(p: &Program, f: &Function, abi: &Abi) -> Option<usize> {
+    clobber::named_parameters(p, f, abi)
+}
 
 /// The function of this binary that the x86-64 `call` or `jmp` `i` reaches through
 /// a GOT slot, which makes it as good as a direct one.

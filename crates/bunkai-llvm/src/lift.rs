@@ -51,6 +51,7 @@ mod got;
 #[path = "integer.rs"]
 mod integer;
 mod packed;
+pub(crate) use integer::{argument_registers, argument_saves};
 /// Bytes above the entry rsp kept in the frame (return address, stack arguments).
 const ABOVE: i64 = 64;
 /// Most stack arguments modelled; accesses further up are not taken for parameters.
@@ -277,17 +278,34 @@ fn stack_probes(f: &Function) -> BTreeSet<u64> {
         .collect()
 }
 
-/// Bytes of stack a call's caller frees right after it (`call f; add rsp, 0x10`): the arguments
-/// it pushed for the call. A `push` before a call is otherwise just as likely a register saved
-/// by the prologue.
+/// The first address after the prologue: past the first call, or where the function reserves its
+/// stack. A `push` there is an argument, even if the caller frees it only when it returns.
+fn after_prologue(f: &Function) -> u64 {
+    let insns = f.blocks.iter().flat_map(|b| &b.insns);
+    insns
+        .filter(|i| i.mnemonic == "call" || i.mnemonic == "sub" && i.op_str.starts_with("rsp,"))
+        .map(|i| i.addr)
+        .min()
+        .unwrap_or(u64::MAX)
+}
+
+/// Bytes of stack a call's caller frees after it, before it changes the stack pointer in any
+/// other way (`call f; add rsp, 0x10`): the arguments it pushed for the call. A `push` before a
+/// call is otherwise just as likely a register saved by the prologue (see [`after_prologue`]).
 fn call_cleanup(f: &Function) -> HashMap<u64, i64> {
     f.blocks
         .iter()
-        .flat_map(|b| b.insns.windows(2))
+        .flat_map(|b| (0..b.insns.len()).map(|k| &b.insns[k..]))
         .filter(|w| w[0].mnemonic == "call")
         .filter_map(|w| {
-            let ops: Vec<Option<Operand>> = split(&w[1].op_str).into_iter().map(parse).collect();
-            let n = match (w[1].mnemonic.as_str(), &ops[..]) {
+            let moves = |i: &&Insn| {
+                matches!(i.mnemonic.as_str(), "push" | "pop" | "leave")
+                    || i.flow != Flow::Seq
+                    || i.mnemonic != "cmp" && i.op_str.starts_with("rsp,")
+            };
+            let after = w[1..].iter().find(moves)?;
+            let ops: Vec<Option<Operand>> = split(&after.op_str).into_iter().map(parse).collect();
+            let n = match (after.mnemonic.as_str(), &ops[..]) {
                 ("add", [Some(Operand::Reg(r)), Some(Operand::Imm(n))]) if r.id == RSP => *n,
                 ("lea", [Some(Operand::Reg(r)), Some(Operand::Mem(m))])
                     if r.id == RSP && m.base.is_some_and(|b| b.id == RSP) && m.index.is_none() =>
@@ -457,6 +475,8 @@ struct Lifter<'a> {
     /// the height of the stack is not known somewhere (`sub rsp, rdx` allocates a variable size):
     /// `%rsp` then holds its value
     dynamic_rsp: bool,
+    /// see [`after_prologue`]
+    after_prologue: u64,
     /// see [`call_cleanup`]
     cleanup: HashMap<u64, i64>,
     /// see [`canary`]
@@ -801,7 +821,7 @@ impl Lifter<'_> {
     /// Stack arguments of a function of the binary; `None` for imports and unknown targets.
     fn callee_stack_params(&mut self, a: u64) -> Option<usize> {
         let g = self.prog.functions.get(&a)?;
-        if g.thunk_of.is_some() {
+        if g.thunk_of.is_some() || self.variadic(a) {
             return None;
         }
         let prog = self.prog;
@@ -817,6 +837,14 @@ impl Lifter<'_> {
             }
         }))
     }
+    /// Whether the function at `a` takes a variable number of arguments.
+    fn variadic(&self, a: u64) -> bool {
+        self.prog
+            .functions
+            .get(&a)
+            .is_some_and(|g| clobber::named_parameters(self.prog, g, &self.abi).is_some())
+    }
+
     fn go_callee(&self, addr: u64) -> Option<std::sync::Arc<go_stack::Layout>> {
         if addr == self.f.addr {
             self.go_stack.clone()
@@ -2865,6 +2893,9 @@ impl Lifter<'_> {
                 let off = self.st.rsp? - 8;
                 let p = self.stack_ptr(off);
                 self.emit(format!("store i64 {v}, ptr {p}"));
+                if i.addr > self.after_prologue || matches!(ops[0], Operand::Imm(_)) {
+                    self.outgoing.insert(off, 64);
+                }
                 self.pushed.insert(off);
             }
             "pop" => {
@@ -3536,7 +3567,11 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         }
     });
     let nstack = go_stack.as_ref().map_or_else(
-        || stack_params(f, &heights, abi),
+        || match clobber::named_parameters(prog, f, abi) {
+            // those are the ones it does not name
+            Some(_) => 0,
+            None => stack_params(f, &heights, abi),
+        },
         |layout| layout.args.len(),
     );
     // offset from the entry rsp of the first stack parameter
@@ -3584,6 +3619,7 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         pushed: BTreeSet::new(),
         dynamic_rsp: with_stack(f, &heights)
             .any(|(st, i)| st.rsp.is_none() || step(st, i).rsp.is_none()),
+        after_prologue: after_prologue(f),
         cleanup: call_cleanup(f),
         canary: canary::reports(prog, f),
         float_sigs: HashMap::new(),
@@ -3622,6 +3658,9 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         .collect();
     if !positional {
         params.extend(float.floats().map(|(k, t)| format!("{t} %arg_xmm{k}")));
+    }
+    if float.variadic {
+        params.push("...".into());
     }
     let _ = writeln!(
         head,
@@ -3692,6 +3731,10 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         let init = if let Some(k) = position.filter(|&k| in_place(k).is_none()) {
             format!("%arg_{}", GPRS[entry_args[k]])
         } else if r == lf.swift_error() && lf.swift_call(&f.name).throws {
+            "0".into()
+        } else if r == "rax" && float.variadic {
+            // `al` says how many vector registers carry an argument. The function saves them all
+            // or none, which only `va_arg` tells apart.
             "0".into()
         } else if position.is_some() || lf.abi.live_in.iter().any(|&a| GPRS.get(a) == Some(&r)) {
             // also the integer register of a position that carries a floating-point parameter

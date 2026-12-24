@@ -296,6 +296,7 @@ fn finish(
                 types::name(&sim.ret)
             }),
             params: declare(sim.params),
+            variadic: false,
             locals: declare(locals),
             slots,
             body,

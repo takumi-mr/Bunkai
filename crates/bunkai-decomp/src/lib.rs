@@ -37,10 +37,13 @@ pub mod syscall;
 pub mod tail;
 mod tidy;
 pub mod unit;
+pub mod varargs;
 pub mod vector;
 
 pub use datamodel::{DataModel, Layouts, TypeStyle, with_style};
-pub use structure::{ArityEnv, Options, arity, arity_in, decompile_func, unset_arguments};
+pub use structure::{
+    ArityEnv, Options, Variadic, arity, arity_in, decompile_func, unset_arguments, variadic,
+};
 
 /// Decompile every function of an IR module.
 pub fn decompile(ir_text: &str, opts: &Options) -> Result<Vec<ast::Function>, String> {
@@ -63,6 +66,7 @@ pub fn undefined_vars(f: &ast::Function) -> Vec<String> {
             .filter(|l| {
                 // arrays, and structures that a callee fills in (`struct stat stat_buf;`)
                 matches!(&l.1, Ty::Other(t) if t.contains('[')
+                    || t == varargs::LIST
                     || (t.starts_with("struct ") && !t.ends_with('*')))
             })
             .map(|l| l.0.clone()),

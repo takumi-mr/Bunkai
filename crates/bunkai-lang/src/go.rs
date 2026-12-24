@@ -3075,6 +3075,7 @@ mod tests {
             name: "main_main".into(),
             ret: Ty::Void,
             params: vec![],
+            variadic: false,
             locals: vec![],
             slots: vec![],
             body: vec![
@@ -3251,6 +3252,7 @@ mod tests {
             name: "main_main".into(),
             ret: Ty::Void,
             params: vec![],
+            variadic: false,
             locals: vec![],
             slots: vec![],
             body: vec![S::Return(Some(E::Int(0x20c0)))],
@@ -3635,6 +3637,7 @@ done:
             name: "main_open".into(),
             ret: Ty::Int(64),
             params: vec![("rax".into(), Ty::Int(64)), ("rbx".into(), Ty::Int(64))],
+            variadic: false,
             locals: vec![
                 ("frame".into(), Ty::Other("uint8_t [192]".into())),
                 ("v_bits".into(), Ty::Ptr),
@@ -3777,6 +3780,7 @@ done:
             name: "main_cond".into(),
             ret: Ty::Void,
             params: vec![("rax".into(), Ty::Int(64)), ("rbx".into(), Ty::Int(64))],
+            variadic: false,
             locals: vec![
                 ("frame".into(), Ty::Other("uint8_t [96]".into())),
                 ("v_bits".into(), Ty::Ptr),
@@ -3897,6 +3901,7 @@ done:
             name: "main_mixed".into(),
             ret: Ty::Void,
             params: vec![("rax".into(), Ty::Int(64)), ("rbx".into(), Ty::Int(64))],
+            variadic: false,
             locals: vec![
                 ("frame".into(), Ty::Other("uint8_t [256]".into())),
                 ("v_obj".into(), Ty::Int(64)),

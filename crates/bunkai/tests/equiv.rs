@@ -214,6 +214,24 @@ const CASES: &[(&str, &str)] = &[
 /// Floating-point results go through memory to check fractions and signed zero.
 const REQUIRED_CASES: &[(&str, &str)] = &[
     (
+        "va_text",
+        r#"long a = rnd(); double x = fp_input(it);
+           int r = va_text(s1, "%ld %g %d %s %ld %g %d", a, x, 7, "text", a + 1, x + 1, it);
+           CHECK(name, r, ((int (*)(char *, const char *, ...))d_va_text)(s2, "%ld %g %d %s %ld %g %d", a, x, 7, "text", a + 1, x + 1, it));
+           CHECK(name, strcmp(s1, s2), 0);"#,
+    ),
+    (
+        "va_twice",
+        r#"long a = rnd(); long r = va_twice(s1, 1, "%ld:%s", a, "abc");
+           CHECK(name, r, ((long (*)(char *, int, const char *, ...))d_va_twice)(s2, 1, "%ld:%s", a, "abc"));
+           CHECK(name, strcmp(s1, s2), 0);"#,
+    ),
+    (
+        "va_calls",
+        r#"long a = rnd(); double x = fp_input(it); CHECK(name, va_calls(s1, a, x), ((long (*)(char *, long, double))d_va_calls)(s2, a, x));
+           CHECK(name, strcmp(s1, s2), 0);"#,
+    ),
+    (
         "atomics",
         r#"int p1 = (int)rnd(), p2 = p1, a = (int)rnd(); long q1 = rnd(), q2 = q1, b = rnd();
            CHECK(name, atomics(&p1, &q1, a, b), D(atomics)(&p2, &q2, (long)a, b));
@@ -293,6 +311,20 @@ const REQUIRED_CASES: &[(&str, &str)] = &[
 /// Functions of x86-64 only. The input holds two vectors of integers, then two of `float` and
 /// three of `double`; the output is compared as bytes.
 const X86_CASES: &[(&str, &str)] = &[
+    (
+        // the steps of `va_arg` are in the code, which read the `va_list` of x86-64
+        "va_total",
+        r#"long a = rnd(), b = rnd(); int n = 9;
+           long (*d)(int, ...) = (long (*)(int, ...))d_va_total;
+           CHECK(name, va_total(n, a, b, 3L, a ^ b, 5L, 6L, a - b, 8L, b), d(n, a, b, 3L, a ^ b, 5L, 6L, a - b, 8L, b));
+           CHECK(name, va_total(2, a, b), d(2, a, b));"#,
+    ),
+    (
+        "va_mean",
+        r#"double x = fp_input(it), y = fp_input(it + 1);
+           double (*d)(int, ...) = (double (*)(int, ...))d_va_mean;
+           CHECK(name, va_mean(10, x, 1, y, 2, x, 3, y, 4, x, 5, y, 6, x, 7, y, 8, x, 9, y, 10) * 64, d(10, x, 1, y, 2, x, 3, y, 4, x, 5, y, 6, x, 7, y, 8, x, 9, y, 10) * 64);"#,
+    ),
     ("vec_add", VEC),
     ("vec_mul", VEC),
     ("vec_cmp", VEC),

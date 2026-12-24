@@ -452,6 +452,46 @@ pub(super) fn callee_stack_params(
     infer_stack_params(f, &lowered, &entries, &eff, regs)
 }
 
+/// The argument registers that the first block of `f` stores on the stack: the position of each,
+/// and where it goes, from the stack pointer on entry.
+pub(crate) fn argument_saves(prog: &Program, f: &Function, abi: &Abi) -> Vec<(usize, i64)> {
+    let (arch, plugin) = (prog.bin.info.arch, prog.arch_plugin());
+    let (Some(regs), Some(block)) = (
+        plugin.lift_registers(arch),
+        f.blocks.iter().find(|b| b.start == f.addr),
+    ) else {
+        return vec![];
+    };
+    let abi = effective_abi(arch, abi);
+    let mut stack = StackOffsets::default();
+    if let Some(sp) = stack.get_mut(usize::from(regs.sp)) {
+        *sp = Some(Place::Stack(0));
+    }
+    let mut saves = vec![];
+    for (i, sem) in block
+        .insns
+        .iter()
+        .zip(plugin.lift_block(arch, &block.insns))
+    {
+        for effect in sem.iter().flat_map(|s| &s.effects) {
+            if let Effect::Store(Value::Reg(r), at, bits) = *effect
+                && bits == regs.bits
+                && let Some(k) = abi.args.iter().position(|&a| a == usize::from(r.id))
+                && let Some(at) = displaced(&stack, at)
+            {
+                saves.push((k, at));
+            }
+        }
+        track_instruction(&mut stack, i, sem.as_ref(), &abi, regs);
+    }
+    saves
+}
+
+/// How many integer argument registers the C convention of the program's architecture has.
+pub(crate) fn argument_registers(prog: &Program) -> usize {
+    effective_abi(prog.bin.info.arch, &Abi::sysv()).args.len()
+}
+
 fn infer_read_slots(
     f: &Function,
     lowered: &[Vec<Option<Semantics>>],
@@ -2119,7 +2159,11 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
         return Err("architecture plugin returned a truncated lift block".into());
     }
     let entries = stack_entries(f, first, &lowered, &eff_abi, regs);
-    let n_stack_params = infer_stack_params(f, &lowered, &entries, &eff_abi, regs);
+    let variadic = clobber::named_parameters(prog, f, &eff_abi).is_some();
+    let n_stack_params = match variadic {
+        true => 0,
+        false => infer_stack_params(f, &lowered, &entries, &eff_abi, regs),
+    };
     let step = i64::from((regs.bits / 8).max(1));
     let min_high = eff_abi
         .stack_args
@@ -2142,6 +2186,7 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
         probes: Default::default(),
         pushed: Default::default(),
         dynamic_rsp: false,
+        after_prologue: 0,
         cleanup: Default::default(),
         canary: canary::reports(prog, f),
         float_sigs: Default::default(),
@@ -2187,6 +2232,7 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
                 .zip(&float.params)
                 .filter_map(|(&r, t)| Some(format!("{} %arg_{}", (*t)?, regs.names[r]))),
         )
+        .chain(float.variadic.then(|| "...".to_string()))
         .collect::<Vec<_>>()
         .join(", ");
     let name = lf.func_ref(f.addr);

@@ -134,6 +134,7 @@ pub(crate) fn decompile(p: &Program, f: &Function) -> Result<ast::Function, Stri
         name: bunkai_llvm::ident(&f.name),
         ret,
         params,
+        variadic: false,
         locals: locals.into_iter().collect(),
         body: initializers,
         slots: vec![],

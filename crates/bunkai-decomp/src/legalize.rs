@@ -13,6 +13,7 @@
 use crate::ast::{BinOp, Expr, Function, Stmt, Struct, Ty, UnOp};
 use crate::datamodel::DataModel;
 use crate::proto::{self, Proto};
+use crate::varargs;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -68,6 +69,7 @@ pub(crate) fn kind(t: &Ty, model: &DataModel) -> Kind {
                 Kind::Ptr("void".into())
             } else {
                 match s {
+                    varargs::LIST => Kind::Ptr("void".into()),
                     "char" | "int8_t" | "uint8_t" | "unsigned char" | "signed char" => Kind::Int(8),
                     "int16_t" | "uint16_t" => Kind::Int(16),
                     "short" | "unsigned short" => Kind::Int(model.short),
@@ -197,6 +199,7 @@ impl<'a> Pass<'a> {
                 }
                 _ => None,
             },
+            Expr::Member(_, name) if let Some(t) = varargs::field_type(name) => Some(t),
             Expr::Member(g, name) => {
                 let Ty::Other(t) = self.global_place(g)? else {
                     return None;

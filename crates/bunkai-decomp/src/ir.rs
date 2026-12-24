@@ -113,6 +113,8 @@ pub struct Func {
     pub blocks: Vec<Block>,
     /// globals the module declares with a known integer width, in bits (see [`global_width`])
     pub globals: HashMap<String, u32>,
+    /// takes more arguments than `params` (see [`crate::varargs`])
+    pub variadic: bool,
 }
 
 impl Func {
@@ -481,6 +483,7 @@ fn parse_define(l: &str) -> Result<Func, String> {
         params,
         blocks: vec![],
         globals: HashMap::new(),
+        variadic: false,
     })
 }
 

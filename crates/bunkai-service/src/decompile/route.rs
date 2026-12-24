@@ -493,6 +493,7 @@ mod tests {
                 name: "example".into(),
                 ret: Ty::Void,
                 params: vec![],
+                variadic: false,
                 locals: vec![],
                 slots: vec![],
                 structs: vec![],

@@ -510,10 +510,14 @@ fn split_one(f: &mut Function, array: &str, size: u64) {
         let w = i128::from(first.ty.bits() / 8);
         // whole, inside the array, and below every address that leaves
         let fits = k >= 0 && w > 0 && k + w <= i128::from(size) && k + w <= lowest;
-        // one type: reads as that type, writes of its width
-        let one = acc
-            .iter()
-            .all(|a| a.ty.bits() == first.ty.bits() && (!a.read || a.ty == first.ty));
+        // one type: reads as that type, writes of its width (a `double` does not go into a `long`
+        // as its bits)
+        let float = crate::structure::is_float;
+        let one = acc.iter().all(|a| {
+            a.ty.bits() == first.ty.bits()
+                && (!a.read || a.ty == first.ty)
+                && float(&a.ty) == float(&first.ty)
+        });
         // nothing else touches its bytes
         let alone = at
             .iter()
@@ -578,8 +582,25 @@ fn split_one(f: &mut Function, array: &str, size: u64) {
         }
         crate::tidy::drop_assignments(&mut f.body, &gone);
     }
+    // what is only written says nothing
+    crate::structure::remove_dead(&mut f.body);
+    let mut left: HashSet<String> = HashSet::new();
+    for s in &f.body {
+        s.walk(&mut |x| {
+            left.extend(x.defines().cloned());
+            x.each_expr_shallow(&mut |e| {
+                e.walk(&mut |y| {
+                    if let Expr::Var(v) = y {
+                        left.insert(v.clone());
+                    }
+                });
+            });
+        });
+    }
     for k in keys {
-        f.locals.push((names[&k].clone(), pieces[&k].clone()));
+        if left.contains(&names[&k]) {
+            f.locals.push((names[&k].clone(), pieces[&k].clone()));
+        }
     }
 }
 
@@ -634,9 +655,12 @@ fn fix(e: &mut Expr, place_at: &dyn Fn(&Expr) -> Option<Place>) {
             if let (Expr::PtrAdd(base, a), Expr::Int(b)) = (&**p, &**k)
                 && let Expr::Int(a) = **a
                 && let sum = if *op == BinOp::Add { a + b } else { a - b }
-                && sum > 0
+                && sum >= 0
             {
-                *x = Expr::PtrAdd(base.clone(), Box::new(Expr::Int(sum)));
+                *x = match sum {
+                    0 => (**base).clone(),
+                    _ => Expr::PtrAdd(base.clone(), Box::new(Expr::Int(sum))),
+                };
             }
         }
         _ => {}

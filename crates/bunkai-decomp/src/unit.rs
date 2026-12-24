@@ -289,7 +289,7 @@ pub fn emit(
             let own = Proto {
                 ret: f.ret.clone(),
                 params,
-                variadic: false,
+                variadic: f.variadic,
             };
             let _ = writeln!(body, "{}", prototype(&f.name, &own));
         }
@@ -301,6 +301,7 @@ pub fn emit(
             .cloned()
             .chain(functions_named)
             .filter(|n| !defined.contains(n) && !n.starts_with("__builtin_"))
+            .filter(|n| !matches!(n.as_str(), "va_start" | "va_copy"))
             .collect();
         for name in &external {
             if let Some(definition) = intrinsic(name) {
@@ -343,8 +344,11 @@ pub fn emit(
             let _ = writeln!(body, "{}", f.to_c());
         }
 
-        let mut out =
-            String::from("#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n");
+        let mut out = String::new();
+        if mentions(&body, crate::varargs::LIST) {
+            out.push_str("#include <stdarg.h>\n");
+        }
+        out.push_str("#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n");
         for (name, line) in TYPEDEFS {
             if mentions(&body, name) {
                 let _ = writeln!(out, "{line}");
