@@ -157,13 +157,13 @@ fn folds_stack_temporaries_into_expressions() {
         "sum",
     );
     let text = &result.text;
-    assert!(text.contains("if (local_1 == 0)"), "{text}");
+    assert!(text.contains("while (local_1 != 0)"), "{text}");
     assert!(
         text.contains("local_2 = local_2 + __wasm_i32_load(local_0 + (local_3 << 2), 0);"),
         "{text}"
     );
     assert!(text.contains("local_3 = local_3 + 1;"), "{text}");
-    assert!(text.contains("if (local_3 < local_1)"), "{text}");
+    assert!(text.contains("if (local_3 >= local_1)"), "{text}");
     assert!(text.contains("return local_2;"), "{text}");
     assert!(!text.contains("s0_i32"), "{text}");
 }
@@ -243,4 +243,103 @@ fn reads_the_local_a_tee_wrote_instead_of_the_temporary() {
         "{text}"
     );
     assert!(!text.contains("s0_i32"), "{text}");
+}
+
+#[test]
+fn keeps_the_zero_of_a_local_only_where_it_can_be_read() {
+    let result = decompile(
+        r#"
+        (module
+          (func $test (param i32) (result i32) (local i32 i32 i32)
+            ;; 1 is set on one way only, 2 on every way, 3 is not used
+            i32.const 7 local.set 2
+            (if (local.get 0) (then i32.const 5 local.set 1 i32.const 6 local.set 2))
+            local.get 1 local.get 2 i32.add))
+    "#,
+        "test",
+    );
+    let text = &result.text;
+    assert!(text.contains("local_1 = 0;"), "{text}");
+    assert!(!text.contains("local_2 = 0;"), "{text}");
+    assert!(!text.contains("local_3"), "{text}");
+}
+
+#[test]
+fn keeps_the_zero_of_a_local_that_a_loop_reads_before_it_sets_it() {
+    let result = decompile(
+        r#"
+        (module
+          (func $test (param i32) (result i32) (local i32)
+            (loop $again
+              local.get 1 i32.const 1 i32.add local.set 1
+              local.get 1 local.get 0 i32.lt_u br_if $again)
+            local.get 1))
+    "#,
+        "test",
+    );
+    assert!(result.text.contains("local_1 = 0;"), "{}", result.text);
+}
+
+#[test]
+fn writes_branches_without_empty_arms_and_labels_nothing_jumps_to() {
+    let result = decompile(
+        r#"
+        (module
+          (func $f (param i32))
+          (func $test (param i32 f32)
+            (block $done
+              local.get 0 br_if $done
+              i32.const 1 call $f)
+            (block $done
+              local.get 1 f32.const 1 f32.lt br_if $done
+              i32.const 2 call $f)))
+    "#,
+        "test",
+    );
+    let text = &result.text;
+    assert!(!text.contains("else"), "{text}");
+    assert!(!text.contains("loc_"), "{text}");
+    assert!(
+        text.contains("if (local_0 == 0)") || text.contains("if (!local_0)"),
+        "{text}"
+    );
+    // the opposite of `<` is not `>=` for a NaN
+    assert!(text.contains("if (!("), "{text}");
+}
+
+#[test]
+fn subtracts_instead_of_adding_a_negative_number() {
+    let result = decompile(
+        r#"
+        (module
+          (func $test (param i32 i64) (result i32) (local i32)
+            local.get 0 i32.const -8 i32.add local.set 0
+            local.get 1 i64.const -1 i64.add local.set 1
+            ;; as large in 64 bits: not a negative number
+            local.get 1 i64.const 0xfffffff8 i64.add local.set 1
+            ;; mixed bits, not an offset
+            local.get 0 i32.const 0x9e3779b9 i32.add local.set 0
+            ;; the constant is used twice
+            local.get 0 i32.const -4 local.tee 2 i32.add local.set 0
+            local.get 0 i32.const -1 i32.gt_s
+            local.get 1 i64.const -5 i64.lt_s i32.add
+            i64.const 5 local.get 1 i64.shr_s i32.wrap_i64 i32.add
+            local.get 2 i32.add))
+    "#,
+        "test",
+    );
+    let text = &result.text;
+    for part in [
+        "local_0 = local_0 - 8;",
+        "local_1 = local_1 - 1;",
+        "local_1 + 0xfffffff8",
+        "local_0 + 0x9e3779b9",
+        "local_2 = 0xfffffffc;",
+        "(int32_t)local_0 > -1",
+        "(int64_t)local_1 < -5",
+        // `5 >> n` would shift an `int`
+        "(int64_t)5 >>",
+    ] {
+        assert!(text.contains(part), "missing {part}\n{text}");
+    }
 }
