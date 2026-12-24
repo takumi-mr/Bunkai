@@ -1082,6 +1082,7 @@ impl Function {
         // analyses keep reading the frame
         let mut f = self.clone();
         crate::stack::split(&mut f);
+        crate::tidy::drop_undefined(&mut f.body);
         crate::pointee::declare(&mut f);
         f.print_as_is()
     }

@@ -128,6 +128,8 @@ pub struct FloatTypes {
     /// `[Some("double"), None]`)
     pub params: Vec<Option<&'static str>>,
     pub result: Option<&'static str>,
+    /// returns nothing at all
+    pub void: bool,
     /// takes more arguments than listed, which may be floating-point ones (`printf`)
     pub variadic: bool,
 }
@@ -155,6 +157,7 @@ pub fn float_types(name: &str) -> Option<FloatTypes> {
     Some(FloatTypes {
         params,
         result: class(d.ret),
+        void: d.ret.trim() == "void",
         variadic: d.variadic,
     })
 }

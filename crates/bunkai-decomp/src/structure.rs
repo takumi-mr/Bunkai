@@ -248,6 +248,7 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
     if !o.untyped_globals {
         typed_globals(&mut func, &f.globals);
     }
+    crate::tidy::inline_addresses(&mut func);
     func
 }
 

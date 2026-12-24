@@ -137,6 +137,7 @@ pub fn import_floats(name: &str) -> Option<bunkai_llvm::FloatSig> {
     Some(bunkai_llvm::FloatSig {
         params: t.params,
         result: t.result,
+        void: t.void,
         variadic: t.variadic,
     })
 }

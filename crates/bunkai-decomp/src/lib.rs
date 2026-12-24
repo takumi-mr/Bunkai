@@ -30,6 +30,7 @@ pub mod structure;
 pub mod structurize;
 pub mod syscall;
 pub mod tail;
+mod tidy;
 pub mod unit;
 pub mod vector;
 

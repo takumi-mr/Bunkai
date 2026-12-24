@@ -36,7 +36,7 @@ use crate::operand::{GPRS, Mem, Operand, RBP, RIP, RSP, Reg, XMM, parse, split};
 const R11: usize = 11;
 use bunkai_core::lift::Registers;
 use bunkai_core::{Arch, Flow, Format, Function, Insn, Program};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
 /// The slots of the floating-point argument registers of x86-64.
@@ -45,6 +45,7 @@ const XMMS: [&str; 8] = [
 ];
 
 pub use crate::abi::Abi;
+pub(crate) mod canary;
 mod go_stack;
 #[path = "integer.rs"]
 mod integer;
@@ -457,6 +458,8 @@ struct Lifter<'a> {
     dynamic_rsp: bool,
     /// see [`call_cleanup`]
     cleanup: HashMap<u64, i64>,
+    /// see [`canary`]
+    canary: HashSet<u64>,
     /// [`clobber::float_sig`] of the functions of the binary asked about so far
     float_sigs: HashMap<u64, crate::abi::FloatSig>,
 }
@@ -562,6 +565,10 @@ impl Lifter<'_> {
             return;
         }
         let word = self.word();
+        if clobber::no_result(self.prog, &self.abi, self.f.addr) {
+            self.emit(format!("ret {word} undef"));
+            return;
+        }
         let mut v = self.calc(format!("load {word}, ptr %{}", self.return_reg()));
         if self.swift_call(&self.f.name).throws {
             let error = self.swift_error();
@@ -1900,6 +1907,7 @@ impl Lifter<'_> {
                 };
                 v.to_string()
             }
+            Operand::Mem(m) if self.is_canary(m) => "undef".into(),
             // an unnamed constant (`mov eax, [rip+0x2024]` loading a `float` at -O0)
             Operand::Mem(_)
                 if let Some(c) = i
@@ -3422,7 +3430,7 @@ impl Lifter<'_> {
                     Some(n) if self.blocks.contains(&n) => Self::label(n),
                     _ => self.dead_block(i.end()),
                 };
-                self.emit(format!("br i1 {c}, label {a}, label {b}"));
+                self.branch(&c, (Some(tg), &a), (fall, &b));
                 return Some(true);
             }
             _ if m.starts_with("set") => {
@@ -3567,6 +3575,7 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         dynamic_rsp: with_stack(f, &heights)
             .any(|(st, i)| st.rsp.is_none() || step(st, i).rsp.is_none()),
         cleanup: call_cleanup(f),
+        canary: canary::reports(prog, f),
         float_sigs: HashMap::new(),
     };
     let fname = lf.func_ref(f.addr);
