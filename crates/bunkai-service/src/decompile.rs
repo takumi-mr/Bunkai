@@ -10,6 +10,7 @@ use bunkai_decomp::{
 use bunkai_lang::Lang;
 use rayon::prelude::*;
 use std::borrow::Borrow;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,8 +36,12 @@ struct Analysis {
     unset: OnceLock<HashMap<String, usize>>,
     /// the 32-bit parameters and results, known at the same time
     narrow: OnceLock<Arc<bunkai_decomp::narrow::Narrow>>,
-    /// what all functions say together (`None`: too large to look at as one)
+    /// how far the work on [`Analysis::ready`] is
     whole: Mutex<Phase>,
+    /// what all functions say together, once it is known
+    ready: OnceLock<Arc<Whole>>,
+    /// there are too many functions to look at them all on request
+    large: OnceLock<bool>,
     /// the whole is made in the background: a request does not wait for it, and does
     /// without it until it is ready
     background: AtomicBool,
@@ -88,6 +93,8 @@ fn analysis(p: &Program, lang: &dyn Lang) -> Arc<Analysis> {
             unset: OnceLock::new(),
             narrow: OnceLock::new(),
             whole: Mutex::new(Phase::Idle),
+            ready: OnceLock::new(),
+            large: OnceLock::new(),
             background: AtomicBool::new(false),
             targets: OnceLock::new(),
             globals: OnceLock::new(),
@@ -210,6 +217,16 @@ fn literal(p: &Program, lang: &dyn Lang, s: &StringEntry) -> Option<String> {
     }
 }
 
+/// See [`Options::float_varargs_in_ints`].
+fn float_varargs_in_ints(p: &Program, lang: &dyn Lang) -> bool {
+    // Microsoft x64 passes them in both
+    lang.abi(p).positional()
+        || matches!(
+            (p.bin.info.arch, p.bin.info.format),
+            (Arch::RiscV32 | Arch::RiscV64, _) | (Arch::Arm64, Format::Pe)
+        )
+}
+
 /// Options for the structurer: string literals by global name, argument counts of callees.
 pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
     let analysis = analysis(p, lang);
@@ -217,23 +234,7 @@ pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
         model: Some(model_for(p)),
         ..Options::default()
     };
-    // the same for every function: made once, shared
-    let (strings, addrs) = analysis.strings.get_or_init(|| {
-        let mut strings = HashMap::new();
-        let mut addrs = HashMap::new();
-        for s in p.strings.iter().filter(|_| lang.c_strings()) {
-            let n = match p.labels.get(&s.addr) {
-                Some(l) => bunkai_llvm::ident(l),
-                None => format!("g_{:x}", s.addr),
-            };
-            let Some(text) = literal(p, lang, s) else {
-                continue;
-            };
-            strings.insert(n, text.clone());
-            addrs.insert(s.addr, text);
-        }
-        (Arc::new(strings), Arc::new(addrs))
-    });
+    let (strings, addrs) = analysis.literals(p, lang);
     o.strings = Arc::clone(strings);
     o.string_addrs = Arc::clone(addrs);
     if lang.c_strings() {
@@ -254,11 +255,7 @@ pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
     o.untyped_globals = !lang.typed_globals();
     // Microsoft x64 passes them in both
     o.positional_floats = lang.abi(p).positional();
-    o.float_varargs_in_ints = o.positional_floats
-        || matches!(
-            (p.bin.info.arch, p.bin.info.format),
-            (Arch::RiscV32 | Arch::RiscV64, _) | (Arch::Arm64, Format::Pe)
-        );
+    o.float_varargs_in_ints = float_varargs_in_ints(p, lang);
     // the numbers of the system calls the lifter makes (see `bunkai_llvm`)
     o.syscalls = syscall_table(p);
     let ar = Arities {
@@ -372,12 +369,15 @@ fn structure(
     if lang.id() == "c" {
         let analysis = analysis(p, lang);
         let targets = analysis.targets.get_or_init(|| call_targets(p, lang));
+        // the same names are asked for with every type that is tried for a variable
+        let of_call = remembered(|name| signature(whole.as_deref(), targets, edits, &model, name));
+        let of_global = remembered(|name| global_type(&analysis, whole.as_deref(), p, lang, name));
+        let is_function =
+            remembered(|name| targets.contains_key(name) || proto::lookup(name, &model).is_some());
         let env = legalize::Env {
-            signature: &|name| signature(whole.as_deref(), targets, edits, &model, name),
-            is_function: &|name| {
-                targets.contains_key(name) || proto::lookup(name, &model).is_some()
-            },
-            global: &|name| global_type(&analysis, whole.as_deref(), p, lang, name),
+            signature: &of_call,
+            is_function: &is_function,
+            global: &of_global,
             model,
         };
         if let Some(w) = &whole {
@@ -397,6 +397,19 @@ fn structure(
         });
     }
     Ok((fs, table))
+}
+
+/// `f`, which is asked only once for each name.
+fn remembered<T: Clone>(f: impl Fn(&str) -> T) -> impl Fn(&str) -> T {
+    let known: RefCell<HashMap<String, T>> = RefCell::default();
+    move |name| {
+        if let Some(t) = known.borrow().get(name) {
+            return t.clone();
+        }
+        let t = f(name);
+        known.borrow_mut().insert(name.to_string(), t.clone());
+        t
+    }
 }
 
 /// The type a global variable is declared with, as far as the program says.
@@ -430,20 +443,24 @@ fn own_pointers(
     model: &DataModel,
 ) -> Pointers {
     let targets = analysis.targets.get_or_init(|| call_targets(p, lang));
+    // what the other functions of the program take is not decided yet
+    let of_call = remembered(|name| {
+        let own = targets.get(name).copied().flatten();
+        let own = own.and_then(|a| p.functions.get(&a));
+        match own.is_some_and(|f| f.thunk_of.is_none()) {
+            true => None,
+            false => proto::lookup(name, model),
+        }
+    });
+    let is_function =
+        remembered(|name| targets.contains_key(name) || proto::lookup(name, model).is_some());
+    let of_global = remembered(|name| analysis.global(p, lang, name));
     pointers::signature(
         d,
         &legalize::Env {
-            // what the other functions of the program take is not decided yet
-            signature: &|name| {
-                let own = targets.get(name).copied().flatten();
-                let own = own.and_then(|a| p.functions.get(&a));
-                match own.is_some_and(|f| f.thunk_of.is_none()) {
-                    true => None,
-                    false => proto::lookup(name, model),
-                }
-            },
-            is_function: &|name| targets.contains_key(name) || proto::lookup(name, model).is_some(),
-            global: &|name| analysis.global(p, lang, name),
+            signature: &of_call,
+            is_function: &is_function,
+            global: &of_global,
             model: *model,
         },
     )
@@ -513,9 +530,22 @@ pub fn standalone(
             .filter(|g| g.thunk_of.is_none())
             .collect(),
     };
+    // The declarations have to agree with each other, whatever the size of the program: without
+    // the whole, a call does not know what the callee was declared with.
+    if only.is_none() {
+        begin_background(p, lang);
+        while let Advance::More(..) = advance(p, lang) {}
+    }
+    // decided first, on the same threads
+    let whole = program(p, lang);
+    let done: Vec<_> = in_work_pool(|| {
+        chosen
+            .par_iter()
+            .map(|f| catch_unwind(AssertUnwindSafe(|| with_structs(p, f, lang, edits))))
+            .collect()
+    });
     let mut functions = vec![];
-    for f in chosen {
-        let done = catch_unwind(AssertUnwindSafe(|| with_structs(p, f, lang, edits)));
+    for (f, done) in chosen.iter().zip(done) {
         match done {
             Ok(Ok((fs, _))) => functions.extend(fs),
             _ if only.is_some() => return Err(format!("cannot decompile {}", f.name)),
@@ -523,14 +553,16 @@ pub fn standalone(
         }
     }
     let model = model_for(p);
-    let whole = program(p, lang);
     let analysis = analysis(p, lang);
     let targets = analysis.targets.get_or_init(|| call_targets(p, lang));
+    // the names are asked for once for each place they are in
+    let of_call = remembered(|name| signature(whole.as_deref(), targets, edits, &model, name));
+    let of_global = remembered(|name| global_type(&analysis, whole.as_deref(), p, lang, name));
     Ok(unit::emit(
         functions,
-        &|name| signature(whole.as_deref(), targets, edits, &model, name),
+        &of_call,
         &|name| targets.contains_key(name) || proto::lookup(name, &model).is_some(),
-        &|name| global_type(&analysis, whole.as_deref(), p, lang, name),
+        &of_global,
         &model,
         style,
     ))
@@ -584,7 +616,7 @@ const CHUNK: usize = 64;
 enum Phase {
     Idle,
     Building(Box<Build>),
-    Done(Option<Arc<Whole>>),
+    Done,
 }
 
 /// What is gathered while the functions are decompiled, chunk after chunk.
@@ -638,24 +670,18 @@ pub enum Advance {
 /// background mode this is what is ready, and nothing before.
 fn program(p: &Program, lang: &dyn Lang) -> Option<Arc<Whole>> {
     let analysis = analysis(p, lang);
-    if analysis.background.load(Ordering::SeqCst) {
-        return match &*analysis.whole.try_lock().ok()? {
-            Phase::Done(w) => w.clone(),
-            _ => None,
-        };
-    }
-    loop {
-        if let Advance::Done = analysis.advance(p, lang, false) {
-            return match &*analysis
-                .whole
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-            {
-                Phase::Done(w) => w.clone(),
-                _ => None,
-            };
+    let large = analysis.large.get_or_init(|| {
+        let own = p.functions.values().filter(|g| g.thunk_of.is_none());
+        own.count() > SHARE_LIMIT
+    });
+    if !large && !analysis.background.load(Ordering::SeqCst) {
+        while analysis.ready.get().is_none() {
+            if let Advance::Done = analysis.advance(p, lang, false) {
+                break;
+            }
         }
     }
+    analysis.ready.get().cloned()
 }
 
 /// Make the whole program's work in the background from now on: requests do without it
@@ -765,6 +791,26 @@ impl Analysis {
         found.into_iter().flatten().collect()
     }
 
+    /// The string literals: the same for every function, made once.
+    fn literals(&self, p: &Program, lang: &dyn Lang) -> &Literals {
+        self.strings.get_or_init(|| {
+            let mut strings = HashMap::new();
+            let mut addrs = HashMap::new();
+            for s in p.strings.iter().filter(|_| lang.c_strings()) {
+                let n = match p.labels.get(&s.addr) {
+                    Some(l) => bunkai_llvm::ident(l),
+                    None => format!("g_{:x}", s.addr),
+                };
+                let Some(text) = literal(p, lang, s) else {
+                    continue;
+                };
+                strings.insert(n, text.clone());
+                addrs.insert(s.addr, text);
+            }
+            (Arc::new(strings), Arc::new(addrs))
+        })
+    }
+
     /// The parameters and results of 32 bits, from all functions at `addrs`.
     fn narrow(&self, p: &Program, lang: &dyn Lang, addrs: &[u64]) -> bunkai_decomp::narrow::Narrow {
         // the other languages say the types themselves
@@ -782,7 +828,22 @@ impl Analysis {
         let functions: Vec<&ir::Func> = modules.iter().filter_map(|m| m.first()).collect();
         let sign_extends = matches!(p.bin.info.arch, Arch::RiscV64);
         let unique = |name: &str| self.by_name.contains_key(name);
-        bunkai_decomp::narrow::solve(&functions, &unique, sign_extends, &model_for(p))
+        let (strings, addrs) = self.literals(p, lang);
+        let world = bunkai_decomp::narrow::World {
+            model: &model_for(p),
+            sign_extends,
+            floats_in_ints: float_varargs_in_ints(p, lang),
+            text: &|v| {
+                let named = match v {
+                    ir::Value::Global(g) => strings.get(g),
+                    _ => None,
+                };
+                let at = structure::address(v);
+                let known = named.or_else(|| addrs.get(&at?));
+                known.cloned().or_else(|| text(p, at?))
+            },
+        };
+        bunkai_decomp::narrow::solve(&functions, &unique, &world)
     }
 
     /// One step of the work: the first sets it up, and each next decompiles a chunk of
@@ -797,7 +858,6 @@ impl Analysis {
                 .map(|g| g.addr)
                 .collect();
             if addrs.len() > SHARE_LIMIT && !background {
-                *phase = Phase::Done(None);
                 return Advance::Done;
             }
             // the order of the functions decides what is decided first
@@ -856,16 +916,17 @@ impl Analysis {
                     let _ = catch_unwind(AssertUnwindSafe(|| self.module(p, f, lang)));
                 });
             });
-            // The options are decided one function after the other, as they depend on
-            // what was decided before; decompiling with them is independent.
-            let jobs: Vec<_> = chunk
-                .iter()
-                .map(|f| {
-                    catch_unwind(AssertUnwindSafe(|| prepared(p, f, lang)))
-                        .ok()
-                        .and_then(Result::ok)
-                })
-                .collect();
+            // what a callee takes is the same whoever asks first (see `Arities`)
+            let jobs: Vec<_> = in_work_pool(|| {
+                chunk
+                    .par_iter()
+                    .map(|f| {
+                        catch_unwind(AssertUnwindSafe(|| prepared(p, f, lang)))
+                            .ok()
+                            .and_then(Result::ok)
+                    })
+                    .collect()
+            });
             let model = model_for(p);
             let done: Vec<Option<(Vec<ast::Function>, Pointers)>> = in_work_pool(|| {
                 jobs.into_par_iter()
@@ -904,7 +965,10 @@ impl Analysis {
             }
             if !b.keep {
                 // the modules of a large program do not all fit in memory
-                self.modules.lock().unwrap().clear();
+                let mut modules = self.modules.lock().unwrap();
+                if modules.len() > SHARE_LIMIT {
+                    modules.clear();
+                }
             }
             if b.next < total {
                 let looked = if b.keep { total } else { b.next };
@@ -937,7 +1001,7 @@ impl Analysis {
                 valued.insert(addr);
             }
         }
-        *phase = Phase::Done(Some(Arc::new(Whole {
+        let whole = Arc::new(Whole {
             structs: Arc::new(profile::time(Stage::Structs, || {
                 structs::solve(
                     &facts,
@@ -950,7 +1014,9 @@ impl Analysis {
             globals: globals::solve(globals, &|name| self.extent(p, lang, name)),
             valued,
             plain,
-        })));
+        });
+        let _ = self.ready.set(whole);
+        *phase = Phase::Done;
         Advance::Done
     }
 }

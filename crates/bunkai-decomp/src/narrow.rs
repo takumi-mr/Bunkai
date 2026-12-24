@@ -47,10 +47,22 @@ struct Library {
 /// The [`Library`] functions met so far.
 type Met = RefCell<HashMap<String, Option<Rc<Library>>>>;
 
+/// What the binary says about all functions.
+pub struct World<'a> {
+    pub model: &'a DataModel,
+    /// An `int` fills its register with its sign (RISC-V), where other CPUs clear or ignore the
+    /// upper half. A result that is extended in the other way was made a `long`.
+    pub sign_extends: bool,
+    /// see [`crate::Options::float_varargs_in_ints`]
+    pub floats_in_ints: bool,
+    /// the text of a string literal
+    pub text: &'a dyn Fn(&Value) -> Option<String>,
+}
+
 /// What is known about the functions around the one looked at.
 struct Around<'a> {
     program: Option<&'a Narrow>,
-    model: &'a DataModel,
+    world: &'a World<'a>,
     met: &'a Met,
 }
 
@@ -60,7 +72,7 @@ impl Around<'_> {
             return known.clone();
         }
         let int = |t: &Ty| matches!(t, Ty::Int(n) | Ty::UInt(n) if *n <= 32);
-        let found = proto::lookup(name, self.model).map(|p| {
+        let found = proto::lookup(name, self.world.model).map(|p| {
             let integers = p.params.iter().filter(|t| !crate::structure::is_float(t));
             Rc::new(Library {
                 params: integers.map(int).collect(),
@@ -82,25 +94,32 @@ impl Around<'_> {
             .is_some_and(|l| l.params.get(k).copied().unwrap_or(!l.variadic))
     }
 
+    /// Of which arguments the format of a call like `printf` says that they are 32 bits wide.
+    fn formatted(&self, callee: &str, args: &[Value]) -> Vec<bool> {
+        let of = || {
+            let at = crate::structure::format_of(callee)?;
+            let kinds = crate::structure::conversions(&(self.world.text)(args.get(at)?)?);
+            let floats = self.world.floats_in_ints;
+            // the floating-point arguments come after all others
+            let taken = kinds.into_iter().filter(|c| floats || !c.float);
+            let fixed = std::iter::repeat_n(false, at + 1);
+            Some(fixed.chain(taken.map(|c| c.int)).collect())
+        };
+        of().unwrap_or_default()
+    }
+
     fn returns(&self, function: &str) -> bool {
         self.program.is_some_and(|p| p.results.contains(function))
     }
 }
 
 /// Decides for all functions of a program. `unique`: the name stands for one function.
-/// `sign_extends`: an `int` fills its register with its sign (RISC-V), where other CPUs clear or
-/// ignore the upper half. A result that is extended in the other way was made a `long`.
-pub fn solve(
-    functions: &[&Func],
-    unique: &dyn Fn(&str) -> bool,
-    sign_extends: bool,
-    model: &DataModel,
-) -> Narrow {
+pub fn solve(functions: &[&Func], unique: &dyn Fn(&str) -> bool, world: &World) -> Narrow {
     let mut n = Narrow {
-        sign_extends,
+        sign_extends: world.sign_extends,
         ..Narrow::default()
     };
-    if model.pointer != 64 {
+    if world.model.pointer != 64 {
         return n;
     }
     let met = Met::default();
@@ -115,7 +134,7 @@ pub fn solve(
             n.params.insert(f.name.clone(), params);
             let around = Around {
                 program: None,
-                model,
+                world,
                 met: &met,
             };
             if wide(&f.ret) && around.library(&f.name).is_none_or(|l| l.result) {
@@ -135,7 +154,7 @@ pub fn solve(
     let mut all: Vec<Values> = {
         let around = Around {
             program: Some(&n),
-            model,
+            world,
             met: &met,
         };
         functions.iter().map(|f| Values::of(f, &around)).collect()
@@ -145,7 +164,7 @@ pub fn solve(
         let f = functions[i];
         let around = Around {
             program: Some(&n),
-            model,
+            world,
             met: &met,
         };
         let values = &mut all[i];
@@ -279,8 +298,13 @@ impl<'a> Values<'a> {
                 }
                 Op::Call { callee, args } => {
                     uses(callee, false, None);
+                    let known = match callee {
+                        Value::Global(g) => around.formatted(g, args),
+                        _ => vec![],
+                    };
                     for (k, a) in args.iter().enumerate() {
-                        let low = matches!(callee, Value::Global(g) if around.takes(g, k));
+                        let low = known.get(k) == Some(&true)
+                            || matches!(callee, Value::Global(g) if around.takes(g, k));
                         uses(a, low, None);
                     }
                 }
@@ -317,8 +341,11 @@ impl<'a> Values<'a> {
             } = &i.op
             {
                 made.extend(i.dest.as_deref().map(|d| (d, g.as_str())));
+                let known = around.formatted(g, args);
                 for (k, a) in args.iter().enumerate() {
-                    if let Value::Local(a) = a {
+                    if let Value::Local(a) = a
+                        && known.get(k) != Some(&true)
+                    {
                         given.push((g.as_str(), k, a.as_str()));
                     }
                 }
@@ -431,14 +458,14 @@ impl<'a> Values<'a> {
 }
 
 /// `f` with the values that need no more than 32 bits as wide as that.
-pub(crate) fn apply(f: &Func, program: Option<&Narrow>, model: &DataModel) -> Option<Func> {
-    if model.pointer != 64 {
+pub(crate) fn apply(f: &Func, program: Option<&Narrow>, world: &World) -> Option<Func> {
+    if world.model.pointer != 64 {
         return None;
     }
     let met = Met::default();
     let around = Around {
         program,
-        model,
+        world,
         met: &met,
     };
     let values = Values::of(f, &around);
@@ -480,11 +507,12 @@ pub(crate) fn apply(f: &Func, program: Option<&Narrow>, model: &DataModel) -> Op
     }
     compare(&mut new);
     clean(&mut new);
+    crate::along::sweep(&mut new);
     Some(new)
 }
 
-/// Leave out the copies, and the widenings that nothing needs any more.
-fn clean(f: &mut Func) {
+/// Leave out the copies.
+pub(crate) fn clean(f: &mut Func) {
     let mut same: HashMap<String, Value> = HashMap::new();
     for i in f.blocks.iter().flat_map(|b| &b.insts) {
         if let (Some(d), Op::Copy(v)) = (&i.dest, &i.op) {
@@ -523,7 +551,6 @@ fn clean(f: &mut Func) {
             replace(v);
         }
     }
-    crate::along::sweep(f);
 }
 
 /// `shl v, 32` of a narrow value, by its name: the two steps of a widening.
