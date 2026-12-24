@@ -3,7 +3,8 @@
 use crate::profile::{self, Stage};
 use bunkai_core::{Arch, Format, Function, Program};
 use bunkai_decomp::{
-    DataModel, Layouts, Options, TypeStyle, ast, ir, legalize, pointers, proto, sret, structs, unit,
+    DataModel, Layouts, Options, TypeStyle, ast, globals, ir, legalize, pointers, proto, sret,
+    structs, unit,
 };
 use bunkai_lang::Lang;
 use rayon::prelude::*;
@@ -38,6 +39,8 @@ struct Analysis {
     targets: OnceLock<HashMap<String, Option<u64>>>,
     /// see [`Analysis::global`]
     globals: OnceLock<HashMap<String, u32>>,
+    /// see [`Analysis::extent`]
+    places: OnceLock<HashMap<String, u64>>,
     /// string literals by global name and by address, see [`options`]
     strings: OnceLock<Literals>,
     /// see [`demangled`]
@@ -54,6 +57,8 @@ struct Whole {
     signatures: HashMap<u64, (ast::Ty, Vec<(String, ast::Ty)>)>,
     /// the pointers among them, see [`pointers::signature`]
     pointers: HashMap<u64, Pointers>,
+    /// the types of the global variables
+    globals: globals::Table,
     /// functions that look as if they returned nothing, but whose result is used
     valued: HashSet<u64>,
     /// each function as [`plain`] makes it, which is what the signatures were taken from
@@ -76,6 +81,7 @@ fn analysis(p: &Program, lang: &dyn Lang) -> Arc<Analysis> {
             background: AtomicBool::new(false),
             targets: OnceLock::new(),
             globals: OnceLock::new(),
+            places: OnceLock::new(),
             strings: OnceLock::new(),
             names: OnceLock::new(),
         })
@@ -273,9 +279,12 @@ fn structure(
             is_function: &|name| {
                 targets.contains_key(name) || proto::lookup(name, &model).is_some()
             },
-            global: &|name| analysis.global(p, lang, name),
+            global: &|name| global_type(&analysis, whole.as_deref(), p, lang, name),
             model,
         };
+        if let Some(w) = &whole {
+            fs.iter_mut().for_each(|d| w.globals.apply(d));
+        }
         profile::time(Stage::Legalize, || {
             for (i, d) in fs.iter_mut().enumerate() {
                 let own = match &whole {
@@ -289,6 +298,19 @@ fn structure(
         });
     }
     Ok((fs, table))
+}
+
+/// The type a global variable is declared with, as far as the program says.
+fn global_type(
+    analysis: &Analysis,
+    whole: Option<&Whole>,
+    p: &Program,
+    lang: &dyn Lang,
+    name: &str,
+) -> Option<ast::Ty> {
+    whole
+        .and_then(|w| w.globals.type_of(name))
+        .or_else(|| analysis.global(p, lang, name))
 }
 
 /// The pointers in the signature of `d` as its own code tells them.
@@ -400,7 +422,7 @@ pub fn standalone(
         functions,
         &|name| signature(whole.as_deref(), targets, edits, &model, name),
         &|name| targets.contains_key(name) || proto::lookup(name, &model).is_some(),
-        &|name| analysis.global(p, lang, name),
+        &|name| global_type(&analysis, whole.as_deref(), p, lang, name),
         &model,
         style,
     ))
@@ -466,6 +488,7 @@ struct Build {
     pointer: u32,
     signatures: HashMap<u64, (ast::Ty, Vec<(String, ast::Ty)>)>,
     pointers: HashMap<u64, Pointers>,
+    globals: Vec<globals::Facts>,
     facts: Vec<(u64, structs::Facts)>,
     used: HashSet<String>,
     plain: HashMap<u64, Vec<ast::Function>>,
@@ -536,6 +559,57 @@ pub fn advance(p: &Program, lang: &dyn Lang) -> Advance {
 }
 
 impl Analysis {
+    /// How many bytes the global variable `name` has at most. `None`: it has a known width
+    /// ([`Analysis::global`]), or there is no such variable.
+    fn extent(&self, p: &Program, lang: &dyn Lang, name: &str) -> Option<u64> {
+        if self.global(p, lang, name).is_some() {
+            return None;
+        }
+        let places = self.places.get_or_init(|| {
+            let mut starts: Vec<u64> = p.labels.keys().chain(p.functions.keys()).copied().collect();
+            starts.extend(p.bin.sections.iter().map(|s| s.addr + s.size));
+            starts.sort_unstable();
+            let next = |a: u64| {
+                let i = starts.partition_point(|&s| s <= a);
+                starts.get(i).map_or(0, |n| n - a)
+            };
+            let mut places: HashMap<String, u64> = p
+                .labels
+                .iter()
+                .filter(|(a, _)| !p.functions.contains_key(a))
+                .map(|(&a, l)| (ast::global_name(&bunkai_llvm::ident(l)), next(a)))
+                .collect();
+            // the symbol table knows better than the next label
+            for s in p.bin.symbols.iter().filter(|s| s.size > 0) {
+                if let Some(l) = p.labels.get(&s.addr) {
+                    let name = ast::global_name(&bunkai_llvm::ident(l));
+                    if let Some(n) = places.get_mut(&name) {
+                        *n = s.size;
+                    }
+                }
+            }
+            places
+        });
+        if let Some(&n) = places.get(name) {
+            return Some(n);
+        }
+        // a place without a label (see `global` of the lifter)
+        let a = u64::from_str_radix(name.strip_prefix("g_")?, 16).ok()?;
+        let s = p
+            .bin
+            .sections
+            .iter()
+            .find(|s| (s.addr..s.addr + s.size).contains(&a))?;
+        let end = s.addr + s.size;
+        let next = p
+            .labels
+            .keys()
+            .filter(|&&l| l > a)
+            .min()
+            .map_or(end, |&l| l.min(end));
+        Some(next - a)
+    }
+
     /// The type of the global variable a program prints as `name`, if it has a known width.
     fn global(&self, p: &Program, lang: &dyn Lang, name: &str) -> Option<ast::Ty> {
         let widths = self.globals.get_or_init(|| {
@@ -583,6 +657,7 @@ impl Analysis {
                 pointer: model_for(p).pointer,
                 signatures: HashMap::new(),
                 pointers: HashMap::new(),
+                globals: vec![],
                 facts: vec![],
                 used: HashSet::new(),
                 plain: HashMap::new(),
@@ -644,6 +719,10 @@ impl Analysis {
                 b.signatures
                     .insert(f.addr, (d.ret.clone(), d.params.clone()));
                 b.facts.push((f.addr, structs::facts(d, b.pointer)));
+                // only C is written with these types
+                if lang.id() == "c" {
+                    b.globals.push(globals::facts(d));
+                }
                 used_results(d, &mut b.used);
                 if b.keep {
                     b.plain.insert(f.addr, fs);
@@ -664,6 +743,7 @@ impl Analysis {
             pointer,
             mut signatures,
             pointers,
+            globals,
             facts,
             used,
             plain,
@@ -692,6 +772,7 @@ impl Analysis {
             })),
             signatures,
             pointers,
+            globals: globals::solve(globals, &|name| self.extent(p, lang, name)),
             valued,
             plain,
         })));

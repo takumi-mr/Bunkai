@@ -186,6 +186,30 @@ impl<'a> Pass<'a> {
             .map(|f| f.ty.clone())
     }
 
+    /// The type of a global variable, or of a field or an element of one.
+    fn global_place(&self, e: &Expr) -> Option<Ty> {
+        match e {
+            Expr::Name(n) => (self.env.global)(n),
+            Expr::Index(p, _) => match self.global_place(p)? {
+                Ty::Other(t) => {
+                    let (element, _) = t.split_once(" [")?;
+                    Some(Ty::Other(element.into()))
+                }
+                _ => None,
+            },
+            Expr::Member(g, name) => {
+                let Ty::Other(t) = self.global_place(g)? else {
+                    return None;
+                };
+                let tag = t.strip_prefix("struct ")?;
+                let st = self.structs.iter().find(|s| s.name == tag)?;
+                let f = st.fields.iter().find(|f| f.name == *name)?;
+                Some(f.ty.clone())
+            }
+            _ => None,
+        }
+    }
+
     /// Is `e + k` already counted in elements?
     fn counts_elements(&self, e: &Expr) -> bool {
         matches!(e, Expr::Var(v) if self
@@ -216,14 +240,15 @@ impl<'a> Pass<'a> {
             Expr::Bool(_) => Kind::Int(1),
             Expr::Str(_) => Kind::Ptr(BYTES.into()),
             Expr::Global(g) if (self.env.is_function)(g) => Kind::Ptr("function".into()),
-            Expr::Global(g) => match (self.env.global)(g).map(|t| kind(&t, &model)) {
-                Some(Kind::Int(b @ (16 | 32 | 64))) => Kind::Ptr(format!("int{b}_t")),
-                _ => Kind::Ptr(BYTES.into()),
+            Expr::Global(g) => match (self.env.global)(g) {
+                Some(t) => Kind::Ptr(pointee(&t.c(true), &model)),
+                None => Kind::Ptr(BYTES.into()),
             },
             // only read or written through, as the type it has
             Expr::AddrOf(x) => {
                 self.expr(x);
-                Kind::Ptr(BYTES.into())
+                let t = self.global_place(x);
+                Kind::Ptr(t.map_or_else(|| BYTES.into(), |t| pointee(&t.c(true), &model)))
             }
             Expr::Undef | Expr::Raw(_) => Kind::Int(32),
             Expr::Un(op, a) => {

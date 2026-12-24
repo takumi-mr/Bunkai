@@ -852,6 +852,13 @@ pub fn expr(e: &Expr, min: u8) -> String {
         }
         Expr::Member(base, name) => format!("{}.{name}", expr(base, 16)),
         Expr::InstanceOf(e, ty) => format!("{} instanceof {ty}", expr(e, 11)),
+        // an array stands for its address
+        Expr::AddrOf(x) if matches!(&**x, Expr::Index(_, i) if **i == Expr::Int(0)) => {
+            let Expr::Index(p, _) = &**x else {
+                unreachable!()
+            };
+            expr(p, 14)
+        }
         Expr::AddrOf(x) => format!("&{}", expr(x, 14)),
         Expr::Assign(v, e) => format!("{v} = {}", expr(e, 2)),
         Expr::Pointee(p) => format!("*{}", expr(p, 14)),
