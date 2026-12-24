@@ -542,6 +542,7 @@ fn defer_stmt_prints_and_tracks_reads_and_live_in_reg_renders() {
         name: "f".into(),
         ret: Ty::Void,
         params: vec![("x".into(), Ty::Int(64))],
+        variadic: false,
         locals: vec![],
         slots: vec![],
         body: vec![

@@ -53,11 +53,14 @@ struct Analysis {
 /// The pointer types of the result and of the parameters of a function.
 type Pointers = (Option<ast::Ty>, Vec<Option<ast::Ty>>);
 
+/// The result and the parameters of a function, and whether it takes more of them.
+type Signature = (ast::Ty, Vec<(String, ast::Ty)>, bool);
+
 /// What is learnt by decompiling every function of a program.
 struct Whole {
     structs: Arc<structs::Table>,
     /// result and parameters of each function, before structures
-    signatures: HashMap<u64, (ast::Ty, Vec<(String, ast::Ty)>)>,
+    signatures: HashMap<u64, Signature>,
     /// the pointers among them, see [`pointers::signature`]
     pointers: HashMap<u64, Pointers>,
     /// the types of the global variables
@@ -105,7 +108,15 @@ impl Analysis {
     fn module(&self, p: &Program, f: &Function, lang: &dyn Lang) -> Result<ParsedModule, String> {
         let parse = || {
             let text = optimized(p, f, true, lang)?;
-            profile::time(Stage::Parse, || ir::parse_module(&text)).map(ParsedModule::from)
+            let layout = va_list(p, lang);
+            profile::time(Stage::Parse, || {
+                let module = ir::parse_module(&text)?;
+                let module = module.into_iter().map(|f| match layout {
+                    Some(l) => bunkai_decomp::varargs::recover(f, l),
+                    None => f,
+                });
+                Ok(module.collect())
+            })
         };
         if !p.functions.get(&f.addr).is_some_and(|g| std::ptr::eq(f, g)) {
             return parse();
@@ -140,6 +151,20 @@ fn syscall_table(p: &Program) -> Option<bunkai_decomp::syscall::Table> {
             Arch::Arm64 => Some(Table::Darwin),
             _ => None,
         },
+        _ => None,
+    }
+}
+
+/// How functions with a variable number of arguments find them, where the code is C.
+fn va_list(p: &Program, lang: &dyn Lang) -> Option<bunkai_decomp::varargs::Layout> {
+    use bunkai_decomp::varargs::Layout;
+    if p.bin.info.format != Format::Elf || lang.abi(p).name != "sysv" {
+        return None;
+    }
+    match p.bin.info.arch {
+        Arch::X86_64 => Some(Layout::X86_64),
+        Arch::Arm64 => Some(Layout::Arm64),
+        Arch::RiscV64 => Some(Layout::RiscV64),
         _ => None,
     }
 }
@@ -248,6 +273,9 @@ pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
     for callee in module.iter().flat_map(|m| m.callees()) {
         if let Some(n) = ar.of(&callee, ARITY_DEPTH) {
             o.arity.insert(callee.clone(), n);
+        }
+        if let Some(v) = ar.variadic(&callee, ARITY_DEPTH) {
+            o.variadics.insert(callee, v);
         }
     }
     o
@@ -429,7 +457,7 @@ fn signature(
 ) -> Option<proto::Proto> {
     let own = whole.and_then(|w| {
         let addr = targets.get(name).copied().flatten()?;
-        let (ret, params) = w.signatures.get(&addr)?;
+        let (ret, params, variadic) = w.signatures.get(&addr)?;
         let pointers = w.pointers.get(&addr);
         Some(proto::Proto {
             ret: w
@@ -447,7 +475,7 @@ fn signature(
                         .unwrap_or_else(|| t.clone())
                 })
                 .collect(),
-            variadic: false,
+            variadic: *variadic,
         })
     });
     own.or_else(|| proto::lookup(name, model))
@@ -554,7 +582,7 @@ struct Build {
     looked: usize,
     unset: HashMap<String, usize>,
     pointer: u32,
-    signatures: HashMap<u64, (ast::Ty, Vec<(String, ast::Ty)>)>,
+    signatures: HashMap<u64, Signature>,
     pointers: HashMap<u64, Pointers>,
     globals: Vec<globals::Facts>,
     facts: Vec<(u64, structs::Facts)>,
@@ -827,7 +855,7 @@ impl Analysis {
                     b.pointers.insert(f.addr, own);
                 }
                 b.signatures
-                    .insert(f.addr, (d.ret.clone(), d.params.clone()));
+                    .insert(f.addr, (d.ret.clone(), d.params.clone(), d.variadic));
                 b.facts.push((f.addr, structs::facts(d, b.pointer)));
                 // only C is written with these types
                 if lang.id() == "c" {
@@ -866,7 +894,7 @@ impl Analysis {
             .iter()
             .filter_map(|n| targets.get(n).copied().flatten())
         {
-            if let Some((ret, _)) = signatures.get_mut(&addr)
+            if let Some((ret, ..)) = signatures.get_mut(&addr)
                 && *ret == ast::Ty::Void
             {
                 *ret = ast::Ty::Int(64);
@@ -1219,6 +1247,19 @@ struct Arities<'a> {
 }
 
 impl Arities<'_> {
+    /// What a call to the function `name` of the binary passes, if that takes a variable number
+    /// of arguments.
+    fn variadic(&self, name: &str, depth: u32) -> Option<bunkai_decomp::Variadic> {
+        let addr = self.analysis.by_name.get(name)?;
+        let g = self.p.functions.get(addr)?;
+        if depth == 0 || va_list(self.p, self.lang).is_none() {
+            return None;
+        }
+        let ms = self.analysis.module(self.p, g, self.lang).ok()?;
+        let m = ms.iter().find(|m| m.name == name)?;
+        bunkai_decomp::variadic(m, &|callee| self.variadic(callee, depth - 1))
+    }
+
     fn of(&self, name: &str, depth: u32) -> Option<usize> {
         if let Some(n) = self.lang.known_arity(name) {
             return Some(n);
@@ -1300,6 +1341,7 @@ mod tests {
             name: "fib".into(),
             ret: ast::Ty::Void,
             params: vec![],
+            variadic: false,
             locals: vec![],
             slots: vec![],
             body: vec![
@@ -1364,6 +1406,7 @@ mod tests {
             name: "fib".into(),
             ret: ast::Ty::Void,
             params: vec![],
+            variadic: false,
             locals: vec![],
             slots: vec![],
             body: vec![
@@ -1428,6 +1471,7 @@ mod tests {
             name: "fib".into(),
             ret: ast::Ty::Void,
             params: vec![],
+            variadic: false,
             locals: vec![],
             slots: vec![],
             body: vec![
@@ -1482,6 +1526,7 @@ mod tests {
             name: "fib".into(),
             ret: ast::Ty::Void,
             params: vec![],
+            variadic: false,
             locals: vec![],
             slots: vec![],
             body: vec![

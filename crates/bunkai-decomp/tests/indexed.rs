@@ -9,6 +9,7 @@ fn example(ptr: Expr) -> Function {
         name: "access".into(),
         ret: Ty::Int(32),
         params: vec![("addr".into(), Ty::Int(64))],
+        variadic: false,
         locals: vec![("p".into(), Ty::Int(64))],
         slots: vec![],
         structs: vec![],

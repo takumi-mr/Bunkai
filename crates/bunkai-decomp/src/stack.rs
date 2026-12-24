@@ -578,8 +578,16 @@ fn split_one(f: &mut Function, array: &str, size: u64) {
         }
         crate::tidy::drop_assignments(&mut f.body, &gone);
     }
+    // what is only written says nothing
+    crate::structure::remove_dead(&mut f.body);
+    let mut set: HashSet<String> = HashSet::new();
+    for s in &f.body {
+        s.walk(&mut |x| set.extend(x.defines().cloned()));
+    }
     for k in keys {
-        f.locals.push((names[&k].clone(), pieces[&k].clone()));
+        if set.contains(&names[&k]) {
+            f.locals.push((names[&k].clone(), pieces[&k].clone()));
+        }
     }
 }
 
@@ -634,9 +642,12 @@ fn fix(e: &mut Expr, place_at: &dyn Fn(&Expr) -> Option<Place>) {
             if let (Expr::PtrAdd(base, a), Expr::Int(b)) = (&**p, &**k)
                 && let Expr::Int(a) = **a
                 && let sum = if *op == BinOp::Add { a + b } else { a - b }
-                && sum > 0
+                && sum >= 0
             {
-                *x = Expr::PtrAdd(base.clone(), Box::new(Expr::Int(sum)));
+                *x = match sum {
+                    0 => (**base).clone(),
+                    _ => Expr::PtrAdd(base.clone(), Box::new(Expr::Int(sum))),
+                };
             }
         }
         _ => {}

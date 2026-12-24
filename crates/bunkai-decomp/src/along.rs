@@ -70,6 +70,8 @@ fn only_along<'a>(f: &'a Func, at: usize, env: &ArityEnv) -> Option<HashSet<&'a 
     }
     let takes = |callee: &Value, k: usize| match callee {
         Value::Global(g) if *g == f.name => k != at,
+        // an operation, not a function: `llvm.va_start` takes the last parameter
+        Value::Global(g) if g.starts_with("llvm.") => true,
         Value::Global(g) => (env.known)(g).map_or(k != at, |n| k < n),
         _ => k != at,
     };

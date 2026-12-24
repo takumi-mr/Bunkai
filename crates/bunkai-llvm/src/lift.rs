@@ -51,6 +51,7 @@ mod got;
 #[path = "integer.rs"]
 mod integer;
 mod packed;
+pub(crate) use integer::{argument_registers, argument_saves};
 /// Bytes above the entry rsp kept in the frame (return address, stack arguments).
 const ABOVE: i64 = 64;
 /// Most stack arguments modelled; accesses further up are not taken for parameters.
@@ -801,7 +802,7 @@ impl Lifter<'_> {
     /// Stack arguments of a function of the binary; `None` for imports and unknown targets.
     fn callee_stack_params(&mut self, a: u64) -> Option<usize> {
         let g = self.prog.functions.get(&a)?;
-        if g.thunk_of.is_some() {
+        if g.thunk_of.is_some() || self.variadic(a) {
             return None;
         }
         let prog = self.prog;
@@ -817,6 +818,14 @@ impl Lifter<'_> {
             }
         }))
     }
+    /// Whether the function at `a` takes a variable number of arguments.
+    fn variadic(&self, a: u64) -> bool {
+        self.prog
+            .functions
+            .get(&a)
+            .is_some_and(|g| clobber::named_parameters(self.prog, g, &self.abi).is_some())
+    }
+
     fn go_callee(&self, addr: u64) -> Option<std::sync::Arc<go_stack::Layout>> {
         if addr == self.f.addr {
             self.go_stack.clone()
@@ -3536,7 +3545,11 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         }
     });
     let nstack = go_stack.as_ref().map_or_else(
-        || stack_params(f, &heights, abi),
+        || match clobber::named_parameters(prog, f, abi) {
+            // those are the ones it does not name
+            Some(_) => 0,
+            None => stack_params(f, &heights, abi),
+        },
         |layout| layout.args.len(),
     );
     // offset from the entry rsp of the first stack parameter
@@ -3623,6 +3636,9 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
     if !positional {
         params.extend(float.floats().map(|(k, t)| format!("{t} %arg_xmm{k}")));
     }
+    if float.variadic {
+        params.push("...".into());
+    }
     let _ = writeln!(
         head,
         "define {ret} {fname}({}){} {{",
@@ -3692,6 +3708,10 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         let init = if let Some(k) = position.filter(|&k| in_place(k).is_none()) {
             format!("%arg_{}", GPRS[entry_args[k]])
         } else if r == lf.swift_error() && lf.swift_call(&f.name).throws {
+            "0".into()
+        } else if r == "rax" && float.variadic {
+            // `al` says how many vector registers carry an argument. The function saves them all
+            // or none, which only `va_arg` tells apart.
             "0".into()
         } else if position.is_some() || lf.abi.live_in.iter().any(|&a| GPRS.get(a) == Some(&r)) {
             // also the integer register of a position that carries a floating-point parameter

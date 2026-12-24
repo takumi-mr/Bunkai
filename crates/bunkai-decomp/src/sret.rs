@@ -677,6 +677,7 @@ mod tests {
                 .iter()
                 .map(|n| (n.to_string(), Ty::Int(64)))
                 .collect(),
+            variadic: false,
             locals: locals
                 .iter()
                 .map(|(n, t)| (n.to_string(), Ty::Other(t.to_string())))

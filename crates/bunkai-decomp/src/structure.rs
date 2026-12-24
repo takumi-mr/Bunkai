@@ -24,6 +24,7 @@ use crate::ir::{self, Inst, Op, Term, Value};
 use crate::proto;
 use crate::split;
 use crate::structurize::{Exit, Source, Structurizer};
+use crate::varargs::{self, Layout};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -62,6 +63,36 @@ pub struct Options {
     pub positional_floats: bool,
     /// the table that names the numbers of system calls (Linux)
     pub syscalls: Option<crate::syscall::Table>,
+    /// the callees that take a variable number of arguments (see [`crate::varargs`])
+    pub variadics: HashMap<String, Variadic>,
+}
+
+/// What a call to a function of the binary with a variable number of arguments has to pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Variadic {
+    /// how many parameters have a name
+    pub named: usize,
+    /// the last of them is a format of `printf`, which says what follows
+    pub format: bool,
+}
+
+/// The [`Variadic`] of `f`, if it is one. `known` says it of the functions it calls.
+pub fn variadic(f: &ir::Func, known: &dyn Fn(&str) -> Option<Variadic>) -> Option<Variadic> {
+    let named = f.params.len();
+    let last = &f.params.last().filter(|_| f.variadic)?.0;
+    let format = f.blocks.iter().flat_map(|b| &b.insts).any(|i| {
+        let Op::Call {
+            callee: Value::Global(g),
+            args,
+        } = &i.op
+        else {
+            return false;
+        };
+        let at = crate::varargs::format_of(g)
+            .or_else(|| known(g).filter(|v| v.format).map(|v| v.named - 1));
+        at.and_then(|k| args.get(k)) == Some(&Value::Local(last.clone()))
+    });
+    Some(Variadic { named, format })
 }
 
 /// What `arity_in` needs to know about the world around a function.
@@ -129,6 +160,11 @@ pub fn arity_in(f: &ir::Func, env: &ArityEnv) -> usize {
                     callee: Value::Global(g),
                     args,
                 } if *g == f.name => passed_on(args),
+                // an operation, not a function
+                Op::Call {
+                    callee: Value::Global(g),
+                    ..
+                } if g.starts_with("llvm.") => vec![],
                 Op::Call {
                     callee: Value::Global(g),
                     args,
@@ -194,6 +230,14 @@ fn alloca_bytes(t: &str) -> Option<String> {
     Some(bytes.to_string())
 }
 
+/// The C type of what an `alloca` instruction reserves.
+fn local_type(t: &str) -> Option<String> {
+    match varargs::reserved(t) {
+        Some(_) => Some(varargs::LIST.into()),
+        None => alloca_bytes(t).map(|n| format!("uint8_t [{n}]")),
+    }
+}
+
 pub(crate) fn is_float(t: &Ty) -> bool {
     matches!(t, Ty::Other(s) if matches!(s.as_str(), "double" | "float"))
 }
@@ -230,6 +274,8 @@ struct S<'a> {
     results: HashMap<String, Vec<(usize, String)>>,
     /// SSA values the call statement they belong to already defines
     folded: HashSet<String>,
+    /// the lists of variable arguments, by the value that is their address
+    lists: HashMap<String, Layout>,
     /// SSA value -> stack slot it was stored to (through phis)
     slot_of: HashMap<String, String>,
     /// C types learned from library prototypes, per SSA value
@@ -416,6 +462,11 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
     let cfg = Cfg::with_dead_ends(&succs, 0, &dead);
 
     let results = result_reads(f);
+    let lists = f.blocks.iter().flat_map(|b| &b.insts).filter_map(|i| {
+        let Op::Other(t) = &i.op else { return None };
+        Some((i.dest.clone()?, varargs::reserved(t)?))
+    });
+    let lists: HashMap<String, Layout> = lists.collect();
     let folded: HashSet<String> = results.values().flatten().map(|r| r.1.clone()).collect();
     let mut uses: HashMap<String, Vec<usize>> = HashMap::new();
     let mut local_ty = HashMap::new();
@@ -560,6 +611,7 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
         results,
         folded,
         slot_of,
+        lists,
         hints,
         load_signs,
         model,
@@ -639,6 +691,7 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
             .filter(|(v, _)| used.contains(v) || params.iter().any(|(p, _)| p == v))
             .collect(),
         body,
+        variadic: f.variadic,
         structs: vec![],
     };
     retype(&mut func, &s.model);
@@ -1081,7 +1134,7 @@ pub fn opt(body: Vec<Stmt>) -> Vec<Stmt> {
 }
 
 /// Drop assignments to variables nobody reads (left over from phi copies).
-fn remove_dead(body: &mut Vec<Stmt>) {
+pub(crate) fn remove_dead(body: &mut Vec<Stmt>) {
     loop {
         let mut read: HashSet<String> = HashSet::new();
         for st in body.iter() {
@@ -1745,6 +1798,14 @@ fn intrinsic(n: &str, args: &mut Vec<Expr>) -> String {
     // the C functions of `long double` (x87) end in `l`: the `double` ones would round it
     let l = if rest.ends_with(".f80") { "l" } else { "" };
     match base {
+        "va_start" | "va_copy" => {
+            for a in args {
+                if let Expr::AddrOf(list) = a {
+                    *a = std::mem::replace(&mut **list, Expr::Undef);
+                }
+            }
+            base.to_string()
+        }
         "bswap" => format!("__builtin_bswap{width}"),
         // the second argument only says what the optimizer may assume of zero or the minimum
         // `ctpop_i64`: `__builtin_popcount` would count only the low 32 bits
@@ -1833,6 +1894,14 @@ impl<'a> S<'a> {
 
     fn val(&mut self, v: &Value) -> Expr {
         match v {
+            // its address, and an array on x86-64 stands for its address
+            Value::Local(n) if let Some(l) = self.lists.get(n).copied() => {
+                let list = Expr::Var(self.var(n));
+                match l {
+                    Layout::X86_64 => list,
+                    _ => Expr::AddrOf(Box::new(list)),
+                }
+            }
             Value::Local(n) => {
                 if let Some(e) = self.deferred.remove(n) {
                     self.pending.retain(|p| p != n);
@@ -1940,33 +2009,15 @@ impl<'a> S<'a> {
                 }
             };
             if let Some(&(_, fmt, drop, plain)) = PRINTF.iter().find(|p| p.0 == name) {
-                if let Some(Expr::Str(s)) = a.get(fmt) {
-                    // each conversion takes the next argument of its class
-                    let kinds = conversions(s);
-                    let mut ints = a.split_off(fmt + 1).into_iter();
-                    let mut floats = floats.into_iter();
-                    for float in kinds {
-                        let next = if !float {
-                            ints.next()
-                        } else if self.o.float_varargs_in_ints {
-                            ints.next().map(double_from_bits)
-                        } else {
-                            floats.next()
-                        };
-                        a.push(next.unwrap_or(Expr::Undef));
-                    }
-                } else {
-                    while a.last() == Some(&Expr::Undef) {
-                        a.pop();
-                    }
-                    a.extend(floats);
-                }
+                self.formatted(fmt, true, &mut a, floats);
                 for &d in drop.iter().rev() {
                     if d < a.len() {
                         a.remove(d);
                     }
                 }
                 name = plain.to_string();
+            } else if let Some(v) = self.o.variadics.get(&name) {
+                self.formatted(v.named - 1, v.format, &mut a, floats);
             } else if positional {
                 self.trim_positional(&name, &mut a, args);
             } else {
@@ -1976,6 +2027,44 @@ impl<'a> S<'a> {
         Expr::Call {
             callee: Box::new(Expr::Global(ast_name(&name))),
             args: a,
+        }
+    }
+
+    /// Is the argument `e` at position `k` what the register held on entry?
+    fn left_over(&self, e: &Expr, k: usize) -> bool {
+        let own = self.f.params.get(k).and_then(|(n, _)| self.params.get(n));
+        matches!(e, Expr::Var(v) if own == Some(v))
+    }
+
+    /// The arguments of a function that takes any number of them after the one at `fmt`: what the
+    /// conversions of the format there take, or else as many as were set. `known`: it is a format,
+    /// even when nothing in it takes an argument.
+    fn formatted(&mut self, fmt: usize, known: bool, a: &mut Vec<Expr>, floats: Vec<Expr>) {
+        if let Some(Expr::Str(s)) = a.get(fmt)
+            && let kinds = conversions(s)
+            && (known || !kinds.is_empty())
+        {
+            // each conversion takes the next argument of its class
+            let mut ints = a.split_off(fmt + 1).into_iter();
+            let mut floats = floats.into_iter();
+            for float in kinds {
+                let next = if !float {
+                    ints.next()
+                } else if self.o.float_varargs_in_ints {
+                    ints.next().map(double_from_bits)
+                } else {
+                    floats.next()
+                };
+                a.push(next.unwrap_or(Expr::Undef));
+            }
+        } else {
+            while a.len() > fmt + 1
+                && a.last()
+                    .is_some_and(|e| *e == Expr::Undef || !known && self.left_over(e, a.len() - 1))
+            {
+                a.pop();
+            }
+            a.extend(floats);
         }
     }
 
@@ -2100,8 +2189,9 @@ impl<'a> S<'a> {
             if p.variadic {
                 a.extend(ints);
                 // what the register held on entry beyond the fixed arguments is no argument
-                while a.len() > fixed && matches!(a.last(), Some(Expr::Undef))
-                    || matches!(a.last(), Some(Expr::Var(v)) if a.len() > fixed && self.params.values().any(|x| x == v))
+                while a.len() > fixed
+                    && a.last()
+                        .is_some_and(|e| *e == Expr::Undef || self.left_over(e, a.len() - 1))
                 {
                     a.pop();
                 }
@@ -2147,6 +2237,20 @@ impl<'a> S<'a> {
                     .unwrap_or(i.ty.bits() > 8),
                 ptr: Box::new(self.val(ptr)),
             },
+            Op::Gep {
+                ptr: Value::Local(n),
+                idx,
+            } if let Some(&l) = self.lists.get(n)
+                && let [Value::Int(k)] = idx[..]
+                && let Some((_, field)) = varargs::field(l, k as i64) =>
+            {
+                let list = Expr::Var(self.var(n));
+                let list = match l {
+                    Layout::X86_64 => Expr::Index(Box::new(list), Box::new(Expr::Int(0))),
+                    _ => list,
+                };
+                Expr::AddrOf(Box::new(Expr::Member(Box::new(list), field.into())))
+            }
             Op::Gep { ptr, idx } => {
                 let p = self.val(ptr);
                 let size = (i.opty.bits() / 8).max(1) as i128;
@@ -2215,7 +2319,7 @@ impl<'a> S<'a> {
                 Op::Phi { .. } | Op::Dbg { .. } => {}
                 _ if inst.dest.as_ref().is_some_and(|d| self.folded.contains(d)) => {}
                 Op::Other(t)
-                    if let Some(n) = alloca_bytes(t)
+                    if let Some(ty) = local_type(t)
                         && inst.dest.is_some() =>
                 {
                     // the stack frame, or a piece of it LLVM split off: a local byte array
@@ -2227,8 +2331,7 @@ impl<'a> S<'a> {
                         name.push('_');
                     }
                     self.vars.insert(d, name.clone());
-                    self.var_ty
-                        .push((name, Ty::Other(format!("uint8_t [{n}]"))));
+                    self.var_ty.push((name, Ty::Other(ty)));
                 }
                 Op::Other(t) => out.push(Stmt::Comment(t.clone())),
                 Op::Store { val, ptr } => {

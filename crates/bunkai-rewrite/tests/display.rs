@@ -7,6 +7,7 @@ fn function(body: Vec<Stmt>) -> Function {
         name: "before".into(),
         ret: Ty::Int(32),
         params: vec![("n".into(), Ty::Int(32))],
+        variadic: false,
         locals: vec![("i".into(), Ty::Int(32))],
         slots: vec![],
         structs: vec![],

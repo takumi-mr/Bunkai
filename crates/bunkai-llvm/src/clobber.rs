@@ -18,6 +18,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 mod results;
+mod variadic;
 
 /// One bit per register, numbered like the lifter numbers them.
 pub(crate) type Set = u128;
@@ -159,6 +160,8 @@ struct Summaries {
     of: HashMap<u64, Summary>,
     /// functions that return a floating-point value
     float_results: HashSet<u64>,
+    /// functions that take a variable number of arguments, and how many they name
+    variadic: HashMap<u64, usize>,
 }
 
 impl Summaries {
@@ -649,6 +652,8 @@ pub(crate) fn float_args_set(prog: &Program, f: &Function, at: u64, abi: &Abi) -
     };
     let starts: BTreeSet<u64> = f.blocks.iter().map(|b| b.start).collect();
     let lowered = plugin.lift_block(arch, &b.insns);
+    let c = Convention::new(abi, result_register(prog));
+    let summaries = shared(prog, abi, c);
     let mut written: Set = 0;
     for (i, sem) in b.insns.iter().zip(&lowered) {
         if i.addr == at {
@@ -658,7 +663,11 @@ pub(crate) fn float_args_set(prog: &Program, f: &Function, at: u64, abi: &Abi) -
         if s.transfer == Transfer::None {
             written |= s.kills;
         } else {
-            written = 0;
+            // the result of one call may be the argument of the next (`printf("%f", mean(..))`)
+            let returns = s
+                .target
+                .is_some_and(|t| summaries.float_results.contains(&t));
+            written = if returns { c.float_result() } else { 0 };
         }
     }
     // the arguments take the registers in order: one set for the call means the ones before it
@@ -873,12 +882,13 @@ fn liveness(
     }
 }
 
-fn summarize(prog: &Program, c: Convention) -> Summaries {
+fn summarize(prog: &Program, abi: &Abi, c: Convention) -> Summaries {
     let mut code = HashMap::new();
     let mut callers: HashMap<u64, Vec<u64>> = HashMap::new();
     let mut summaries = Summaries {
         of: HashMap::new(),
         float_results: HashSet::new(),
+        variadic: HashMap::new(),
     };
     for (a, summary, returns) in import_summaries(prog, c) {
         summaries.of.insert(a, summary);
@@ -928,10 +938,14 @@ fn summarize(prog: &Program, c: Convention) -> Summaries {
     }
     // and so does what it takes, for a function that only passes it on
     let mut pending: BTreeSet<u64> = code.keys().copied().collect();
-    let variadic: HashSet<u64> = code
+    let saves_floats: HashSet<u64> = code
         .keys()
         .copied()
         .filter(|a| c.floats != 0 && saves_float_args(prog, &prog.functions[a], c))
+        .collect();
+    summaries.variadic = code
+        .keys()
+        .filter_map(|a| Some((*a, variadic::fixed(prog, &prog.functions[a], abi, c)?)))
         .collect();
     while let Some(addr) = pending.pop_first() {
         let blocks = &code[&addr];
@@ -940,7 +954,7 @@ fn summarize(prog: &Program, c: Convention) -> Summaries {
             .copied()
             .unwrap_or(0);
         // how many floating-point arguments it gets is up to the caller (and in `al`)
-        if variadic.contains(&addr) {
+        if saves_floats.contains(&addr) {
             inputs &= !c.floats;
         }
         if let Some(s) = summaries.of.get_mut(&addr)
@@ -978,7 +992,10 @@ fn saves_float_args(prog: &Program, f: &Function, c: Convention) -> bool {
     let mut saved: Set = 0;
     for i in f.blocks.iter().flat_map(|b| &b.insns) {
         let m = i.mnemonic.strip_prefix('v').unwrap_or(&i.mnemonic);
-        if !matches!(m, "movaps" | "movups" | "movdqa" | "movdqu") {
+        if !matches!(
+            m,
+            "movaps" | "movups" | "movapd" | "movupd" | "movdqa" | "movdqu"
+        ) {
             continue;
         }
         if let [dst, src] = operand::split(&i.op_str)[..]
@@ -1223,7 +1240,7 @@ pub(crate) fn no_result(prog: &Program, abi: &Abi, a: u64) -> bool {
 fn shared(prog: &Program, abi: &Abi, c: Convention) -> Arc<Summaries> {
     prog.artifacts
         .get_or_init_shared(&format!("llvm.registers.{}", abi.name), || {
-            summarize(prog, c)
+            summarize(prog, abi, c)
         })
 }
 
@@ -1282,8 +1299,19 @@ fn float_sig_within(prog: &Program, f: &Function, abi: &Abi, depth: u32) -> Floa
         params,
         result,
         void: false,
-        variadic: false,
+        // RISC-V passes them all in the integer registers
+        variadic: prog.bin.info.arch != Arch::RiscV64 && summaries.variadic.contains_key(&f.addr),
     }
+}
+
+/// How many named parameters `f` has, if it takes a variable number of arguments after them
+/// (see [`variadic`]).
+pub(crate) fn named_parameters(prog: &Program, f: &Function, abi: &Abi) -> Option<usize> {
+    if abi.uses_go_stack() || f.thunk_of.is_some() {
+        return None;
+    }
+    let summaries = shared(prog, abi, Convention::new(abi, result_register(prog)));
+    summaries.variadic.get(&f.addr).copied()
 }
 
 /// The types of a parameter passed on to a function of the binary, as that function takes them.

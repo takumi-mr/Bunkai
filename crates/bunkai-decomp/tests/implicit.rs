@@ -18,6 +18,7 @@ fn assigned(ty: Ty, e: Expr) -> String {
             var("l", Ty::Int(64)),
             var("ul", Ty::UInt(64)),
         ],
+        variadic: false,
         locals: vec![var("v", ty)],
         slots: vec![],
         body: vec![Stmt::Assign("v".into(), e)],

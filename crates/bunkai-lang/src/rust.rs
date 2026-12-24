@@ -424,6 +424,7 @@ mod tests {
             name: "make_big".into(),
             ret: Ty::Int(64),
             params: vec![("rdi".into(), Ty::Int(64))],
+            variadic: false,
             locals: vec![],
             slots: vec![],
             body: [16, 0, 8]

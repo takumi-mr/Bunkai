@@ -603,6 +603,8 @@ pub struct Function {
     pub name: String,
     pub ret: Ty,
     pub params: Vec<(String, Ty)>,
+    /// takes more arguments than `params` (`...`)
+    pub variadic: bool,
     pub locals: Vec<(String, Ty)>,
     /// variables (parameters included) that the binary kept in a stack slot: C name -> slot (`rbp-0x14`)
     pub slots: Vec<(String, String)>,
@@ -1129,7 +1131,7 @@ impl Function {
         for s in &self.structs {
             let _ = writeln!(o, "{}", struct_declaration(s));
         }
-        let params: Vec<String> = self
+        let mut params: Vec<String> = self
             .params
             .iter()
             .map(|(n, t)| {
@@ -1141,6 +1143,9 @@ impl Function {
                 }
             })
             .collect();
+        if self.variadic {
+            params.push("...".into());
+        }
         let ret = self.ret.c(true);
         let space = if ret.ends_with('*') { "" } else { " " };
         let _ = writeln!(
