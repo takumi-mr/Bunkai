@@ -279,3 +279,102 @@ fn the_filter_of_an_ldap_search() {
         0
     );
 }
+
+/// Whether a value reaches `os.system(x)` in a view with this decorator and parameters.
+fn view(imports: &str, route: &str, params: &str, body: &str) -> bool {
+    let f = one(&format!(
+        "import os, re\n{imports}\n@app.{route}\ndef view({params}):\n    {}\n",
+        body.replace('\n', "\n    ")
+    ));
+    f.iter().any(|x| x.cwe == 78)
+}
+
+#[test]
+fn the_parts_of_a_url_are_input() {
+    let v = |route: &str, params: &str| view("import flask", route, params, "os.system(x)");
+    assert!(v("route('/a/<x>')", "x"));
+    assert!(v("get('/a/<path:x>')", "x"));
+    assert!(v("route(rule='/a/<string(length=2):x>')", "x"));
+    assert!(v("get('/a/<x:str>')", "x"));
+    // a converter that leaves nothing, a parameter that is not in the URL, no route
+    assert!(!v("route('/a/<int:x>')", "x"));
+    assert!(!v("route('/a/<uuid:x>')", "x"));
+    assert!(!v("route('/a/<y>')", "y, x='ls'"));
+    assert!(!v("errorhandler(404)", "x"));
+    // Flask does not check annotations
+    assert!(v("route('/a/<x>')", "x: int"));
+    // one of several routes is enough
+    assert!(v("route('/a/<int:x>')\n@app.route('/b/<x>')", "x"));
+}
+
+#[test]
+fn the_parameters_of_a_fastapi_view_are_input_by_their_type() {
+    let v = |params: &str| {
+        view(
+            "from fastapi import FastAPI\nfrom enum import Enum\nclass Kind(str, Enum):\n    A = 'a'\napp = FastAPI()",
+            "get('/a/{x}')",
+            params,
+            "os.system(x)",
+        )
+    };
+    for p in [
+        "x",
+        "x: str",
+        "x: str = 'a'",
+        "x: str | None = None",
+        "x: Annotated[str, Query()]",
+        "x: str = Form()",
+        "x: Item",
+    ] {
+        assert!(v(p), "{p}");
+    }
+    for p in [
+        "x: int",
+        "x: Optional[int] = None",
+        "x: uuid.UUID",
+        "x: Kind",
+        "x: str = Depends(user)",
+        "x: Annotated[str, Depends(user)]",
+        "x: str = Query(pattern='^[a-z]+$')",
+        "x: BackgroundTasks",
+    ] {
+        assert!(!v(p), "{p}");
+    }
+    // the same code without FastAPI says nothing about who calls it
+    assert!(!view("import other", "get('/a')", "x: str", "os.system(x)"));
+}
+
+#[test]
+fn a_value_that_an_if_has_checked_is_harmless() {
+    let safe = |body: &str| !view("from flask import abort", "route('/<x>')", "x", body);
+    for body in [
+        "if x in ('date', 'uptime'):\n    os.system(x)",
+        "if x not in COMMANDS:\n    abort(404)\nos.system(x)",
+        "if x not in COMMANDS:\n    return\nos.system(x)",
+        "if x is None or x not in COMMANDS:\n    raise ValueError\nos.system(x)",
+        "if re.fullmatch(r'[a-z]+', x) is None:\n    abort(400)\nos.system(x)",
+        "if re.match(r'^[a-z]+$', x) and x:\n    os.system(x)",
+        "if x.isalnum():\n    os.system(x)",
+        "if x == 'date':\n    os.system(x)",
+        "os.system(x if x in ('a', 'b') else 'a')",
+        "if x not in COMMANDS:\n    x = 'date'\nos.system(x)",
+    ] {
+        assert!(safe(body), "{body}");
+    }
+    for body in [
+        // checked, but not where it counts
+        "if x in COMMANDS:\n    print(x)\nos.system(x)",
+        "if x not in COMMANDS:\n    os.system(x)",
+        "if x not in COMMANDS:\n    print('no')\nos.system(x)",
+        "if x in COMMANDS or x:\n    os.system(x)",
+        // not a check of what the value may be
+        "if ';' not in x:\n    os.system(x)",
+        "if x in flask.request.args:\n    os.system(x)",
+        "if x != 'rm':\n    os.system(x)",
+        "if re.match(r'[a-z]+', x):\n    os.system(x)",
+        "if re.fullmatch(r'ls.*', x):\n    os.system(x)",
+        "if x in (y, 'a'):\n    os.system(x)",
+    ] {
+        assert!(!safe(body), "{body}");
+    }
+}

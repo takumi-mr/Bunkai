@@ -97,7 +97,7 @@ fn the_python_suite_is_scored_without_a_compiler() {
         ..EvalOptions::default()
     };
     let r = evaluate(&root, &opts).unwrap();
-    assert_eq!(r.cases, 49);
+    assert_eq!(r.cases, 51);
     assert!(r.skipped.is_empty(), "{:?}", r.skipped);
     let names = |v: &[Miss]| {
         let mut v: Vec<String> = v
@@ -118,17 +118,14 @@ const MISSED: &[&str] = &[
     "CWE295_Certificate_Validation__context_02 bad_context",
     "CWE338_Weak_PRNG__helper_02 bad_random_text",
     "CWE78_OS_Command_Injection__attribute_05 BadJob",
-    "CWE78_OS_Command_Injection__route_param_03 bad_lookup",
     "CWE78_OS_Command_Injection__wrong_sanitizer_04 bad_html_escaped",
     "CWE79_XSS__returned_html_02 bad_echo",
-    "CWE89_SQL_Injection__blind_login_10 bad_find",
     "CWE918_SSRF__session_02 bad_session",
 ];
 const FALSE_ALARMS: &[&str] = &[
     "CWE22_Path_Traversal__open_checked_02 good_resolved",
     "CWE601_Open_Redirect__next_01 good_local_only",
     "CWE611_XXE__lxml_01 good_no_entities",
-    "CWE78_OS_Command_Injection__allowlist_06 good_member",
     "CWE918_SSRF__session_02 good_allowed_host",
 ];
 

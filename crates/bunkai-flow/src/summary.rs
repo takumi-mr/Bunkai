@@ -444,6 +444,9 @@ impl Analysis for Deps<'_> {
                 if let Some(o) = self.policy.param_origin(&self.unit.symbol(*p).name) {
                     l.insert(Label::Origin(o.as_str().into()));
                 }
+                for (_, o) in self.function().inputs.iter().filter(|(v, _)| v == p) {
+                    l.insert(Label::Origin(o.as_str().into()));
+                }
                 (*p, l)
             })
             .collect()

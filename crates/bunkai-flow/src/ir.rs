@@ -316,6 +316,9 @@ pub struct Function {
     /// The scope of the function body.
     pub scope: ScopeId,
     pub params: Vec<VarId>,
+    /// The parameters that a framework fills from outside, with the origin of
+    /// the value (`url:name`). The catalog says which origins are sources.
+    pub inputs: Vec<(VarId, String)>,
     pub blocks: Vec<Block>,
     pub span: Option<Span>,
     /// The symbol that names this function in the enclosing scope, if it has
@@ -352,6 +355,7 @@ impl Function {
             }],
             span: None,
             symbol: None,
+            inputs: Vec::new(),
             bases: Vec::new(),
         }
     }

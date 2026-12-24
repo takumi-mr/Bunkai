@@ -2,9 +2,11 @@
 //! Python sources with tree-sitter (ADR-0030) and lowers them to the analysis
 //! IR of `bunkai-flow`.
 
+mod checks;
 mod lower;
 mod manifest;
 mod resolve;
+mod routes;
 mod syntax;
 
 pub use manifest::{is_manifest, read_manifest};
