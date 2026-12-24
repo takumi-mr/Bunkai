@@ -475,6 +475,8 @@ struct Search<'a> {
     typed: Typed,
     result: Ty,
     counters: HashSet<String>,
+    /// the variables that point into the stack frame
+    on_frame: HashSet<String>,
     stmts: Vec<Stmt>,
     /// variable -> the statements it is in
     uses: HashMap<String, Vec<usize>>,
@@ -545,6 +547,11 @@ impl Search<'_> {
             let Some(t) = t.and_then(|t| canonical(&t, &model)) else {
                 return;
             };
+            // the pieces of the frame are found later, from what is added to its address: that
+            // is to stay in bytes
+            if self.on_frame.contains(v) && pointee_size(&t, &model).is_some_and(|n| n > 1) {
+                return;
+            }
             match found.iter_mut().find(|f| f.0 == t) {
                 Some(f) => {
                     f.1 += 1;
@@ -707,6 +714,10 @@ impl Search<'_> {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
+        let wide = |t: &Ty| pointee_size(t, &self.pass.env.model).is_some_and(|n| n > 1);
+        if group.iter().any(|v| self.on_frame.contains(v)) {
+            asked.retain(|a| !wide(&a.0));
+        }
         for (t, _) in asked.into_iter().take(CANDIDATES) {
             let before: Vec<Ty> = group.iter().map(|v| self.type_of(v).clone()).collect();
             let costs: Vec<usize> = stmts.iter().map(|&i| self.cost[i]).collect();
@@ -815,11 +826,14 @@ fn search<'a>(f: &'a Function, env: &'a Env<'a>, chosen: &dyn Fn(&str) -> bool) 
         s.walk(&mut |x| stmts.extend(shallow(x)));
     }
     let counters = counters(&stmts);
+    let frame = crate::stack::addresses(f);
     let mut plain = HashMap::new();
     let mut order = vec![];
     for (v, t) in f.params.iter().chain(&f.locals) {
         if chosen(v)
             && !counters.contains(v)
+            // one place in the frame, which is shown in place of the variable
+            && frame.get(v) != Some(&true)
             && (address(t) || *t == Ty::Ptr)
             && plain.insert(v.clone(), t.clone()).is_none()
         {
@@ -860,6 +874,7 @@ fn search<'a>(f: &'a Function, env: &'a Env<'a>, chosen: &dyn Fn(&str) -> bool) 
         result: f.ret.clone(),
         cost: vec![],
         counters,
+        on_frame: frame.into_keys().collect(),
         stmts,
         uses,
     };

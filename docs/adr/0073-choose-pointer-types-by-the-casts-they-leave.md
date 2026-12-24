@@ -25,7 +25,9 @@ The types of parameters and results are decided from the function's own code, wh
 program is looked at, so that callers see the same signature.
 
 A variable that counts up from a constant is never a pointer: C does not define arithmetic on a
-null pointer, and compilers use that.
+null pointer, and compilers use that. A variable that points into the stack frame is at most a
+pointer to bytes, since the pieces of the frame are found when printing (`stack.rs`), from the
+bytes added to its address.
 
 Rejected:
 
@@ -38,7 +40,7 @@ Rejected:
 
 ## Consequences
 
-- 17% fewer casts in bash and tar, 9% in the libc of AArch64 and RISC-V. Accesses read as
+- 8 to 10% fewer casts in bash, find and tar, 4 to 7% in the libc of AArch64 and RISC-V. Accesses read as
   `v[i]`, and strings and arrays have their type in the signature.
 - The type is the most convenient one, not a proven one: a variable that holds two kinds of
   pointers gets the type of the majority.
