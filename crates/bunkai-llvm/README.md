@@ -34,6 +34,8 @@ LLVM の最適化で一時的な読み書きを減らして、計算式や分岐
   - Go の ABI は対象外です。
 - **スタックの高さ**（x86-64）：関数の入口からの `rsp` の高さを静的に追い、スタックの読み書きを 1 つの `%frame` に対応づけます。大きさが実行時に決まる確保（`sub rsp, rdx`。`-fstack-clash-protection` のプローブのループを含む）の後と、高さの違う経路が合流した後は、高さが分からないものとして `rsp` の値を `%rsp` に持ちます。そうした関数では、高さが分かる場所でも `%rsp` を更新します。この領域は `%frame` の下にあるので、`--standalone` の C を再コンパイルしたコードでは正しく動きません。
 - **x87 の制御語**：`fnstcw` / `fldcw` で読み書きする制御語を `%fpcw`（初期値 `0x37f`）に持ち、`fistp` はその丸めの指定（最近接・切り下げ・切り上げ・切り捨て）で整数に変換します。`long double` から整数への変換で GCC が制御語を書き換える形は、LLVM が定数に畳んで `truncl` 1 つになります。
+- **SSE / AVX のパックした演算**（x86-64 の 128 ビット。[ADR-0071](../../docs/adr/0071-lift-packed-x86-operations-to-pure-calls.md)、[packed.rs](src/lift/packed.rs)）：xmm は `i128` です。2 要素までの演算・4 要素までの並べ替え・ビット演算は要素ごとの IR に展開し、それより要素の多いものは、Intel の組み込み関数の名前を持つ副作用のない関数の呼び出し（`@_mm_add_epi8`）にします。命令を足すときは `packed.rs` の表に加え、デコンパイラの `vector.rs` に定義を書きます。ymm / zmm は扱いません。
+- **アトミック操作**：`lock` 付きの命令と、メモリへの `xchg` は、`atomicrmw` / `cmpxchg` にします。
 - **部分的な未対応命令の扱い**：変換できない命令は `@__bunkai_unlifted(アドレス)` の呼び出しとして残し、関数全体を失敗させません。
 - **スタック渡しの引数**：Microsoft x64（シャドウ領域の上）と System V（戻りアドレスの直上）では、関数が入口の `rsp` より上で参照するスロットを引数（`%arg_a5` / `%arg_a7` …）にします。インポートとポインタ経由の呼び出しでは、呼び出し元が読み返さない連続した書き込みと、呼び出しの直後に `add rsp, N` で解放する `push` を引数とみなします（プロローグで退避したレジスタの `push` は数えません）。
 - **浮動小数点の引数と戻り値**（x86-64 の System V と Microsoft x64・AArch64・RISC-V。[ADR-0049](../../docs/adr/0049-give-x86-64-functions-floating-point-parameters-and-results.md)、[ADR-0050](../../docs/adr/0050-give-aarch64-and-riscv-functions-floating-point-parameters-and-results.md)、[ADR-0051](../../docs/adr/0051-keep-microsoft-x64-floating-point-arguments-in-their-positions.md)）

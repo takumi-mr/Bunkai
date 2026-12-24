@@ -139,3 +139,101 @@ F long kept_for_pointer(long a, long (*fp)(long, long)) { long k = seven(); retu
 F long sys_pid(void) { return SYSCALL1(NR_GETPID, 0) > 0; }
 F long sys_close(long fd) { return SYSCALL1(NR_CLOSE, fd | 0x40000000); }
 F long kept_over_syscall(long a, long b) { long p = sys_pid(); return a * 3 + b + p; }
+
+// Read-modify-write of memory shared with other threads, and what a chain of borrows leaves
+F long atomics(int *p, long *q, int a, long b) {
+    long r = __atomic_fetch_add(p, a, __ATOMIC_SEQ_CST);
+    r = r * 3 + __atomic_fetch_or(q, b, __ATOMIC_SEQ_CST);
+    r = r * 3 + __atomic_exchange_n(p, a ^ 5, __ATOMIC_SEQ_CST);
+    int e = a & 1 ? a ^ 5 : a;
+    r = r * 3 + __atomic_compare_exchange_n(p, &e, a + 9, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    __atomic_sub_fetch(q, 7, __ATOMIC_SEQ_CST);
+    return r + e;
+}
+F long wide_compare(long ah, unsigned long al, long bh, unsigned long bl) {
+    __int128 a = (__int128)ah << 64 | al, b = (__int128)bh << 64 | bl;
+    return (a < b) + 2 * ((unsigned __int128)a < (unsigned __int128)b) + 4 * (a != 0);
+}
+F long checked(int a, int b, long c, unsigned long d) {
+    int m, s; long n; unsigned long u;
+    long r = __builtin_mul_overflow(a, b, &m);
+    r |= (long)__builtin_sub_overflow(a, b, &s) << 1;
+    r |= (long)__builtin_mul_overflow(c, (long)a, &n) << 2;
+    r |= (long)__builtin_mul_overflow(d, (unsigned long)b, &u) << 3;
+    return r ? r : m + s + n + (long)u;
+}
+
+#ifdef __x86_64__
+#include <immintrin.h>
+#define V(k) _mm_loadu_si128(a + (k))
+#define VS(k) _mm_loadu_ps((const float *)(a + (k)))
+#define VD(k) _mm_loadu_pd((const double *)(a + (k)))
+#define R(e) _mm_storeu_si128(r++, (e))
+#define RS(e) _mm_storeu_ps((float *)r++, (e))
+#define RD(e) _mm_storeu_pd((double *)r++, (e))
+F void vec_add(__m128i *r, const __m128i *a) {
+    R(_mm_add_epi8(V(0), V(1))); R(_mm_add_epi16(V(0), V(1))); R(_mm_add_epi32(V(0), V(1))); R(_mm_add_epi64(V(0), V(1)));
+    R(_mm_sub_epi8(V(0), V(1))); R(_mm_sub_epi16(V(0), V(1))); R(_mm_sub_epi32(V(0), V(1))); R(_mm_sub_epi64(V(0), V(1)));
+    R(_mm_adds_epi8(V(0), V(1))); R(_mm_adds_epi16(V(0), V(1))); R(_mm_adds_epu8(V(0), V(1))); R(_mm_adds_epu16(V(0), V(1)));
+    R(_mm_subs_epi8(V(0), V(1))); R(_mm_subs_epi16(V(0), V(1))); R(_mm_subs_epu8(V(0), V(1))); R(_mm_subs_epu16(V(0), V(1)));
+}
+F void vec_mul(__m128i *r, const __m128i *a) {
+    R(_mm_mullo_epi16(V(0), V(1))); R(_mm_mulhi_epi16(V(0), V(1))); R(_mm_mulhi_epu16(V(0), V(1))); R(_mm_madd_epi16(V(0), V(1)));
+    R(_mm_mul_epu32(V(0), V(1))); R(_mm_sad_epu8(V(0), V(1))); R(_mm_avg_epu8(V(0), V(1))); R(_mm_avg_epu16(V(0), V(1)));
+    R(_mm_min_epu8(V(0), V(1))); R(_mm_max_epu8(V(0), V(1))); R(_mm_min_epi16(V(0), V(1))); R(_mm_max_epi16(V(0), V(1)));
+}
+F void vec_cmp(__m128i *r, const __m128i *a) {
+    R(_mm_cmpeq_epi8(V(0), V(1))); R(_mm_cmpeq_epi16(V(0), V(1))); R(_mm_cmpeq_epi32(V(0), V(1)));
+    R(_mm_cmpgt_epi8(V(0), V(1))); R(_mm_cmpgt_epi16(V(0), V(1))); R(_mm_cmpgt_epi32(V(0), V(1)));
+    R(_mm_andnot_si128(V(0), V(1))); R(_mm_cvtsi32_si128(_mm_movemask_epi8(V(0))));
+    R(_mm_cvtsi32_si128(_mm_movemask_pd(VD(0)) + 8 * _mm_movemask_ps(VS(1))));
+}
+F void vec_pack(__m128i *r, const __m128i *a) {
+    R(_mm_packs_epi16(V(0), V(1))); R(_mm_packus_epi16(V(0), V(1))); R(_mm_packs_epi32(V(0), V(1)));
+    R(_mm_unpacklo_epi8(V(0), V(1))); R(_mm_unpackhi_epi8(V(0), V(1))); R(_mm_unpacklo_epi16(V(0), V(1))); R(_mm_unpackhi_epi16(V(0), V(1)));
+    R(_mm_unpacklo_epi32(V(0), V(1))); R(_mm_unpackhi_epi32(V(0), V(1))); R(_mm_unpacklo_epi64(V(0), V(1))); R(_mm_unpackhi_epi64(V(0), V(1)));
+    R(_mm_shuffle_epi32(V(0), 0x2d)); R(_mm_shufflelo_epi16(V(0), 0x2d)); R(_mm_shufflehi_epi16(V(0), 0x2d));
+    RS(_mm_shuffle_ps(VS(0), VS(1), 0x2d)); RD(_mm_shuffle_pd(VD(0), VD(1), 1)); R(_mm_insert_epi16(V(0), 77, 5)); R(_mm_cvtsi32_si128(_mm_extract_epi16(V(0), 3)));
+}
+F void vec_shift(__m128i *r, const __m128i *a, int n) {
+    __m128i c = _mm_cvtsi32_si128(n);
+    R(_mm_slli_epi16(V(0), 3)); R(_mm_slli_epi32(V(0), 7)); R(_mm_slli_epi64(V(0), 11)); R(_mm_srli_epi16(V(0), 3)); R(_mm_srli_epi32(V(0), 7)); R(_mm_srli_epi64(V(0), 11));
+    R(_mm_srai_epi16(V(0), 3)); R(_mm_srai_epi32(V(0), 7)); R(_mm_slli_si128(V(0), 5)); R(_mm_srli_si128(V(0), 5));
+    R(_mm_sll_epi16(V(0), c)); R(_mm_sll_epi32(V(0), c)); R(_mm_sll_epi64(V(0), c)); R(_mm_srl_epi16(V(0), c)); R(_mm_srl_epi32(V(0), c)); R(_mm_srl_epi64(V(0), c));
+    R(_mm_sra_epi16(V(0), c)); R(_mm_sra_epi32(V(0), c));
+}
+F void vec_float(__m128i *r, const __m128i *a) {
+    RS(_mm_add_ps(VS(2), VS(3))); RS(_mm_sub_ps(VS(2), VS(3))); RS(_mm_mul_ps(VS(2), VS(3))); RS(_mm_min_ps(VS(2), VS(3))); RS(_mm_max_ps(VS(2), VS(3)));
+    RD(_mm_add_pd(VD(4), VD(5))); RD(_mm_sub_pd(VD(4), VD(5))); RD(_mm_mul_pd(VD(4), VD(5))); RD(_mm_min_pd(VD(4), VD(5))); RD(_mm_max_pd(VD(4), VD(5)));
+    RS(_mm_cmplt_ps(VS(2), VS(3))); RS(_mm_cmpneq_ps(VS(2), VS(3))); RS(_mm_cmpnle_ps(VS(2), VS(3))); RD(_mm_cmple_pd(VD(4), VD(5))); RD(_mm_cmpord_pd(VD(4), VD(5)));
+    RD(_mm_cmpnlt_sd(VD(4), VD(5))); RS(_mm_cmpeq_ss(VS(2), VS(3))); RD(_mm_unpacklo_pd(VD(4), VD(5))); RD(_mm_unpackhi_pd(VD(4), VD(5))); RD(_mm_andnot_pd(VD(4), VD(5)));
+}
+F void vec_convert(__m128i *r, const __m128i *a) {
+    RS(_mm_cvtepi32_ps(V(0))); RD(_mm_cvtepi32_pd(V(0))); R(_mm_cvttps_epi32(VS(2))); R(_mm_cvtps_epi32(VS(2))); R(_mm_cvttpd_epi32(VD(4))); R(_mm_cvtpd_epi32(VD(4)));
+    RD(_mm_cvtps_pd(VS(2))); RS(_mm_cvtpd_ps(VD(4)));
+}
+__attribute__((target("sse4.2"))) F long vec_sse4(__m128i *r, const __m128i *a) {
+    R(_mm_shuffle_epi8(V(0), V(1))); R(_mm_abs_epi8(V(0))); R(_mm_abs_epi16(V(0))); R(_mm_alignr_epi8(V(0), V(1), 5)); R(_mm_hadd_epi16(V(0), V(1))); R(_mm_maddubs_epi16(V(0), V(1)));
+    R(_mm_mullo_epi32(V(0), V(1))); R(_mm_packus_epi32(V(0), V(1))); R(_mm_min_epu32(V(0), V(1))); R(_mm_max_epi8(V(0), V(1))); R(_mm_blendv_epi8(V(0), V(1), V(2))); R(_mm_blend_epi16(V(0), V(1), 0x5a));
+    R(_mm_cvtepu8_epi16(V(0))); R(_mm_cvtepi16_epi32(V(0))); R(_mm_cvtepu8_epi64(V(0))); R(_mm_insert_epi8(V(0), 9, 3)); R(_mm_insert_epi64(V(0), 9, 1)); R(_mm_cmpgt_epi64(V(0), V(1)));
+    RD(_mm_round_pd(VD(4), 9)); RS(_mm_round_ps(VS(2), 10)); RD(_mm_round_sd(VD(4), VD(5), 11));
+    return _mm_testz_si128(V(0), V(1)) + _mm_extract_epi32(V(0), 2) + _mm_crc32_u32(1, _mm_extract_epi8(V(0), 7)) + _mm_crc32_u64(3, _mm_extract_epi64(V(1), 1));
+}
+__attribute__((target("avx,fma,bmi,bmi2"))) F long vec_vex(__m128i *r, const __m128i *a, unsigned long x, unsigned long y) {
+    RD(_mm_fmadd_pd(VD(4), VD(5), VD(6))); RD(_mm_fnmadd_sd(VD(4), VD(5), VD(6))); RS(_mm_fmsub_ss(VS(2), VS(3), VS(2))); R(_mm_add_epi32(V(0), V(1))); RD(_mm_blendv_pd(VD(4), VD(5), VD(6)));
+    unsigned long long h; unsigned long l = _mulx_u64(x, y, &h);
+    return l + h + _bzhi_u64(x, y) + _blsr_u64(x) * 3 + _blsi_u64(y) + (~x & y) + (x << (y & 63)) + (long)((long)x >> (y & 63));
+}
+#endif
+#if defined(__x86_64__)
+// x87: comparisons through the status word, remainders and constants
+F long x87_ops(long a, long b) {
+    long double x = (long double)a / 3, y = (long double)(b | 1) / 7, rem, lg, root;
+    unsigned short sw;
+    __asm__("fprem" : "=t"(rem) : "0"((long double)(a & 0xffffff)), "u"((long double)((b & 0xff) | 1)) : "cc");
+    __asm__("fyl2x" : "=t"(lg) : "0"((long double)4), "u"((long double)(b & 15)) : "st(1)");
+    __asm__("fabs; fsqrt" : "=t"(root) : "0"((long double)((a & 0xff) * (a & 0xff))));
+    __asm__("fucompp; fnstsw %0" : "=a"(sw) : "t"(x), "u"(y) : "st", "st(1)", "cc");
+    return (long)rem + (long)lg * 7 + (long)root * 3 + (sw & 0x4500) + (x > y);
+}
+#endif

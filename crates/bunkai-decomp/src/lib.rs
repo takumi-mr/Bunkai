@@ -30,6 +30,7 @@ pub mod structurize;
 pub mod syscall;
 pub mod tail;
 pub mod unit;
+pub mod vector;
 
 pub use datamodel::{DataModel, Layouts, TypeStyle, with_style};
 pub use structure::{ArityEnv, Options, arity, arity_in, decompile_func};

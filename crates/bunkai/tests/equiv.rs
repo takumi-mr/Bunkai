@@ -8,6 +8,7 @@
 //! `--standalone` and built with clang, and `equiv/driver.c` runs both on the
 //! same random inputs.
 
+use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -201,6 +202,22 @@ const CASES: &[(&str, &str)] = &[
 /// Floating-point results go through memory to check fractions and signed zero.
 const REQUIRED_CASES: &[(&str, &str)] = &[
     (
+        "atomics",
+        r#"int p1 = (int)rnd(), p2 = p1, a = (int)rnd(); long q1 = rnd(), q2 = q1, b = rnd();
+           CHECK(name, atomics(&p1, &q1, a, b), D(atomics)(&p2, &q2, (long)a, b));
+           CHECK(name, p1, p2); CHECK(name, q1, q2);"#,
+    ),
+    (
+        "wide_compare",
+        r#"long ah = rnd(), al = rnd(), bh = it & 1 ? ah : rnd(), bl = it & 2 ? al : rnd();
+           CHECK(name, wide_compare(ah, al, bh, bl), D(wide_compare)(ah, al, bh, bl));"#,
+    ),
+    (
+        "checked",
+        r#"long a = rnd() >> (it & 63), b = rnd() >> (it * 7 & 63), c = rnd() >> (it * 3 & 63), d = rnd() >> (it * 5 & 63);
+           CHECK(name, checked(a, b, c, d), D(checked)((long)(int)a, (long)(int)b, c, d));"#,
+    ),
+    (
         "float32_ops",
         r#"float in[3] = { fp_input(it), fp_input(it + 1), fp_input(it + 2) };
            float lhs = 0, rhs = 0;
@@ -237,6 +254,35 @@ const REQUIRED_CASES: &[(&str, &str)] = &[
        CHECK(name, lhs[0], rhs[0]); CHECK(name, lhs[1], rhs[1]);"#,
     ),
 ];
+
+/// Functions of x86-64 only. The input holds two vectors of integers, then two of `float` and
+/// three of `double`; the output is compared as bytes.
+const X86_CASES: &[(&str, &str)] = &[
+    ("vec_add", VEC),
+    ("vec_mul", VEC),
+    ("vec_cmp", VEC),
+    ("vec_pack", VEC),
+    ("vec_float", VEC),
+    ("vec_convert", VEC),
+    (
+        "vec_shift",
+        r#"VEC_INPUT; vec_shift(v1, in, it % 70); D(vec_shift)(v2, in, (long)(it % 70)); CHECK(name, memcmp(v1, v2, sizeof v1), 0);"#,
+    ),
+    (
+        "vec_sse4",
+        r#"if (__builtin_cpu_supports("sse4.2")) { VEC_INPUT; CHECK(name, vec_sse4(v1, in), D(vec_sse4)(v2, in)); CHECK(name, memcmp(v1, v2, sizeof v1), 0); }"#,
+    ),
+    (
+        "vec_vex",
+        r#"if (__builtin_cpu_supports("fma") && __builtin_cpu_supports("bmi2")) { VEC_INPUT; /* the sign of a NaN is not kept */ ((double *)in)[8] = 1.5; long a = rnd(), b = rnd(); CHECK(name, vec_vex(v1, in, a, b), D(vec_vex)(v2, in, a, b)); CHECK(name, memcmp(v1, v2, sizeof v1), 0); }"#,
+    ),
+    (
+        "x87_ops",
+        r#"long a = rnd() >> 8, b = rnd() >> 8; CHECK(name, x87_ops(a, b), D(x87_ops)(a, b));"#,
+    ),
+];
+
+const VEC: &str = r#"VEC_INPUT; VEC_CALL"#;
 
 /// Functions with `double` / `float` parameters and results. The recompiled function takes the
 /// integer parameters first.
@@ -371,6 +417,8 @@ fn recompiled_functions_behave_like_the_originals() {
         run(Command::new(cc)
             .args(*flags)
             .args(["-fno-inline", "-ffp-contract=off", "-fno-pie", "-no-pie"])
+            // the canary is read from thread-local data of the original
+            .arg("-fno-stack-protector")
             // CET landing pads are x86 only
             .args(native.then_some("-fcf-protection=full"))
             // the linker puts the constants of small data (`.srodata`) in the writable `.sdata`,
@@ -383,7 +431,15 @@ fn recompiled_functions_behave_like_the_originals() {
         let mut objects = vec![];
         let mut skipped = vec![];
         let floats = FLOAT_CASES;
-        for (name, body) in CASES.iter().chain(REQUIRED_CASES).chain(floats) {
+        let x86 = if native { X86_CASES } else { &[] };
+        let cases: Vec<&(&str, &str)> = CASES
+            .iter()
+            .chain(REQUIRED_CASES)
+            .chain(floats)
+            .chain(x86)
+            .collect();
+        // decompile and rebuild one function; false: something in it is not lifted
+        let rebuild = |name: &str| -> bool {
             let c = run(Command::new(env!("CARGO_BIN_EXE_bunkai"))
                 .args(["decompile", "orig", name, "--standalone"])
                 .current_dir(&dir));
@@ -393,11 +449,11 @@ fn recompiled_functions_behave_like_the_originals() {
                     !REQUIRED_CASES
                         .iter()
                         .chain(floats)
-                        .any(|(case, _)| case == name),
+                        .chain(x86)
+                        .any(|(case, _)| *case == name),
                     "{cpu} {flags:?}: {name} must be fully lifted\n{c}"
                 );
-                skipped.push(*name);
-                continue;
+                return false;
             }
             std::fs::write(dir.join(format!("{name}.d.c")), c).unwrap();
             run(Command::new("clang")
@@ -412,9 +468,18 @@ fn recompiled_functions_behave_like_the_originals() {
                 ])
                 .args([&format!("{name}.d.c"), "-o", &format!("{name}.o")])
                 .current_dir(&dir));
+            true
+        };
+        let lifted: Vec<bool> = cases.par_iter().map(|case| rebuild(case.0)).collect();
+        for ((name, body), lifted) in cases.into_iter().zip(lifted) {
+            if !lifted {
+                skipped.push(*name);
+                continue;
+            }
             objects.push(format!("{name}.o"));
             tests.push_str(&format!(
-                "extern long d_{name}();\n{{ const char *name = \"{name}\"; TEST(\"{name}\", {body}); }}\n"
+                "extern long d_{name}();\n{{ const char *name = \"{name}\"; TEST(\"{name}\", {}); }}\n",
+                body.replace("VEC_CALL", &format!("{name}(v1, in); D({name})(v2, in); CHECK(name, memcmp(v1, v2, sizeof v1), 0);"))
             ));
         }
         assert!(

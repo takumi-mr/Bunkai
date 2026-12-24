@@ -1527,6 +1527,42 @@ fn lifts_x87_packed_rounding_and_string_comparisons() {
     }
 }
 
+/// What works on many lanes is a pure call with the name of the intrinsic; two lanes are written
+/// out, and a register combined with itself is no input.
+#[test]
+fn packed_operations_are_pure_calls() {
+    for (code, expected) in [
+        // paddb xmm0, xmm1; movdqu [rdi], xmm0
+        (
+            &[0x66, 0x0f, 0xfc, 0xc1, 0xf3, 0x0f, 0x7f, 0x07, 0xc3][..],
+            "call i128 @_mm_add_epi8(i128",
+        ),
+        // packuswb xmm0, xmm0; movdqu [rdi], xmm0
+        (
+            &[0x66, 0x0f, 0x67, 0xc0, 0xf3, 0x0f, 0x7f, 0x07, 0xc3],
+            "call i128 @_mm_packus_epi16(i128",
+        ),
+        // mulpd xmm0, xmm1; movdqu [rdi], xmm0
+        (
+            &[0x66, 0x0f, 0x59, 0xc1, 0xf3, 0x0f, 0x7f, 0x07, 0xc3],
+            "fmul double",
+        ),
+        // lock xadd [rdi], eax
+        (&[0xf0, 0x0f, 0xc1, 0x07, 0xc3], "atomicrmw add ptr"),
+        // lock cmpxchg [rdi], esi
+        (&[0xf0, 0x0f, 0xb1, 0x37, 0xc3], "cmpxchg ptr"),
+    ] {
+        let p = raw(code);
+        let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+        assert_eq!(l.unlifted, 0, "{:?}", l.unlifted_mnemonics);
+        assert!(l.ir.contains(expected), "{}", l.ir);
+        if llvm() {
+            let o = bunkai_llvm::optimize(&l.ir).unwrap();
+            assert!(o.contains(expected), "{o}");
+        }
+    }
+}
+
 #[test]
 fn x86_constant_results_after_optimization() {
     for (code, expected) in [
