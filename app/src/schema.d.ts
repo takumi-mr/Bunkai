@@ -1450,7 +1450,7 @@ export interface components {
             /** @description the file inside the archive at `path` that this entry is (a native library of an APK) */
             member?: string | null;
             path: string;
-            /** @description `binary`, `library` or `debug` */
+            /** @description `binary`, `library`, `debug`, or `source`: a tree of scripts that is read where it is */
             role: string;
         };
         WorkspaceState: {

@@ -296,7 +296,8 @@ enum Cmd {
 enum ProjectCmd {
     /// Create an empty project directory
     New { dir: PathBuf },
-    /// Add a file; --raw / --base / --big-endian are remembered for it
+    /// Add a file; --raw / --base / --big-endian are remembered for it. A Python script or a
+    /// directory is added as a source tree, which stays where it is
     Add {
         dir: PathBuf,
         file: PathBuf,
@@ -328,6 +329,11 @@ fn project(cmd: ProjectCmd, raw: RawOptions) -> Result<()> {
             let role = match (&debug_for, library) {
                 (Some(_), _) => Role::Debug,
                 (None, true) => Role::Library,
+                (None, false)
+                    if raw.is_detected() && bunkai_service::vuln_route::is_source_target(&file) =>
+                {
+                    Role::Source
+                }
                 (None, false) => Role::Binary,
             };
             // without --raw the format is detected, so nothing needs remembering
@@ -347,6 +353,11 @@ fn project(cmd: ProjectCmd, raw: RawOptions) -> Result<()> {
                 println!("{}  [{role}]  {}", e.id, e.path);
                 if let Some(of) = &e.of {
                     println!("    describes {of}");
+                } else if e.role == Role::Source {
+                    println!(
+                        "    scanned where it is: bunkai vuln {}",
+                        p.file_path(e).display()
+                    );
                 } else if let Some(c) = p.cached(e) {
                     println!(
                         "    {} {}: {} functions, {} imports, {} exports",
@@ -363,7 +374,10 @@ fn project(cmd: ProjectCmd, raw: RawOptions) -> Result<()> {
         ProjectCmd::Analyze { dir } => {
             let p = Project::open(&dir)?;
             let mut failed = 0;
-            for e in p.files().iter().filter(|e| e.role != Role::Debug) {
+            // sources have no analysis to keep
+            let programs =
+                |e: &&bunkai_service::project::Entry| !matches!(e.role, Role::Debug | Role::Source);
+            for e in p.files().iter().filter(programs) {
                 match p.analyze(&e.id) {
                     Ok(c) => println!("{}: {} functions", e.id, c.functions),
                     Err(err) => {

@@ -4077,7 +4077,7 @@
           },
           "role": {
             "type": "string",
-            "description": "`binary`, `library` or `debug`"
+            "description": "`binary`, `library`, `debug`, or `source`: a tree of scripts that is read where it is"
           }
         }
       },

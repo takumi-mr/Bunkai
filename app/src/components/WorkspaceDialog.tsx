@@ -75,7 +75,7 @@ export function WorkspaceDialog() {
   const pickSources = async () => {
     const { open } = await import("@tauri-apps/plugin-dialog");
     const path = await open({ directory: true, multiple: false, title: t("open.folder") });
-    if (typeof path === "string") await openTarget({ path, folder: true });
+    if (typeof path === "string") await openTarget({ path, alone: true });
   };
 
   return (

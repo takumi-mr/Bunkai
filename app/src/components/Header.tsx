@@ -106,7 +106,7 @@ export function Header() {
           {!workspace.current && <option value="">—</option>}
           {workspace.files.map(f => (
             <option key={f.id} value={f.id} disabled={f.role === "debug"}>
-              {t(`header.role.${f.role as "binary" | "library" | "debug"}`)} {f.id}
+              {t(`header.role.${f.role as "binary" | "library" | "debug" | "source"}`)} {f.id}
             </option>
           ))}
         </select>
