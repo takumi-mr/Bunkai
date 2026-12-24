@@ -14,6 +14,7 @@ pub mod catalog;
 pub mod cfg;
 mod coalesce;
 pub mod datamodel;
+mod frame;
 pub mod ir;
 pub mod legalize;
 pub mod loops;

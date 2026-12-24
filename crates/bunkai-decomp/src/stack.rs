@@ -178,8 +178,15 @@ fn through_bytes(s: &mut Stmt, bytes: &HashMap<String, bool>) {
     }
 }
 
+/// The variables that always hold one address in `array`, with its offset.
+pub(crate) fn fixed_addresses(f: &Function, array: &str) -> HashMap<String, i128> {
+    let mut uses = Uses::default();
+    uses.find_bases(f, array);
+    uses.bases
+}
+
 /// The length of `uint8_t [n]`.
-fn byte_array(t: &Ty) -> Option<u64> {
+pub(crate) fn byte_array(t: &Ty) -> Option<u64> {
     let Ty::Other(s) = t else { return None };
     s.strip_prefix("uint8_t [")?.strip_suffix(']')?.parse().ok()
 }
