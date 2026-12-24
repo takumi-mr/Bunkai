@@ -54,6 +54,31 @@ sanitizer ipaddress.ip_address
 sanitizer ast.literal_eval
 # a variable after an `if` that allows only harmless values (crates/bunkai-py/src/checks.rs)
 sanitizer <checked>
+# the address of a view of the program
+sanitizer flask.url_for
+sanitizer quart.url_for
+sanitizer django.urls.reverse
+sanitizer .url_for
+# the parts of a query of SQLAlchemy or Django: the values are bound, and `text(..)` is a sink
+# of its own
+sanitizer sqlalchemy.select
+sanitizer sqlalchemy.insert
+sanitizer sqlalchemy.update
+sanitizer sqlalchemy.delete
+sanitizer sqlalchemy.func.*
+sanitizer .where
+sanitizer .filter
+sanitizer .filter_by
+sanitizer .exclude
+sanitizer .values
+sanitizer .having
+sanitizer .order_by
+sanitizer .group_by
+sanitizer .limit
+sanitizer .offset
+sanitizer .returning
+sanitizer .on_conflict_do_update
+sanitizer .on_conflict_do_nothing
 sanitizer ldap.filter.escape_filter_chars
 sanitizer ldap3.utils.conv.escape_filter_chars
 
@@ -130,33 +155,38 @@ sink .executescript   arg=0 cwe=89 rule=sql-injection severity=high confidence=0
 sink .raw             arg=0 cwe=89 rule=sql-injection severity=high confidence=0.5
 sink sqlalchemy.text  arg=0 cwe=89 rule=sql-injection severity=high confidence=0.7
 sink pandas.read_sql* arg=0 cwe=89 rule=sql-injection severity=high confidence=0.7
-# path traversal (CWE-22)
-sink open             arg=0 cwe=22 rule=path-traversal severity=high confidence=0.7
-sink io.open          arg=0 cwe=22 rule=path-traversal severity=high confidence=0.7
-sink os.open          arg=0 cwe=22 rule=path-traversal severity=high confidence=0.7
-sink os.remove        arg=0 cwe=22 rule=path-traversal severity=high confidence=0.7
-sink os.unlink        arg=0 cwe=22 rule=path-traversal severity=high confidence=0.7
-sink os.rename        arg=* cwe=22 rule=path-traversal severity=medium confidence=0.6
-sink os.listdir       arg=0 cwe=22 rule=path-traversal severity=medium confidence=0.6
-sink shutil.copy*     arg=* cwe=22 rule=path-traversal severity=medium confidence=0.6
-sink shutil.move      arg=* cwe=22 rule=path-traversal severity=medium confidence=0.6
-sink shutil.rmtree    arg=0 cwe=22 rule=path-traversal severity=high confidence=0.7
-sink flask.send_file  arg=0 cwe=22 rule=path-traversal severity=high confidence=0.8
+# path traversal (CWE-22), and SSRF below: who runs the program chooses its arguments and
+# environment, and may name any file or address
+sink open             arg=0 cwe=22 rule=path-traversal severity=high confidence=0.7 except=os.environ*|os.getenv|sys.argv
+sink io.open          arg=0 cwe=22 rule=path-traversal severity=high confidence=0.7 except=os.environ*|os.getenv|sys.argv
+sink os.open          arg=0 cwe=22 rule=path-traversal severity=high confidence=0.7 except=os.environ*|os.getenv|sys.argv
+sink os.remove        arg=0 cwe=22 rule=path-traversal severity=high confidence=0.7 except=os.environ*|os.getenv|sys.argv
+sink os.unlink        arg=0 cwe=22 rule=path-traversal severity=high confidence=0.7 except=os.environ*|os.getenv|sys.argv
+sink os.rename        arg=* cwe=22 rule=path-traversal severity=medium confidence=0.6 except=os.environ*|os.getenv|sys.argv
+sink os.listdir       arg=0 cwe=22 rule=path-traversal severity=medium confidence=0.6 except=os.environ*|os.getenv|sys.argv
+sink shutil.copy      arg=* cwe=22 rule=path-traversal severity=medium confidence=0.6 except=os.environ*|os.getenv|sys.argv
+sink shutil.copy2     arg=* cwe=22 rule=path-traversal severity=medium confidence=0.6 except=os.environ*|os.getenv|sys.argv
+sink shutil.copyfile     arg=* cwe=22 rule=path-traversal severity=medium confidence=0.6 except=os.environ*|os.getenv|sys.argv
+sink shutil.copytree     arg=* cwe=22 rule=path-traversal severity=medium confidence=0.6 except=os.environ*|os.getenv|sys.argv
+sink shutil.move      arg=* cwe=22 rule=path-traversal severity=medium confidence=0.6 except=os.environ*|os.getenv|sys.argv
+sink shutil.rmtree    arg=0 cwe=22 rule=path-traversal severity=high confidence=0.7 except=os.environ*|os.getenv|sys.argv
+sink flask.send_file  arg=0 cwe=22 rule=path-traversal severity=high confidence=0.8 except=os.environ*|os.getenv|sys.argv unless=io.BytesIO|io.StringIO
 # flask.send_from_directory keeps the name below its directory
 # server-side request forgery (CWE-918)
-sink requests.get     arg=0|kw:url cwe=918 rule=ssrf severity=medium confidence=0.7
-sink requests.post    arg=0|kw:url cwe=918 rule=ssrf severity=medium confidence=0.7
-sink requests.put     arg=0|kw:url cwe=918 rule=ssrf severity=medium confidence=0.7
-sink requests.delete  arg=0|kw:url cwe=918 rule=ssrf severity=medium confidence=0.7
-sink requests.head    arg=0|kw:url cwe=918 rule=ssrf severity=medium confidence=0.7
-sink requests.request arg=1|kw:url cwe=918 rule=ssrf severity=medium confidence=0.7
-sink urllib.request.urlopen arg=0 cwe=918 rule=ssrf severity=medium confidence=0.7
-sink urllib.request.urlretrieve arg=0 cwe=918 rule=ssrf severity=medium confidence=0.7
-sink urllib2.urlopen  arg=0 cwe=918 rule=ssrf severity=medium confidence=0.7
-sink httpx.get        arg=0|kw:url cwe=918 rule=ssrf severity=medium confidence=0.7
+sink requests.get     arg=0|kw:url cwe=918 rule=ssrf severity=medium confidence=0.7 except=os.environ*|os.getenv|sys.argv
+sink requests.post    arg=0|kw:url cwe=918 rule=ssrf severity=medium confidence=0.7 except=os.environ*|os.getenv|sys.argv
+sink requests.put     arg=0|kw:url cwe=918 rule=ssrf severity=medium confidence=0.7 except=os.environ*|os.getenv|sys.argv
+sink requests.delete  arg=0|kw:url cwe=918 rule=ssrf severity=medium confidence=0.7 except=os.environ*|os.getenv|sys.argv
+sink requests.head    arg=0|kw:url cwe=918 rule=ssrf severity=medium confidence=0.7 except=os.environ*|os.getenv|sys.argv
+sink requests.request arg=1|kw:url cwe=918 rule=ssrf severity=medium confidence=0.7 except=os.environ*|os.getenv|sys.argv
+sink urllib.request.urlopen arg=0 cwe=918 rule=ssrf severity=medium confidence=0.7 except=os.environ*|os.getenv|sys.argv
+sink urllib.request.urlretrieve arg=0 cwe=918 rule=ssrf severity=medium confidence=0.7 except=os.environ*|os.getenv|sys.argv
+sink urllib2.urlopen  arg=0 cwe=918 rule=ssrf severity=medium confidence=0.7 except=os.environ*|os.getenv|sys.argv
+sink httpx.get        arg=0|kw:url cwe=918 rule=ssrf severity=medium confidence=0.7 except=os.environ*|os.getenv|sys.argv
 # open redirect (CWE-601), cross-site scripting (CWE-79)
-sink flask.redirect   arg=0 cwe=601 rule=open-redirect severity=medium confidence=0.7
-sink django.shortcuts.redirect arg=0 cwe=601 rule=open-redirect severity=medium confidence=0.7
+# a redirect to the address of the request stays on the site
+sink flask.redirect   arg=0 cwe=601 rule=open-redirect severity=medium confidence=0.7 except=os.environ*|os.getenv|sys.argv|flask.request.url|flask.request.base_url|flask.request.url_root|flask.request.host_url|flask.request.script_root|flask.request.full_path|flask.request.path
+sink django.shortcuts.redirect arg=0 cwe=601 rule=open-redirect severity=medium confidence=0.7 except=os.environ*|os.getenv|sys.argv|flask.request.url|flask.request.base_url|flask.request.url_root|flask.request.host_url|flask.request.script_root|flask.request.full_path|flask.request.path
 sink flask.Markup     arg=0 cwe=79 rule=xss severity=medium confidence=0.8
 sink markupsafe.Markup arg=0 cwe=79 rule=xss severity=medium confidence=0.8
 sink django.utils.safestring.mark_safe arg=0 cwe=79 rule=xss severity=medium confidence=0.8

@@ -193,3 +193,23 @@ token = " ".join(random.sample(words, 3))
     );
     assert_eq!(r, [("weak-random-secret", 3)]);
 }
+
+#[test]
+fn a_password_of_a_test_is_no_secret_but_a_key_is() {
+    let text = "login(password=\"hunter2\")\napi_key = \"sk1234567890abcdefXYZ\"\n";
+    let lines = |path: &str| -> Vec<u32> {
+        let file = Source {
+            path: path.into(),
+            text: text.into(),
+        };
+        scan_syntax(&[file], &[])
+            .iter()
+            .map(|x| x.span.line)
+            .collect()
+    };
+    assert_eq!(lines("app.py"), [1, 2]);
+    assert_eq!(lines("tests/test_login.py"), [2]);
+    // the name of an action or of a setting
+    let r = rules("RESET_PASSWORD = \"reset_password\"\npassword_title = \"Password\"\n");
+    assert!(r.is_empty(), "{r:?}");
+}

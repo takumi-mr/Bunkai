@@ -378,3 +378,25 @@ fn a_value_that_an_if_has_checked_is_harmless() {
         assert!(!safe(body), "{body}");
     }
 }
+
+#[test]
+fn a_sink_leaves_out_what_does_not_matter_to_it() {
+    let n = |body: &str| count("io, os, shutil, sys, flask", body);
+    // who runs the program may name any file, but not any command
+    assert_eq!(n("open(sys.argv[1])"), 0);
+    assert_eq!(n("open(os.environ['LOG'])"), 0);
+    assert_eq!(n("os.system(sys.argv[1])"), 1);
+    assert_eq!(n("open(flask.request.args['f'])"), 1);
+    // a file in memory is no path, and the contents of a file are none either
+    assert_eq!(n("flask.send_file(io.BytesIO(flask.request.data))"), 0);
+    assert_eq!(n("flask.send_file(flask.request.args['f'])"), 1);
+    assert_eq!(n("shutil.copyfileobj(flask.request.files['f'], out)"), 0);
+    assert_eq!(n("shutil.copyfile(flask.request.args['f'], 'x')"), 1);
+    // a redirect inside the site
+    assert_eq!(n("flask.redirect(flask.request.url)"), 0);
+    assert_eq!(
+        n("flask.redirect(flask.url_for('a', next=flask.request.args['n']))"),
+        0
+    );
+    assert_eq!(n("flask.redirect(flask.request.args['n'])"), 1);
+}

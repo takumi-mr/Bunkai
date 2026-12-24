@@ -290,11 +290,12 @@
   - ソース表示に構文の色分けはない
   - [ ] プロジェクト：役割 `source`（元の場所を参照し、コピーしない）
   - 後に回したもの：フォルダのアップロード（zip）、ソースへのコメントと誤検出の印（行がずれるので、位置の持ち方を先に決める）
-- [ ] 🟡 Python の評価スイート（`samples/vuln_eval_py`、51 ケース）で分かった見逃しと誤検出を直す。今は欠陥 51 件のうち 42 件を検出し、安全な関数 77 個のうち 4 個を誤って報告する。一覧は `crates/bunkai-service/tests/vuln.rs` の `MISSED`・`FALSE_ALARMS`
+- [ ] 🟡 Python の評価スイート（`samples/vuln_eval_py`、54 ケース）で分かった見逃しと誤検出を直す。今は欠陥 54 件のうち 45 件を検出し、安全な関数 83 個のうち 4 個を誤って報告する。一覧は `crates/bunkai-service/tests/vuln.rs` の `MISSED`・`FALSE_ALARMS`
   - 受け手の型が要るもの：`pathlib` の `read_text`、`requests.Session().get`、Jinja2 の `env.from_string`、`ssl` のコンテキストの `check_hostname`・`verify_mode`、`lxml` の `XMLParser(resolve_entities=False)`
   - 入力元：`BaseHTTPRequestHandler` の `self.path`（どのクラスにもある名前なので、基底クラスを見る必要がある）
   - 値の検査の残り（`if x in ALLOWED`・`re.fullmatch`・`isalnum` などは `checks.rs` が見る）：検査した値から作った別の値（`urlparse(url).hostname in ...`）、`commonpath`・`startswith` による確認、検査をまとめた関数
-  - 申し送り：許可リストかどうかは名前でも判断する（大文字の定数、`allowed_*`・`valid*` など）。利用者の入力を集めたリストがこの名前だと見逃す。Web アプリの実際のコードでの検出率と誤検出は未確認
+  - 申し送り：許可リストかどうかは名前でも判断する（大文字の定数、`allowed_*`・`valid*` など）。利用者の入力を集めたリストがこの名前だと見逃す。見逃しの数は、実際のアプリでは測っていない
+  - 申し送り：公開アプリ 13 個（Flask・FastAPI・教材）をスキャンし、多かった誤検出を直した（932 → 175 件）。残っている誤検出：プログラムの中の検査や無害化の関数（`is_safe_url(...)`・`sanitize_next_url(...)`）を通した転送先、`request.state` / `request.app` を通る流れ、`shutil.rmtree` などへの関数をまたぐ長い流れ、`cls.api_key == api_key`（SQLAlchemy の条件。CWE-208）、サンプルデータを作るスクリプトのパスワード
   - ほかの見逃し：秘密を作る関数の名前が秘密を指さないとき（CWE-338）、Flask のビューが返す HTML（CWE-79）、用途の違う無害化とインスタンス属性（上の項目）
   - 申し送り：辞書のキーは追わない（`d[key] = v` のあとに `for k in d` で取り出した値）。`.get` / `.pop` の最初の引数は、受け手の型を見ずに結果へ流さないので、`session.get(url)` の応答は URL の汚染を引き継がない
   - 申し送り：ケースは採点の前に書き、結果に合わせて選んではいないが、カタログを知ったうえで書いた小さなスイートなので、数字は実際のアプリでの精度を表さない
