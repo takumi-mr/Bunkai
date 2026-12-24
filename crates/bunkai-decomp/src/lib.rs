@@ -16,6 +16,7 @@ pub mod cfg;
 mod chars;
 mod coalesce;
 pub mod datamodel;
+mod exits;
 mod frame;
 pub mod globals;
 mod halves;
