@@ -6,10 +6,11 @@ use bunkai_core::{Flow, Function, Insn, Program};
 use bunkai_decomp::ast::{self, BinOp, Expr, Stmt, Ty};
 use bunkai_decomp::cfg::Cfg;
 use bunkai_decomp::structure;
-use bunkai_decomp::structurize::{Exit, Source, Structurizer};
+use bunkai_decomp::structurize::{Exit, Region, Source, Structurizer};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
 use wasmparser::{
-    BinaryReader, FrameKind, FuncValidator, FunctionBody, ModuleArity, Operator, ValType,
+    BinaryReader, Catch, FrameKind, FuncValidator, FunctionBody, ModuleArity, Operator, ValType,
     ValidatorResources,
 };
 
@@ -66,6 +67,9 @@ pub(crate) fn decompile(p: &Program, f: &Function) -> Result<ast::Function, Stri
         .enumerate()
         .flat_map(|(block, b)| b.insns.iter().map(move |insn| (insn.addr, (block, insn))))
         .collect();
+    source.add_tries(p, image, f, &sites)?;
+    // for each open control frame, the `try` it belongs to and the clause being read
+    let mut frames: Vec<Option<(u64, Option<usize>)>> = vec![None];
     let mut reader = body.get_operators_reader().map_err(|e| e.to_string())?;
     while !reader.eof() {
         let addr = reader.original_position();
@@ -73,6 +77,11 @@ pub(crate) fn decompile(p: &Program, f: &Function) -> Result<ast::Function, Stri
         let Some(&(block, insn)) = sites.get(&addr) else {
             // Lexically dead instructions still advance the validator's control stack.
             validator.op(addr, &op).map_err(|e| e.to_string())?;
+            // (a clause is reached from the body, not from the `catch` in front of it)
+            follow_frames(&op, addr, &mut frames);
+            if matches!(op, Operator::Catch { .. }) {
+                source.bind_caught(&validator, &frames, &mut locals)?;
+            }
             continue;
         };
         let loc = (addr - f.addr + 1) as u32;
@@ -87,14 +96,18 @@ pub(crate) fn decompile(p: &Program, f: &Function) -> Result<ast::Function, Stri
             loc,
             insn,
             results: signature.results(),
+            frames: &frames,
         };
         built
             .emit(&op, block_end)
             .map_err(|e| format!("{} at 0x{addr:x}: {e}", insn.mnemonic))?;
+        follow_frames(&op, addr, &mut frames);
+        if matches!(op, Operator::Catch { .. }) {
+            source.bind_caught(&validator, &frames, &mut locals)?;
+        }
     }
 
-    source.simplify();
-    let edges: Vec<_> = f
+    let mut edges: Vec<_> = f
         .blocks
         .iter()
         .map(|b| {
@@ -104,12 +117,14 @@ pub(crate) fn decompile(p: &Program, f: &Function) -> Result<ast::Function, Stri
                 .collect::<Result<Vec<_>, _>>()
         })
         .collect::<Result<_, _>>()?;
+    source.connect_tries(f, &mut edges);
+    source.simplify();
     // a local starts as zero, which only matters where that zero can be read
     let read = source.read_at_entry(&edges);
     initializers.retain(|s| s.defines().any(|v| read.contains(v)));
     let used = source.mentioned();
     locals.retain(|name, _| used.contains(name));
-    initializers.extend(structured(source, edges));
+    initializers.extend(structured(source, edges)?);
     let ret = match signature.results() {
         [] => Ty::Void,
         [ty] => c_type(*ty),
@@ -129,17 +144,135 @@ pub(crate) fn decompile(p: &Program, f: &Function) -> Result<ast::Function, Stri
 /// The structured body. Most ways through a function meet in its last lines, which hides where
 /// they met before that. So this is also tried with these lines repeated on every way that leads
 /// there, and the body with fewer jumps is taken.
-fn structured(mut source: Blocks, mut edges: Vec<Vec<usize>>) -> Vec<Stmt> {
+fn structured(mut source: Blocks, mut edges: Vec<Vec<usize>>) -> Result<Vec<Stmt>, String> {
     let build = |source: &mut Blocks, edges: &[Vec<usize>]| {
-        let body = tidy(Structurizer::new(Cfg::new(edges)).run(source, 0));
-        (count(&body, |s| matches!(s, Stmt::Goto(_))), body)
+        let mut structurizer = Structurizer::new(Cfg::new(edges));
+        let mut body = structurizer.run(source, 0);
+        let faithful =
+            source.is_faithful(&structurizer, edges) && name_exceptions(&mut body, &source.tries);
+        let body = tidy(body);
+        // a body that catches the wrong exceptions is worse than any number of jumps
+        let jumps = count(&body, |s| matches!(s, Stmt::Goto(_)));
+        ((!faithful, jumps), body)
     };
-    let (jumps, body) = build(&mut source, &edges);
-    if jumps == 0 || !source.repeat_endings(&mut edges) {
-        return body;
+    let (mut cost, mut body) = build(&mut source, &edges);
+    if cost != (false, 0) && source.repeat_endings(&mut edges) {
+        let repeated = build(&mut source, &edges);
+        if repeated.0 < cost {
+            (cost, body) = repeated;
+        }
     }
-    let (fewer, repeated) = build(&mut source, &edges);
-    if fewer < jumps { repeated } else { body }
+    if cost.0 {
+        return Err("the code that a `try` protects does not fit the recovered structure".into());
+    }
+    Ok(body)
+}
+
+/// Keeps `frames` (see [`decompile`]) in step with the validator's control stack.
+fn follow_frames(op: &Operator<'_>, addr: u64, frames: &mut Vec<Option<(u64, Option<usize>)>>) {
+    use Operator::*;
+    match op {
+        Block { .. } | Loop { .. } | If { .. } | TryTable { .. } => frames.push(None),
+        Try { .. } => frames.push(Some((addr, None))),
+        Catch { .. } | CatchAll => {
+            if let Some(Some((_, clause))) = frames.last_mut() {
+                *clause = Some(clause.map_or(0, |c| c + 1));
+            }
+        }
+        End | Delegate { .. } => {
+            frames.pop();
+        }
+        _ => {}
+    }
+}
+
+/// Drops the names of the exceptions that nothing uses. Returns whether the others are used
+/// only in the clause that has the name.
+fn name_exceptions(body: &mut [Stmt], tries: &[Try]) -> bool {
+    fn uses(body: &[Stmt], name: &str) -> usize {
+        let mut n = 0;
+        for s in body {
+            s.each_expr(&mut |e| {
+                e.walk(&mut |x| n += usize::from(matches!(x, Expr::Name(v) if v == name)));
+            });
+        }
+        n
+    }
+    fn drop_unused(body: &mut [Stmt], total: &mut HashMap<&str, usize>) {
+        for s in body {
+            for nested in s.blocks_mut() {
+                drop_unused(nested, total);
+            }
+            if let Stmt::Try { catches, .. } = s {
+                for c in catches {
+                    let inside = uses(&c.body, &c.var);
+                    if let Some(rest) = total.get_mut(c.var.as_str()) {
+                        *rest -= inside;
+                    }
+                    if inside == 0 {
+                        c.var.clear();
+                    }
+                }
+            }
+        }
+    }
+    fn rename(body: &mut [Stmt], names: &HashMap<String, String>) {
+        for s in body {
+            for nested in s.blocks_mut() {
+                rename(nested, names);
+            }
+            if let Stmt::Try { catches, .. } = s {
+                for c in catches {
+                    if let Some(name) = names.get(&c.var) {
+                        c.var.clone_from(name);
+                    }
+                }
+            }
+            // (the nested statements are done)
+            let mut own = |e: &mut Expr| {
+                e.walk_mut(&mut |x| {
+                    if let Expr::Name(v) = x
+                        && let Some(name) = names.get(v)
+                    {
+                        v.clone_from(name);
+                    }
+                });
+            };
+            match s {
+                Stmt::If { cond: e, .. }
+                | Stmt::While { cond: e, .. }
+                | Stmt::DoWhile { cond: e, .. }
+                | Stmt::Switch { value: e, .. } => own(e),
+                Stmt::Loop(_) | Stmt::Try { .. } => {}
+                s => s.each_expr_mut(&mut own),
+            }
+        }
+    }
+    let mut outside: HashMap<&str, usize> = tries
+        .iter()
+        .flat_map(|t| &t.clauses)
+        .map(|c| (c.name.as_str(), uses(body, &c.name)))
+        .collect();
+    drop_unused(body, &mut outside);
+    let mut names = HashMap::new();
+    for s in body.iter() {
+        s.walk(&mut |s| {
+            if let Stmt::Try { catches, .. } = s {
+                for c in catches.iter().filter(|c| !c.var.is_empty()) {
+                    names.insert(c.var.clone(), exception_name(names.len() + 1));
+                }
+            }
+        });
+    }
+    rename(body, &names);
+    outside.values().all(|n| *n == 0)
+}
+
+fn exception_name(n: usize) -> String {
+    match n {
+        1 => "ex".into(),
+        n => format!("ex{n}"),
+    }
 }
 
 fn count(body: &[Stmt], wanted: fn(&Stmt) -> bool) -> usize {
@@ -245,6 +378,31 @@ fn reads(e: &Expr, names: &mut HashSet<String>) {
     });
 }
 
+/// A `try` or `try_table` that becomes a statement. The block that ends with the instruction
+/// leads to its body and to the clauses.
+struct Try {
+    /// the address of the instruction
+    addr: u64,
+    /// the addresses of the protected instructions
+    body: Range<u64>,
+    /// the block that ends with the instruction
+    node: usize,
+    clauses: Vec<Clause>,
+    /// what a `delegate` at the end of the body does with every exception
+    delegate: Option<Expr>,
+}
+
+struct Clause {
+    /// what it catches
+    tag: String,
+    /// the exception
+    name: String,
+    /// The block that stands for entering the clause: others can lead to the code of a clause
+    /// too, without an exception.
+    entry: usize,
+    target: u64,
+}
+
 struct Blocks {
     indices: HashMap<u64, usize>,
     addrs: Vec<u64>,
@@ -253,6 +411,12 @@ struct Blocks {
     /// the operand stack height at the end of each block that carries values into the next
     live: Vec<u32>,
     transfers: HashMap<(usize, usize), Vec<Stmt>>,
+    tries: Vec<Try>,
+    /// Where each block is, to tell the `try`s around it: its address, or for the entry of a
+    /// clause that of the `try`.
+    sites: Vec<u64>,
+    /// may raise an exception that a `try` can catch
+    throwing: Vec<bool>,
 }
 
 impl Blocks {
@@ -263,9 +427,181 @@ impl Blocks {
             body: vec![vec![]; addrs.len()],
             exits: vec![(None, Exit::Leave); addrs.len()],
             live: vec![u32::MAX; addrs.len()],
+            sites: addrs.clone(),
+            throwing: f
+                .blocks
+                .iter()
+                .map(|b| {
+                    b.insns.iter().any(|i| {
+                        matches!(i.flow, Flow::Call | Flow::IndirectCall)
+                            || matches!(&*i.mnemonic, "throw" | "throw_ref" | "rethrow")
+                    })
+                })
+                .collect(),
             addrs,
             transfers: HashMap::new(),
+            tries: Vec::new(),
         }
+    }
+
+    /// Finds the `try`s of the function that can catch something or pass it on.
+    fn add_tries(
+        &mut self,
+        p: &Program,
+        image: &WasmImage,
+        f: &Function,
+        sites: &HashMap<u64, (usize, &Insn)>,
+    ) -> Result<(), String> {
+        let end = f.blocks.last().map_or(f.addr, |b| b.end);
+        let mut named = 0;
+        for (addr, t) in image.tries_in(f.addr..end) {
+            let Some(&(node, insn)) = sites.get(&addr) else {
+                continue;
+            };
+            if t.body.is_empty() || (t.catches.is_empty() && t.delegate.is_none()) {
+                continue;
+            }
+            if f.blocks[node].end != insn.end() {
+                return Err(format!("missing basic block at 0x{:x}", t.body.start));
+            }
+            let mut clauses = Vec::new();
+            for catch in &t.catches {
+                named += 1;
+                let tag = match catch.tag {
+                    Some(tag) => tag_name(p, image, tag),
+                    None => "...".into(),
+                };
+                let entry = self.body.len();
+                self.body.push(vec![]);
+                let target = self.index(catch.target)?;
+                self.exits.push((None, Exit::Jump(target)));
+                self.live.push(u32::MAX);
+                self.addrs.push(catch.target);
+                self.sites.push(addr);
+                self.throwing.push(false);
+                clauses.push(Clause {
+                    tag,
+                    name: exception_name(named),
+                    entry,
+                    target: catch.target,
+                });
+            }
+            let delegate = t.delegate.map(|to| match to {
+                None => intrinsic("delegate_to_caller", vec![]),
+                Some(to) => {
+                    let skipped = self
+                        .tries
+                        .iter()
+                        .filter(|between| between.addr > to && between.body.contains(&addr));
+                    intrinsic("delegate", vec![Expr::Int(skipped.count() as i128)])
+                }
+            });
+            self.throwing[node] = true;
+            self.tries.push(Try {
+                addr,
+                body: t.body.clone(),
+                node,
+                clauses,
+                delegate,
+            });
+        }
+        Ok(())
+    }
+
+    fn try_at(&self, addr: u64) -> Option<&Try> {
+        self.tries.iter().find(|t| t.addr == addr)
+    }
+
+    /// After a `catch`: the values that the exception carries are on the operand stack.
+    fn bind_caught(
+        &mut self,
+        validator: &Validator,
+        frames: &[Option<(u64, Option<usize>)>],
+        locals: &mut BTreeMap<String, Ty>,
+    ) -> Result<(), String> {
+        let Some(&Some((addr, Some(clause)))) = frames.last() else {
+            return Err("missing `try`".into());
+        };
+        let Some(clause) = self.try_at(addr).map(|t| &t.clauses[clause]) else {
+            return Ok(());
+        };
+        let (entry, name) = (clause.entry, clause.name.clone());
+        let frame = validator.get_control_frame(0).ok_or("missing `catch`")?;
+        let base = frame.height as u32;
+        let height = validator.operand_stack_height();
+        for slot in base..height {
+            let ty = validator
+                .get_operand_type((height - slot - 1) as usize)
+                .flatten()
+                .ok_or("missing type of a caught value")?;
+            let value = exception_value(&name, slot - base);
+            let variable = stack(slot, ty);
+            locals.insert(variable.clone(), c_type(ty));
+            self.body[entry].push(Stmt::Assign(variable, value));
+        }
+        Ok(())
+    }
+
+    /// Adds the ways into the clauses to `edges`. What a clause starts with is written in its
+    /// first block if nothing else leads there.
+    fn connect_tries(&mut self, f: &Function, edges: &mut Vec<Vec<usize>>) {
+        edges.resize(self.body.len(), vec![]);
+        for t in &self.tries {
+            for c in &t.clauses {
+                edges[t.node].push(c.entry);
+                if let Exit::Jump(target) = self.exits[c.entry].1 {
+                    edges[c.entry].push(target);
+                }
+            }
+        }
+        let mut ways = vec![0usize; edges.len()];
+        edges.iter().flatten().for_each(|&to| ways[to] += 1);
+        for t in &self.tries {
+            for c in &t.clauses {
+                let to = edges[c.entry][0];
+                let mut values = std::mem::take(&mut self.body[c.entry]);
+                if values.is_empty() {
+                    continue;
+                }
+                values.insert(0, Stmt::Loc((c.target - f.addr + 1) as u32));
+                if ways[to] == 1 {
+                    values.append(&mut self.body[to]);
+                    self.body[to] = values;
+                } else {
+                    self.body[c.entry] = values;
+                }
+            }
+        }
+    }
+
+    /// The indices of the `try`s around a block, by the block that leads to each.
+    fn tries_around(&self, b: usize) -> Vec<usize> {
+        let around = self
+            .tries
+            .iter()
+            .filter(|t| t.body.contains(&self.sites[b]));
+        around.map(|t| t.node).collect()
+    }
+
+    /// Whether every block that can throw was written inside exactly the `try`s around it.
+    fn is_faithful(&self, structurizer: &Structurizer, edges: &[Vec<usize>]) -> bool {
+        if self.tries.is_empty() {
+            return true;
+        }
+        let mut seen = vec![false; edges.len()];
+        let mut work = vec![0];
+        while let Some(b) = work.pop() {
+            if !std::mem::replace(&mut seen[b], true) {
+                work.extend(&edges[b]);
+            }
+        }
+        (0..edges.len()).filter(|&b| seen[b]).all(|b| {
+            let mut around = structurizer.regions_of(b).to_vec();
+            around.sort_unstable();
+            let mut expected = self.tries_around(b);
+            expected.sort_unstable();
+            structurizer.is_emitted(b) && (!self.throwing[b] || around == expected)
+        })
     }
     fn index(&self, addr: u64) -> Result<usize, String> {
         self.indices
@@ -299,6 +635,8 @@ impl Blocks {
                     self.exits.push(self.exits[ending].clone());
                     self.addrs.push(self.addrs[ending]);
                     self.live.push(self.live[ending]);
+                    self.sites.push(self.sites[ending]);
+                    self.throwing.push(self.throwing[ending]);
                     edges.push(vec![]);
                     edges[from][way] = copy;
                     if let Some(copies) = self.transfers.get(&(from, ending)) {
@@ -311,6 +649,8 @@ impl Blocks {
                             // both arms may lead there: the copy is for one of them
                             *(if *then == ending { then } else { els }) = copy;
                         }
+                        // (the entry of a clause ends nothing)
+                        Exit::Region { body, .. } => *body = copy,
                         Exit::Switch { groups, .. } => {
                             for g in groups.iter_mut().filter(|g| g.0 == ending) {
                                 g.0 = copy;
@@ -470,6 +810,37 @@ impl Source for Blocks {
     fn edge(&mut self, from: usize, to: usize) -> Vec<Stmt> {
         self.transfers.get(&(from, to)).cloned().unwrap_or_default()
     }
+    fn region(&self, b: usize) -> Option<Region> {
+        let t = self.tries.iter().find(|t| t.node == b)?;
+        let covered: Vec<bool> = self.sites.iter().map(|s| t.body.contains(s)).collect();
+        // what raises no exception behaves the same inside
+        let allowed = covered
+            .iter()
+            .zip(&self.throwing)
+            .map(|(covered, throwing)| *covered || !throwing)
+            .collect();
+        Some(Region { covered, allowed })
+    }
+    fn wrap(&mut self, b: usize, body: Vec<Stmt>, arms: Vec<Vec<Stmt>>) -> Stmt {
+        let Some(t) = self.tries.iter().find(|t| t.node == b) else {
+            return Stmt::Loop(body);
+        };
+        let clauses = t.clauses.iter().zip(arms).map(|(c, body)| ast::Catch {
+            types: vec![c.tag.clone()],
+            var: c.name.clone(),
+            body,
+        });
+        let delegate = t.delegate.iter().map(|e| ast::Catch {
+            types: vec!["...".into()],
+            var: String::new(),
+            body: vec![Stmt::Expr(e.clone())],
+        });
+        Stmt::Try {
+            body,
+            catches: clauses.chain(delegate).collect(),
+            finally: vec![],
+        }
+    }
 }
 
 struct Building<'a> {
@@ -482,6 +853,7 @@ struct Building<'a> {
     results: &'a [ValType],
     loc: u32,
     block: usize,
+    frames: &'a [Option<(u64, Option<usize>)>],
 }
 
 impl Building<'_> {
@@ -489,14 +861,39 @@ impl Building<'_> {
         use Operator::*;
         let height = self.validator.operand_stack_height();
         let exit = match op {
-            Try { .. }
-            | Catch { .. }
-            | CatchAll
-            | Delegate { .. }
-            | Rethrow { .. }
-            | TryTable { .. }
-            | Throw { .. }
-            | ThrowRef => return Err("exception handling is not supported yet".into()),
+            Try { .. } | TryTable { .. } => {
+                if let TryTable { try_table } = op {
+                    self.bind_labels(&try_table.catches)?;
+                }
+                match self.source.try_at(self.insn.addr) {
+                    Some(t) => Some(Exit::Region {
+                        body: self.source.index(self.insn.end())?,
+                        handlers: t.clauses.iter().map(|c| c.entry).collect(),
+                    }),
+                    None => None,
+                }
+            }
+            Catch { .. } | CatchAll => Some(Exit::Jump(self.target()?)),
+            Throw { tag_index } => {
+                let ty = self.image.tags[*tag_index as usize].type_index;
+                let count = self.image.types[ty as usize].params().len() as u32;
+                let first = height.checked_sub(count).ok_or("missing operands")?;
+                let values = (first..height)
+                    .map(|i| self.operand(i))
+                    .collect::<Result<_, _>>()?;
+                let tag = tag_name(self.p, self.image, *tag_index);
+                Some(Exit::End(Stmt::Throw(call(tag, values))))
+            }
+            ThrowRef => Some(Exit::End(Stmt::Throw(self.operand(height - 1)?))),
+            Rethrow { relative_depth } => {
+                let frame = (self.frames.len() - 1).checked_sub(*relative_depth as usize);
+                let Some(&Some((addr, Some(clause)))) = frame.map(|i| &self.frames[i]) else {
+                    return Err("missing `catch`".into());
+                };
+                let t = self.source.try_at(addr).ok_or("missing `try`")?;
+                let name = t.clauses[clause].name.clone();
+                Some(Exit::End(Stmt::Throw(Expr::Name(name))))
+            }
             If { .. } => Some(Exit::Branch {
                 cond: self.operand(height - 1)?,
                 then: self.source.index(self.insn.end())?,
@@ -556,7 +953,17 @@ impl Building<'_> {
             Unreachable => Some(Exit::End(Stmt::Expr(intrinsic("unreachable", vec![])))),
             _ => None,
         };
-        if exit.is_some() || matches!(op, Nop | Block { .. } | Loop { .. } | End) {
+        if exit.is_some()
+            || matches!(
+                op,
+                Nop | Block { .. }
+                    | Loop { .. }
+                    | End
+                    | Try { .. }
+                    | TryTable { .. }
+                    | Delegate { .. }
+            )
+        {
             self.validator
                 .op(self.insn.addr, op)
                 .map_err(|e| e.to_string())?;
@@ -575,6 +982,48 @@ impl Building<'_> {
                 None => Exit::Jump(self.source.index(self.insn.end())?),
             };
             self.source.exits[self.block] = (Some(self.loc), exit);
+        }
+        Ok(())
+    }
+
+    /// The catches of a `try_table` put the values of the exception where their labels take them.
+    fn bind_labels(&mut self, catches: &[Catch]) -> Result<(), String> {
+        for (i, catch) in catches.iter().enumerate() {
+            let Some(t) = self.source.try_at(self.insn.addr) else {
+                return Ok(());
+            };
+            let (entry, name) = (t.clauses[i].entry, t.clauses[i].name.clone());
+            let (tag, label, reference) = match *catch {
+                Catch::One { tag, label } => (Some(tag), label, false),
+                Catch::OneRef { tag, label } => (Some(tag), label, true),
+                Catch::All { label } => (None, label, false),
+                Catch::AllRef { label } => (None, label, true),
+            };
+            let frame = self
+                .validator
+                .get_control_frame(label as usize)
+                .ok_or("missing branch label")?;
+            let base = frame.height as u32;
+            let types = match tag {
+                Some(tag) => {
+                    let index = self.image.tags[tag as usize].type_index;
+                    self.image.types[index as usize].params()
+                }
+                None => &[],
+            };
+            let values = types
+                .iter()
+                .enumerate()
+                .map(|(i, ty)| (*ty, exception_value(&name, i as u32)));
+            let whole = reference.then(|| {
+                let value = intrinsic("exception_ref", vec![Expr::Name(name.clone())]);
+                (ValType::Ref(wasmparser::RefType::EXN), value)
+            });
+            for (slot, (ty, value)) in (base..).zip(values.chain(whole)) {
+                let variable = stack(slot, ty);
+                self.locals.insert(variable.clone(), c_type(ty));
+                self.source.body[entry].push(Stmt::Assign(variable, value));
+            }
         }
         Ok(())
     }
@@ -895,6 +1344,17 @@ fn integer_operator(mnemonic: &str) -> Option<BinOp> {
         "ge_u" => BinOp::UGe,
         _ => return None,
     })
+}
+
+fn tag_name(p: &Program, image: &WasmImage, tag: u32) -> String {
+    let tag = &image.tags[tag as usize];
+    bunkai_llvm::ident(p.labels.get(&tag.addr).unwrap_or(&tag.name))
+}
+
+/// A value that an exception carries.
+fn exception_value(exception: &str, index: u32) -> Expr {
+    let index = Expr::Int(i128::from(index));
+    intrinsic("exception_value", vec![Expr::Name(exception.into()), index])
 }
 
 fn intrinsic(name: &str, args: Vec<Expr>) -> Expr {

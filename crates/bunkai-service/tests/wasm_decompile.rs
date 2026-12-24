@@ -408,34 +408,163 @@ fn does_not_repeat_an_end_that_does_work() {
     }
 }
 
+const EXCEPTIONS: &str = r#"
+    (module
+      (tag $error (param i32 i64))
+      (tag $empty)
+      (func $work (param i32) (result i32) local.get 0)
+      (func $done (param i32))
+      (func $legacy (param i32) (result i32) (local i64)
+        try (result i32)
+          local.get 0
+          call $work
+        catch $error
+          local.set 1
+          call $done
+          i32.const 1
+        catch $empty
+          i32.const 2
+        catch_all
+          i32.const 3
+          call $done
+          rethrow 0
+        end)
+      (func $throws (param i32)
+        local.get 0
+        i32.eqz
+        (if (then i32.const 5 i64.const 6 throw $error))
+        local.get 0
+        call $done)
+      (func $table (param i32) (result i32)
+        (block $h (result i32 i64)
+          (try_table (result i32) (catch $error $h)
+            local.get 0
+            call $work)
+          return)
+        drop)
+      (func $all (param i32)
+        (block $h (result exnref)
+          (try_table (catch_all_ref $h)
+            local.get 0
+            call $done)
+          return)
+        i32.const 9
+        call $done
+        throw_ref)
+      (func $nested (param i32)
+        try
+          try
+            i32.const 10
+            call $done
+            try
+              i32.const 11
+              call $done
+            delegate 1
+            try
+              i32.const 12
+              call $done
+            delegate 2
+          catch $empty
+            i32.const 13
+            call $done
+          end
+        catch_all
+          i32.const 14
+          call $done
+        end)
+      (func $loop (param i32)
+        loop $again
+          try
+            local.get 0
+            call $work
+            br_if $again
+          catch_all
+            local.get 0
+            call $done
+            br $again
+          end
+        end)
+      (func $dead (param i32)
+        try
+          local.get 0
+          throw $empty
+        catch $empty
+        end
+        local.get 0
+        call $done))
+"#;
+
+/// The lines of the body, without the declarations, joined by spaces.
+fn flat(name: &str) -> String {
+    let text = decompile(EXCEPTIONS, name).text;
+    let lines: Vec<_> = text.lines().map(str::trim).collect();
+    lines.join(" ")
+}
+
 #[test]
-fn refuses_only_the_functions_that_handle_exceptions() {
-    let source = r#"
-        (module
-          (tag $t)
-          (func $throws throw $t)
-          (func $standard (block $b (try_table (catch_all $b) call $throws)))
-          (func $legacy try call $throws catch_all end)
-          (func $plain (export "plain") (result i32) call $throws i32.const 7))
-    "#;
-    let binary = Binary::load(
-        "test.wasm",
-        wat::parse_str(source).unwrap(),
-        &LoadOptions::default(),
-    )
-    .unwrap();
-    let program = Program::analyze(binary).unwrap();
-    let lang = bunkai_lang::select(&program, None).unwrap();
-    for f in program.functions.values() {
-        let result = render(&program, f, lang, Default::default(), &|_| None, &[]);
-        if f.name == "plain" {
-            assert!(result.unwrap().text.contains("return 7"));
-        } else {
-            let error = result.err().unwrap();
-            assert!(
-                error.contains("exception handling is not supported"),
-                "{error}"
-            );
-        }
-    }
+fn writes_catch_clauses_with_the_values_of_the_exception() {
+    let text = flat("legacy");
+    assert!(
+        text.contains(
+            "try { s0_i32 = work(local_0); } catch (error ex) { \
+             local_1 = __wasm_exception_value(ex, 1); \
+             done(__wasm_exception_value(ex, 0)); s0_i32 = 1; } \
+             catch (empty) { s0_i32 = 2; } \
+             catch (... ex2) { done(3); throw ex2; } return s0_i32;"
+        ),
+        "{text}"
+    );
+    let text = flat("throws");
+    assert!(
+        text.contains("if (local_0 == 0) { throw error(5, 6); } done(local_0);"),
+        "{text}"
+    );
+}
+
+#[test]
+fn writes_try_table_like_the_older_form() {
+    let text = flat("table");
+    assert!(
+        text.contains("try { s0_i32 = work(local_0); } catch (error ex) {"),
+        "{text}"
+    );
+    assert!(text.contains("return __wasm_exception_value(ex, 0); } return s0_i32;"));
+    let text = flat("all");
+    assert!(
+        text.contains(
+            "try { done(local_0); } catch (... ex) { \
+             s0_ref = __wasm_exception_ref(ex); done(9); throw s0_ref; } return;"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn tells_which_handlers_a_delegate_skips() {
+    let text = flat("nested");
+    assert!(
+        text.contains(
+            "try { try { done(0xa); \
+             try { done(0xb); } catch (...) { __wasm_delegate(1); } \
+             try { done(0xc); } catch (...) { __wasm_delegate_to_caller(); } \
+             } catch (empty) { done(0xd); } } catch (...) { done(0xe); } return;"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn keeps_try_apart_from_the_control_flow_around_it() {
+    let text = flat("loop");
+    assert!(!text.contains("goto"), "{text}");
+    assert!(
+        text.contains("catch (...) { done(local_0); continue; }"),
+        "{text}"
+    );
+    // what follows the `try` is reached only through the clause
+    let text = flat("dead");
+    assert!(
+        text.contains("throw empty(); } catch (empty) { done(local_0); return; }"),
+        "{text}"
+    );
 }

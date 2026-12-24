@@ -36,7 +36,9 @@ fn call_eff(callee: &Expr) -> Eff {
     let Some(op) = name.strip_prefix("__wasm_") else {
         return Eff::Effect;
     };
-    if op.contains("store") {
+    if op == "exception_value" {
+        Eff::Pure
+    } else if op.contains("store") {
         Eff::Effect
     } else if op.contains("load")
         || op.contains("div")
@@ -85,6 +87,7 @@ fn is_flat(s: &Stmt) -> bool {
             | Stmt::Expr(_)
             | Stmt::Store { .. }
             | Stmt::Return(_)
+            | Stmt::Throw(_)
     )
 }
 

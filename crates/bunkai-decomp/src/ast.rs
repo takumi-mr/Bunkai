@@ -945,7 +945,10 @@ fn stmt(out: &mut String, s: &Stmt, ind: usize, last: bool) {
             for c in catches {
                 line(
                     out,
-                    format!("}} catch ({} {}) {{", c.types.join(" | "), c.var),
+                    format!(
+                        "}} catch ({}) {{",
+                        format!("{} {}", c.types.join(" | "), c.var).trim_end()
+                    ),
                 );
                 block(out, &c.body, ind + 1);
             }
