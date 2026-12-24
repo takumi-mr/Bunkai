@@ -402,6 +402,12 @@ enum Flags {
     Comis,
     /// floating-point comparison (AArch64 `fcmp`)
     FCmp { ty: String, a: String, b: String },
+    /// AArch64 `ccmp`: the flags of a comparison if the `i1` holds, else these N, Z, C and V
+    Cond {
+        cond: String,
+        inner: Box<Self>,
+        nzcv: u8,
+    },
 }
 
 struct Lifter<'a> {
@@ -1991,7 +1997,7 @@ impl Lifter<'_> {
                 let sf = self.calc(format!("icmp slt {ty} {r}, 0"));
                 (zf, sf, None, None)
             }
-            Flags::FCmp { .. } | Flags::Comis => {
+            Flags::FCmp { .. } | Flags::Comis | Flags::Cond { .. } => {
                 self.flags = Some(fl);
                 return;
             }

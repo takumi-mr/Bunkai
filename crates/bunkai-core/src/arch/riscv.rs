@@ -3,11 +3,13 @@
 use super::capstone::{CsDecoder, CsEngine, Semantics};
 use super::riscv_switch;
 use super::{operands, parse_imm, parse_simm};
-use crate::disasm::{Insn, JumpTable};
+use crate::disasm::{Flow, Insn, JumpTable};
 use crate::loader::{Arch, Binary};
 use crate::plugin::{ArchPlugin, CodeDecoder, PluginInfo, PluginKind};
 use std::collections::{BTreeMap, HashMap};
 
+#[path = "riscv_ext.rs"]
+mod ext;
 #[path = "riscv_lift.rs"]
 mod lift;
 
@@ -31,11 +33,28 @@ impl Semantics for RiscV {
             || (m == "jalr" && op.starts_with("zero, ra"))
     }
     fn is_jump(&self, m: &str, _op: &str) -> bool {
-        m.starts_with('b')
-            || matches!(
-                m,
-                "j" | "jr" | "jal" | "jalr" | "c.j" | "c.jr" | "c.beqz" | "c.bnez"
-            )
+        matches!(
+            m,
+            "beq"
+                | "bne"
+                | "blt"
+                | "bge"
+                | "bltu"
+                | "bgeu"
+                | "beqz"
+                | "bnez"
+                | "blez"
+                | "bgez"
+                | "bltz"
+                | "bgtz"
+                | "bgt"
+                | "ble"
+                | "bgtu"
+                | "bleu"
+        ) || matches!(
+            m,
+            "j" | "jr" | "jal" | "jalr" | "c.j" | "c.jr" | "c.beqz" | "c.bnez"
+        )
     }
     fn is_unconditional(&self, m: &str, _op: &str) -> bool {
         matches!(m, "j" | "jr" | "jal" | "jalr" | "c.j" | "c.jr")
@@ -64,6 +83,40 @@ impl Semantics for RiscV {
     }
 }
 
+/// Capstone, and the extensions it does not know.
+struct Decoder(CsDecoder<RiscV>);
+
+impl CodeDecoder for Decoder {
+    fn decode(&self, bin: &Binary, code: &[u8], addr: u64) -> Option<Insn> {
+        let rv64 = bin.info.arch == Arch::RiscV64;
+        let Some((size, mnemonic, op_str)) = ext::decode(code, rv64) else {
+            return self.0.decode(bin, code, addr);
+        };
+        Some(Insn {
+            addr,
+            size: size as u32,
+            bytes: code[..size].to_vec(),
+            mnemonic: mnemonic.into(),
+            op_str,
+            flow: Flow::Seq,
+            target: None,
+            mem_ref: None,
+            targets: vec![],
+        })
+    }
+    fn align(&self, bin: &Binary, addr: u64) -> u64 {
+        self.0.align(bin, addr)
+    }
+    fn jump_table(
+        &self,
+        bin: &Binary,
+        before: &BTreeMap<u64, Insn>,
+        jump: &Insn,
+    ) -> Option<JumpTable> {
+        self.0.jump_table(bin, before, jump)
+    }
+}
+
 impl ArchPlugin for RiscVPlugin {
     fn info(&self) -> PluginInfo {
         PluginInfo::builtin(PluginKind::Arch, "riscv", "RISC-V RV32 / RV64 (+C)")
@@ -79,11 +132,11 @@ impl ArchPlugin for RiscVPlugin {
         insns.iter().map(|i| lift::lower(i, regs)).collect()
     }
     fn decoder(&self, bin: &Binary) -> Result<Box<dyn CodeDecoder>, String> {
-        Ok(Box::new(CsDecoder(CsEngine::new(
+        Ok(Box::new(Decoder(CsDecoder(CsEngine::new(
             bin.info.arch,
             bin.info.endian,
             RiscV,
-        )?)))
+        )?))))
     }
     /// Tracks `auipc` results per register and resolves `addi` / loads / stores off them.
     fn block_refs(&self, _bin: &Binary, insns: &[Insn]) -> Vec<(u64, u64)> {

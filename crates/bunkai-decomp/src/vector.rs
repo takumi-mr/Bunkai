@@ -36,7 +36,13 @@ pub fn is_pure(name: &str) -> bool {
     }
     if matches!(
         name,
-        "isnan" | "isunordered" | "__x87_fxam" | "__x87_quotient_bits"
+        "isnan"
+            | "isunordered"
+            | "__x87_fxam"
+            | "__x87_quotient_bits"
+            | "__builtin_thread_pointer"
+            | "__riscv_fclass_s"
+            | "__riscv_fclass_d"
     ) || name.starts_with("__builtin_bswap")
         || name.starts_with("__builtin_rotate")
         || name.starts_with("__overflow_")
@@ -435,10 +441,17 @@ fn bits(t: &str) -> u32 {
 
 /// The types of a function defined here, as its definition says them.
 pub fn prototype(name: &str) -> Option<Proto> {
-    if !["_mm_", "atomic_", "__x87_"]
-        .iter()
-        .any(|p| name.starts_with(p))
-    {
+    if name == "__builtin_thread_pointer" {
+        return Some(Proto {
+            ret: Ty::Ptr,
+            params: Vec::new(),
+            variadic: false,
+        });
+    }
+    let prefixes = [
+        "_mm_", "atomic_", "__x87_", "__read_", "__write_", "__dc_", "__ic_", "__arm_", "__riscv_",
+    ];
+    if !prefixes.iter().any(|p| name.starts_with(p)) {
         return None;
     }
     let text = definition(name)?;
@@ -492,6 +505,28 @@ pub fn definition(name: &str) -> Option<String> {
         "isunordered" => "#define isunordered(x, y) __builtin_isunordered(x, y)".into(),
         "__x87_fxam" => "static inline uint16_t __x87_fxam(long double x) { unsigned s = __builtin_signbit(x) ? 0x200 : 0; return s | (__builtin_isnan(x) ? 0x100 : __builtin_isinf(x) ? 0x500 : x == 0 ? 0x4000 : 0x400); }".into(),
         "__x87_quotient_bits" => "static inline uint16_t __x87_quotient_bits(long double x, long double y) { int q; __builtin_remquol(x, y, &q); long double r = __builtin_fmodl(x, y), n = __builtin_remainderl(x, y); q = q < 0 ? -q : q; if (r != n) q--; return (q & 4 ? 0x100 : 0) | (q & 2 ? 0x4000 : 0) | (q & 1 ? 0x200 : 0); }".into(),
+        "__riscv_fclass_s" => fclass(name, 32, 23),
+        "__riscv_fclass_d" => fclass(name, 64, 52),
+        "__dc_zva" => "static inline void __dc_zva(uint64_t p) { __builtin_memset((void *)(uintptr_t)(p & ~63ull), 0, 64); }".into(),
+        _ if name.starts_with("__dc_") || name.starts_with("__ic_") => {
+            format!("static inline void {name}(uint64_t p) {{ (void)p; }}")
+        }
+        // memory without tags
+        "__arm_mte_create_random_tag" => format!("static inline uint64_t {name}(uint64_t p, uint64_t m) {{ (void)m; return p; }}"),
+        "__arm_mte_exclude_tag" => format!("static inline uint64_t {name}(uint64_t p, uint64_t m) {{ return m | 1ull << (p >> 56 & 15); }}"),
+        "__arm_mte_get_tag" => format!("static inline uint64_t {name}(uint64_t p, uint64_t v) {{ (void)p; return v & ~(15ull << 56); }}"),
+        "__arm_mte_set_tag" | "__arm_mte_set_tag_2" => format!("static inline void {name}(uint64_t p, uint64_t v) {{ (void)p; (void)v; }}"),
+        "__arm_mte_set_tag_zero" | "__arm_mte_set_tag_zero_2" => {
+            let n = if name.ends_with('2') { 32 } else { 16 };
+            format!("static inline void {name}(uint64_t p, uint64_t v) {{ (void)v; __builtin_memset((void *)(uintptr_t)p, 0, {n}); }}")
+        }
+        // the state of the processor is not followed: the default modes, and no exception raised
+        _ if name.starts_with("__read_") => {
+            format!("static inline uint64_t {name}(void) {{ return 0; }}")
+        }
+        _ if name.starts_with("__write_") => {
+            format!("static inline void {name}(uint64_t v) {{ (void)v; }}")
+        }
         // the exceptions raised so far are not followed
         "__x87_status" => "static inline uint16_t __x87_status(void) { return 0; }".into(),
         _ => {
@@ -507,6 +542,17 @@ pub fn definition(name: &str) -> Option<String> {
             format!("static inline bool {name}({t} a, {t} b) {{ {t} r; return __builtin_{op}_overflow(a, b, &r); }}")
         }
     })
+}
+
+/// The class of a floating-point number as RISC-V numbers it, from its bits.
+fn fclass(name: &str, bits: u32, fraction: u32) -> String {
+    let max = if bits == 32 { 255 } else { 2047 };
+    format!(
+        "static inline uint64_t {name}(uint{bits}_t b) {{ unsigned s = b >> {}, e = b >> {fraction} & {max}; uint{bits}_t f = b << {} >> {1}; int k = e == {max} ? f == 0 ? s ? 0 : 7 : f >> {} ? 9 : 8 : e ? s ? 1 : 6 : f ? s ? 2 : 5 : s ? 3 : 4; return 1u << k; }}",
+        bits - 1,
+        bits - fraction,
+        fraction - 1
+    )
 }
 
 fn packed(name: &str, op: &str) -> Option<String> {
@@ -670,6 +716,12 @@ mod tests {
         }
         assert!(prototype("_mm_getcsr").unwrap().params.is_empty());
         assert_eq!(prototype("__x87_fxam").unwrap().params.len(), 1);
+        assert_eq!(prototype("__write_fpsr").unwrap().params.len(), 1);
+        assert_eq!(prototype("__arm_mte_get_tag").unwrap().ret, Ty::UInt(64));
+        assert_eq!(
+            prototype("__riscv_fclass_s").unwrap().params,
+            [Ty::UInt(32)]
+        );
         assert!(prototype("strlen").is_none());
     }
 

@@ -3,8 +3,8 @@
 use super::{Abi, Flags, Lifted, Lifter, MAX_STACK_ARGS, Stack, ty};
 use crate::clobber;
 use bunkai_core::lift::{
-    Address, AtomicOp, Binary, Compare, Condition, Effect, FloatCompare, FloatOp, FloatUnary, Reg,
-    Registers, Semantics, Unary, Value,
+    Address, AtomicOp, Binary, Compare, CompareKind, Condition, Effect, FloatCompare, FloatOp,
+    FloatUnary, Reg, Registers, Semantics, Touches, Unary, Value,
 };
 use bunkai_core::{Arch, Endian, Flow, Function, Insn, Program};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -187,7 +187,8 @@ fn track(stack: &mut StackOffsets, effect: Effect, regs: Registers) {
         | Effect::AtomicStore {
             status: Some(dst), ..
         }
-        | Effect::AtomicRmw { dst: Some(dst), .. } => (dst, None),
+        | Effect::AtomicRmw { dst: Some(dst), .. }
+        | Effect::Call { dst: Some(dst), .. } => (dst, None),
         _ => return,
     };
     if dst.id != regs.zero
@@ -518,6 +519,22 @@ fn pred_name(pred: Compare) -> &'static str {
     }
 }
 
+/// Does an AArch64 condition hold for these N, Z, C and V (bit 3 down to bit 0)?
+fn nzcv_holds(code: u8, nzcv: u8) -> bool {
+    let [n, z, c, v] = [8, 4, 2, 1].map(|b| nzcv & b != 0);
+    let holds = match code / 2 {
+        0 => z,
+        1 => c,
+        2 => n,
+        3 => v,
+        4 => c && !z,
+        5 => n == v,
+        6 => n == v && !z,
+        _ => return true,
+    };
+    holds == code.is_multiple_of(2)
+}
+
 impl Lifter<'_> {
     fn resize(&mut self, v: String, src: u32, dst: u32, signed: bool) -> String {
         let op = if dst < src {
@@ -662,6 +679,21 @@ impl Lifter<'_> {
         };
     }
 
+    fn float_flags(&mut self, bits: u32, a: Value, b: Value, regs: Registers) {
+        let ft = fp_ty(bits);
+        let fa = self.fp_value(a, bits, regs);
+        let fb = self.fp_value(b, bits, regs);
+        for (flag, p) in NZCV.into_iter().zip(["olt", "oeq", "uge", "uno"]) {
+            let v = self.calc(format!("fcmp {p} {ft} {fa}, {fb}"));
+            self.emit(format!("store i1 {v}, ptr %{flag}"));
+        }
+        self.flags = Some(Flags::FCmp {
+            ty: ft.into(),
+            a: fa,
+            b: fb,
+        });
+    }
+
     fn unknown_nzcv(&mut self, at: u64) {
         // LLVM may choose an arbitrary branch for undef/poison. An opaque value
         // keeps both outcomes possible when the flags come from outside the model.
@@ -675,6 +707,37 @@ impl Lifter<'_> {
             let value = self.calc(format!("trunc i8 {shifted} to i1"));
             self.emit(format!("store i1 {value}, ptr %{flag}"));
         }
+    }
+
+    /// An AArch64 condition from the comparison that set the flags, if that is known.
+    fn compared(&mut self, flags: &Flags, code: u8) -> Option<String> {
+        const INT: [&str; 14] = [
+            "eq", "ne", "uge", "ult", "", "", "", "", "ugt", "ule", "sge", "slt", "sgt", "sle",
+        ];
+        const FLOAT: [&str; 14] = [
+            "oeq", "une", "uge", "olt", "olt", "uge", "uno", "ord", "ugt", "ole", "oge", "ult",
+            "ogt", "ule",
+        ];
+        let k = usize::from(code);
+        Some(match flags {
+            Flags::Sub { ty, a, b, .. } if !INT[k].is_empty() => {
+                self.calc(format!("icmp {} {ty} {a}, {b}", INT[k]))
+            }
+            // N of a difference
+            Flags::Sub { ty, r, .. } if k / 2 == 2 => {
+                let p = if k == 4 { "slt" } else { "sge" };
+                self.calc(format!("icmp {p} {ty} {r}, 0"))
+            }
+            Flags::FCmp { ty, a, b } => self.calc(format!("fcmp {} {ty} {a}, {b}", FLOAT[k])),
+            Flags::Cond { cond, inner, nzcv } => {
+                let c = self.compared(inner, code)?;
+                self.calc(format!(
+                    "select i1 {cond}, i1 {c}, i1 {}",
+                    nzcv_holds(code, *nzcv)
+                ))
+            }
+            _ => return None,
+        })
     }
 
     fn int_condition(&mut self, cond: Condition, regs: Registers) -> String {
@@ -694,27 +757,13 @@ impl Lifter<'_> {
                 ))
             }
             Condition::Nzcv(code) => {
-                let pred = [
-                    "eq", "ne", "uge", "ult", "", "", "", "", "ugt", "ule", "sge", "slt", "sgt",
-                    "sle",
-                ];
-                let fpred = [
-                    "oeq", "une", "uge", "olt", "olt", "uge", "uno", "ord", "ugt", "ole", "oge",
-                    "ult", "ogt", "ule",
-                ];
                 if code >= 14 {
                     return "true".into();
                 }
-                match self.flags.clone() {
-                    Some(Flags::Sub { ty, a, b, .. }) if !pred[usize::from(code)].is_empty() => {
-                        return self
-                            .calc(format!("icmp {} {ty} {a}, {b}", pred[usize::from(code)]));
-                    }
-                    Some(Flags::FCmp { ty, a, b }) => {
-                        return self
-                            .calc(format!("fcmp {} {ty} {a}, {b}", fpred[usize::from(code)]));
-                    }
-                    _ => {}
+                if let Some(flags) = self.flags.clone()
+                    && let Some(c) = self.compared(&flags, code)
+                {
+                    return c;
                 }
                 let mut load = |flag: &str| self.calc(format!("load i1, ptr %{flag}"));
                 let cond = match code / 2 {
@@ -1330,23 +1379,7 @@ impl Lifter<'_> {
                 let c = self.calc(format!("fcmp {p} {} {fa}, {fb}", fp_ty(bits)));
                 self.int_write(dst, c, 1, false, regs);
             }
-            Effect::FloatCmpFlags { bits, a, b } => {
-                let ft = fp_ty(bits);
-                let fa = self.fp_value(a, bits, regs);
-                let fb = self.fp_value(b, bits, regs);
-                let n = self.calc(format!("fcmp olt {ft} {fa}, {fb}"));
-                let z = self.calc(format!("fcmp oeq {ft} {fa}, {fb}"));
-                let c = self.calc(format!("fcmp uge {ft} {fa}, {fb}"));
-                let v = self.calc(format!("fcmp uno {ft} {fa}, {fb}"));
-                for (flag, val) in NZCV.into_iter().zip([n, z, c, v]) {
-                    self.emit(format!("store i1 {val}, ptr %{flag}"));
-                }
-                self.flags = Some(Flags::FCmp {
-                    ty: ft.into(),
-                    a: fa,
-                    b: fb,
-                });
-            }
+            Effect::FloatCmpFlags { bits, a, b } => self.float_flags(bits, a, b, regs),
             Effect::SimdDup {
                 dst,
                 lane_bits,
@@ -1604,6 +1637,78 @@ impl Lifter<'_> {
             }
             Effect::Fence => {
                 self.emit("fence seq_cst");
+            }
+            Effect::CondCompare {
+                cond,
+                kind,
+                bits,
+                a,
+                b,
+                nzcv,
+            } => {
+                let cond = self.int_condition(cond, regs);
+                match kind {
+                    CompareKind::Float => self.float_flags(bits, a, b, regs),
+                    kind => {
+                        let op = if matches!(kind, CompareKind::Sub) {
+                            Binary::Sub
+                        } else {
+                            Binary::Add
+                        };
+                        let (a, b) = (self.int_value(a, bits, regs), self.int_value(b, bits, regs));
+                        let r = self.bin_ir(op, bits, &a, b.clone());
+                        self.nzcv(op, bits, &a, &b, &r, None);
+                    }
+                }
+                for (k, flag) in NZCV.into_iter().enumerate() {
+                    let v = self.calc(format!("load i1, ptr %{flag}"));
+                    let v = self.calc(format!(
+                        "select i1 {cond}, i1 {v}, i1 {}",
+                        nzcv & (8 >> k) != 0
+                    ));
+                    self.emit(format!("store i1 {v}, ptr %{flag}"));
+                }
+                self.flags = self.flags.take().map(|inner| Flags::Cond {
+                    cond,
+                    inner: Box::new(inner),
+                    nzcv,
+                });
+            }
+            Effect::Call {
+                dst,
+                name,
+                args,
+                touches,
+            } => {
+                let name = name.as_str();
+                let args: Vec<_> = args
+                    .into_iter()
+                    .flatten()
+                    .map(|v| {
+                        let bits = match v {
+                            Value::Reg(r) | Value::Shift(r, ..) | Value::Extend(r, ..) => r.bits,
+                            Value::Imm(_) => 32,
+                        };
+                        format!("i{bits} {}", self.int_value(v, bits, regs))
+                    })
+                    .collect();
+                let ret = dst.map_or("void".into(), |d| ty(d.bits));
+                let types: Vec<_> = args.iter().filter_map(|a| a.split(' ').next()).collect();
+                let effects = match touches {
+                    Touches::Nothing => "memory(none) nounwind willreturn",
+                    Touches::Processor => "memory(inaccessiblemem: readwrite) nounwind willreturn",
+                    Touches::Memory => "nounwind willreturn",
+                };
+                let declared = format!("declare {ret} @{name}({}) {effects}", types.join(", "));
+                self.decls.entry(name.into()).or_insert(declared);
+                let call = format!("call {ret} @{name}({})", args.join(", "));
+                match dst {
+                    Some(d) => {
+                        let v = self.calc(call);
+                        self.int_write(d, v, d.bits, false, regs);
+                    }
+                    None => self.emit(call),
+                }
             }
         }
     }

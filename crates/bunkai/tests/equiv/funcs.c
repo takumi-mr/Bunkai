@@ -163,6 +163,76 @@ F long checked(int a, int b, long c, unsigned long d) {
     return r ? r : m + s + n + (long)u;
 }
 
+// Conditions a CPU folds without a branch (`ccmp`, `csinc`, `csneg`), and operands that are also
+// the destination
+F long cond_chain(long a, long b, int c, double x) {
+    long r = 0;
+    if (a == 5 && b != 3 && c > -7) r += 1;
+    if (a < b || (unsigned)c > 40u) r += 2;
+    if (a == -4 || b == -9 || c == 11) r += 4;
+    if (x > 1.5 && c < 100 && x < 90.0) r += 8;
+    if ((x != x || x >= 3.0) && a > 0) r += 16;
+    return r;
+}
+F long select_ops(long a, long b, int c) {
+    long r = a > b ? a + 1 : b;
+    r ^= c == 3 ? -b : a;
+    r += a < 0 ? ~b : a;
+    int k = c < 9 ? c : -c;
+    r += k + (c > 5 ? c + 1 : c) + (long)(b != 0);
+    return r + (a < 0 ? -a : a);
+}
+F long masks(long a, long b, unsigned c, unsigned d) {
+    a &= ~b; b |= ~a; a ^= ~(b >> 3); c &= ~(d << 5); d |= ~c;
+    return a + b * 3 + c + (long)(int)d;
+}
+F long word_div(unsigned a, unsigned b, int c) { b |= 1; return (long)(int)(a / b) + (long)(int)(a % b) * 3 + c / (int)(b >> 1 | 1); }
+F long rounding(double x, float y) {
+    return (long)floor(x) + 3 * (long)ceil(x) + 5 * lround(x) + 7 * (int)floorf(y) + 11 * (int)ceilf(y) + 13 * (long)rint(x) + 17 * (int)(x * 65536.0) + 19 * (long)trunc(x);
+}
+F double signs(double x, double y, int n) { return copysign(x, y) + fabs(y) - (double)n / 256.0 + fmax(x, y) * fmin(x, 2.0); }
+F void wide_sub(unsigned __int128 a, unsigned __int128 b, uint64_t out[4]) {
+    unsigned __int128 d = a - b, n = -a;
+    out[0] = (uint64_t)d; out[1] = (uint64_t)(d >> 64); out[2] = (uint64_t)n; out[3] = (uint64_t)(n >> 64);
+}
+F long load_pair(const long *p) { const long *q = (const long *)p[0]; return q[1] * 3 + q[2] - p[1]; }
+
+// Instructions a compiler only uses for newer CPUs, written with what they compute elsewhere
+#if defined(__riscv) && __riscv_xlen == 64
+#define CPU2(insn, a, b, e) ({ long r_; __asm__(".option push\n.option arch, +zbb, +zbs, +zba\n" insn " %0, %1, %2\n.option pop" : "=r"(r_) : "r"((long)(a)), "r"((long)(b))); r_; })
+#else
+#define CPU2(insn, a, b, e) (e)
+#endif
+#if defined(__aarch64__)
+#define FCVT(insn, x, e) ({ long r_; __asm__(insn " %0, %d1" : "=r"(r_) : "w"((double)(x))); r_; })
+#elif defined(__riscv)
+#define FCVT(insn, x, e) ({ long r_; __asm__("fcvt.l.d %0, %1, " insn : "=r"(r_) : "f"((double)(x))); r_; })
+#else
+#define FCVT(insn, x, e) (e)
+#endif
+#ifdef __aarch64__
+#define TO_LOW "fcvtms"
+#define TO_HIGH "fcvtps"
+#define TO_EVEN "fcvtns"
+#define TO_AWAY "fcvtas"
+#else
+#define TO_LOW "rdn"
+#define TO_HIGH "rup"
+#define TO_EVEN "rne"
+#define TO_AWAY "rmm"
+#endif
+F long cpu_ops(long a, long b, double x) {
+    long r = CPU2("andn", a, b, a & ~b);
+    r = CPU2("orn", b, r, b | ~r);
+    r += CPU2("xnor", r, a, ~(r ^ a));
+    r += CPU2("bset", r, b, r | 1L << (b & 63));
+    r ^= CPU2("bclr", a, b, a & ~(1L << (b & 63)));
+    r += CPU2("binv", r, a, r ^ 1L << (a & 63));
+    r += CPU2("bext", a, b, a >> (b & 63) & 1);
+    r += FCVT(TO_LOW, x, (long)floor(x)) + 3 * FCVT(TO_HIGH, x, (long)ceil(x));
+    return r + 5 * FCVT(TO_EVEN, x, (long)rint(x)) + 7 * FCVT(TO_AWAY, x, (long)round(x));
+}
+
 #ifdef __x86_64__
 #include <immintrin.h>
 #define V(k) _mm_loadu_si128(a + (k))
