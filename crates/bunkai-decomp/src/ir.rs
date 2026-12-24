@@ -760,8 +760,8 @@ fn lower_overflow(f: &mut Func) {
                         };
                     }
                     "1" => {
-                        i.ty = Ty::Int(1);
-                        i.opty = Ty::Int(1);
+                        i.ty = Ty::Bool;
+                        i.opty = Ty::Bool;
                         i.op = Op::Call {
                             callee: Value::Global(format!(
                                 "__overflow_{}{op}_i{}",
@@ -843,7 +843,7 @@ fn lower_cmpxchg(f: &mut Func) {
                 callee: Value::Global(format!("{name}_i{}", ty.bits())),
                 args,
             };
-            i.ty = if only_ok { Ty::Int(1) } else { ty };
+            i.ty = if only_ok { Ty::Bool } else { ty };
             i.opty = i.ty.clone();
             continue;
         }
@@ -852,11 +852,11 @@ fn lower_cmpxchg(f: &mut Func) {
             continue;
         };
         if old || !old_used.contains(&d) {
-            i.ty = if old { ty.clone() } else { Ty::Int(1) };
+            i.ty = if old { ty.clone() } else { Ty::Bool };
             i.opty = i.ty.clone();
             i.op = Op::Copy(Value::Local(d));
         } else {
-            i.ty = Ty::Int(1);
+            i.ty = Ty::Bool;
             i.opty = ty.clone();
             i.op = Op::Icmp {
                 pred: "eq".into(),

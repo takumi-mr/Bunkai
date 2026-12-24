@@ -23,6 +23,7 @@ pub mod legalize;
 pub mod loops;
 pub mod narrow;
 mod neon;
+mod odd;
 mod pointee;
 pub mod pointers;
 pub mod proto;

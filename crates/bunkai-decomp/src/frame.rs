@@ -500,7 +500,7 @@ fn structure(f: &mut Function, array: &str, size: i128) {
     // `(char *)&frame + k`
     let raw = |k: i128, rest: Option<Expr>| {
         let whole = Box::new(Expr::AddrOf(Box::new(Expr::Var(array.to_string()))));
-        let by = match (k, rest) {
+        let by = match (k, rest.map(number)) {
             (0, Some(r)) => r,
             (k, Some(r)) if k < 0 => Expr::bin(BinOp::Sub, r, Expr::Int(-k)),
             (k, Some(r)) => Expr::bin(BinOp::Add, r, Expr::Int(k)),
@@ -522,8 +522,8 @@ fn structure(f: &mut Function, array: &str, size: i128) {
         let index = match rest.map(|r| elements(r, n)) {
             None => Expr::Int(k),
             Some(None) => return None,
-            Some(Some(i)) if k == 0 => i,
-            Some(Some(i)) => Expr::bin(BinOp::Add, i, Expr::Int(k)),
+            Some(Some(i)) if k == 0 => number(i),
+            Some(Some(i)) => Expr::bin(BinOp::Add, number(i), Expr::Int(k)),
         };
         Some((Expr::Index(Box::new(member(start)), Box::new(index)), f))
     };
@@ -645,5 +645,19 @@ fn structure(f: &mut Function, array: &str, size: i128) {
         if n == array {
             *t = Ty::Other(std::mem::take(&mut text));
         }
+    }
+}
+
+/// What is added to the address of the frame, as a number: the variable that counts may be
+/// declared as a pointer.
+fn number(e: Expr) -> Expr {
+    match e {
+        Expr::Cast { ty, e, .. } if crate::proto::is_pointer(&ty) => Expr::Cast {
+            ty: Ty::Int(64),
+            signed: true,
+            e,
+        },
+        Expr::PtrAdd(a, b) => Expr::bin(BinOp::Add, number(*a), number(*b)),
+        e => e,
     }
 }

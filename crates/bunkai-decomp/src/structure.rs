@@ -326,11 +326,29 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
         passed_along: o.passed_along,
     };
     let model = o.model.unwrap_or(DataModel::LP64);
+    let widened = crate::odd::widen(f);
+    let f = widened.as_ref().unwrap_or(f);
     let taken = crate::along::untaken(f, &|name| integers_taken(name, &f.name, o, &model));
     let f = taken.as_ref().unwrap_or(f);
     let less = crate::along::without(f, &env);
     let f = less.as_ref().unwrap_or(f);
-    let narrow = crate::narrow::apply(f, o.narrow.as_deref(), &model);
+    let world = crate::narrow::World {
+        model: &model,
+        sign_extends: false,
+        floats_in_ints: o.float_varargs_in_ints,
+        text: &|v| {
+            let at = address(v);
+            let known = match v {
+                Value::Global(g) => o.strings.get(g),
+                _ => None,
+            };
+            known
+                .or_else(|| o.string_addrs.get(&at?))
+                .or_else(|| o.texts.get(&at?))
+                .cloned()
+        },
+    };
+    let narrow = crate::narrow::apply(f, o.narrow.as_deref(), &world);
     let mut func = structure_best(narrow.as_ref().unwrap_or(f), o);
     if !o.untyped_globals {
         typed_globals(&mut func, &f.globals);
@@ -1419,10 +1437,10 @@ fn bin(op: &str, ty: &Ty, a: Expr, b: Expr) -> Expr {
         // `(x << 32) >> 32` is a sign extension of the low 32 bits
         "ashr" => match (a, &b) {
             (Expr::Bin(B::Shl, x, k), Expr::Int(n))
-                if *k == Expr::Int(*n) && matches!(n, 8 | 16 | 32) && bits == 64 =>
+                if *k == Expr::Int(*n) && matches!(i128::from(bits) - n, 8 | 16 | 32) =>
             {
                 Expr::Cast {
-                    ty: Ty::Int(64 - *n as u32),
+                    ty: Ty::Int(bits - *n as u32),
                     signed: true,
                     e: x,
                 }
@@ -1752,9 +1770,22 @@ fn known_arity(n: &str) -> Option<usize> {
     })
 }
 
-/// The arguments the conversions of a `printf` format take, in order: `true` for a floating-point
-/// one (`%f`, `%g`, ...), `false` for the others (`%d`, `%s`, and the `*` of a width).
-fn conversions(fmt: &str) -> Vec<bool> {
+/// Where the format of a function like `printf` is.
+pub(crate) fn format_of(name: &str) -> Option<usize> {
+    PRINTF.iter().find(|p| p.0 == name).map(|p| p.1)
+}
+
+/// An argument a conversion of a `printf` format takes.
+#[derive(Clone, Copy)]
+pub(crate) struct Conversion {
+    /// a floating-point one (`%f`, `%g`, ...)
+    pub float: bool,
+    /// an `int` or less (`%d`, `%x`, `%c`, and the `*` of a width)
+    pub int: bool,
+}
+
+/// The arguments the conversions of a `printf` format take, in order.
+pub(crate) fn conversions(fmt: &str) -> Vec<Conversion> {
     let b = fmt.as_bytes();
     let (mut out, mut i) = (vec![], 0);
     while i < b.len() {
@@ -1767,15 +1798,23 @@ fn conversions(fmt: &str) -> Vec<bool> {
             // flags, width and precision, with a `*` taking an argument of its own
             while j < b.len() && !b[j].is_ascii_alphabetic() {
                 if b[j] == b'*' {
-                    out.push(false);
+                    out.push(Conversion {
+                        float: false,
+                        int: true,
+                    });
                 }
                 j += 1;
             }
             // length modifiers
+            let from = j;
             while j < b.len() && b"hlLqjzt".contains(&b[j]) {
                 j += 1;
             }
-            out.push(b.get(j).is_some_and(|c| b"fFeEgGaA".contains(c)));
+            let of = |kinds: &[u8]| b.get(j).is_some_and(|c| kinds.contains(c));
+            out.push(Conversion {
+                float: of(b"fFeEgGaA"),
+                int: of(b"diouxXc") && b[from..j].iter().all(|c| *c == b'h'),
+            });
             i = j;
         }
         i += 1;
@@ -2075,8 +2114,8 @@ impl<'a> S<'a> {
             // each conversion takes the next argument of its class
             let mut ints = a.split_off(fmt + 1).into_iter();
             let mut floats = floats.into_iter();
-            for float in kinds {
-                let next = if !float {
+            for kind in kinds {
+                let next = if !kind.float {
                     ints.next()
                 } else if self.o.float_varargs_in_ints {
                     ints.next().map(double_from_bits)

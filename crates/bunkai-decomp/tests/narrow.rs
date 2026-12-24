@@ -1,6 +1,6 @@
 //! Parameters, results and variables of 32 bits in 64-bit registers.
 
-use bunkai_decomp::narrow::solve;
+use bunkai_decomp::narrow::{World, solve};
 use bunkai_decomp::{DataModel, Options, decompile_func, ir};
 use std::sync::Arc;
 
@@ -9,8 +9,15 @@ fn c_of(text: &str, sign_extends: bool) -> String {
     let functions = ir::parse_module(text).unwrap();
     let all: Vec<&ir::Func> = functions.iter().collect();
     let own = |name: &str| functions.iter().any(|f| f.name == name);
+    let world = World {
+        model: &DataModel::LP64,
+        sign_extends,
+        floats_in_ints: false,
+        text: &|v| matches!(v, ir::Value::Global(g) if g == "fmt").then(|| "%d %ld\n".to_string()),
+    };
     let o = Options {
-        narrow: Some(Arc::new(solve(&all, &own, sign_extends, &DataModel::LP64))),
+        narrow: Some(Arc::new(solve(&all, &own, &world))),
+        strings: Arc::new([("fmt".to_string(), "%d %ld\n".to_string())].into()),
         ..Options::default()
     };
     let texts = all.iter().map(|f| decompile_func(f, &o).to_c());
@@ -104,4 +111,20 @@ entry:
     );
     assert!(c.contains("f(uint32_t a, uint32_t b) {"), "{c}");
     assert!(c.contains("a < b ? 7 : 3"), "{c}");
+}
+
+#[test]
+fn a_format_says_how_wide_its_arguments_are() {
+    let c = c_of(
+        "@fmt = external global i8
+define i64 @f(i64 %arg_rdi, i64 %arg_rsi) {
+entry:
+  %n = call i64 @printf(i64 ptrtoint (ptr @fmt to i64), i64 %arg_rdi, i64 %arg_rsi, i64 undef, i64 undef, i64 undef)
+  ret i64 0
+}
+",
+        false,
+    );
+    assert!(c.contains("f(int32_t rdi, int64_t rsi) {"), "{c}");
+    assert!(c.contains("printf(\"%d %ld\\n\", rdi, rsi)"), "{c}");
 }
