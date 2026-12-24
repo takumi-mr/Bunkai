@@ -104,6 +104,8 @@ pub fn arity(f: &ir::Func) -> usize {
 /// Like [`arity`], but a parameter that is only handed to a callee as an argument the callee
 /// does not take (it takes fewer, or is called indirectly, from `passed_along` on) is no use.
 pub fn arity_in(f: &ir::Func, env: &ArityEnv) -> usize {
+    let less = crate::along::without(f, env);
+    let f = less.as_ref().unwrap_or(f);
     let mut used: HashSet<&str> = HashSet::new();
     // the arguments (numbered from 1, after the callee) that are a parameter handed on in its own
     // register
@@ -192,7 +194,7 @@ fn alloca_bytes(t: &str) -> Option<String> {
     Some(bytes.to_string())
 }
 
-fn is_float(t: &Ty) -> bool {
+pub(crate) fn is_float(t: &Ty) -> bool {
     matches!(t, Ty::Other(s) if matches!(s.as_str(), "double" | "float"))
 }
 
@@ -271,7 +273,12 @@ fn result_reads(f: &ir::Func) -> HashMap<String, Vec<(usize, String)>> {
 }
 
 pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
-    let mut func = structure_best(f, o);
+    let env = ArityEnv {
+        known: &|n| o.arity.get(n).copied(),
+        passed_along: o.passed_along,
+    };
+    let less = crate::along::without(f, &env);
+    let mut func = structure_best(less.as_ref().unwrap_or(f), o);
     if !o.untyped_globals {
         typed_globals(&mut func, &f.globals);
     }

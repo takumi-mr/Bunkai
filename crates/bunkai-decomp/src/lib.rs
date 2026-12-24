@@ -9,6 +9,7 @@
 //! lift.llvm → llvm.opt → parse → structure → ast → pseudo-C
 //! ```
 
+mod along;
 pub mod ast;
 pub mod catalog;
 pub mod cfg;
