@@ -16,7 +16,8 @@
 //! between the two tests (source markers aside), so that `b` is evaluated exactly
 //! when it was before.
 //!
-//! When the C text is printed, [`merge_assigned`] also takes an assignment and its copies between
+//! When the C text is printed, `if (a) { if (b) X }` becomes `if (a && b) X` as well, and
+//! [`merge_assigned`] also takes an assignment and its copies between
 //! the tests into the second one: `if (a) goto L; v = e; if (v == 0) goto L;` is
 //! `if (a || (v = e) == 0)`. It runs on a copy, so the analyses never see an
 //! assignment inside an expression.
@@ -45,10 +46,60 @@ fn merge_with(body: &mut Vec<Stmt>, assign: bool) {
                 }
             });
         }
-        if !rewrite(body, &Gotos { gotos, assign }) {
-            return;
+        let mut changed = rewrite(body, &Gotos { gotos, assign });
+        if assign {
+            changed |= nested(body);
+        }
+        if !changed {
+            break;
         }
     }
+    if assign {
+        for s in body.iter_mut() {
+            s.each_expr_mut(&mut crate::structure::push_nots);
+        }
+    }
+}
+
+/// `if (a) { if (b) X }` as `if (a && b) X`.
+fn nested(body: &mut Vec<Stmt>) -> bool {
+    let quiet = |s: &Stmt| matches!(s, Stmt::Loc(_));
+    let mut changed = false;
+    for s in body.iter_mut() {
+        for b in s.blocks_mut() {
+            changed |= nested(b);
+        }
+    }
+    for k in (0..body.len()).rev() {
+        let marked = k > 0 && quiet(&body[k - 1]);
+        let Stmt::If { cond, then, els } = &mut body[k] else {
+            continue;
+        };
+        let mut rest = (0..then.len()).filter(|&i| !quiet(&then[i]));
+        let (Some(at), None) = (rest.next(), rest.next()) else {
+            continue;
+        };
+        if !els.iter().all(quiet)
+            || !matches!(&then[at], Stmt::If { els, .. } if els.iter().all(quiet))
+        {
+            continue;
+        }
+        let loc = at.checked_sub(1).map(|i| then[i].clone());
+        let Stmt::If {
+            cond: b, then: x, ..
+        } = then.swap_remove(at)
+        else {
+            unreachable!("just looked at");
+        };
+        *cond = and(std::mem::replace(cond, Expr::Undef), b);
+        *then = x;
+        // the line comes from the first test that says where it is from
+        if let Some(loc) = loc.filter(|_| !marked) {
+            body.insert(k, loc);
+        }
+        changed = true;
+    }
+    changed
 }
 
 struct Gotos {

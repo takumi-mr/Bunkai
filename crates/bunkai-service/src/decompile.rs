@@ -5,7 +5,7 @@ use bunkai_core::strings::StringEntry;
 use bunkai_core::{Arch, Format, Function, Program};
 use bunkai_decomp::{
     DataModel, Layouts, Options, TypeStyle, ast, globals, implicit, ir, legalize, pointers, proto,
-    sret, structs, structure, unit,
+    sret, structs, structure, texts, unit,
 };
 use bunkai_lang::Lang;
 use rayon::prelude::*;
@@ -202,6 +202,21 @@ fn text(p: &Program, a: u64) -> Option<String> {
     String::from_utf8(bytes[..end].to_vec()).ok()
 }
 
+/// The string that the global variable `name` is, as something that is used as a `char *`: one
+/// that is too short to be listed among the strings of the program.
+fn short_text(p: &Program, name: &str) -> Option<String> {
+    let a = u64::from_str_radix(name.strip_prefix("g_")?, 16).ok()?;
+    let s = text(p, a)?;
+    if !s.is_empty() {
+        let shown = |c: char| !c.is_control() || matches!(c, '\n' | '\r' | '\t' | '\u{1b}');
+        return s.chars().all(shown).then_some(s);
+    }
+    // a zero is an empty string where numbers are not, or where the linker took the end of
+    // another string for it
+    let before = p.bin.read(a.checked_sub(1)?, 1)?;
+    (a % 4 != 0 || matches!(before[0], b' '..=b'~' | b'\n')).then_some(s)
+}
+
 /// The literal to show for `s`, unless it is no constant (a buffer with a first value) or no
 /// string of C (it goes on with bytes that are no text).
 fn literal(p: &Program, lang: &dyn Lang, s: &StringEntry) -> Option<String> {
@@ -391,6 +406,7 @@ fn structure(
                     _ => own_pointers(p, d, lang, &analysis, &model),
                 };
                 pointers::declare(d, &own, &env);
+                texts::write(d, &env, &|name| short_text(p, name));
                 legalize::legalize(d, &env);
                 implicit::leave_out(d, &env);
             }
@@ -631,6 +647,8 @@ struct Build {
     pointer: u32,
     signatures: HashMap<u64, Signature>,
     pointers: HashMap<u64, Pointers>,
+    /// what each function passes on, see [`texts`]
+    texts: HashMap<u64, texts::Facts>,
     globals: Vec<globals::Facts>,
     facts: Vec<(u64, structs::Facts)>,
     used: HashSet<String>,
@@ -872,6 +890,7 @@ impl Analysis {
                 pointer: model_for(p).pointer,
                 signatures: HashMap::new(),
                 pointers: HashMap::new(),
+                texts: HashMap::new(),
                 globals: vec![],
                 facts: vec![],
                 used: HashSet::new(),
@@ -957,6 +976,7 @@ impl Analysis {
                 // only C is written with these types
                 if lang.id() == "c" {
                     b.globals.push(globals::facts(d));
+                    b.texts.insert(f.addr, texts::facts(d));
                 }
                 used_results(d, &mut b.used);
                 if b.keep {
@@ -981,7 +1001,8 @@ impl Analysis {
         let Build {
             pointer,
             mut signatures,
-            pointers,
+            mut pointers,
+            texts,
             globals,
             facts,
             used,
@@ -989,6 +1010,23 @@ impl Analysis {
             ..
         } = *b;
         let targets = self.targets.get_or_init(|| call_targets(p, lang));
+        for (addr, k) in texts::solve(&texts, &|name| targets.get(name).copied().flatten()) {
+            let Some((_, params, _)) = signatures.get(&addr) else {
+                continue;
+            };
+            let address = |t: &ast::Ty| match t {
+                ast::Ty::Ptr => true,
+                ast::Ty::Int(b) | ast::Ty::UInt(b) => *b == pointer,
+                _ => false,
+            };
+            if params.get(k).is_some_and(|p| address(&p.1)) {
+                let own = &mut pointers.entry(addr).or_default().1;
+                own.resize(params.len().max(own.len()), None);
+                if own[k].as_ref().is_none_or(address) {
+                    own[k] = Some(ast::Ty::Other("char *".into()));
+                }
+            }
+        }
         let mut valued = HashSet::new();
         for addr in used
             .iter()

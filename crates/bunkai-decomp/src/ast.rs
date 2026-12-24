@@ -339,6 +339,8 @@ impl Expr {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Case {
     pub values: Vec<i128>,
+    /// the values are characters (see `chars`)
+    pub chars: bool,
     pub default: bool,
     pub body: Vec<Stmt>,
 }
@@ -1032,7 +1034,8 @@ fn stmt(out: &mut String, s: &Stmt, ind: usize, last: bool) {
             for c in cases {
                 for v in &c.values {
                     pad(out, ind);
-                    let _ = writeln!(out, "case {}:", int(*v));
+                    let text = c.chars.then(|| crate::chars::literal(*v)).flatten();
+                    let _ = writeln!(out, "case {}:", text.unwrap_or_else(|| int(*v)));
                 }
                 if c.default {
                     pad(out, ind);
@@ -1123,6 +1126,7 @@ impl Function {
         crate::frame::fields(&mut f);
         crate::tidy::drop_undefined(&mut f.body);
         crate::pointee::declare(&mut f);
+        crate::chars::name(&mut f);
         f.print_as_is()
     }
 

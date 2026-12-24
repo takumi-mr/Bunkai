@@ -328,6 +328,8 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
     let model = o.model.unwrap_or(DataModel::LP64);
     let widened = crate::odd::widen(f);
     let f = widened.as_ref().unwrap_or(f);
+    let halves = crate::halves::lower(f);
+    let f = halves.as_ref().unwrap_or(f);
     let taken = crate::along::untaken(f, &|name| integers_taken(name, &f.name, o, &model));
     let f = taken.as_ref().unwrap_or(f);
     let less = crate::along::without(f, &env);
@@ -1034,6 +1036,43 @@ pub fn negate(e: Expr) -> Expr {
         Expr::Bool(b) => Expr::Bool(!b),
         e => Expr::Un(UnOp::LNot, Box::new(e)),
     }
+}
+
+/// How many `!` more than now the negation of `e` needs, each test negated by itself.
+fn nots(e: &Expr) -> i32 {
+    match e {
+        Expr::Bin(BinOp::LAnd | BinOp::LOr, a, b) => nots(a) + nots(b),
+        Expr::Bin(op, ..) if op.negated().is_some() => 0,
+        Expr::Un(UnOp::LNot, _) => -1,
+        Expr::Bool(_) => 0,
+        _ => 1,
+    }
+}
+
+fn spread(e: Expr) -> Expr {
+    match e {
+        Expr::Bin(op @ (BinOp::LAnd | BinOp::LOr), a, b) => {
+            let other = if op == BinOp::LAnd {
+                BinOp::LOr
+            } else {
+                BinOp::LAnd
+            };
+            Expr::Bin(other, Box::new(spread(*a)), Box::new(spread(*b)))
+        }
+        e => negate(e),
+    }
+}
+
+/// `!(a == 0 || b)` as `a != 0 && !b`, where that takes no more `!`.
+pub(crate) fn push_nots(e: &mut Expr) {
+    e.walk_mut(&mut |x| {
+        if let Expr::Un(UnOp::LNot, inner) = x
+            && matches!(**inner, Expr::Bin(BinOp::LAnd | BinOp::LOr, ..))
+            && nots(inner) <= 1
+        {
+            *x = spread(std::mem::replace(inner, Expr::Undef));
+        }
+    });
 }
 
 fn strip_tail_continue(b: &mut Vec<Stmt>) {
@@ -1782,6 +1821,8 @@ pub(crate) struct Conversion {
     pub float: bool,
     /// an `int` or less (`%d`, `%x`, `%c`, and the `*` of a width)
     pub int: bool,
+    /// a string (`%s`)
+    pub text: bool,
 }
 
 /// The arguments the conversions of a `printf` format take, in order.
@@ -1801,6 +1842,7 @@ pub(crate) fn conversions(fmt: &str) -> Vec<Conversion> {
                     out.push(Conversion {
                         float: false,
                         int: true,
+                        text: false,
                     });
                 }
                 j += 1;
@@ -1814,6 +1856,7 @@ pub(crate) fn conversions(fmt: &str) -> Vec<Conversion> {
             out.push(Conversion {
                 float: of(b"fFeEgGaA"),
                 int: of(b"diouxXc") && b[from..j].iter().all(|c| *c == b'h'),
+                text: from == j && of(b"s"),
             });
             i = j;
         }

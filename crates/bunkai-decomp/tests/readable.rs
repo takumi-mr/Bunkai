@@ -1,0 +1,193 @@
+//! Constants and tests as a person would write them.
+
+use bunkai_decomp::ast::{BinOp, Case, Expr, Function, Stmt, Ty, UnOp};
+use bunkai_decomp::texts::Given;
+use bunkai_decomp::{Options, decompile_func, ir, texts};
+
+fn c_of(text: &str) -> String {
+    let f = ir::parse_module(text).unwrap().remove(0);
+    decompile_func(&f, &Options::default()).to_c()
+}
+
+fn var(n: &str) -> Expr {
+    Expr::Var(n.into())
+}
+
+fn bin(op: BinOp, a: Expr, b: Expr) -> Expr {
+    Expr::Bin(op, Box::new(a), Box::new(b))
+}
+
+fn byte(ptr: Expr) -> Expr {
+    Expr::Deref {
+        ty: Ty::Int(8),
+        signed: false,
+        ptr: Box::new(ptr),
+    }
+}
+
+fn call(name: &str) -> Stmt {
+    Stmt::Expr(Expr::Call {
+        callee: Box::new(Expr::Global(name.into())),
+        args: vec![],
+    })
+}
+
+fn when(cond: Expr, then: Vec<Stmt>) -> Stmt {
+    Stmt::If {
+        cond,
+        then,
+        els: vec![],
+    }
+}
+
+fn printed(params: &[(&str, Ty)], body: Vec<Stmt>) -> String {
+    Function {
+        name: "f".into(),
+        ret: Ty::Void,
+        params: params
+            .iter()
+            .map(|(n, t)| (n.to_string(), t.clone()))
+            .collect(),
+        variadic: false,
+        locals: vec![],
+        slots: vec![],
+        body,
+        structs: vec![],
+    }
+    .to_c()
+}
+
+#[test]
+fn a_byte_is_compared_with_a_character() {
+    let text = Ty::Other("char *".into());
+    let c = printed(
+        &[("s", text), ("n", Ty::Int(64))],
+        vec![
+            when(
+                bin(BinOp::Eq, byte(var("s")), Expr::Int(0x2f)),
+                vec![call("a")],
+            ),
+            when(
+                bin(BinOp::Eq, byte(var("s")), Expr::Int(0xe3)),
+                vec![call("b")],
+            ),
+            when(bin(BinOp::Eq, var("n"), Expr::Int(0x2f)), vec![call("c")]),
+        ],
+    );
+    assert!(c.contains("if (*s == '/')"), "{c}");
+    // where `char` has a sign this is not the same
+    assert!(c.contains("(uint8_t *)s == 0xe3"), "{c}");
+    assert!(c.contains("if (n == 0x2f)"), "{c}");
+}
+
+#[test]
+fn tests_with_nothing_between_are_one() {
+    let either = bin(BinOp::LOr, bin(BinOp::Eq, var("a"), Expr::Int(0)), var("b"));
+    let c = printed(
+        &[("a", Ty::Int(32)), ("b", Ty::Int(32))],
+        vec![
+            when(
+                Expr::Un(UnOp::LNot, Box::new(either)),
+                vec![Stmt::Loc(4), when(var("b"), vec![call("x")]), Stmt::Loc(5)],
+            ),
+            when(var("a"), vec![when(var("b"), vec![call("x")]), call("y")]),
+        ],
+    );
+    assert!(c.contains("if (a != 0 && !b && b) {"), "{c}");
+    assert!(c.contains("if (a) {\n        if (b) {"), "{c}");
+}
+
+#[test]
+fn a_sum_in_the_upper_half_is_one_of_ints() {
+    let c = c_of(
+        "define i64 @f(i64 %arg_a) {
+entry:
+  %h = shl i64 %arg_a, 32
+  %s = add i64 %h, 8589934592
+  %r = ashr exact i64 %s, 30
+  ret i64 %r
+}
+",
+    );
+    assert!(!c.contains("0x20") && !c.contains("0x200000000"), "{c}");
+    assert!(c.contains("+ 2"), "{c}");
+}
+
+#[test]
+fn such_a_sum_is_compared_as_an_int() {
+    let c = c_of(
+        "define i64 @f(i64 %arg_a, i64 %arg_b) {
+entry:
+  %e = icmp eq i64 %arg_b, 0
+  br i1 %e, label %l, label %r
+l:
+  %h = shl i64 %arg_a, 32
+  br label %j
+r:
+  %g = shl i64 %arg_a, 32
+  br label %j
+j:
+  %p = phi i64 [ %h, %l ], [ %g, %r ]
+  %s = add i64 %p, 4294967296
+  %t = icmp sgt i64 %s, 21474836480
+  %z = zext i1 %t to i64
+  ret i64 %z
+}
+",
+    );
+    assert!(!c.contains("<<") && !c.contains("0x100000000"), "{c}");
+    assert!(c.contains("+ 1 > 5"), "{c}");
+}
+
+#[test]
+fn labels_that_are_text_are_characters() {
+    let labels = |values: &[i128]| {
+        let cases = values
+            .iter()
+            .map(|v| Case {
+                values: vec![*v],
+                chars: false,
+                default: false,
+                body: vec![call("x")],
+            })
+            .collect();
+        printed(
+            &[("n", Ty::Int(32))],
+            vec![Stmt::Switch {
+                value: var("n"),
+                cases,
+            }],
+        )
+    };
+    let c = labels(&[-1, 0x61, 0x5c, 0x0a]);
+    for l in ["case -1:", "case 'a':", "case '\\\\':", "case '\\n':"] {
+        assert!(c.contains(l), "{l}: {c}");
+    }
+    // sizes, and a numbering
+    assert!(labels(&[0x20, 0x40]).contains("case 0x20:"));
+    assert!(labels(&[0x21, 0x22, 0x23, 0x24, 0x25]).contains("case 0x21:"));
+}
+
+#[test]
+fn what_callers_pass_strings_for_is_text() {
+    let given = |name: &str, k: usize, g: Given| (name.to_string(), k, g);
+    let facts = [
+        (
+            1,
+            vec![
+                given("find", 0, Given::Text),
+                given("either", 0, Given::Text),
+                given("either", 0, Given::Number),
+            ],
+        ),
+        (2, vec![given("hash", 1, Given::Param(0))]),
+    ]
+    .into();
+    let target = |n: &str| {
+        ["", "", "find", "hash", "either"]
+            .iter()
+            .position(|x| *x == n)
+    };
+    let found = texts::solve(&facts, &|n| target(n).map(|a| a as u64));
+    assert_eq!(found, [(2, 0), (3, 1)].into());
+}
