@@ -25,10 +25,10 @@ use crate::ir::{
     BlockId, Callee, Const, FuncId, Function, MemRef, Operand, Place, Rvalue, Stmt, StmtKind,
     Terminator, Unit, VarId,
 };
+use crate::schedule;
 use crate::sparse::{Mask, Sparse};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::rc::Rc;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -140,7 +140,7 @@ impl Summary {
     /// are looked at again until nothing is new, which only ends when nothing
     /// that was found is dropped again: a write that replaces what a memory
     /// held could go back and forth.
-    fn include(&mut self, before: &Summary) {
+    pub(crate) fn include(&mut self, before: &Summary) {
         unite(&mut self.returns, &before.returns);
         self.param_sinks.extend(before.param_sinks.iter().cloned());
         self.param_shared
@@ -270,7 +270,9 @@ pub struct Effect {
 }
 
 /// What the analysis cannot know by itself: facts about outside functions.
-pub trait Policy {
+///
+/// The functions of a unit are looked at on several threads.
+pub trait Policy: Sync {
     /// A call to this function returns a value that is safe whatever went
     /// into it (`int`, `shlex.quote`): its result carries no labels.
     fn is_sanitizer(&self, _callee: &str) -> bool {
@@ -337,7 +339,7 @@ struct Env {
 
 impl Env {
     fn add(&mut self, v: VarId, labels: impl IntoIterator<Item = Label>) {
-        Rc::make_mut(self.vars.entry(v, Rc::default)).extend(labels);
+        Arc::make_mut(self.vars.entry(v, Arc::default)).extend(labels);
     }
 
     fn read(&self, mem: VarId, from: i64, to: i64, exact: bool) -> Labels {
@@ -362,7 +364,8 @@ struct Deps<'a> {
     unit: &'a Unit,
     fid: FuncId,
     graph: &'a CallGraph,
-    sums: &'a [Summary],
+    /// Of the functions it calls.
+    sums: &'a HashMap<FuncId, Arc<Summary>>,
     /// Per block: the variables that may still be read after it. Others are
     /// dropped at the end of the block, so that the facts stay small in a
     /// large function.
@@ -387,7 +390,7 @@ struct Settled {
 
 #[derive(Default)]
 struct Slot {
-    labels: Rc<Labels>,
+    labels: Arc<Labels>,
     read: bool,
 }
 
@@ -441,18 +444,18 @@ impl Deps<'_> {
         &self.unit.functions[self.fid.index()]
     }
 
-    fn labels_of(&self, env: &Env, o: &Operand) -> Rc<Labels> {
+    fn labels_of(&self, env: &Env, o: &Operand) -> Arc<Labels> {
         let Operand::Var(v) = o else {
-            return Rc::default();
+            return Arc::default();
         };
         if let Some(s) = self.settled.borrow_mut().vars.get_mut(v) {
             s.read = true;
-            return Rc::clone(&s.labels);
+            return Arc::clone(&s.labels);
         }
         env.vars.get(*v).cloned().unwrap_or_default()
     }
 
-    fn set(&self, env: &mut Env, v: VarId, labels: Rc<Labels>) {
+    fn set(&self, env: &mut Env, v: VarId, labels: Arc<Labels>) {
         let mut settled = self.settled.borrow_mut();
         let Some(s) = settled.vars.get_mut(&v) else {
             if labels.is_empty() {
@@ -462,13 +465,13 @@ impl Deps<'_> {
             }
             return;
         };
-        if Rc::ptr_eq(&s.labels, &labels) || covers(&s.labels, &labels) {
+        if Arc::ptr_eq(&s.labels, &labels) || covers(&s.labels, &labels) {
             return;
         }
         if s.labels.is_empty() {
             s.labels = labels;
         } else {
-            unite(Rc::make_mut(&mut s.labels), &labels);
+            unite(Arc::make_mut(&mut s.labels), &labels);
         }
         if s.read {
             settled.stale = true;
@@ -487,7 +490,7 @@ impl Deps<'_> {
         if labels.is_empty() && (!replace || !env.mems.get(mem).is_some()) {
             return;
         }
-        let contents = Rc::make_mut(env.mems.entry(mem, Rc::default));
+        let contents = Arc::make_mut(env.mems.entry(mem, Arc::default));
         if replace {
             contents.replace(from, to, labels);
         } else {
@@ -524,13 +527,13 @@ impl Deps<'_> {
                         } else {
                             let mut l = (*l).clone();
                             unite(&mut l, &more);
-                            Rc::new(l)
+                            Arc::new(l)
                         }
                     }
                     Rvalue::Field { base, name } => {
                         let mut l = self.labels_of(env, base);
                         if let Some(o) = self.policy.field_origin(name) {
-                            Rc::make_mut(&mut l).insert(Label::Origin(o.as_str().into()));
+                            Arc::make_mut(&mut l).insert(Label::Origin(o.as_str().into()));
                         }
                         l
                     }
@@ -540,9 +543,9 @@ impl Deps<'_> {
                         from,
                         to,
                         exact,
-                    } => Rc::new(env.read(*mem, *from, *to, *exact)),
+                    } => Arc::new(env.read(*mem, *from, *to, *exact)),
                     Rvalue::Global(name) => {
-                        Rc::new(Labels::from([Label::Origin(name.as_str().into())]))
+                        Arc::new(Labels::from([Label::Origin(name.as_str().into())]))
                     }
                 };
                 self.set(env, *dst, l);
@@ -650,7 +653,7 @@ impl Deps<'_> {
                     rec.extend(flows);
                 }
                 if let Some(d) = dst {
-                    self.set(env, *d, Rc::new(result));
+                    self.set(env, *d, Arc::new(result));
                 }
             }
             StmtKind::Nop => {}
@@ -764,11 +767,11 @@ impl Deps<'_> {
                 unite(by_param.entry(p).or_default(), l);
             }
         }
-        let s = &self.sums[g.index()];
+        let s = &self.sums[&g];
         let refs_of = |p: u32| refs.iter().filter(move |r| r.arg + shift == p);
         // the labels of the callee, as the caller sees them
-        let look_up = |env: &Env, l: &Label| -> Option<Rc<Labels>> {
-            let passed = |p: &u32| by_param.get(p).map(|l| Rc::new(l.clone()));
+        let look_up = |env: &Env, l: &Label| -> Option<Arc<Labels>> {
+            let passed = |p: &u32| by_param.get(p).map(|l| Arc::new(l.clone()));
             match l {
                 Label::Param(p) => passed(p),
                 Label::Value(p) => {
@@ -796,16 +799,16 @@ impl Deps<'_> {
                         });
                         unite(&mut out, &found.collect());
                     }
-                    Some(Rc::new(out))
+                    Some(Arc::new(out))
                 }
-                Label::Origin(_) | Label::Shared(_) => Some(Rc::new(Labels::from([l.clone()]))),
+                Label::Origin(_) | Label::Shared(_) => Some(Arc::new(Labels::from([l.clone()]))),
                 Label::Held(_) | Label::HeldShared => None,
             }
         };
         // the same few labels stand in many places of a summary, and nothing is written before
         // all are looked up
-        let known: RefCell<HashMap<Label, Option<Rc<Labels>>>> = RefCell::default();
-        let resolve = |env: &Env, l: &Label| -> Option<Rc<Labels>> {
+        let known: RefCell<HashMap<Label, Option<Arc<Labels>>>> = RefCell::default();
+        let resolve = |env: &Env, l: &Label| -> Option<Arc<Labels>> {
             if let Some(found) = known.borrow().get(l) {
                 return found.clone();
             }
@@ -844,7 +847,7 @@ impl Deps<'_> {
         let behind = |v: VarId| self.function().pointees.iter().any(|(p, _)| *p == v);
         // all that is written was read before
         let mut writes = Vec::new();
-        type Range = (i64, i64, bool, Rc<Labels>);
+        type Range = (i64, i64, bool, Arc<Labels>);
         let mut after: HashMap<u32, Vec<Range>> = HashMap::new();
         for r in refs {
             let p = r.arg + shift;
@@ -856,7 +859,7 @@ impl Deps<'_> {
                     .ranges()
                     .map(|(from, to, labels)| {
                         let kept = labels.contains(&Label::Held(p));
-                        (from, to, kept, Rc::new(seen_here(env, labels)))
+                        (from, to, kept, Arc::new(seen_here(env, labels)))
                     })
                     .filter(|(_, _, kept, new)| !kept || !new.is_empty())
                     .collect()
@@ -890,12 +893,12 @@ impl Deps<'_> {
                     _ => (START, range.1),
                 };
                 let replace = r.only && !kept && !moves;
-                writes.push((r.var, range, Rc::clone(new), replace));
+                writes.push((r.var, range, Arc::clone(new), replace));
             }
         }
         if let Some(mem) = self.function().shared {
             // the callee may have written it
-            let contents = Rc::make_mut(env.mems.entry(mem, Rc::default));
+            let contents = Arc::make_mut(env.mems.entry(mem, Arc::default));
             contents.add(START, END, &Labels::from([Label::HeldShared]));
         }
         for (var, range, labels, replace) in writes {
@@ -939,16 +942,16 @@ impl Analysis for Deps<'_> {
                 l.insert(Label::Origin(o.as_str().into()));
             }
             l.extend(inputs(Some(p)));
-            env.vars.insert(*p, Rc::new(l));
+            env.vars.insert(*p, Arc::new(l));
         }
         for (v, i) in &f.pointees {
             let mut l = Labels::from([Label::Held(*i)]);
             l.extend(inputs(f.params.get(*i as usize)));
-            env.mems.insert(*v, Rc::new(Contents::holding(l)));
+            env.mems.insert(*v, Arc::new(Contents::holding(l)));
         }
         if let Some(v) = f.shared {
             let l = Labels::from([Label::HeldShared]);
-            env.mems.insert(v, Rc::new(Contents::holding(l)));
+            env.mems.insert(v, Arc::new(Contents::holding(l)));
         }
         env
     }
@@ -956,24 +959,24 @@ impl Analysis for Deps<'_> {
     fn join(&self, into: &mut Env, other: &Env) {
         into.vars.join(&other.vars, |a, b| {
             if covers(a, b) {
-                Rc::clone(a)
+                Arc::clone(a)
             } else if covers(b, a) {
-                Rc::clone(b)
+                Arc::clone(b)
             } else {
                 let mut both = (**a).clone();
                 unite(&mut both, b);
-                Rc::new(both)
+                Arc::new(both)
             }
         });
         into.mems.join(&other.mems, |a, b| {
             if a.covers(b) {
-                Rc::clone(a)
+                Arc::clone(a)
             } else if b.covers(a) {
-                Rc::clone(b)
+                Arc::clone(b)
             } else {
                 let mut both = (**a).clone();
                 both.join(b);
-                Rc::new(both)
+                Arc::new(both)
             }
         });
     }
@@ -991,7 +994,7 @@ impl Analysis for Deps<'_> {
 }
 
 /// What the analysis of a function needs that does not depend on other functions.
-struct Prepared {
+pub(crate) struct Prepared {
     /// What was found when the function was last looked at.
     found: Option<(Settled, Solution<Env>)>,
     cfg: Cfg,
@@ -999,43 +1002,45 @@ struct Prepared {
     keep: Vec<Mask>,
 }
 
-fn prepare(f: &Function) -> Prepared {
-    let cfg = Cfg::new(f);
-    // what a handler reads counts as read after every block it guards
-    let once = set_once(f);
-    let live = solve(&LivenessExcept(&once), f, &cfg);
-    let keep: Vec<Mask> = (0..cfg.len())
-        .map(|b| {
-            let mut k = live.after[b].clone();
-            // the caller reads this memory after the return
-            k.extend(f.pointees.iter().map(|(v, _)| *v));
-            if let Some(h) = cfg.handler(BlockId(b as u32)) {
-                k.extend(live.before[h.index()].iter().copied());
-            }
-            k.into_iter().collect()
-        })
-        .collect();
-    Prepared {
-        found: None,
-        cfg,
-        once,
-        keep,
+impl Prepared {
+    pub(crate) fn new(f: &Function) -> Prepared {
+        let cfg = Cfg::new(f);
+        // what a handler reads counts as read after every block it guards
+        let once = set_once(f);
+        let live = solve(&LivenessExcept(&once), f, &cfg);
+        let keep: Vec<Mask> = (0..cfg.len())
+            .map(|b| {
+                let mut k = live.after[b].clone();
+                // the caller reads this memory after the return
+                k.extend(f.pointees.iter().map(|(v, _)| *v));
+                if let Some(h) = cfg.handler(BlockId(b as u32)) {
+                    k.extend(live.before[h.index()].iter().copied());
+                }
+                k.into_iter().collect()
+            })
+            .collect();
+        Prepared {
+            found: None,
+            cfg,
+            once,
+            keep,
+        }
     }
 }
 
 /// What is special about a function that calls itself.
-struct Again<'a> {
+pub(crate) struct Again<'a> {
     /// The functions that call each other in a circle, this one included.
-    group: &'a HashSet<FuncId>,
+    pub group: &'a HashSet<FuncId>,
     /// Those whose summary is another one than when this function was last looked at.
-    changed: &'a HashSet<FuncId>,
+    pub changed: &'a HashSet<FuncId>,
 }
 
-fn analyze_function(
+pub(crate) fn analyze_function(
     unit: &Unit,
     fid: FuncId,
     graph: &CallGraph,
-    sums: &[Summary],
+    sums: &HashMap<FuncId, Arc<Summary>>,
     policy: &dyn Policy,
     prepared: &mut Prepared,
     Again { group, changed }: Again,
@@ -1124,7 +1129,7 @@ fn of_param(l: &Label) -> bool {
     matches!(l, Label::Param(_) | Label::Value(_) | Label::Field(..))
 }
 
-fn summary_of(flows: &FunctionFlows) -> Summary {
+pub(crate) fn summary_of(flows: &FunctionFlows) -> Summary {
     let mut s = Summary {
         returns: flows.returns.clone(),
         ..Summary::default()
@@ -1154,10 +1159,6 @@ fn summary_of(flows: &FunctionFlows) -> Summary {
     s
 }
 
-/// The most rounds a recursive group of functions is solved for. Summaries
-/// only grow, so a group normally settles in a few rounds.
-const MAX_ROUNDS: usize = 32;
-
 /// Summarizes every function, callees before callers, and returns the
 /// summaries with the flows into every call.
 pub fn analyze(unit: &Unit, graph: &CallGraph) -> ProgramFlows {
@@ -1166,61 +1167,6 @@ pub fn analyze(unit: &Unit, graph: &CallGraph) -> ProgramFlows {
 
 /// Like [`analyze`], with what the caller knows about outside functions.
 pub fn analyze_with_policy(unit: &Unit, graph: &CallGraph, policy: &dyn Policy) -> ProgramFlows {
-    let n = unit.functions.len();
-    let mut sums = vec![Summary::default(); n];
-    let mut flows = vec![FunctionFlows::default(); n];
-    for scc in graph.sccs() {
-        // a function that does not call itself, even indirectly, needs one
-        // round; a recursive group is repeated until it settles
-        let recursive = scc.len() > 1 || graph.callees(scc[0]).contains(&scc[0]);
-        let rounds = if recursive { MAX_ROUNDS } else { 1 };
-        // the functions that call one whose summary changed since they were looked at, with those
-        let mut due: HashMap<FuncId, HashSet<FuncId>> =
-            scc.iter().map(|f| (*f, HashSet::new())).collect();
-        let mut callers: HashMap<FuncId, Vec<FuncId>> = HashMap::new();
-        if recursive {
-            for &f in &scc {
-                for g in graph.callees(f) {
-                    callers.entry(g).or_default().push(f);
-                }
-            }
-        }
-        let group: HashSet<FuncId> = scc.iter().copied().collect();
-        let mut prepared: HashMap<FuncId, Prepared> = HashMap::new();
-        for _ in 0..rounds {
-            for &f in &scc {
-                let Some(changed) = due.remove(&f) else {
-                    continue;
-                };
-                let again = Again {
-                    group: &group,
-                    changed: &changed,
-                };
-                let fl = {
-                    let prepared = prepared
-                        .entry(f)
-                        .or_insert_with(|| prepare(&unit.functions[f.index()]));
-                    analyze_function(unit, f, graph, &sums, policy, prepared, again)
-                };
-                let mut s = summary_of(&fl);
-                if recursive {
-                    s.include(&sums[f.index()]);
-                }
-                if s != sums[f.index()] {
-                    sums[f.index()] = s;
-                    for c in callers.get(&f).into_iter().flatten() {
-                        due.entry(*c).or_default().insert(f);
-                    }
-                }
-                flows[f.index()] = fl;
-            }
-            if due.is_empty() {
-                break;
-            }
-        }
-    }
-    ProgramFlows {
-        summaries: sums,
-        flows,
-    }
+    let threads = schedule::threads(unit.functions.len());
+    schedule::run(unit, graph, policy, threads)
 }

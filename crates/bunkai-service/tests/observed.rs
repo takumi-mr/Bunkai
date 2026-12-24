@@ -8,7 +8,10 @@ fn open() -> Service {
         "{}/../../samples/switch_arm64.elf",
         env!("CARGO_MANIFEST_DIR")
     );
-    svc.open_path(&path, &RawOptions::default()).unwrap();
+    // from memory: a file would share its saved hints with the tests that run at the same time
+    let bytes = std::fs::read(path).unwrap();
+    svc.open_bytes("switch_arm64.elf", bytes, &RawOptions::default())
+        .unwrap();
     svc
 }
 
