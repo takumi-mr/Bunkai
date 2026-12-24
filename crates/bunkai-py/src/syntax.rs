@@ -1,6 +1,7 @@
 //! Checks that need only the syntax tree, not the flow of values (ADR-0029): a secret
 //! written into the code, a weak random number generator for a secret, a function that returns a secret
-//! made by the `random` module. They run on the tree that tree-sitter makes (ADR-0030).
+//! made by the `random` module, a check that is an `assert`, a secret compared with `==`,
+//! and a server that listens on every interface. They run on the tree that tree-sitter makes (ADR-0030).
 
 use crate::Source;
 use bunkai_flow::{Severity, Span};
@@ -30,9 +31,36 @@ pub const WEAK_RANDOM_SECRET: SyntaxRule = SyntaxRule {
     severity: Severity::High,
     description: "A secret is made with the `random` module, which is not a cryptographic generator",
 };
+pub const ASSERT_SECURITY_CHECK: SyntaxRule = SyntaxRule {
+    id: "assert-security-check",
+    name: "AssertSecurityCheck",
+    cwe: 703,
+    severity: Severity::Medium,
+    description: "An access check is an `assert`, which `python -O` removes",
+};
+pub const TIMING_UNSAFE_COMPARISON: SyntaxRule = SyntaxRule {
+    id: "timing-unsafe-comparison",
+    name: "TimingUnsafeComparison",
+    cwe: 208,
+    severity: Severity::Low,
+    description: "A secret is compared with `==`, whose time tells how much of it matches",
+};
+pub const BIND_ALL_INTERFACES: SyntaxRule = SyntaxRule {
+    id: "bind-all-interfaces",
+    name: "BindAllInterfaces",
+    cwe: 1327,
+    severity: Severity::Low,
+    description: "A server listens on every network interface",
+};
 /// Every rule of the syntax checks.
 pub fn syntax_rules() -> &'static [SyntaxRule] {
-    &[HARDCODED_CREDENTIAL, WEAK_RANDOM_SECRET]
+    &[
+        HARDCODED_CREDENTIAL,
+        WEAK_RANDOM_SECRET,
+        ASSERT_SECURITY_CHECK,
+        TIMING_UNSAFE_COMPARISON,
+        BIND_ALL_INTERFACES,
+    ]
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -51,7 +79,6 @@ pub fn scan_syntax(files: &[Source], only: &[&str]) -> Vec<SyntaxFinding> {
     parser
         .set_language(&tree_sitter_python::LANGUAGE.into())
         .expect("the bundled Python grammar matches the tree-sitter version");
-    let on = |r: SyntaxRule| only.is_empty() || only.contains(&r.id);
     let mut out = vec![];
     for (i, src) in files.iter().enumerate() {
         let Some(tree) = parser.parse(&src.text, None) else {
@@ -60,8 +87,8 @@ pub fn scan_syntax(files: &[Source], only: &[&str]) -> Vec<SyntaxFinding> {
         let mut c = Checker {
             src: src.text.as_bytes(),
             file: i as u32,
-            on_credential: on(HARDCODED_CREDENTIAL),
-            on_random: on(WEAK_RANDOM_SECRET),
+            is_test: is_test_file(&src.path),
+            only,
             out: &mut out,
         };
         c.walk(tree.root_node(), None);
@@ -73,8 +100,8 @@ pub fn scan_syntax(files: &[Source], only: &[&str]) -> Vec<SyntaxFinding> {
 struct Checker<'a> {
     src: &'a [u8],
     file: u32,
-    on_credential: bool,
-    on_random: bool,
+    is_test: bool,
+    only: &'a [&'a str],
     out: &'a mut Vec<SyntaxFinding>,
 }
 
@@ -288,7 +315,172 @@ fn contains_random_call(n: Node, src: &[u8]) -> bool {
     n.children(&mut cur).any(|c| contains_random_call(c, src))
 }
 
+/// Is this a file of tests? There an `assert` is the way to check, and secrets and
+/// servers are not real.
+fn is_test_file(path: &str) -> bool {
+    let path = path.replace('\\', "/").to_ascii_lowercase();
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
+    name.starts_with("test_")
+        || name.ends_with("_test.py")
+        || matches!(name, "conftest.py" | "tests.py" | "test.py")
+        || dir.split('/').any(|d| matches!(d, "test" | "tests"))
+}
+
+/// The last name of the function that a call calls: `run` for `app.run(..)`.
+fn callee_name<'s>(call: Node, src: &'s [u8]) -> Option<&'s str> {
+    let f = call.child_by_field_name("function")?;
+    let last = match f.kind() {
+        "attribute" => f.child_by_field_name("attribute")?,
+        _ => f,
+    };
+    last.utf8_text(src).ok()
+}
+
+/// Is the name one of a check of who may do something (`is_admin`, `has_perm`,
+/// `verify_signature`)?
+fn is_access_check(name: &str) -> bool {
+    let w = words(name);
+    let (Some(first), Some(last)) = (w.first(), w.last()) else {
+        return false;
+    };
+    let in_list = |list: &[&str], x: &String| list.contains(&x.as_str());
+    in_list(&["authenticated", "authorized", "authorised"], last)
+        // `admin` alone is an object, `is_admin` a check
+        || (w.len() > 1
+            && in_list(&["is", "has", "check", "user", "can"], first)
+            && in_list(
+                &[
+                    "admin",
+                    "superuser",
+                    "staff",
+                    "perm",
+                    "perms",
+                    "permission",
+                    "permissions",
+                ],
+                last,
+            ))
+        || (in_list(&["check", "verify", "validate"], first)
+            && in_list(
+                &["password", "token", "signature", "hmac", "csrf", "credentials"],
+                last,
+            ))
+}
+
+/// The two operands of `a == b` or `a != b`.
+fn equality(n: Node) -> Option<(Node, Node)> {
+    if n.kind() != "comparison_operator" || n.named_child_count() != 2 {
+        return None;
+    }
+    let mut cur = n.walk();
+    n.children(&mut cur)
+        .any(|c| matches!(c.kind(), "==" | "!="))
+        .then_some(())?;
+    Some((n.named_child(0)?, n.named_child(1)?))
+}
+
+/// The name of the access check that the condition of an `assert` makes.
+fn asserted_check(n: Node, src: &[u8]) -> Option<String> {
+    match n.kind() {
+        "identifier" => {
+            let name = n.utf8_text(src).ok()?;
+            return is_access_check(name).then(|| name.to_string());
+        }
+        "comparison_operator" => {
+            // `x is not None` tells a type checker what x is
+            let mut cur = n.walk();
+            if n.children(&mut cur).any(|c| c.kind() == "none") {
+                return None;
+            }
+            if let Some((a, b)) = equality(n) {
+                let secret = [a, b]
+                    .into_iter()
+                    .filter_map(|x| name_of(x, src))
+                    .find(|x| is_secret_name(x));
+                if secret.is_some() {
+                    return secret;
+                }
+            }
+        }
+        // what a call is given is not what is checked
+        "call" => return asserted_check(n.child_by_field_name("function")?, src),
+        "attribute" => return asserted_check(n.child_by_field_name("attribute")?, src),
+        _ => {}
+    }
+    let mut cur = n.walk();
+    n.children(&mut cur).find_map(|c| asserted_check(c, src))
+}
+
+/// Is one of the names the second copy of the other, as in a form that asks
+/// for a new password twice?
+fn is_confirmation(name: &str) -> bool {
+    words(name).iter().any(|w| {
+        w.ends_with(|c: char| c.is_ascii_digit())
+            || w.starts_with("confirm")
+            || ["repeat", "repeated", "again", "retype", "old", "new"].contains(&w.as_str())
+    })
+}
+
+/// The secret that `a == b` compares with a value that is not written there.
+fn compared_secret(n: Node, src: &[u8]) -> Option<String> {
+    let (a, b) = equality(n)?;
+    let is_value = |x: Node| matches!(x.kind(), "identifier" | "attribute" | "subscript" | "call");
+    if !is_value(a) || !is_value(b) {
+        return None;
+    }
+    let names = [name_of(a, src), name_of(b, src)];
+    if names.iter().flatten().any(|x| is_confirmation(x)) {
+        return None;
+    }
+    names.into_iter().flatten().find(|x| {
+        is_secret_name(x)
+            || words(x)
+                .iter()
+                .any(|w| matches!(w.as_str(), "hmac" | "csrf"))
+    })
+}
+
+/// The address of every interface that a call is given to listen on.
+fn listens_everywhere<'t>(call: Node<'t>, src: &[u8]) -> Option<Node<'t>> {
+    let name = callee_name(call, src)?;
+    let is_server = name.ends_with("Server")
+        || matches!(
+            name,
+            "bind" | "create_server" | "start_server" | "run" | "run_simple" | "serve" | "listen"
+        );
+    let everywhere = |v: &str| {
+        let host = v.strip_prefix("0.0.0.0").or(v.strip_prefix("[::]"));
+        v == "::" || host.is_some_and(|port| port.is_empty() || port.starts_with(':'))
+    };
+    let args = call.child_by_field_name("arguments")?;
+    let mut cur = args.walk();
+    args.named_children(&mut cur).find(|a| match a.kind() {
+        // f(host="0.0.0.0"), whatever starts the server
+        "keyword_argument" => {
+            let field = |k| a.child_by_field_name(k);
+            field("name")
+                .and_then(|k| k.utf8_text(src).ok())
+                .is_some_and(|k| matches!(k, "host" | "hostname" | "bind" | "address"))
+                && field("value")
+                    .and_then(|v| literal(v, src))
+                    .is_some_and(|v| everywhere(&v))
+        }
+        // s.bind(("", 80)); port 0 is any free one, which a client asks for
+        "tuple" if is_server => {
+            let host = a.named_child(0).and_then(|h| literal(h, src));
+            let port = a.named_child(1).and_then(|p| p.utf8_text(src).ok());
+            port != Some("0") && host.is_some_and(|h| h.is_empty() || everywhere(&h))
+        }
+        "string" if is_server => literal(*a, src).is_some_and(|v| everywhere(&v)),
+        _ => false,
+    })
+}
+
 impl Checker<'_> {
+    fn on(&self, rule: SyntaxRule) -> bool {
+        self.only.is_empty() || self.only.contains(&rule.id)
+    }
+
     fn add(
         &mut self,
         rule: SyntaxRule,
@@ -328,7 +520,7 @@ impl Checker<'_> {
         let src = self.src;
         match n.kind() {
             // name = "secret", self.name = "secret"
-            "assignment" if self.on_credential => {
+            "assignment" if self.on(HARDCODED_CREDENTIAL) => {
                 if let (Some(l), Some(r)) = (
                     n.child_by_field_name("left"),
                     n.child_by_field_name("right"),
@@ -347,7 +539,7 @@ impl Checker<'_> {
                 }
             }
             // f(password="secret")
-            "keyword_argument" if self.on_credential => {
+            "keyword_argument" if self.on(HARDCODED_CREDENTIAL) => {
                 if let (Some(k), Some(v)) = (
                     n.child_by_field_name("name"),
                     n.child_by_field_name("value"),
@@ -366,7 +558,7 @@ impl Checker<'_> {
                 }
             }
             // {"password": "secret"}
-            "pair" if self.on_credential => {
+            "pair" if self.on(HARDCODED_CREDENTIAL) => {
                 if let (Some(k), Some(v)) =
                     (n.child_by_field_name("key"), n.child_by_field_name("value"))
                     && let Some(name) = literal(k, src)
@@ -384,7 +576,7 @@ impl Checker<'_> {
                 }
             }
             // if password == "secret"
-            "comparison_operator" if self.on_credential => {
+            "comparison_operator" if self.on(HARDCODED_CREDENTIAL) => {
                 let mut cur = n.walk();
                 let parts: Vec<Node> = n.named_children(&mut cur).collect();
                 let is_eq = {
@@ -414,7 +606,7 @@ impl Checker<'_> {
         }
         match n.kind() {
             // token = "".join(random.choice(...) ...)
-            "assignment" if self.on_random => {
+            "assignment" if self.on(WEAK_RANDOM_SECRET) => {
                 if let (Some(l), Some(r)) = (
                     n.child_by_field_name("left"),
                     n.child_by_field_name("right"),
@@ -433,8 +625,9 @@ impl Checker<'_> {
             }
             _ => {}
         }
+        self.check_calls_and_tests(n, function);
         // a return of the random module in a function that makes a secret
-        if self.on_random
+        if self.on(WEAK_RANDOM_SECRET)
             && n.kind() == "return_statement"
             && let Some(f) = function
             && is_secret_name(f)
@@ -447,6 +640,54 @@ impl Checker<'_> {
                 n,
                 Some(f),
             );
+        }
+    }
+
+    fn check_calls_and_tests(&mut self, n: Node, function: Option<&str>) {
+        let src = self.src;
+        match n.kind() {
+            // assert user.is_admin
+            "assert_statement" if !self.is_test && self.on(ASSERT_SECURITY_CHECK) => {
+                // the second child is the message
+                if let Some(name) = n.named_child(0).and_then(|c| asserted_check(c, src)) {
+                    self.add(
+                        ASSERT_SECURITY_CHECK,
+                        0.6,
+                        format!("`{name}` is checked with `assert`, which `python -O` removes"),
+                        n,
+                        function,
+                    );
+                }
+            }
+            // if token == expected
+            // two objects compared field by field are not a guess against a secret
+            "comparison_operator"
+                if !self.is_test
+                    && !matches!(function, Some("__eq__" | "__ne__"))
+                    && self.on(TIMING_UNSAFE_COMPARISON) =>
+            {
+                if let Some(name) = compared_secret(n, src) {
+                    self.add(
+                        TIMING_UNSAFE_COMPARISON,
+                        0.5,
+                        format!("`{name}` is compared in a time that depends on its value; use `hmac.compare_digest`"),
+                        n,
+                        function,
+                    );
+                }
+            }
+            "call" if !self.is_test && self.on(BIND_ALL_INTERFACES) => {
+                if let Some(arg) = listens_everywhere(n, src) {
+                    self.add(
+                        BIND_ALL_INTERFACES,
+                        0.6,
+                        "the server listens on every network interface".into(),
+                        arg,
+                        function,
+                    );
+                }
+            }
+            _ => {}
         }
     }
 }

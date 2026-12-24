@@ -49,8 +49,6 @@ tokenizer = "gpt2"
 token = "NAME"
 pwd = "/home/user"
 MODULE_PWD_STATE = "pwd"
-if password == other:
-    pass
 "#,
     );
     assert!(r.is_empty(), "{r:?}");
@@ -86,4 +84,99 @@ fn only_the_asked_rules_run() {
     );
     assert_eq!(f.len(), 1);
     assert_eq!(f[0].rule.id, "weak-random-secret");
+}
+
+/// The lines that one rule reports in a file of this path.
+fn lines_in(path: &str, rule: &str, text: &str) -> Vec<u32> {
+    let file = Source {
+        path: path.into(),
+        text: text.into(),
+    };
+    let f = scan_syntax(&[file], &[rule]);
+    assert!(f.iter().all(|x| x.rule.id == rule));
+    f.iter().map(|x| x.span.line).collect()
+}
+
+#[test]
+fn an_access_check_that_is_an_assert_is_found() {
+    let text = r#"
+def f(user, password, token, sig, n):
+    assert user.is_admin
+    assert user.is_authenticated(), "log in"
+    assert user.has_perm("x") and n > 1
+    assert password == stored
+    assert not is_authorized
+    assert verify_signature(sig)
+    assert password is not None
+    assert user.is_admin is not None
+    assert password
+    assert isinstance(token, str)
+    assert log(user.is_admin)
+    assert admin
+    assert n == 3, user.is_admin
+"#;
+    let rule = "assert-security-check";
+    assert_eq!(lines_in("app.py", rule, text), [3, 4, 5, 6, 7, 8]);
+    for t in [
+        "test_app.py",
+        "app_test.py",
+        "a/tests/x.py",
+        "a\\test\\x.py",
+    ] {
+        assert!(lines_in(t, rule, text).is_empty(), "{t}");
+    }
+    assert_eq!(lines_in("latest/contest.py", rule, text).len(), 6);
+}
+
+#[test]
+fn a_secret_compared_with_equals_is_found() {
+    let text = r#"
+def f(password, request, cfg):
+    if password == other:
+        pass
+    if request.headers["X-Api-Token"] != cfg.api_token:
+        pass
+    ok = get() == self.csrf
+    if password == "":
+        pass
+    if password == None or len(password) == n:
+        pass
+    if password == password2 or password != confirm_password:
+        pass
+    if hmac.compare_digest(password, other):
+        pass
+    if password_hash == other or token == other or password is other:
+        pass
+class C:
+    def __eq__(self, other):
+        return self.password == other.password
+"#;
+    let rule = "timing-unsafe-comparison";
+    assert_eq!(lines_in("app.py", rule, text), [3, 5, 7]);
+    assert!(lines_in("tests/app.py", rule, text).is_empty());
+}
+
+#[test]
+fn a_server_on_every_interface_is_found() {
+    let text = r#"
+app.run(host="0.0.0.0", port=80)
+s.bind(("", 8080))
+s.bind(("0.0.0.0", port))
+HTTPServer(("::", 80), H)
+uvicorn.run("app:app", host="::")
+server.add("x", bind="0.0.0.0:8000")
+asyncio.start_server(h, "0.0.0.0", 80)
+app.run(host="127.0.0.1")
+s.bind(("127.0.0.1", 80))
+s.bind(("", 0))
+s.connect(("0.0.0.0", 80))
+log("0.0.0.0")
+s.bind("0.0.0.01")
+app.run(host=HOST)
+"#;
+    assert_eq!(
+        lines_in("app.py", "bind-all-interfaces", text),
+        [2, 3, 4, 5, 6, 7, 8]
+    );
+    assert!(lines_in("tests/app.py", "bind-all-interfaces", text).is_empty());
 }

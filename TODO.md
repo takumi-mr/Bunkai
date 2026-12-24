@@ -282,7 +282,9 @@
 - [ ] 🟢 バージョン条件（カタログの `pkg=`）の拡充。入れたもの：PyYAML・NumPy・PyTorch・lxml・PyJWT
   - Jinja2 / Werkzeug の古い版：サンドボックスの抜け穴（`SandboxedEnvironment` の `from_string`）などは、受け手の型が分からないと呼び出しに結び付けられない
   - マニフェストはツリー全体で 1 つとして扱う。複数のプロジェクトが入ったツリーで固定版が食い違うと、確信度を下げて報告する。フォルダごとに分けることは未対応。`uv.lock`・`constraints.txt`・`setup.py` / `setup.cfg` は読まない
-- [ ] 🔴 構文木のパターンによる検出の続き：`hardcoded-credential`（CWE-798）と `weak-random-secret`（CWE-338）は入れた（`bunkai-py/src/syntax.rs`）。残り：`assert` による検査、`==` での秘密の比較（定数時間でない比較、CWE-208）、`0.0.0.0` への bind など。Python の標準ライブラリ全体（`/usr/lib/python3`）の確認では、2 つの規則の指摘は 0 件で、裸の `token` や `pwd` を秘密として扱って出た 3 件の誤検出は名前の条件を絞って除いた。実際のアプリのコードでの誤検出は未確認
+- [ ] 🟢 構文木の規則（`bunkai-py/src/syntax.rs`）の精度。規則は 5 つ（CWE-798・338・703・208・1327）
+  - 申し送り：CPython 3.12 の標準ライブラリと pip などの `site-packages`（計 2,665 ファイル）で、CWE-703・208・1327 の指摘は 0 件。Web アプリのコードでの検出率と誤検出は未確認
+  - `signature` や `digest` という名前の `==` 比較は、ファイルの照合や型の比較と区別できないので対象外
 - [ ] 🔴 ソースの結果を API・MCP・GUI で扱う。場所のソース範囲（`span`）は、CLI（テキスト・JSON・SARIF）と API の型（`addr` は `null` になりうる）に入れた。GUI は型を合わせただけで、ソースの結果を表示する画面（ファイルを開く・行へ移る）は未実装
 - [ ] 🟡 評価：ADR-0014 と同じレイアウト（`bad` / `good` の関数、ファイル名に CWE）の Python スイートを `samples/` に作り、`bunkai vuln-eval` で採点する（ビルドは要らない）。CTF の問題のような小さなサーバのコードも入れる
 - [ ] 🟡 MCP・API・GUI でソースを扱う。ソースのプロジェクトをワークスペース（[ADR-0010](docs/adr/0010-annotations-in-a-sidecar-file-and-projects-as-directories.md)）と GUI にどう載せるかは未定
