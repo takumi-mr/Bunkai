@@ -535,8 +535,9 @@ fn recompiled_functions_behave_like_the_originals() {
             .chain(x86)
             .chain(NEON_CASES)
             .collect();
-        // decompile and rebuild one function; false: something in it is not lifted
-        let rebuild = |name: &str| -> bool {
+        // decompile and rebuild one function; something in it is not lifted
+        // (`None`), or the type of its result, as a caller declares it
+        let rebuild = |name: &str| -> Option<&str> {
             let c = run(Command::new(env!("CARGO_BIN_EXE_bunkai"))
                 .args(["decompile", "orig", name, "--standalone"])
                 .current_dir(&dir));
@@ -551,8 +552,9 @@ fn recompiled_functions_behave_like_the_originals() {
                         .any(|(case, _)| *case == name),
                     "{cpu} {flags:?}: {name} must be fully lifted\n{c}"
                 );
-                return false;
+                return None;
             }
+            let int = c.lines().any(|l| l.starts_with(&format!("int {name}(")));
             std::fs::write(dir.join(format!("{name}.d.c")), c).unwrap();
             run(Command::new("clang")
                 .args([
@@ -568,17 +570,17 @@ fn recompiled_functions_behave_like_the_originals() {
                 ])
                 .args([&format!("{name}.d.c"), "-o", &format!("{name}.o")])
                 .current_dir(&dir));
-            true
+            Some(if int { "int" } else { "long" })
         };
-        let lifted: Vec<bool> = cases.par_iter().map(|case| rebuild(case.0)).collect();
+        let lifted: Vec<Option<&str>> = cases.par_iter().map(|case| rebuild(case.0)).collect();
         for ((name, body), lifted) in cases.into_iter().zip(lifted) {
-            if !lifted {
+            let Some(result) = lifted else {
                 skipped.push(*name);
                 continue;
-            }
+            };
             objects.push(format!("{name}.o"));
             tests.push_str(&format!(
-                "extern long d_{name}();\n{{ const char *name = \"{name}\"; TEST(\"{name}\", {}); }}\n",
+                "extern {result} d_{name}();\n{{ const char *name = \"{name}\"; TEST(\"{name}\", {}); }}\n",
                 body.replace("VEC_CALL", &format!("{name}(v1, in); D({name})(v2, in); CHECK(name, memcmp(v1, v2, sizeof v1), 0);"))
                     .replace("NEON_CALL", &format!("{name}(p1, bytes); D({name})(p2, bytes); for (int k = 0; k < 25; k++) SAME16(name, k);"))
             ));

@@ -129,6 +129,24 @@ pub fn inline_addresses(f: &mut Function) {
     f.locals.retain(|(v, _)| !gone(v));
 }
 
+/// The variables that are read or set in `body`.
+pub(crate) fn variables(body: &[Stmt]) -> HashSet<String> {
+    let mut found: HashSet<String> = HashSet::new();
+    for s in body {
+        s.walk(&mut |x| {
+            found.extend(x.defines().cloned());
+            x.each_expr_shallow(&mut |e| {
+                e.walk(&mut |y| {
+                    if let Expr::Var(v) = y {
+                        found.insert(v.clone());
+                    }
+                });
+            });
+        });
+    }
+    found
+}
+
 pub(crate) fn drop_assignments(body: &mut Vec<Stmt>, gone: &dyn Fn(&String) -> bool) {
     body.retain(|s| !matches!(s, Stmt::Assign(v, _) if gone(v)));
     for b in body.iter_mut().flat_map(Stmt::blocks_mut) {

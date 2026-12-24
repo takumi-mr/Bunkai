@@ -259,7 +259,8 @@ entry:
   %t = trunc i64 %arg_rdi to i32
   %u = add i32 %t, 1
   %z = zext i32 %u to i64
-  ret i64 %z
+  %w = xor i64 %z, %arg_rdi
+  ret i64 %w
 }
 "#,
         &Options::default(),
@@ -507,7 +508,7 @@ done:
     .unwrap()[0]
         .to_c();
     println!("{out}");
-    assert!(out.contains("v2, v3 := f(rax);"), "{out}");
+    assert!(out.contains("v1, v2 := f(rax);"), "{out}");
 }
 
 #[test]

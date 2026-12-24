@@ -8,20 +8,20 @@ use bunkai_decomp::{DataModel, implicit, proto};
 /// `ul` (unsigned long), where `v` has the type `ty`.
 fn assigned(ty: Ty, e: Expr) -> String {
     let model = DataModel::LP64;
-    let var = |n: &str, t: Ty| (n.to_string(), t);
+    let typed = |n: &str, t: Ty| (n.to_string(), t);
     let mut f = Function {
         name: "f".into(),
-        ret: Ty::Void,
+        ret: ty.clone(),
         params: vec![
-            var("i", Ty::Int(32)),
-            var("u", Ty::UInt(32)),
-            var("l", Ty::Int(64)),
-            var("ul", Ty::UInt(64)),
+            typed("i", Ty::Int(32)),
+            typed("u", Ty::UInt(32)),
+            typed("l", Ty::Int(64)),
+            typed("ul", Ty::UInt(64)),
         ],
         variadic: false,
-        locals: vec![var("v", ty)],
+        locals: vec![typed("v", ty)],
         slots: vec![],
-        body: vec![Stmt::Assign("v".into(), e)],
+        body: vec![Stmt::Assign("v".into(), e), Stmt::Return(Some(var("v")))],
         structs: vec![],
     };
     let env = Env {

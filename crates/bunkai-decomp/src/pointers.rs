@@ -587,13 +587,13 @@ impl Search<'_> {
                 if let Stmt::Assign(w, e) = &s
                     && w == v
                 {
-                    let mut e = uncast(e).clone();
+                    let mut e = uncast(e, model.pointer).clone();
                     add(pointer(self.pass.value(&mut e)), false);
                 }
                 if let Stmt::Return(Some(e)) = &s
                     && v == RESULT
                 {
-                    let mut e = uncast(e).clone();
+                    let mut e = uncast(e, model.pointer).clone();
                     add(pointer(self.pass.value(&mut e)), false);
                 }
                 if let Stmt::Store { ty, ptr, val } = &s {
@@ -606,7 +606,7 @@ impl Search<'_> {
                         p => p,
                     };
                     if ty.bits() == model.pointer && is_v(place) {
-                        let mut e = uncast(val).clone();
+                        let mut e = uncast(val, model.pointer).clone();
                         let k = pointer(self.pass.value(&mut e));
                         add(k.and_then(|t| pointer_to(&t, &model)), false);
                     }
@@ -624,8 +624,8 @@ impl Search<'_> {
                         },
                         Expr::Bin(op, a, b) if op.negated().is_some() => {
                             for (a, b) in [(a, b), (b, a)] {
-                                if matches!(uncast(a), Expr::Var(w) if w == v) {
-                                    let mut e = uncast(b).clone();
+                                if matches!(uncast(a, model.pointer), Expr::Var(w) if w == v) {
+                                    let mut e = uncast(b, model.pointer).clone();
                                     add(pointer(self.pass.value(&mut e)), false);
                                 }
                             }
@@ -679,9 +679,9 @@ impl Search<'_> {
                 e.walk(&mut |x| {
                     if let Expr::Bin(op, a, b) = x
                         && op.negated().is_some()
-                        && let Expr::Var(v) = uncast(a)
+                        && let Expr::Var(v) = uncast(a, self.pass.env.model.pointer)
                     {
-                        join(v, uncast(b));
+                        join(v, uncast(b, self.pass.env.model.pointer));
                     }
                 });
             });
@@ -811,8 +811,11 @@ impl Search<'_> {
     }
 }
 
-fn uncast(mut e: &Expr) -> &Expr {
-    while let Expr::Cast { e: x, .. } = e {
+/// `e` without the casts that leave an address as it is: half of one is a number.
+fn uncast(mut e: &Expr, pointer: u32) -> &Expr {
+    while let Expr::Cast { e: x, ty, .. } = e
+        && (crate::proto::is_pointer(ty) || ty.bits() >= pointer)
+    {
         e = x;
     }
     e

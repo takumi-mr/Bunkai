@@ -12,8 +12,9 @@
 //! the call takes fewer arguments.
 
 use crate::ir::{Func, Op, Term, Value};
+use crate::split::term_value;
 use crate::structure::ArityEnv;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// `f` without the parameters that only go on, in their own position, to calls that need not
 /// take them (`None`: it has none).
@@ -48,6 +49,87 @@ pub(crate) fn without(f: &Func, env: &ArityEnv) -> Option<Func> {
         }
     }
     Some(f)
+}
+
+/// `f` without the integer arguments its calls hand to callees that take fewer (`takes`), and
+/// without what was only computed for them (`None`: it has none).
+pub(crate) fn untaken(f: &Func, takes: &dyn Fn(&str) -> Option<usize>) -> Option<Func> {
+    let float: HashSet<&str> = {
+        let insts = f.blocks.iter().flat_map(|b| &b.insts);
+        let made = insts.filter_map(|i| Some((i.dest.as_deref()?, &i.ty)));
+        made.chain(f.params.iter().map(|p| (p.0.as_str(), &p.1)))
+            .filter(|(_, t)| crate::structure::is_float(t))
+            .map(|(n, _)| n)
+            .collect()
+    };
+    let mut new = f.clone();
+    let mut any = false;
+    for i in new.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+        if let Op::Call {
+            callee: Value::Global(g),
+            args,
+        } = &mut i.op
+            && let Some(n) = takes(g)
+        {
+            for a in args.iter_mut().skip(n) {
+                if matches!(a, Value::Local(v) if !float.contains(v.as_str())) {
+                    *a = Value::Undef;
+                    any = true;
+                }
+            }
+        }
+    }
+    any.then(|| {
+        sweep(&mut new);
+        new
+    })
+}
+
+/// Leave out the values that nothing needs.
+pub(crate) fn sweep(f: &mut Func) {
+    let idle = |op: &Op| match op {
+        Op::Load { .. } | Op::Store { .. } | Op::Other(_) | Op::Dbg { .. } => false,
+        // what a register held on entry
+        Op::Call { callee, .. } => {
+            matches!(callee, Value::Global(g) if g.starts_with("__bunkai_reg_"))
+        }
+        _ => true,
+    };
+    let mut needed: HashSet<String> = HashSet::new();
+    let mut todo: Vec<String> = vec![];
+    let name = |v: &Value| match v {
+        Value::Local(n) => Some(n.clone()),
+        _ => None,
+    };
+    let mut from: HashMap<String, Vec<String>> = HashMap::new();
+    for b in &mut f.blocks {
+        for i in &b.insts {
+            let read = i.op.values().into_iter().filter_map(name);
+            match &i.dest {
+                Some(d) if idle(&i.op) => {
+                    from.insert(d.clone(), read.collect());
+                }
+                _ => todo.extend(read),
+            }
+        }
+        todo.extend(term_value(&mut b.term).and_then(|v| name(v)));
+    }
+    while let Some(n) = todo.pop() {
+        if needed.insert(n.clone()) {
+            todo.extend(from.remove(&n).unwrap_or_default());
+        }
+    }
+    // what is left was not reached
+    for b in &mut f.blocks {
+        b.insts.retain_mut(|i| {
+            if let Op::Dbg { v, .. } = &mut i.op
+                && matches!(v, Value::Local(n) if from.contains_key(n))
+            {
+                *v = Value::Undef;
+            }
+            !matches!(&i.dest, Some(d) if from.contains_key(d))
+        });
+    }
 }
 
 /// The parameter at `at` and the merges it goes into, if nothing takes any of them.

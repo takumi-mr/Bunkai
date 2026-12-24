@@ -33,6 +33,8 @@ struct Analysis {
     arities: Mutex<HashMap<(String, u32), Option<usize>>>,
     /// function -> the first argument that some call to it leaves unset, once all are known
     unset: OnceLock<HashMap<String, usize>>,
+    /// the 32-bit parameters and results, known at the same time
+    narrow: OnceLock<Arc<bunkai_decomp::narrow::Narrow>>,
     /// what all functions say together (`None`: too large to look at as one)
     whole: Mutex<Phase>,
     /// the whole is made in the background: a request does not wait for it, and does
@@ -84,6 +86,7 @@ fn analysis(p: &Program, lang: &dyn Lang) -> Arc<Analysis> {
             modules: Mutex::default(),
             arities: Mutex::default(),
             unset: OnceLock::new(),
+            narrow: OnceLock::new(),
             whole: Mutex::new(Phase::Idle),
             background: AtomicBool::new(false),
             targets: OnceLock::new(),
@@ -114,11 +117,17 @@ impl Analysis {
         let parse = || {
             let text = optimized(p, f, true, lang)?;
             let layout = va_list(p, lang);
+            let (syscalls, model) = (syscall_table(p), model_for(p));
             profile::time(Stage::Parse, || {
                 let module = ir::parse_module(&text)?;
-                let module = module.into_iter().map(|f| match layout {
-                    Some(l) => bunkai_decomp::varargs::recover(f, l),
-                    None => f,
+                let module = module.into_iter().map(|mut f| {
+                    if let Some(t) = syscalls {
+                        bunkai_decomp::syscall::trim(&mut f, t, &model);
+                    }
+                    match layout {
+                        Some(l) => bunkai_decomp::varargs::recover(f, l),
+                        None => f,
+                    }
                 });
                 Ok(module.collect())
             })
@@ -241,6 +250,7 @@ pub fn options(p: &Program, module: &[ir::Func], lang: &dyn Lang) -> Options {
     o.passed_along = module
         .first()
         .and_then(|m| analysis.passed_along(&m.name, lang));
+    o.narrow = analysis.narrow.get().cloned();
     o.untyped_globals = !lang.typed_globals();
     // Microsoft x64 passes them in both
     o.positional_floats = lang.abi(p).positional();
@@ -755,6 +765,26 @@ impl Analysis {
         found.into_iter().flatten().collect()
     }
 
+    /// The parameters and results of 32 bits, from all functions at `addrs`.
+    fn narrow(&self, p: &Program, lang: &dyn Lang, addrs: &[u64]) -> bunkai_decomp::narrow::Narrow {
+        // the other languages say the types themselves
+        if lang.id() != "c" {
+            return Default::default();
+        }
+        let modules: Vec<ParsedModule> = addrs
+            .iter()
+            .filter_map(|a| p.functions.get(a))
+            .filter_map(|f| {
+                let of = || self.module(p, f, lang).ok();
+                catch_unwind(AssertUnwindSafe(of)).ok()?
+            })
+            .collect();
+        let functions: Vec<&ir::Func> = modules.iter().filter_map(|m| m.first()).collect();
+        let sign_extends = matches!(p.bin.info.arch, Arch::RiscV64);
+        let unique = |name: &str| self.by_name.contains_key(name);
+        bunkai_decomp::narrow::solve(&functions, &unique, sign_extends, &model_for(p))
+    }
+
     /// One step of the work: the first sets it up, and each next decompiles a chunk of
     /// functions on all cores.
     fn advance(&self, p: &Program, lang: &dyn Lang, background: bool) -> Advance {
@@ -807,6 +837,7 @@ impl Analysis {
                 let _ = self.unset.set(std::mem::take(&mut b.unset));
                 // counted without them
                 self.arities.lock().unwrap().clear();
+                let _ = self.narrow.set(Arc::new(self.narrow(p, lang, &b.addrs)));
             }
             return Advance::More(end / 2, total);
         }

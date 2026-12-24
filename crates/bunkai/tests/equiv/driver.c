@@ -39,13 +39,14 @@ static uint8_t p1[400], p2[400], bytes[32];
     memset(p1, 0, sizeof p1); memset(p2, 0, sizeof p2); } while (0)
 
 static int failed;
-#define CHECK(name, a, b) do { long lhs_ = (long)(a), rhs_ = (long)(b); if (lhs_ != rhs_) { if (bad++ == 0) printf("DIFF %-12s original %ld, recompiled %ld\n", name, lhs_, rhs_); } } while (0)
+// a 32-bit result leaves open how it fills its register: the original may have made it a `long`
+#define CHECK(name, a, b) do { long lhs_ = (long)(a), rhs_ = (long)(b); if (sizeof(b) == 4) { if (lhs_ == (unsigned)lhs_) lhs_ = (int)lhs_; rhs_ = (int)rhs_; } if (lhs_ != rhs_) { if (bad++ == 0) printf("DIFF %-12s original %ld, recompiled %ld\n", name, lhs_, rhs_); } } while (0)
 // the 16 bytes one operation wrote
 #define SAME16(name, k) CHECK(name, memcmp(p1 + 16 * (k), p2 + 16 * (k), 16) ? (k) + 1 : 0, 0)
 #define TEST(name, ...) do { int bad = 0; for (int it = 0; it < 3000; it++) { __VA_ARGS__ } if (bad) failed++; else printf("same %s\n", name); } while (0)
 
-// the recompiled functions are called through untyped pointers: their parameter types differ
-#define D(name) ((long (*)())d_##name)
+// the recompiled functions are declared without parameters: their types differ
+#define D(name) d_##name
 
 int main(void) {
     char s1[64], s2[64];
