@@ -139,6 +139,22 @@ impl Walk<'_> {
         }
     }
 
+    /// The type of an address that is computed as a number: `(long)p + i`.
+    fn number(&self, e: &Expr) -> Option<Ty> {
+        match e {
+            Expr::Bin(_, a, b) => {
+                let base = if self.address(a).is_some() { a } else { b };
+                match &**base {
+                    Expr::Cast { ty, .. } => {
+                        matches!(ty, Ty::Int(32 | 64) | Ty::UInt(32 | 64)).then(|| ty.clone())
+                    }
+                    base => self.number(base),
+                }
+            }
+            _ => None,
+        }
+    }
+
     fn site(&mut self, what: Use, (root, offset, mut rest): Address, whole: bool) -> Option<Expr> {
         if let Some(r) = &mut rest {
             self.expr(r, false);
@@ -164,7 +180,7 @@ impl Walk<'_> {
             Expr::Cast { ty, e: x, .. } => {
                 self.address(x).map(|a| (Use::Address(Some(ty.clone())), a))
             }
-            x => self.address(x).map(|a| (Use::Address(number(x)), a)),
+            x => self.address(x).map(|a| (Use::Address(self.number(x)), a)),
         };
         if let Some((what, at)) = found {
             if let Some(new) = self.site(what, at, whole) {
@@ -243,29 +259,6 @@ impl Walk<'_> {
             }
         }
     }
-}
-
-/// The type of an address that is computed as a number: `(long)p + i`.
-fn number(e: &Expr) -> Option<Ty> {
-    fn pointer(e: &Expr) -> bool {
-        match e {
-            Expr::PtrAdd(..) => true,
-            Expr::Cast { ty, .. } => crate::proto::is_pointer(ty),
-            Expr::Bin(_, a, b) => pointer(a) || pointer(b),
-            _ => false,
-        }
-    }
-    let mut width = None;
-    if matches!(e, Expr::Bin(..)) && !pointer(e) {
-        e.walk(&mut |x| {
-            if let Expr::Cast { ty, .. } = x
-                && matches!(ty, Ty::Int(32 | 64) | Ty::UInt(32 | 64))
-            {
-                width.get_or_insert(ty.clone());
-            }
-        });
-    }
-    width
 }
 
 /// Is adding to a value of this type counted in bytes?

@@ -1365,6 +1365,53 @@ fn with_got_slot(code: &[u8], target: u64) -> Program {
 }
 
 #[test]
+fn a_jump_to_a_loaded_address_is_a_tail_call_unless_an_index_chose_it() {
+    let ir = |arch, code: &[u8]| {
+        let opts = LoadOptions {
+            raw_arch: Some(arch),
+            raw_base: 0x1000,
+            raw_big_endian: false,
+        };
+        let p = Program::analyze(Binary::load("test", code.to_vec(), &opts).unwrap()).unwrap();
+        bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap().ir
+    };
+    let pointer = ir(
+        Arch::Arm64,
+        &[
+            0x02, 0x0c, 0x40, 0xf9, // ldr x2, [x0, #0x18]
+            0x40, 0x00, 0x1f, 0xd6, // br x2
+        ],
+    );
+    assert!(!pointer.contains("__bunkai_indirect_jump"), "{pointer}");
+    assert!(pointer.contains("call i64 %t"), "{pointer}");
+    let table = ir(
+        Arch::Arm64,
+        &[
+            0x22, 0x78, 0x60, 0xf8, // ldr x2, [x1, x0, lsl #3]
+            0x40, 0x00, 0x1f, 0xd6, // br x2
+        ],
+    );
+    assert!(table.contains("__bunkai_indirect_jump"), "{table}");
+    let pointer = ir(
+        Arch::RiscV64,
+        &[
+            0x83, 0x37, 0x85, 0x01, // ld a5, 24(a0)
+            0x67, 0x80, 0x07, 0x00, // jr a5
+        ],
+    );
+    assert!(!pointer.contains("__bunkai_indirect_jump"), "{pointer}");
+    let table = ir(
+        Arch::RiscV64,
+        &[
+            0xb3, 0x07, 0xb5, 0x00, // add a5, a0, a1
+            0x83, 0xb7, 0x07, 0x00, // ld a5, 0(a5)
+            0x67, 0x80, 0x07, 0x00, // jr a5
+        ],
+    );
+    assert!(table.contains("__bunkai_indirect_jump"), "{table}");
+}
+
+#[test]
 fn a_load_from_the_got_gives_the_address_the_slot_is_for() {
     use bunkai_core::loader::GotImport;
     let bin = |arch, code: &[u8]| {

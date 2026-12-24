@@ -9,6 +9,7 @@
 //! lift.llvm → llvm.opt → parse → structure → ast → pseudo-C
 //! ```
 
+mod along;
 pub mod ast;
 pub mod catalog;
 pub mod cfg;
@@ -16,6 +17,7 @@ mod coalesce;
 pub mod datamodel;
 mod frame;
 pub mod globals;
+pub mod implicit;
 pub mod ir;
 pub mod legalize;
 pub mod loops;
@@ -38,7 +40,7 @@ pub mod unit;
 pub mod vector;
 
 pub use datamodel::{DataModel, Layouts, TypeStyle, with_style};
-pub use structure::{ArityEnv, Options, arity, arity_in, decompile_func};
+pub use structure::{ArityEnv, Options, arity, arity_in, decompile_func, unset_arguments};
 
 /// Decompile every function of an IR module.
 pub fn decompile(ir_text: &str, opts: &Options) -> Result<Vec<ast::Function>, String> {

@@ -89,7 +89,7 @@ pub trait Lang: Sync {
         false
     }
     /// Arguments handed to an indirect call do not count as uses of a parameter (see
-    /// `bunkai_decomp::Options::ignore_indirect_args`).
+    /// `bunkai_decomp::Options::passed_along`).
     fn ignore_indirect_args(&self) -> bool {
         false
     }

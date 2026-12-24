@@ -24,6 +24,10 @@ enum Place {
     Page(i64),
     /// the address of a variable, which the IR names (see [`Lifter::named`])
     Address(i64),
+    /// a sum of two registers: the address of an entry of a table, or a base and an offset
+    Sum,
+    /// what an entry of a table holds
+    Entry,
 }
 /// Registers holding a known address within a block: what `adrp` / `auipc` set, plus an offset.
 type Known = HashMap<u8, i128>;
@@ -183,7 +187,7 @@ fn track(stack: &mut StackOffsets, effect: Effect, regs: Registers) {
             b,
             ..
         } if bits == regs.bits && dst.id < regs.vec_base => {
-            use Place::{Address, Constant, Page, Stack};
+            use Place::{Address, Constant, Entry, Page, Stack, Sum};
             // a frame too large for one instruction: `lui t0, -1; add sp, sp, t0`
             let sum = match (op, place(stack, a), place(stack, b)) {
                 (Binary::Add, Some(Stack(x)), Some(Constant(n)))
@@ -198,9 +202,21 @@ fn track(stack: &mut StackOffsets, effect: Effect, regs: Registers) {
                     x.checked_add(n).map(Address)
                 }
                 (Binary::Or, Some(Constant(x)), Some(Constant(n))) => Some(Constant(x | n)),
+                (Binary::Add, ..) if !matches!(b, Value::Imm(_)) => Some(Sum),
+                (_, Some(at @ (Sum | Entry)), _) => Some(at),
                 _ => None,
             };
             (dst, sum)
+        }
+        Effect::Load(dst, Address::Indexed(..) | Address::Extended(..), ..)
+            if dst.id < regs.vec_base =>
+        {
+            (dst, Some(Place::Entry))
+        }
+        Effect::Load(dst, Address::Base(r, _), ..)
+            if dst.id < regs.vec_base && place(stack, Value::Reg(r)) == Some(Place::Sum) =>
+        {
+            (dst, Some(Place::Entry))
         }
         Effect::Move(dst, _)
         | Effect::Extend(dst, ..)
@@ -1880,15 +1896,17 @@ impl Lifter<'_> {
     }
 
     fn indirect(&mut self, address: Address, regs: Registers) -> String {
-        let bits = regs.bits;
-        let (ptr, _) = self.int_address(address, &[None; 32], regs);
-        if self.prog.bin.info.arch == Arch::Arm64 {
-            return ptr;
-        }
-        // JALR always clears bit zero, including on implementations with compressed instructions.
-        let raw = self.calc(format!("ptrtoint ptr {ptr} to i{bits}"));
-        let aligned = self.calc(format!("and i{bits} {raw}, -2"));
-        self.calc(format!("inttoptr i{bits} {aligned} to ptr"))
+        // JALR of RISC-V clears bit zero, which is clear already: code has an even address
+        self.int_address(address, &[None; 32], regs).0
+    }
+
+    /// Whether an indirect jump to `address` leaves the function for the one a pointer leads to:
+    /// the frame is gone, and no index chose the destination (a `switch` whose table was not
+    /// found). See `tail_call_through_pointer` for x86-64.
+    fn tail_call_through(address: Address, stack: &StackOffsets, regs: Registers) -> bool {
+        sp_offset(stack, regs) == Some(0)
+            && matches!(address, Address::Base(r, _)
+                if !matches!(place(stack, Value::Reg(r)), Some(Place::Sum | Place::Entry)))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2027,6 +2045,16 @@ impl Lifter<'_> {
                     "switch i64 {index}, label {dead} [ {} ]",
                     cases.join(" ")
                 ));
+                true
+            }
+            Flow::IndirectJump
+                if let Some(address) = sem.indirect
+                    && Self::tail_call_through(address, stack, regs) =>
+            {
+                self.st.rsp = Some(0);
+                let callee = self.indirect(address, regs);
+                self.call(callee, None, None, true);
+                self.ret();
                 true
             }
             Flow::IndirectJump if let Some(address) = sem.indirect => {
