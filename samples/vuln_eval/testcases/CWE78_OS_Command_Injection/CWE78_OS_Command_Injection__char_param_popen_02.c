@@ -26,9 +26,10 @@ void CWE78_OS_Command_Injection__char_param_popen_02_good(void) {
 }
 
 #ifdef INCLUDEMAIN
-int main(void) {
+int main(int argc, char **argv) {
+    const char *s = argc > 1 ? argv[1] : "x";
     CWE78_OS_Command_Injection__char_param_popen_02_good();
-    CWE78_OS_Command_Injection__char_param_popen_02_bad("x");
+    CWE78_OS_Command_Injection__char_param_popen_02_bad(s);
     return 0;
 }
 #endif

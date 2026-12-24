@@ -156,6 +156,19 @@ pub enum Place {
     Index { base: Operand, index: Operand },
 }
 
+/// Memory that an argument of a call points at. A front end of a language with
+/// pointers names each piece of memory it can tell apart with a variable: the
+/// variable holds what the memory holds, not its address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemRef {
+    /// The position of the argument.
+    pub arg: u32,
+    pub var: VarId,
+    /// The argument points at the start of this memory and nowhere else, so
+    /// that writing a new string there replaces what it held.
+    pub whole: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum StmtKind {
     Assign {
@@ -173,6 +186,9 @@ pub enum StmtKind {
         /// Arguments passed by name, in call order. A `**mapping` argument is
         /// recorded under the name `**`.
         kwargs: Vec<(String, Operand)>,
+        /// The memory that the arguments point at: the callee may read it
+        /// and write it. Empty for languages without pointers.
+        refs: Vec<MemRef>,
     },
     Nop,
 }
@@ -232,8 +248,10 @@ impl Stmt {
                 callee,
                 args,
                 kwargs,
+                refs,
                 ..
             } => {
+                out.extend(refs.iter().map(|r| r.var));
                 match callee {
                     Callee::Value(o) => push_var(o, out),
                     Callee::Method { recv, .. } => push_var(recv, out),
@@ -319,6 +337,9 @@ pub struct Function {
     /// The parameters that a framework fills from outside, with the origin of
     /// the value (`url:name`). The catalog says which origins are sources.
     pub inputs: Vec<(VarId, String)>,
+    /// The memory that parameters point at when the function is called: the
+    /// variable that holds it (see [`MemRef`]), and the parameter's index.
+    pub pointees: Vec<(VarId, u32)>,
     pub blocks: Vec<Block>,
     pub span: Option<Span>,
     /// The symbol that names this function in the enclosing scope, if it has
@@ -356,6 +377,7 @@ impl Function {
             span: None,
             symbol: None,
             inputs: Vec::new(),
+            pointees: Vec::new(),
             bases: Vec::new(),
         }
     }

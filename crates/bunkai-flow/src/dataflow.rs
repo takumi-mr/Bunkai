@@ -2,7 +2,7 @@
 
 use crate::cfg::Cfg;
 use crate::ir::{BlockId, Function, VarId};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
@@ -65,14 +65,15 @@ pub fn solve<A: Analysis>(a: &A, f: &Function, cfg: &Cfg) -> Solution<A::Fact> {
     } else {
         cfg.rpo().iter().rev().copied().collect()
     };
-    let mut queued = vec![false; n];
-    let mut work: VecDeque<BlockId> = VecDeque::new();
-    for &b in &order {
-        queued[b.index()] = true;
-        work.push_back(b);
+    // The first block of the order that has something to do goes next: what it
+    // changes reaches the blocks after it before they are looked at again.
+    let mut rank = vec![0; n];
+    for (i, b) in order.iter().enumerate() {
+        rank[b.index()] = i;
     }
-    while let Some(b) = work.pop_front() {
-        queued[b.index()] = false;
+    let mut work: BTreeSet<usize> = (0..order.len()).collect();
+    while let Some(i) = work.pop_first() {
+        let b = order[i];
         let mut changed = false;
         if forward {
             let mut input = if b == Function::ENTRY {
@@ -92,13 +93,16 @@ pub fn solve<A: Analysis>(a: &A, f: &Function, cfg: &Cfg) -> Solution<A::Fact> {
                 }
             }
             let output = a.transfer(f, b, &input);
-            let r = a.raise_fact(f, b, &input, &output);
+            // only a handler reads it
+            let r = cfg.handler(b).map(|_| a.raise_fact(f, b, &input, &output));
             before[b.index()] = input;
             if after[b.index()] != output {
                 after[b.index()] = output;
                 changed = true;
             }
-            if raised[b.index()] != r {
+            if let Some(r) = r
+                && raised[b.index()] != r
+            {
                 raised[b.index()] = r;
                 changed = true;
             }
@@ -126,9 +130,8 @@ pub fn solve<A: Analysis>(a: &A, f: &Function, cfg: &Cfg) -> Solution<A::Fact> {
         if changed {
             let flows_to = if forward { cfg.succs(b) } else { cfg.preds(b) };
             for &t in flows_to {
-                if cfg.is_reachable(t) && !queued[t.index()] {
-                    queued[t.index()] = true;
-                    work.push_back(t);
+                if cfg.is_reachable(t) {
+                    work.insert(rank[t.index()]);
                 }
             }
         }
@@ -138,6 +141,53 @@ pub fn solve<A: Analysis>(a: &A, f: &Function, cfg: &Cfg) -> Solution<A::Fact> {
 
 /// Which variables may be read later: a backward may-analysis.
 pub struct Liveness;
+
+/// [`Liveness`] of the variables that are not in the set.
+pub struct LivenessExcept<'a>(pub &'a HashSet<VarId>);
+
+impl Analysis for LivenessExcept<'_> {
+    type Fact = BTreeSet<VarId>;
+    const DIRECTION: Direction = Direction::Backward;
+
+    fn bottom(&self) -> Self::Fact {
+        BTreeSet::new()
+    }
+
+    fn boundary(&self) -> Self::Fact {
+        BTreeSet::new()
+    }
+
+    fn join(&self, into: &mut Self::Fact, other: &Self::Fact) {
+        into.extend(other.iter().copied());
+    }
+
+    fn transfer(&self, f: &Function, block: BlockId, input: &Self::Fact) -> Self::Fact {
+        live_before(f, block, input, |v| !self.0.contains(v))
+    }
+}
+
+/// The variables that are read from the start of a block on, when those in `after` are read from
+/// its end on.
+fn live_before(
+    f: &Function,
+    block: BlockId,
+    after: &BTreeSet<VarId>,
+    counts: impl Fn(&VarId) -> bool,
+) -> BTreeSet<VarId> {
+    let b = f.block(block);
+    let mut live = after.clone();
+    let mut used = Vec::new();
+    b.term.uses(&mut used);
+    live.extend(used.drain(..).filter(&counts));
+    for s in b.stmts.iter().rev() {
+        if let Some(d) = s.def() {
+            live.remove(&d);
+        }
+        s.uses(&mut used);
+        live.extend(used.drain(..).filter(&counts));
+    }
+    live
+}
 
 impl Analysis for Liveness {
     type Fact = BTreeSet<VarId>;
@@ -156,18 +206,6 @@ impl Analysis for Liveness {
     }
 
     fn transfer(&self, f: &Function, block: BlockId, input: &Self::Fact) -> Self::Fact {
-        let b = f.block(block);
-        let mut live = input.clone();
-        let mut used = Vec::new();
-        b.term.uses(&mut used);
-        live.extend(used.drain(..));
-        for s in b.stmts.iter().rev() {
-            if let Some(d) = s.def() {
-                live.remove(&d);
-            }
-            s.uses(&mut used);
-            live.extend(used.drain(..));
-        }
-        live
+        live_before(f, block, input, |_| true)
     }
 }

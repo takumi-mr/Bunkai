@@ -88,3 +88,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0066](0066-lift-bsd-and-darwin-system-calls-from-one-linux-shaped-call.md) | Lift BSD and Darwin system calls from one Linux-shaped call | Accepted |
 | [0067](0067-share-local-control-flow-rewrites-with-jvm-and-wasm.md) | Share local control-flow rewrites with JVM and Wasm | Accepted |
 | [0068](0068-open-source-trees-as-a-second-kind-of-target.md) | Open source trees as a second kind of target | Accepted |
+| [0069](0069-follow-native-values-through-memory-objects.md) | Follow native values through memory objects in the analysis IR | Accepted |
