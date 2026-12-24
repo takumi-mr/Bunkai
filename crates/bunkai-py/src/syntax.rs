@@ -183,6 +183,11 @@ fn is_secret_name(name: &str) -> bool {
         "algorithm",
         "alg",
         "dir",
+        "title",
+        "description",
+        "scheme",
+        "marker",
+        "placeholder",
     ];
     let w = words(name);
     let Some(last) = w.last() else {
@@ -252,6 +257,13 @@ fn literal(n: Node, src: &[u8]) -> Option<String> {
         1
     };
     (body.len() >= 2 * q).then(|| body[q..body.len() - q].to_string())
+}
+
+/// Is the value long, with letters and digits, as a generated key is?
+fn is_random(v: &str) -> bool {
+    v.len() >= 16
+        && v.contains(|c: char| c.is_ascii_digit())
+        && v.contains(|c: char| c.is_ascii_alphabetic())
 }
 
 /// Does the value look like a secret that someone wrote, rather than a name, a message or a placeholder?
@@ -511,6 +523,11 @@ impl Checker<'_> {
         });
     }
 
+    /// A test logs in with a password of its own; only what looks like a real key counts there.
+    fn is_secret_value(&self, v: &str) -> bool {
+        is_plausible_secret(v) && (!self.is_test || is_random(v))
+    }
+
     fn walk(&mut self, n: Node, function: Option<&str>) {
         let own_name;
         let function = if n.kind() == "function_definition" {
@@ -540,7 +557,9 @@ impl Checker<'_> {
                 ) && let Some(name) = name_of(l, src)
                     && is_secret_name(&name)
                     && let Some(v) = literal(r, src)
-                    && is_plausible_secret(&v)
+                    && self.is_secret_value(&v)
+                    // RESET_PASSWORD = "reset_password" is the name of an action
+                    && !(words(&v).len() > 1 && words(&v) == words(&name))
                 {
                     self.add(
                         HARDCODED_CREDENTIAL,
@@ -559,7 +578,7 @@ impl Checker<'_> {
                 ) && let Ok(name) = k.utf8_text(src)
                     && is_secret_name(name)
                     && let Some(v) = literal(v, src)
-                    && is_plausible_secret(&v)
+                    && self.is_secret_value(&v)
                 {
                     self.add(
                         HARDCODED_CREDENTIAL,
@@ -577,7 +596,7 @@ impl Checker<'_> {
                     && let Some(name) = literal(k, src)
                     && is_secret_name(&name)
                     && let Some(v) = literal(v, src)
-                    && is_plausible_secret(&v)
+                    && self.is_secret_value(&v)
                 {
                     self.add(
                         HARDCODED_CREDENTIAL,
@@ -601,7 +620,7 @@ impl Checker<'_> {
                         if let Some(name) = name_of(a, src)
                             && is_secret_name(&name)
                             && let Some(v) = literal(b, src)
-                            && is_plausible_secret(&v)
+                            && self.is_secret_value(&v)
                         {
                             self.add(
                                 HARDCODED_CREDENTIAL,

@@ -97,7 +97,7 @@ fn the_python_suite_is_scored_without_a_compiler() {
         ..EvalOptions::default()
     };
     let r = evaluate(&root, &opts).unwrap();
-    assert_eq!(r.cases, 51);
+    assert_eq!(r.cases, 54);
     assert!(r.skipped.is_empty(), "{:?}", r.skipped);
     let names = |v: &[Miss]| {
         let mut v: Vec<String> = v

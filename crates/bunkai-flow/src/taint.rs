@@ -31,6 +31,9 @@
 //! - `sink`: a finding when a source's value reaches the argument. `arg` is
 //!   `0` (a position), `kw:name`, `recv`, `*` (any), or several joined with
 //!   `|`; the default is `*`.
+//!   `except` names sources that do not matter to this sink (the address of the
+//!   request itself, for a redirect), and `unless` functions whose result it
+//!   takes safely (`io.BytesIO` is no path), joined with `|`.
 //! - `check`: a finding for every call that matches, whatever its arguments
 //!   hold. Use it for calls that are wrong by themselves.
 //! - `when`: conditions on the arguments, joined with `,`. `name=value`
@@ -207,6 +210,10 @@ struct Rule {
     pattern: Pattern,
     when: Option<When>,
     args: Vec<ArgSel>,
+    /// Sources that do not matter to a sink.
+    except: Vec<Pattern>,
+    /// Functions whose result the sink takes safely.
+    unless: Vec<Pattern>,
     rule: String,
     cwe: u32,
     severity: Severity,
@@ -420,6 +427,8 @@ fn parse_rule(name: &str, words: &[&str]) -> Result<Rule, String> {
         pattern: Pattern::new(name),
         when: None,
         args: vec![ArgSel::Any],
+        except: vec![],
+        unless: vec![],
         rule: name.to_string(),
         cwe: 0,
         severity: Severity::Medium,
@@ -470,6 +479,8 @@ fn parse_rule(name: &str, words: &[&str]) -> Result<Rule, String> {
                     .ok_or_else(|| format!("bad confidence `{v}`"))?;
             }
             "pkg" => r.package = Some(Affected::parse(v)?),
+            "except" => r.except = v.split('|').map(Pattern::new).collect(),
+            "unless" => r.unless = v.split('|').map(Pattern::new).collect(),
             "when" => r.when = Some(When::parse(v)?),
             _ => return Err(format!("unknown key `{k}`")),
         }
@@ -559,11 +570,18 @@ pub fn scan(unit: &Unit, flows: &ProgramFlows, catalog: &Catalog) -> Vec<TaintFi
                     if !rule.args.iter().any(|a| a.matches(pos)) {
                         continue;
                     }
+                    let came_from = |list: &[Pattern], l: &Label| match l {
+                        Label::Origin(o) => list.iter().any(|p| p.matches(split_tag(o).0)),
+                        Label::Param(_) => false,
+                    };
+                    if labels.iter().any(|l| came_from(&rule.unless, l)) {
+                        continue;
+                    }
                     for l in labels {
                         let Label::Origin(o) = l else {
                             continue;
                         };
-                        if !catalog.is_source(o) {
+                        if !catalog.is_source(o) || came_from(&rule.except, l) {
                             continue;
                         }
                         let source = split_tag(o).0.to_string();
