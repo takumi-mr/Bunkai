@@ -32,6 +32,7 @@ fn switch(edge: Stmt) -> Stmt {
         value: var("n"),
         cases: vec![Case {
             values: vec![1],
+            chars: false,
             default: false,
             body: vec![edge],
         }],

@@ -86,6 +86,10 @@ impl Around<'_> {
 
     /// Does `callee` take only the low 32 bits of its integer argument `k`, or nothing of it?
     fn takes(&self, callee: &str, k: usize) -> bool {
+        // names the last parameter, and takes nothing of it
+        if callee == "llvm.va_start" {
+            return k == 1;
+        }
         if let Some(own) = self.program.and_then(|p| p.params.get(callee)) {
             return own.get(k).copied().unwrap_or(false);
         }

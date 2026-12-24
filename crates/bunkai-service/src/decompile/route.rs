@@ -156,15 +156,28 @@ impl Stage<Request<'_>> for Detect {
                 .min()
                 .unwrap_or(cx.f.addr);
         let mut found = vec![];
+        // the addresses of the statements in their order
+        let mut order = vec![];
         for d in &ast.functions {
             found.extend(bunkai_vuln::recovered::check(d, cx.f.addr, base));
+            for s in &d.body {
+                s.walk(&mut |x| {
+                    if let bunkai_decomp::ast::Stmt::Loc(l) = x {
+                        order.push(base + u64::from(*l) - 1);
+                    }
+                });
+            }
         }
+        let line_of = |a: u64| text.lines.iter().position(|l| *l == Some(a));
         for f in &mut found {
             // where the statement is in the text that the user reads
-            let line = f
-                .location
-                .addr
-                .and_then(|a| text.lines.iter().position(|l| *l == Some(a)));
+            let line = f.location.addr.and_then(|a| {
+                line_of(a).or_else(|| {
+                    // printed as part of the statement before it (`if (a && b)`)
+                    let at = order.iter().position(|o| *o == a)?;
+                    order[..at].iter().rev().find_map(|o| line_of(*o))
+                })
+            });
             if let Some(i) = line {
                 let width = text.text.lines().nth(i).map_or(0, |l| l.chars().count());
                 f.location.span = Some(bunkai_vuln::SourceSpan {
