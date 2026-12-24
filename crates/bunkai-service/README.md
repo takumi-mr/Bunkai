@@ -54,6 +54,9 @@ GUI と MCP は `Service` のメソッドを使い、CLI の一部は同じク�
 
 ### プロジェクト
 
+- 開いている対象は、プログラムか、ソースのツリー（[sources.rs](src/sources.rs)）のどちらか 1 つです（[ADR-0068](../../docs/adr/0068-open-source-trees-as-a-second-kind-of-target.md)）。`open_path` に `.py` かディレクトリ（プロジェクトを除く）を渡すとツリーになり、`GET /api/target` が種類、`GET /api/sources` がファイルの一覧、`GET /api/sources/text` が本文を返します。
+  - 本文は読み込んだ時点のもので、診断と表示で同じものを使います。診断のたびに読み直し、内容が変わると `revision` が変わります。
+  - 読めるのはツリーのファイルだけです（要求されたパスを開くことはしません）。プログラムが要る操作はエラーになります。
 - プロジェクトはディレクトリで、`bunkai-project.json`（ファイル一覧と `version`）、`files/<id>/annotations.json`、解析の要約 `cache/<id>.json`、解析スナップショット `cache/<id>.analysis.msgpack` を持ちます。APK を追加すると、APK 自体と、その中のネイティブライブラリ（`member`）が別々のファイルとして並びます（[ADR-0048](../../docs/adr/0048-keep-apk-native-libraries-as-project-files.md)）。
 - ファイルのパスは、プロジェクトの中や隣にあるものは相対パス、それ以外は絶対パスで保存します。
 - `id` はディレクトリ名に使うため、読み込み時に区切り文字や `..` を拒否します（他人が作った一覧を開くことがあるため）。

@@ -30,6 +30,10 @@ pub fn lower(files: &[Source]) -> Lowered {
             continue;
         };
         let root = tree.root_node();
+        if !crate::is_walkable(&tree) {
+            syntax_errors.push(span_of(file, root));
+            continue;
+        }
         collect_errors(root, file, &mut syntax_errors);
         let module = unit.add_scope(ScopeKind::Module, None, module_name(&src.path));
         let mut l = Lowerer {

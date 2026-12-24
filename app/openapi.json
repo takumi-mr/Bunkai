@@ -895,6 +895,69 @@
         }
       }
     },
+    "/api/sources": {
+      "get": {
+        "summary": "The files of the open source tree.",
+        "operationId": "sources",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceTree"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sources/text": {
+      "get": {
+        "summary": "The text of a file of the open source tree.",
+        "operationId": "sourceText",
+        "parameters": [
+          {
+            "name": "path",
+            "in": "query",
+            "description": "a file of the open source tree, as `/api/sources` lists it",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceText"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/startup_file": {
       "get": {
         "summary": "Desktop only: the file given on the command line (`bunkai-app <file>`).",
@@ -1053,6 +1116,23 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/target": {
+      "get": {
+        "summary": "Which kind of target is open. The routes for functions, addresses and symbols need a\nprogram; `/api/sources` needs a source tree.",
+        "operationId": "target",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TargetInfo"
                 }
               }
             }
@@ -3264,6 +3344,84 @@
           }
         }
       },
+      "SourceEntry": {
+        "type": "object",
+        "description": "A file of the open source tree.",
+        "required": [
+          "path",
+          "kind",
+          "lines"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/SourceKind"
+          },
+          "lines": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "path": {
+            "type": "string",
+            "description": "relative to the root of the tree, with `/`"
+          }
+        }
+      },
+      "SourceKind": {
+        "type": "string",
+        "enum": [
+          "script",
+          "manifest"
+        ]
+      },
+      "SourceText": {
+        "type": "object",
+        "description": "The text of one file of the open source tree.",
+        "required": [
+          "path",
+          "revision",
+          "text"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "the snapshot that the text is of",
+            "minimum": 0
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "SourceTree": {
+        "type": "object",
+        "description": "The open source tree: the files that the vulnerability scan reads.",
+        "required": [
+          "path",
+          "revision",
+          "files"
+        ],
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SourceEntry"
+            }
+          },
+          "path": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "changes when a scan reads files that are not the same any more",
+            "minimum": 0
+          }
+        }
+      },
       "StartupFile": {
         "type": "object",
         "required": [
@@ -3492,6 +3650,33 @@
           }
         }
       },
+      "TargetInfo": {
+        "type": "object",
+        "required": [
+          "kind",
+          "path"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/TargetKind"
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "TargetKind": {
+        "type": "string",
+        "description": "What kind of target is open.",
+        "enum": [
+          "none",
+          "program",
+          "sources"
+        ]
+      },
       "VarRef": {
         "type": "object",
         "description": "A variable that lived in a stack slot, and the name given to it, if any.",
@@ -3676,7 +3861,8 @@
           "rules",
           "analyzed_functions",
           "optimized_ir",
-          "stopped"
+          "stopped",
+          "revision"
         ],
         "properties": {
           "analyzed_functions": {
@@ -3691,6 +3877,15 @@
           },
           "optimized_ir": {
             "type": "boolean"
+          },
+          "revision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "for a source tree, the snapshot that the lines of the findings are in",
+            "minimum": 0
           },
           "rules": {
             "type": "array",

@@ -136,7 +136,8 @@ claude mcp add bunkai -- /path/to/bunkai mcp --allow-hw --deny debug_write_memor
 |---|---|
 | `open` `info` `functions` `disasm` `xrefs` `strings` `symbols` `callgraph` `hex` | 静的解析。名前でもアドレスでも指定できる |
 | `protections` | 防御機構（`checksec` 相当）。ELF は NX・PIE・RELRO・スタックカナリア・FORTIFY・RPATH・CET / BTI、PE は ASLR・DEP・CFG・/GS・SafeSEH・/guard:ehcont・/CETCOMPAT・Authenticode 署名の有無、Mach-O は PIE・NX・カナリア・FORTIFY・コード署名（アドホックか証明書か）・Hardened Runtime・危険な entitlements・ARC・arm64e（universal は全スライス）。`text` `json` で返す |
-| `vulns` | 脆弱性の候補（CWE・場所・根拠・確信度）。`text` `json` `sarif` で返す |
+| `vulns` | 脆弱性の候補（CWE・場所・根拠・確信度）。`text` `json` `sarif` で返す。`open` に `.py` のファイルかディレクトリを渡すと、Python のソースを調べる（呼ぶたびにファイルを読み直す） |
+| `source` | 開いているソースの本文を行番号つきで読む。読めるのは、開いたツリーの `.py` と依存のマニフェストだけ。本文はエージェントの AI に送られるので、コードに書かれた秘密も渡る |
 | `rename` `comment` | 解析結果の記録（GUI と共有） |
 | `naming_queue` `naming_context` `suggest_name` `suggestions` | 仮の名前付け。名前のない関数を呼ばれる側から順に並べ、推測に使う材料を渡し、確信度つきの仮の名前として記録する |
 | `debug_launch` `debug_connect` | gdbserver でローカル実行 / GDB スタブに接続（PIE のロードバイアスは自動検出） |

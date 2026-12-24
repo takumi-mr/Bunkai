@@ -115,6 +115,13 @@ struct ResolveQuery {
 
 #[derive(Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
+struct SourceQuery {
+    /// a file of the open source tree, as `/api/sources` lists it
+    path: String,
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 struct VulnQuery {
     /// scan only this function (name or address); default: every function
     target: Option<String>,
@@ -296,6 +303,28 @@ async fn function(State(s): State<St>, Path(addr): Path<String>) -> Reply<Func> 
     responses((status = 200, body = Decompiled), (status = "default", body = ErrorBody)))]
 async fn decompile(State(s): State<St>, Path(addr): Path<String>) -> Reply<Decompiled> {
     blocking(move || s.svc.decompile(&addr)).await
+}
+
+/// Which kind of target is open. The routes for functions, addresses and symbols need a
+/// program; `/api/sources` needs a source tree.
+#[utoipa::path(get, path = "/api/target", operation_id = "target",
+    responses((status = 200, body = TargetInfo)))]
+async fn target(State(s): State<St>) -> Json<TargetInfo> {
+    Json(s.svc.target())
+}
+
+/// The files of the open source tree.
+#[utoipa::path(get, path = "/api/sources", operation_id = "sources",
+    responses((status = 200, body = SourceTree), (status = "default", body = ErrorBody)))]
+async fn sources(State(s): State<St>) -> Reply<SourceTree> {
+    reply(s.svc.sources())
+}
+
+/// The text of a file of the open source tree.
+#[utoipa::path(get, path = "/api/sources/text", operation_id = "sourceText", params(SourceQuery),
+    responses((status = 200, body = SourceText), (status = "default", body = ErrorBody)))]
+async fn source_text(State(s): State<St>, Query(q): Query<SourceQuery>) -> Reply<SourceText> {
+    reply(s.svc.source_text(&q.path))
 }
 
 #[utoipa::path(get, path = "/api/vulns", operation_id = "vulns", params(VulnQuery),
@@ -669,6 +698,9 @@ fn routes(desktop: bool) -> OpenApiRouter<St> {
         .routes(routes!(cancel_pipeline))
         .routes(routes!(define_function))
         .routes(routes!(undefine_function))
+        .routes(routes!(target))
+        .routes(routes!(sources))
+        .routes(routes!(source_text))
         .routes(routes!(vulns))
         .routes(routes!(vulns_sarif))
         .routes(routes!(symbols))

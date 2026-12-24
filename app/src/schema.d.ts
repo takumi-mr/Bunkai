@@ -431,6 +431,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The files of the open source tree. */
+        get: operations["sources"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sources/text": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The text of a file of the open source tree. */
+        get: operations["sourceText"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/startup_file": {
         parameters: {
             query?: never;
@@ -520,6 +554,26 @@ export interface paths {
             cookie?: never;
         };
         get: operations["symbols"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/target": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Which kind of target is open. The routes for functions, addresses and symbols need a
+         *     program; `/api/sources` needs a source tree.
+         */
+        get: operations["target"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1187,6 +1241,35 @@ export interface components {
             slot: string;
             suggestion: components["schemas"]["Suggestion"];
         };
+        /** @description A file of the open source tree. */
+        SourceEntry: {
+            kind: components["schemas"]["SourceKind"];
+            lines: number;
+            /** @description relative to the root of the tree, with `/` */
+            path: string;
+        };
+        /** @enum {string} */
+        SourceKind: "script" | "manifest";
+        /** @description The text of one file of the open source tree. */
+        SourceText: {
+            path: string;
+            /**
+             * Format: int64
+             * @description the snapshot that the text is of
+             */
+            revision: number;
+            text: string;
+        };
+        /** @description The open source tree: the files that the vulnerability scan reads. */
+        SourceTree: {
+            files: components["schemas"]["SourceEntry"][];
+            path: string;
+            /**
+             * Format: int64
+             * @description changes when a scan reads files that are not the same any more
+             */
+            revision: number;
+        };
         StartupFile: {
             path: string | null;
         };
@@ -1255,6 +1338,15 @@ export interface components {
             imports: components["schemas"]["Import"][];
             symbols: components["schemas"]["Symbol"][];
         };
+        TargetInfo: {
+            kind: components["schemas"]["TargetKind"];
+            path: string | null;
+        };
+        /**
+         * @description What kind of target is open.
+         * @enum {string}
+         */
+        TargetKind: "none" | "program" | "sources";
         /** @description A variable that lived in a stack slot, and the name given to it, if any. */
         VarRef: {
             name?: string | null;
@@ -1304,6 +1396,11 @@ export interface components {
             analyzed_functions: number;
             findings: components["schemas"]["VulnFinding"][];
             optimized_ir: boolean;
+            /**
+             * Format: int64
+             * @description for a source tree, the snapshot that the lines of the findings are in
+             */
+            revision: number | null;
             rules: components["schemas"]["VulnRule"][];
             /** @description the scan was stopped before every function was looked at */
             stopped: boolean;
@@ -2184,6 +2281,63 @@ export interface operations {
             };
         };
     };
+    sources: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceTree"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    sourceText: {
+        parameters: {
+            query: {
+                /** @description a file of the open source tree, as `/api/sources` lists it */
+                path: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceText"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     startupFile: {
         parameters: {
             query?: never;
@@ -2342,6 +2496,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    target: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TargetInfo"];
                 };
             };
         };

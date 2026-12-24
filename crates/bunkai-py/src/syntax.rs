@@ -81,7 +81,7 @@ pub fn scan_syntax(files: &[Source], only: &[&str]) -> Vec<SyntaxFinding> {
         .expect("the bundled Python grammar matches the tree-sitter version");
     let mut out = vec![];
     for (i, src) in files.iter().enumerate() {
-        let Some(tree) = parser.parse(&src.text, None) else {
+        let Some(tree) = parser.parse(&src.text, None).filter(crate::is_walkable) else {
             continue;
         };
         let mut c = Checker {

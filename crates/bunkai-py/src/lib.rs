@@ -13,6 +13,29 @@ pub use syntax::{SyntaxFinding, SyntaxRule, scan_syntax, syntax_rules};
 use bunkai_flow::{CallGraph, Catalog, Packages, ProgramFlows, Span, TaintFinding, Unit};
 use std::sync::OnceLock;
 
+/// The deepest syntax tree that is looked at. The front end walks the tree by recursion, so
+/// a source that nests deeper (nobody writes one by hand) is skipped: it must not end the
+/// process.
+pub const MAX_DEPTH: usize = 2000;
+
+/// Whether the tree is no deeper than [`MAX_DEPTH`], found without recursion.
+fn is_walkable(tree: &tree_sitter::Tree) -> bool {
+    let mut c = tree.walk();
+    loop {
+        if c.goto_first_child() {
+            if c.depth() as usize > MAX_DEPTH {
+                return false;
+            }
+            continue;
+        }
+        while !c.goto_next_sibling() {
+            if !c.goto_parent() {
+                return true;
+            }
+        }
+    }
+}
+
 /// One Python source file.
 #[derive(Debug, Clone)]
 pub struct Source {
@@ -32,7 +55,8 @@ pub struct Unsupported {
 #[derive(Debug, Clone)]
 pub struct Lowered {
     pub unit: Unit,
-    /// Parts of the sources that did not parse. They are skipped.
+    /// Parts of the sources that did not parse, and whole files that nest deeper than
+    /// [`MAX_DEPTH`]. They are skipped.
     pub syntax_errors: Vec<Span>,
     pub unsupported: Vec<Unsupported>,
 }
