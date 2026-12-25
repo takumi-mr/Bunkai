@@ -892,3 +892,31 @@ entry:
     table.apply(&mut f, 1, &resolve, &[], &model);
     assert!(f.to_c().contains("frame"), "{}", f.to_c());
 }
+
+#[test]
+fn an_array_inside_a_structure_is_indexed() {
+    let out = c(r#"
+define i64 @f(ptr %p, i64 %i, i32 %v) {
+entry:
+  %n = load i64, ptr %p
+  %q = getelementptr i8, ptr %p, i64 24
+  %end = load i16, ptr %q
+  %o = shl i64 %i, 2
+  %a = getelementptr i8, ptr %p, i64 8
+  %b = getelementptr i8, ptr %a, i64 %o
+  store i32 %v, ptr %b
+  %c = getelementptr i8, ptr %p, i64 12
+  %d = getelementptr i8, ptr %c, i64 %o
+  %w = load i32, ptr %d
+  %x = sext i32 %w to i64
+  %e = sext i16 %end to i64
+  %r = add i64 %x, %e
+  %s = add i64 %r, %n
+  ret i64 %s
+}
+"#);
+    assert!(out.contains("    int32_t field_8[4];\n"), "{out}");
+    assert!(out.contains("p->field_8[v1] = v;"), "{out}");
+    assert!(out.contains("p->field_8[v1 + 1]"), "{out}");
+    assert!(!out.contains("(char *)"), "{out}");
+}

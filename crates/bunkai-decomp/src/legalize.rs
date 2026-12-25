@@ -211,6 +211,9 @@ impl<'a> Pass<'a> {
                 }
                 _ => None,
             },
+            Expr::Index(p, _) if let Expr::Field(base, name) = &**p => {
+                self.field(base, name).filter(|_| name.ends_with(']'))
+            }
             Expr::Index(p, _) => match self.global_place(p)? {
                 Ty::Other(t) => {
                     let (element, _) = t.split_once(" [")?;
