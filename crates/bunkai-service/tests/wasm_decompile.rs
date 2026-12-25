@@ -1046,3 +1046,65 @@ fn cuts_the_demangled_names_of_the_linker_to_their_paths() {
     }
     assert!(!result.text.contains("(long)"), "{}", result.text);
 }
+
+#[test]
+fn a_tail_call_returns_what_the_callee_returns() {
+    let source = r#"
+        (module
+          (type $unary (func (param i32) (result i32)))
+          (table 1 funcref)
+          (elem (i32.const 0) $double)
+          (func $double (type $unary) local.get 0 i32.const 2 i32.mul)
+          (func $drop (param i32))
+          (func $direct (param i32) (result i32)
+            local.get 0 return_call $double)
+          (func $indirect (param i32) (result i32)
+            local.get 0 i32.const 0 return_call_indirect (type $unary))
+          (func $nothing (param i32)
+            local.get 0 return_call $drop))
+    "#;
+    let direct = decompile(source, "direct").text;
+    assert!(direct.contains("return double(local_0);"), "{direct}");
+    let indirect = decompile(source, "indirect").text;
+    assert!(
+        indirect.contains("return __wasm_call_indirect("),
+        "{indirect}"
+    );
+    let nothing = decompile(source, "nothing").text;
+    assert!(nothing.contains("drop(local_0);"), "{nothing}");
+
+    // the callees are calls of the function, as with `call`
+    let bytes = wat::parse_str(source).unwrap();
+    let binary = Binary::load("test.wasm", bytes, &LoadOptions::default()).unwrap();
+    let p = Program::analyze(binary).unwrap();
+    let named = |name: &str| p.functions.values().find(|f| f.name == name).unwrap();
+    for caller in ["direct", "indirect"] {
+        assert!(named(caller).calls.contains(&named("double").addr));
+    }
+    assert_eq!(p.xrefs_to[&named("double").addr].len(), 2);
+}
+
+#[test]
+fn a_tail_call_inside_a_try_is_not_written() {
+    let bytes = wat::parse_str(
+        r#"
+        (module
+          (func $throws (result i32) unreachable)
+          (func $test (result i32)
+            (block $caught
+              (try_table (result i32) (catch_all $caught)
+                return_call $throws)
+              return)
+            i32.const 0))
+    "#,
+    )
+    .unwrap();
+    let binary = Binary::load("test.wasm", bytes, &LoadOptions::default()).unwrap();
+    let p = Program::analyze(binary).unwrap();
+    let f = p.functions.values().find(|f| f.name == "test").unwrap();
+    let lang = bunkai_lang::select(&p, None).unwrap();
+    let error = render(&p, f, lang, Default::default(), &|_| None, &[])
+        .err()
+        .unwrap();
+    assert!(error.contains("tail call inside a `try`"), "{error}");
+}

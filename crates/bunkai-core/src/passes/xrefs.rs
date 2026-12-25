@@ -23,7 +23,9 @@ impl AnalysisPass for XrefsPass {
         let mut xs = Vec::new();
         for f in p.functions.values() {
             for i in f.insns() {
-                if i.flow == Flow::IndirectCall {
+                // a tail call of WebAssembly is a call that also returns
+                let tail = p.bin.wasm.is_some() && i.flow == Flow::Ret;
+                if i.flow == Flow::IndirectCall || tail {
                     for &to in p.arch().indirect_call_targets(&p.bin, i.addr) {
                         xs.push(Xref {
                             from: i.addr,
@@ -42,7 +44,7 @@ impl AnalysisPass for XrefsPass {
                     });
                 }
                 if let Some(t) = i.target {
-                    let kind = if matches!(i.flow, Flow::Call) {
+                    let kind = if matches!(i.flow, Flow::Call) || tail {
                         XrefKind::Call
                     } else {
                         XrefKind::Jump

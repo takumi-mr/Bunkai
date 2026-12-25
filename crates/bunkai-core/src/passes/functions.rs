@@ -454,6 +454,11 @@ fn explore(
                     break;
                 }
                 Flow::Ret | Flow::IndirectJump | Flow::Halt => {
+                    // the tail calls of WebAssembly are instructions of their own
+                    if bin.wasm.is_some() && flow == Flow::Ret {
+                        calls.extend(target);
+                        calls.extend(p.arch().indirect_call_targets(bin, a));
+                    }
                     leaders.insert(next);
                     break;
                 }
