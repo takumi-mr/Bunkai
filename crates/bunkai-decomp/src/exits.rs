@@ -30,6 +30,16 @@ use std::collections::{HashMap, HashSet};
 
 type Labels = HashSet<String>;
 
+/// Everything that places code where its `goto` is, or leaves the `goto` out, in the order that
+/// works best. It only moves and copies statements, so no condition is negated. It does not look
+/// at what a `try` protects: the caller leaves out the functions that have one.
+pub fn settle(body: &mut Vec<Stmt>) {
+    crate::tail::inline(body);
+    simplify(body);
+    copy_short(body);
+    crate::tail::inline(body);
+}
+
 /// Leave out the `goto`s of `body` that lead to where a statement goes on.
 pub fn simplify(body: &mut Vec<Stmt>) {
     // each round leaves out a `goto` or moves the end of an arm outwards
