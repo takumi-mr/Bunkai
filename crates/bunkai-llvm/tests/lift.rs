@@ -1868,6 +1868,53 @@ fn x86_floating_point_parameters_and_results() {
 }
 
 #[test]
+fn the_check_of_the_stack_canary_is_no_result() {
+    // mulsd xmm0, xmm1; mov rax, [rsp - 8]; sub rax, <what>; ret
+    let define = |what: &[u8]| {
+        let mut code = vec![0xf2, 0x0f, 0x59, 0xc1, 0x48, 0x8b, 0x44, 0x24, 0xf8];
+        code.extend(what);
+        code.push(0xc3);
+        let p = raw(&code);
+        let ir = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap().ir;
+        ir.lines()
+            .find(|l| l.starts_with("define"))
+            .unwrap()
+            .to_string()
+    };
+    let guard = [0x64, 0x48, 0x2b, 0x04, 0x25, 0x28, 0, 0, 0];
+    let got = define(&guard);
+    assert!(got.starts_with("define double "), "{got}");
+    // sub rax, [rsp - 0x10]
+    let got = define(&[0x48, 0x2b, 0x44, 0x24, 0xf0]);
+    assert!(got.starts_with("define i64 "), "{got}");
+}
+
+#[test]
+fn an_argument_that_may_be_returned_as_it_is_is_a_result() {
+    let define = |code: &[u8]| {
+        let p = raw(code);
+        let ir = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap().ir;
+        ir.lines()
+            .find(|l| l.starts_with("define"))
+            .unwrap()
+            .to_string()
+    };
+    // ucomisd xmm0, xmm1; ja over; movapd xmm0, xmm1; over: ret
+    let got = define(&[
+        0x66, 0x0f, 0x2e, 0xc1, 0x77, 0x04, 0x66, 0x0f, 0x28, 0xc1, 0xc3,
+    ]);
+    assert!(got.starts_with("define double "), "{got}");
+    // it is only stored: movsd [rdi], xmm0; ret
+    let got = define(&[0xf2, 0x0f, 0x11, 0x07, 0xc3]);
+    assert!(got.starts_with("define i64 "), "{got}");
+    // ucomisd xmm0, xmm1; ja over; mulsd xmm0, xmm0; over: movsd [rdi], xmm0; ret
+    let got = define(&[
+        0x66, 0x0f, 0x2e, 0xc1, 0x77, 0x04, 0xf2, 0x0f, 0x59, 0xc0, 0xf2, 0x0f, 0x11, 0x07, 0xc3,
+    ]);
+    assert!(got.starts_with("define i64 "), "{got}");
+}
+
+#[test]
 fn win64_floating_point_parameters_keep_their_positions() {
     // call 0x1010; ret; ...; 0x1010: cvtss2sd xmm2, xmm2; addsd xmm0, xmm2;
     // cvtsi2sd xmm2, edx; addsd xmm0, xmm2; ret
