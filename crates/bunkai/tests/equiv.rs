@@ -500,6 +500,23 @@ const REQUIRED_CASES: &[(&str, &str)] = &[
        D(wide_add)(al, ah, bl, bh, rhs);
        CHECK(name, lhs[0], rhs[0]); CHECK(name, lhs[1], rhs[1]);"#,
     ),
+    (
+        "char_classes",
+        r#"for (int k = 0; k < 64; k++) s1[k] = (char)rnd();
+       CHECK(name, char_classes((unsigned char *)s1, it % 64), D(char_classes)(s1, (long)(it % 64)));"#,
+    ),
+    (
+        "word_length",
+        r#"for (int k = 0; k < 64; k++) s1[k] = (char)(rnd() % 6 ? 'a' + rnd() % 26 : 1 + rnd() % 40);
+       s1[60] = 0; s1[61] = 'a'; s1[62] = 'a'; s1[63] = 0;
+       CHECK(name, word_length((unsigned char *)s1), D(word_length)(s1));"#,
+    ),
+    (
+        "other_case",
+        r#"for (int k = 0; k < 64; k++) s1[k] = (char)rnd();
+       CHECK(name, other_case((unsigned char *)a1, (unsigned char *)s1, it % 64), D(other_case)(a2, s1, (long)(it % 64)));
+       CHECK(name, memcmp(a1, a2, (size_t)(it % 64)) != 0, 0);"#,
+    ),
 ];
 
 /// Functions of x86-64 only. The input holds two vectors of integers, then two of `float` and
