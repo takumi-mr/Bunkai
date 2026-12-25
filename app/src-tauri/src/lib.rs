@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    bunkai_service::deep::prepare_shared_pool();
     let desktop = Desktop {
         startup_file: std::env::args().skip(1).find(|a| !a.starts_with('-')),
         settings: bunkai_service::settings::default_path(),

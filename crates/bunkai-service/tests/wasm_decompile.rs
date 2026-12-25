@@ -898,3 +898,32 @@ fn leaves_a_stack_pointer_that_it_does_not_understand() {
     let text = frames("catches");
     has(&text, "catch (...) { use(frame.field_4); } return;");
 }
+
+#[test]
+fn has_room_for_code_that_nests_deeply() {
+    const LEVELS: usize = 400;
+    let open = "local.get 0 call $f if ".repeat(LEVELS);
+    let close = "i32.const 1 call $f drop end ".repeat(LEVELS);
+    let source = format!(
+        "(module (func $f (param i32) (result i32) local.get 0)
+          (func $test (param i32) {open} {close}))"
+    );
+    let bytes = wat::parse_str(source).unwrap();
+    let binary = Binary::load("test.wasm", bytes, &LoadOptions::default()).unwrap();
+    let p = Program::analyze(binary).unwrap();
+    let f = p.functions.values().find(|f| f.name == "test").unwrap();
+    let lang = bunkai_lang::select(&p, None).unwrap();
+    // the caller has little of the stack left
+    let text = std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(256 << 10)
+            .spawn_scoped(s, || {
+                let shown = render(&p, f, lang, Default::default(), &|_| None, &[]).unwrap();
+                shown.text
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    });
+    assert_eq!(text.matches("if (").count(), LEVELS);
+}

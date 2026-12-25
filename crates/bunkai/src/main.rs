@@ -744,6 +744,12 @@ fn resolve(p: &Program, s: &str, lang: &dyn bunkai_lang::Lang) -> Result<u64> {
 }
 
 fn main() -> Result<()> {
+    // the commands print and compare decompiled code, which can nest deeply
+    bunkai_service::deep::prepare_shared_pool();
+    bunkai_service::deep::run(run)
+}
+
+fn run() -> Result<()> {
     // behave like a normal CLI when piped into `head` etc.
     #[cfg(unix)]
     #[allow(unsafe_code)]
