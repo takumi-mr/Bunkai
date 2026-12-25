@@ -77,8 +77,36 @@ fn a_byte_is_compared_with_a_character() {
     );
     assert!(c.contains("if (*s == '/')"), "{c}");
     // where `char` has a sign this is not the same
-    assert!(c.contains("(uint8_t *)s == 0xe3"), "{c}");
+    assert!(c.contains("if ((uint8_t)*s == 0xe3)"), "{c}");
     assert!(c.contains("if (n == 0x2f)"), "{c}");
+}
+
+#[test]
+fn a_byte_behind_a_text_is_converted_and_not_the_pointer() {
+    let at = |k| Expr::PtrAdd(Box::new(var("s")), Box::new(k));
+    let write = |ptr| Stmt::Store {
+        ty: Ty::Int(8),
+        ptr,
+        val: Expr::Int(0),
+    };
+    let c = printed(
+        &[("s", Ty::Other("char *".into())), ("n", Ty::Int(64))],
+        vec![
+            write(var("s")),
+            write(at(var("n"))),
+            Stmt::Assign("n".into(), byte(at(Expr::Int(-1)))),
+            // its bytes, two at once
+            Stmt::Store {
+                ty: Ty::Int(16),
+                ptr: var("s"),
+                val: var("n"),
+            },
+        ],
+    );
+    assert!(c.contains("    *s = 0;"), "{c}");
+    assert!(c.contains("    s[n] = 0;"), "{c}");
+    assert!(c.contains("n = (uint8_t)s[-1];"), "{c}");
+    assert!(c.contains("*(int16_t *)s = "), "{c}");
 }
 
 #[test]

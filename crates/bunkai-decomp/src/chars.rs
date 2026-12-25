@@ -13,7 +13,8 @@
 //! is an `int` of the same value, so nothing changes.
 //!
 //! A byte read through a `char *` only to see whether it is one of the values below 0x80 is the
-//! same with a sign and without, so the cast goes.
+//! same with a sign and without, so the cast goes. Where the sign counts, it is the character
+//! that is converted and not the pointer: `(unsigned char)*v1`, and `*v1 = 0` needs neither.
 //!
 //! This is done on a copy when the C text is printed, after [`crate::pointee`].
 
@@ -247,6 +248,53 @@ impl Chars {
         }
     }
 
+    /// The byte at `ptr` as an element of the variable that points to bytes.
+    fn place(&self, ptr: &Expr) -> Option<Expr> {
+        let element = |v: &Expr, i: Expr| {
+            let known = self.points_to_bytes(v);
+            known.then(|| Expr::Index(Box::new(v.clone()), Box::new(i)))
+        };
+        match ptr {
+            Expr::Var(_) if self.points_to_bytes(ptr) => Some(Expr::Pointee(Box::new(ptr.clone()))),
+            Expr::PtrAdd(v, i) => element(v, (**i).clone()),
+            Expr::Bin(BinOp::Add, v, i) if matches!(**i, Expr::Int(_)) => element(v, (**i).clone()),
+            Expr::Bin(BinOp::Sub, v, i) => match **i {
+                Expr::Int(k) => element(v, Expr::Int(-k)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Read and write the bytes behind pointers to bytes as such, whatever their sign.
+    fn bytes(&self, body: &mut [Stmt]) {
+        for s in body {
+            for b in s.blocks_mut() {
+                self.bytes(b);
+            }
+            s.each_expr_shallow_mut(&mut |e| {
+                e.walk_mut(&mut |x| {
+                    if let Expr::Deref { ty, signed, ptr } = x
+                        && is_byte(ty)
+                        && let Some(place) = self.place(ptr)
+                    {
+                        *x = Expr::Cast {
+                            ty: ty.clone(),
+                            signed: *signed,
+                            e: Box::new(place),
+                        };
+                    }
+                });
+            });
+            if let Stmt::Store { ty, ptr, .. } = s
+                && is_byte(ty)
+                && let Some(place) = self.place(ptr)
+            {
+                *ptr = Expr::AddrOf(Box::new(place));
+            }
+        }
+    }
+
     fn stmts(&self, body: &mut [Stmt]) {
         for s in body {
             for b in s.blocks_mut() {
@@ -322,4 +370,5 @@ pub fn name(f: &mut Function) {
         c.held.extend(more);
     }
     c.stmts(&mut f.body);
+    c.bytes(&mut f.body);
 }
