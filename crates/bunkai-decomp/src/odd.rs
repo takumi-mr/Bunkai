@@ -8,6 +8,9 @@
 //! *(int80_t *)p = 0;        *(long *)p = 0;
 //!                           *(short *)(p + 8) = 0;
 //! ```
+//!
+//! A `long double` of the x87 that is only moved as a number stays a `long double`; one whose bits
+//! the code looks at goes through `__x87_bits` and `__x87_from_bits`.
 
 use crate::ast::Ty;
 use crate::ir::{Func, Inst, Op, Term, Value};
@@ -25,6 +28,104 @@ fn odd(t: &Ty) -> Option<(u32, u32)> {
 /// `f` with nothing but integers C has types for (`None`: as it is, or something in it is not
 /// understood).
 pub(crate) fn widen(f: &Func) -> Option<Func> {
+    let moved = moved_whole(f);
+    let f = moved.as_ref().unwrap_or(f);
+    widen_rest(f).or(moved)
+}
+
+/// The type of ten bytes that are a `long double` in `t`.
+fn is_long(t: &Ty) -> bool {
+    matches!(t, Ty::Other(s) if s == "x86_fp80")
+}
+
+/// `f` with the ten bytes that are only read, merged, written and taken for a `long double` typed
+/// as one.
+fn moved_whole(f: &Func) -> Option<Func> {
+    let insts = || f.blocks.iter().flat_map(|b| &b.insts);
+    let ten = |i: &Inst| i.ty == Ty::Int(80);
+    let mut whole: HashSet<&str> = insts()
+        .filter(|i| ten(i))
+        .filter_map(|i| i.dest.as_deref())
+        .collect();
+    if whole.is_empty() {
+        return None;
+    }
+    loop {
+        let before = whole.len();
+        let is = |whole: &HashSet<&str>, v: &Value| match v {
+            Value::Local(n) => whole.contains(n.as_str()),
+            v => *v == Value::Undef,
+        };
+        let mut out: Vec<&str> = vec![];
+        for i in insts() {
+            let own = i.dest.as_deref().filter(|d| whole.contains(d));
+            let merged = |values: &[&Value]| values.iter().all(|v| is(&whole, v));
+            // whether it makes one, and the operands that it only moves
+            let (makes, moves): (bool, Vec<&Value>) = match &i.op {
+                Op::Load { .. } => (true, vec![]),
+                Op::Store { val, .. } => (false, vec![val]),
+                Op::Dbg { v, .. } => (false, vec![v]),
+                Op::Cast { op, v } if op == "bitcast" => (is_long(&i.opty), vec![v]),
+                Op::Copy(v) => (merged(&[v]), vec![v]),
+                Op::Select { a, b, .. } => (merged(&[a, b]), vec![a, b]),
+                Op::Phi { incoming } => {
+                    let all: Vec<&Value> = incoming.iter().map(|x| &x.0).collect();
+                    (merged(&all), all)
+                }
+                _ => (false, vec![]),
+            };
+            // merged with something else, it stays a number
+            let moves = match own.is_some() || !ten(i) {
+                true if own.is_none() || makes => moves,
+                _ => vec![],
+            };
+            out.extend(own.filter(|_| !makes));
+            for v in i.op.values() {
+                if let Value::Local(n) = v
+                    && !moves.contains(&v)
+                {
+                    out.extend(whole.get(n.as_str()));
+                }
+            }
+        }
+        for b in &f.blocks {
+            if let Term::Ret(Some(Value::Local(n)))
+            | Term::Switch {
+                v: Value::Local(n), ..
+            } = &b.term
+            {
+                out.extend(whole.get(n.as_str()));
+            }
+        }
+        for n in out {
+            whole.remove(n);
+        }
+        if whole.len() == before {
+            break;
+        }
+    }
+    if whole.is_empty() {
+        return None;
+    }
+    let mut new = f.clone();
+    let long = Ty::Other("x86_fp80".into());
+    let is = |v: &Value| matches!(v, Value::Local(n) if whole.contains(n.as_str()));
+    for i in new.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+        let own = i.dest.as_deref().is_some_and(|d| whole.contains(d));
+        match &i.op {
+            Op::Cast { v, .. } if own || is(v) => {
+                i.op = Op::Copy(v.clone());
+                (i.ty, i.opty) = (long.clone(), long.clone());
+            }
+            Op::Store { val, .. } if is(val) => i.opty = long.clone(),
+            _ if own => (i.ty, i.opty) = (long.clone(), long.clone()),
+            _ => {}
+        }
+    }
+    Some(new)
+}
+
+fn widen_rest(f: &Func) -> Option<Func> {
     let insts = || f.blocks.iter().flat_map(|b| &b.insts);
     let of_odd: HashSet<&str> = insts()
         .filter(|i| odd(&i.ty).is_some())
@@ -45,6 +146,10 @@ pub(crate) fn widen(f: &Func) -> Option<Func> {
         } if op == "bitcast" && loads.contains(n.as_str()) => Some(n.clone()),
         _ => None,
     };
+    let bits_of_long = |i: &Inst| {
+        matches!(&i.op, Op::Cast { op, .. } if op == "bitcast")
+            && (is_long(&i.ty) && i.opty == Ty::Int(80) || is_long(&i.opty) && i.ty == Ty::Int(80))
+    };
     let mut other: HashMap<String, Ty> = HashMap::new();
     for i in insts() {
         if let Some(n) = read_as(i)
@@ -59,6 +164,7 @@ pub(crate) fn widen(f: &Func) -> Option<Func> {
             matches!(op.as_str(), "zext" | "sext" | "trunc")
                 || odd(&i.ty).is_none() && odd(&i.opty).is_none()
                 || read_as(i).is_some()
+                || bits_of_long(i)
         }
         Op::Load { .. } => odd(&i.ty).is_none_or(|(n, _)| n % 8 == 0),
         Op::Store { .. } => odd(&i.opty).is_none_or(|(n, _)| n % 8 == 0),
@@ -229,6 +335,22 @@ impl Writer<'_> {
                     self.push(None, Ty::Void, Ty::Int(bits), Op::Store { val, ptr });
                 }
                 return;
+            }
+            Op::Cast { ref op, ref v }
+                if op == "bitcast" && (is_long(&i.ty) || is_long(&i.opty)) =>
+            {
+                let name = match is_long(&i.ty) {
+                    true => "__x87_from_bits",
+                    false => "__x87_bits",
+                };
+                i.op = Op::Call {
+                    callee: Value::Global(name.into()),
+                    args: vec![v.clone()],
+                };
+                if !is_long(&i.ty) {
+                    i.ty = Ty::Int(128);
+                }
+                i.opty = i.ty.clone();
             }
             Op::Cast { ref op, ref v } if to.is_some() || from.is_some() => {
                 let source = from.map_or(i.opty.bits(), |x| x.1);

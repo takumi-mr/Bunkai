@@ -59,12 +59,14 @@ impl Lang for Swift {
                 name: "swift-arm64",
                 swift: Some(classify_call),
                 import_floats: crate::import_floats,
+                import_longs: crate::import_longs,
                 ..Abi::aapcs64()
             },
             (Format::MachO, Arch::X86_64) => Abi {
                 name: "swift-x86-64",
                 swift: Some(classify_call),
                 import_floats: crate::import_floats,
+                import_longs: crate::import_longs,
                 ..Abi::sysv()
             },
             _ => crate::default_abi(p),
