@@ -113,3 +113,39 @@ fn a_piece_that_is_mostly_a_number_stays_one() {
     assert!(c.contains("int64_t frame_8;"), "{c}");
     assert!(c.contains("puts((char *)frame_8)"), "{c}");
 }
+
+/// `frame + 24 + (n ? -24 : -8)` reaches the pieces at 0 and 16, however its offset is chosen.
+#[test]
+fn a_piece_below_a_chosen_address_stays_in_the_frame() {
+    let chosen = |low| {
+        Expr::Cond(
+            Box::new(var("n")),
+            Box::new(Expr::Int(low)),
+            Box::new(Expr::Int(-8)),
+        )
+    };
+    let through = |set: Vec<Stmt>, add: Expr| {
+        let mut body = vec![write(at(0), var("n")), write(at(16), Expr::Int(5))];
+        body.extend(set);
+        let p = Expr::PtrAdd(Box::new(at(24)), Box::new(add));
+        body.push(write(p, Expr::Int(7)));
+        let sum = Expr::bin(BinOp::Add, read(at(0)), read(at(16)));
+        body.push(Stmt::Return(Some(sum)));
+        printed(body)
+    };
+    let set = |k| Stmt::Assign("i".into(), Expr::Int(k));
+    let either = Stmt::If {
+        cond: var("n"),
+        then: vec![set(-24)],
+        els: vec![set(-8)],
+    };
+    for c in [
+        through(vec![], chosen(-24)),
+        through(vec![either], var("i")),
+    ] {
+        assert!(!c.contains("frame_0") && !c.contains("frame_10"), "{c}");
+    }
+    // it does not go below 16
+    let c = through(vec![], chosen(-8));
+    assert!(c.contains("frame_0 = n"), "{c}");
+}
