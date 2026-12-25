@@ -274,6 +274,11 @@ fn has_hash(sym: &str) -> bool {
     parts.last().is_some_and(|h| is_hash(h))
 }
 
+/// Whether only Rust writes such a symbol: v0, or a legacy path with its hash.
+pub(crate) fn is_mangled(sym: &str) -> bool {
+    has_hash(sym) || sym.starts_with("_R") && demangle(sym).is_some()
+}
+
 fn is_hash(s: &str) -> bool {
     s.len() == 17 && s.starts_with('h') && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }

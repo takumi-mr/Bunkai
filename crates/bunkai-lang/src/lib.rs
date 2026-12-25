@@ -10,6 +10,7 @@
 mod arc;
 mod c;
 mod catalog;
+mod cpp;
 mod go;
 mod objc;
 pub mod rust;
@@ -31,6 +32,8 @@ pub struct Evidence {
     pub symbols: Vec<String>,
     /// text found in the binary (string literals)
     pub strings: Vec<String>,
+    /// a WebAssembly module
+    pub wasm: bool,
 }
 
 impl Evidence {
@@ -46,6 +49,7 @@ impl Evidence {
                 .chain(p.bin.exports.iter().map(|e| e.name.clone()))
                 .collect(),
             strings: p.strings.iter().map(|s| s.value.clone()).collect(),
+            wasm: p.bin.wasm.is_some(),
         }
     }
 }
@@ -83,6 +87,14 @@ pub trait Lang: Sync {
     /// The readable name of a symbol (`None`: it is not mangled, or not in this language's scheme).
     fn demangle(&self, _symbol: &str) -> Option<String> {
         None
+    }
+    /// The name of a symbol in decompiled code, when it is shorter than [`Lang::demangle`].
+    fn code_name(&self, symbol: &str) -> Option<String> {
+        self.demangle(symbol)
+    }
+    /// Several functions can have the same [`Lang::code_name`]; the output adds their addresses.
+    fn overloaded_names(&self) -> bool {
+        false
     }
     /// Keep namespace separators when printing readable symbol names.
     fn qualified_symbols(&self) -> bool {
@@ -149,8 +161,9 @@ pub fn import_longs(name: &str) -> Option<bunkai_llvm::abi::LongSig> {
     Some(bunkai_llvm::abi::LongSig { params, result })
 }
 
-static LANGS: [&dyn Lang; 6] = [
+static LANGS: [&dyn Lang; 7] = [
     &c::C,
+    &cpp::Cpp,
     &rust::Rust,
     &go::Go,
     &zig::Zig,
@@ -191,7 +204,10 @@ pub fn resolve_demangled(p: &Program, lang: &dyn Lang, name: &str) -> Result<Opt
         .iter()
         .map(|(&addr, label)| (addr, label.as_str()))
         .chain(p.functions.values().map(|f| (f.addr, f.name.as_str())))
-        .filter_map(|(addr, raw)| (lang.demangle(raw).as_deref() == Some(name)).then_some(addr));
+        .filter_map(|(addr, raw)| {
+            let shown = lang.demangle(raw)?;
+            (shown == name || lang.code_name(raw).as_deref() == Some(name)).then_some(addr)
+        });
     let Some(addr) = matches.next() else {
         return Ok(None);
     };
@@ -225,7 +241,7 @@ mod tests {
         Evidence {
             sections: sections.iter().map(|s| s.to_string()).collect(),
             symbols: symbols.iter().map(|s| s.to_string()).collect(),
-            strings: vec![],
+            ..Evidence::default()
         }
     }
 

@@ -927,3 +927,61 @@ fn has_room_for_code_that_nests_deeply() {
     });
     assert_eq!(text.matches("if (").count(), LEVELS);
 }
+
+#[test]
+fn shows_the_names_of_rust_functions() {
+    let result = decompile(
+        r#"
+        (module
+          (func $_RNvCs1234_4demo5other (param i32) (result i32) local.get 0)
+          (func $_ZN4demo4main17h0123456789abcdefE (param i32) (result i32)
+            local.get 0 call $_RNvCs1234_4demo5other))
+    "#,
+        "_ZN4demo4main17h0123456789abcdefE",
+    );
+    assert!(result.text.contains(" demo::main("), "{}", result.text);
+    assert!(result.text.contains(" demo::other("), "{}", result.text);
+}
+
+/// Overloads read the same in code, so their addresses tell them apart, and each links to its own.
+#[test]
+fn cpp_overloads_stay_apart_and_link_to_their_functions() {
+    let bytes = wat::parse_str(
+        r#"
+        (module
+          (func $_ZN3app3putEi (param i32) (result i32) local.get 0)
+          (func $_ZN3app3putEl (param i32) (result i32) local.get 0 i32.const 1 i32.add)
+          (func $_ZN3app3getEv (result i32) i32.const 7)
+          (func $_ZN3app3runEv (export "run") (result i32)
+            call $_ZN3app3getEv
+            call $_ZN3app3putEi
+            call $_ZN3app3putEl))
+    "#,
+    )
+    .unwrap();
+    let svc = bunkai_service::Service::new();
+    svc.open_bytes("app.wasm", bytes, &Default::default())
+        .unwrap();
+    let at = |name: &str| svc.resolve(name).unwrap().addr;
+    let (int, long) = (at("app::put(int)"), at("app::put(long)"));
+    // the short name works where it is unique
+    assert_eq!(at("app::get"), at("_ZN3app3getEv"));
+    assert!(svc.resolve("app::put").is_err());
+
+    let run = at("_ZN3app3runEv");
+    let shown = |addr: &str| format!("app::put_{}", addr.trim_start_matches("0x"));
+    let out = svc.decompile(&run).unwrap();
+    for addr in [&int, &long] {
+        let shown = shown(addr);
+        assert!(out.c.contains(&format!("{shown}(")), "{}", out.c);
+        assert_eq!(out.links.get(&shown), Some(addr));
+        assert_eq!(out.names[&shown].name, shown);
+    }
+    assert!(out.c.contains("app::get()"), "{}", out.c);
+    assert_eq!(out.names["app::get"].name, "app::get");
+
+    // a name that the user gave wins
+    svc.rename(&int, "store").unwrap();
+    let out = svc.decompile(&run).unwrap();
+    assert_eq!(out.names[&shown(&int)].name, "store");
+}

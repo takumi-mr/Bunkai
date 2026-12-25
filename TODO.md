@@ -227,7 +227,6 @@
 - [ ] 🟢 検討：`bunkai-java` の `cleanup.rs` にある CFG 上のジャンプの短絡や `&&` / `||` への結合を `bunkai-decomp` で共有する
 - [ ] 🟢 実行時に更新されるテーブルの `call_indirect` も解析する。現在はモジュール内で定義され、公開も書き換えもされないテーブルから候補を絞る
 - [ ] 🟢 シャドウスタックの復元の続き（`wasm_frame.rs`、[ADR-0074](docs/adr/0074-recover-the-wasm-shadow-stack-as-one-frame.md)）。pyodide では約 350 関数にスタックポインタの計算が残る（可変長の確保、例外処理の途中で値が分からなくなるものなど）。また、共有の `stack::split` が大きいフレームで遅く、`func_3628` では約 2 秒かかる
-- [ ] 🟢 コンパイラごとの復元：名前のデマングル
 - [ ] 🟢 提案段階を経て標準化された拡張（SIMD、GC、末尾呼び出し）と、コンポーネントモデルのバイナリ
 - [ ] 🟢 DWARF（`.debug_*` カスタムセクション）とソースマップの読み込み
 
@@ -249,7 +248,7 @@
   - [ ] エミュレータをリフタの検証の正解側に使う前に、実機との差分テストを用意する
   - 申し送り：`emu_call` の引数は整数とポインタだけ（浮動小数点と構造体の値渡しはない）。ARM64 の TLS（`tpidr_el0`）と PAC / BTI の命令は未対応
 
-## 対応言語の追加（Zig / Objective-C / Swift）
+## 対応言語の追加（Zig / Objective-C / Swift / C++）
 
 いずれもネイティブコードなので、読み込み・逆アセンブル・デコンパイルは今の仕組みを使います。足りないのは言語ごとの復元で、言語プロファイル（[ADR-0008](docs/adr/0008-language-profiles.md)）として追加します。易しいものから、Zig → Objective-C → Swift の順に進めます。
 
@@ -258,6 +257,7 @@
   - 申し送り：Zig 0.15.2 の x86-64 では、Debug の自前バックエンドは `byteAt` のスライスを rax・rdx に渡し、`digit` のエラー共用体を eax で返す。LLVM の ReleaseSafe では別のレジスタや呼び出し側の結果領域を使い、当該引数・戻り値の型も DWARF に残らなかった
 - [ ] 🟡 Objective-C：動的セレクタ、可変引数メッセージ、処理をまたぐ ARC 操作の対応づけ
 - [ ] 🟢 Swift：間接呼び出し・非同期処理の ABI、型のフィールド情報、実行時に組み立てる witness table の解析、処理をまたぐ ARC 操作の対応づけ
+- [ ] 🟢 C++：ネイティブの名前のデマングル。`cpp` プロファイル（[ADR-0075](docs/adr/0075-show-cpp-names-in-webassembly-with-a-cpp-profile.md)）は WebAssembly でだけ自動で選ぶ。C の型を書く処理が `c` プロファイルでしか動かないので、ネイティブで自動にするには先にそれを `cpp` でも動かす
 
 ## Android（APK）
 

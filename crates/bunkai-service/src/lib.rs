@@ -1864,10 +1864,7 @@ impl Service {
                     .get(&g.addr)
                     .cloned()
                     .unwrap_or_else(|| g.name.clone());
-                let id = match lang.demangle(&n) {
-                    Some(name) => decompile::display_ident(lang, &name),
-                    None => decompile::c_ident(&n),
-                };
+                let id = decompile::shown_ident(&s.prog, lang, &n);
                 if words.contains(id.as_str()) {
                     links.insert(id, h(g.addr));
                 }
@@ -1876,6 +1873,13 @@ impl Service {
             let mut names: BTreeMap<String, NameRef> = BTreeMap::new();
             let mut put = |id: &str, a: u64| {
                 if let Some((n, prov)) = s.display_name(a, lang) {
+                    let given = prov || s.ann.names.contains_key(&a);
+                    // a signature (`f(int)`) does not fit where the code calls `f`
+                    let n = if lang.overloaded_names() && !given {
+                        id.to_string()
+                    } else {
+                        n
+                    };
                     names.insert(
                         id.to_string(),
                         NameRef {
@@ -1909,13 +1913,7 @@ impl Service {
                         s.prog
                             .labels
                             .iter()
-                            .map(|(a, l)| {
-                                let id = match lang.demangle(l) {
-                                    Some(name) => decompile::display_ident(lang, &name),
-                                    None => decompile::c_ident(l),
-                                };
-                                (id, *a)
-                            })
+                            .map(|(a, l)| (decompile::shown_ident(&s.prog, lang, l), *a))
                             .collect()
                     });
                     if let Some(a) = map.get(*w) {
