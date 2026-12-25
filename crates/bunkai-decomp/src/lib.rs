@@ -34,6 +34,7 @@ mod pointee;
 pub mod pointers;
 pub mod proto;
 pub mod reach;
+mod rebase;
 mod scale;
 pub mod shortcircuit;
 mod signs;

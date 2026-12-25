@@ -165,6 +165,7 @@ define i64 @g() {
         id: 3,
         name: "s4".into(),
         packed: false,
+        size: None,
         fields: vec![Field {
             offset,
             bits: 64,

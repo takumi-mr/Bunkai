@@ -624,6 +624,8 @@ pub struct Struct {
     pub name: String,
     /// Byte offsets require packed layout when an added field is unaligned.
     pub packed: bool,
+    /// How far the next one is in an array, in bytes, where the code says so.
+    pub size: Option<u64>,
     pub fields: Vec<Field>,
 }
 
@@ -661,6 +663,7 @@ fn prec(e: &Expr) -> u8 {
         }
         Expr::Call { .. } | Expr::ObjcMessage { .. } | Expr::Index(..) | Expr::Member(..) => 16,
         Expr::InstanceOf(..) => 10,
+        Expr::AddrOf(x) if later(x).is_some() => 12,
         Expr::Global(_)
         | Expr::Un(..)
         | Expr::Cast { .. }
@@ -672,6 +675,17 @@ fn prec(e: &Expr) -> u8 {
         Expr::PtrAdd(..) => 12,
         Expr::Cond(..) => 3,
         Expr::Assign(..) => 2,
+    }
+}
+
+/// `p[1]` of a pointer, whose address is `p + 1`.
+fn later(e: &Expr) -> Option<(&String, i128)> {
+    match e {
+        Expr::Index(p, i) => match (&**p, &**i) {
+            (Expr::Var(v), Expr::Int(k)) if *k > 0 => Some((v, *k)),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -790,6 +804,10 @@ pub fn struct_declaration(s: &Struct) -> String {
         }
         end = offset + u64::from(bits / 8);
     }
+    if let Some(rest) = s.size.and_then(|n| n.checked_sub(end)).filter(|r| *r > 0) {
+        let gap = Ty::Int(8).c(true);
+        let _ = writeln!(o, "    {gap} gap_{end:x}[{rest:#x}];");
+    }
     o.push_str("};\n");
     if s.packed {
         o.push_str("#pragma pack(pop)\n");
@@ -890,6 +908,7 @@ pub fn expr(e: &Expr, min: u8) -> String {
         }
         Expr::Member(base, name) => format!("{}.{name}", expr(base, 16)),
         Expr::InstanceOf(e, ty) => format!("{} instanceof {ty}", expr(e, 11)),
+        Expr::AddrOf(x) if let Some((v, k)) = later(x) => format!("{v} + {}", int(k)),
         // an array stands for its address
         Expr::AddrOf(x) if matches!(&**x, Expr::Index(_, i) if **i == Expr::Int(0)) => {
             let Expr::Index(p, _) = &**x else {
