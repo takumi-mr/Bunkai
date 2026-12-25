@@ -341,14 +341,20 @@ pub fn emit(
     let mut structs: Vec<Struct> = vec![];
     let mut by_name: HashMap<String, usize> = HashMap::new();
     for f in &mut functions {
-        for s in std::mem::take(&mut f.structs) {
+        for s in &f.structs {
             match by_name.get(&s.name) {
-                Some(&i) => merge(&mut structs[i], s),
+                Some(&i) => merge(&mut structs[i], s.clone()),
                 None => {
                     by_name.insert(s.name.clone(), structs.len());
-                    structs.push(s);
+                    structs.push(s.clone());
                 }
             }
+        }
+    }
+    // what is on the stack frame has to know how large they are
+    for f in &mut functions {
+        for s in &mut f.structs {
+            *s = structs[by_name[&s.name]].clone();
         }
     }
     structs.sort_by_key(|s| s.id);
@@ -475,7 +481,7 @@ pub fn emit(
         }
         body.push('\n');
         for f in &functions {
-            let _ = writeln!(body, "{}", f.to_c());
+            let _ = writeln!(body, "{}", f.definition());
         }
 
         let mut out = String::new();

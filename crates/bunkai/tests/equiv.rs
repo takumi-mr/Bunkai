@@ -316,6 +316,10 @@ const REQUIRED_CASES: &[(&str, &str)] = &[
         r#"struct parts a[2], b[2]; for (int k = 0; k < sizeof a / 4; k++) ((int *)a)[k] = ((int *)b)[k] = rnd(); long n = (int)rnd(); CHECK(name, parts_reset(a, a + 1, n), D(parts_reset)(b, b + 1, n)); CHECK(name, memcmp(a, b, sizeof a), 0);"#,
     ),
     (
+        "frame_chosen",
+        r#"long n = rnd(), k = rnd(); CHECK(name, frame_chosen(n, k), D(frame_chosen)(n, k));"#,
+    ),
+    (
         "small_divs",
         r#"long a = rnd(); CHECK(name, small_divs(a), D(small_divs)(a));"#,
     ),
