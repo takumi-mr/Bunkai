@@ -1167,9 +1167,24 @@ impl Function {
                 params.join(", ")
             }
         );
+        // tests that an assignment comes between are joined only here, so that no
+        // analysis meets an assignment inside an expression
+        let mut body = self.body.clone();
+        crate::shortcircuit::merge_assigned(&mut body);
+        crate::loops::top_tests(&mut body);
+        let mut unused = crate::tidy::variables(&body);
+        crate::early::leave(&mut body, &|v| {
+            let mut all = self.locals.iter().chain(&self.params);
+            all.any(|(n, t)| n == v && *t == self.ret)
+        });
+        // a value that is returned where it was set needs no variable
+        for v in crate::tidy::variables(&body) {
+            unused.remove(&v);
+        }
+        let locals = || self.locals.iter().filter(|(n, _)| !unused.contains(n));
         // declarations, grouped by type
         let mut groups: Vec<(String, Vec<&str>)> = vec![];
-        for (n, t) in &self.locals {
+        for (n, t) in locals() {
             let ty = t.c(true);
             match groups.iter_mut().find(|g| g.0 == ty) {
                 Some(g) => g.1.push(n),
@@ -1198,14 +1213,9 @@ impl Function {
                 let _ = writeln!(o, "    {ty} {};", names.join(", "));
             }
         }
-        if !self.locals.is_empty() {
+        if locals().next().is_some() {
             o.push('\n');
         }
-        // tests that an assignment comes between are joined only here, so that no
-        // analysis meets an assignment inside an expression
-        let mut body = self.body.clone();
-        crate::shortcircuit::merge_assigned(&mut body);
-        crate::loops::top_tests(&mut body);
         block(&mut o, &body, 1);
         o.push_str("}\n");
         o
