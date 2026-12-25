@@ -1180,6 +1180,27 @@ fn print_if(out: &mut String, cond: &Expr, then: &[Stmt], els: &[Stmt], ind: usi
 /// Starts the marker lines `Stmt::Loc` leaves in the text before they are resolved.
 const MARK: char = '\u{1}';
 
+/// The lines without the marks, and the source location of each.
+fn apart_from_marks(raw: &str) -> (String, Vec<Option<u32>>) {
+    let (mut text, mut map) = (String::new(), vec![]);
+    let mut pending = None;
+    for l in raw.lines() {
+        if let Some(n) = l.strip_prefix(MARK) {
+            pending = n.parse().ok();
+        } else {
+            text.push_str(l);
+            text.push('\n');
+            // closing braces and declarations belong to no statement
+            map.push(if l.trim() == "}" {
+                None
+            } else {
+                pending.take()
+            });
+        }
+    }
+    (text, map)
+}
+
 impl Function {
     /// Pseudo-C of the whole function (exact-width integer names).
     pub fn to_c(&self) -> String {
@@ -1193,24 +1214,17 @@ impl Function {
 
     /// Pseudo-C and, for each line, the source location (`Stmt::Loc`) it came from.
     pub fn to_c_mapped(&self) -> (String, Vec<Option<u32>>) {
-        let raw = self.print();
-        let (mut text, mut map) = (String::new(), vec![]);
-        let mut pending = None;
-        for l in raw.lines() {
-            if let Some(n) = l.strip_prefix(MARK) {
-                pending = n.parse().ok();
-            } else {
-                text.push_str(l);
-                text.push('\n');
-                // closing braces and declarations belong to no statement
-                map.push(if l.trim() == "}" {
-                    None
-                } else {
-                    pending.take()
-                });
-            }
+        let mut raw = String::new();
+        for s in &self.structs {
+            let _ = writeln!(raw, "{}", struct_declaration(s));
         }
-        (text, map)
+        raw += &self.print();
+        apart_from_marks(&raw)
+    }
+
+    /// The definition alone, without the structures it uses.
+    pub(crate) fn definition(&self) -> String {
+        apart_from_marks(&self.print()).0
     }
 
     fn print(&self) -> String {
@@ -1228,9 +1242,6 @@ impl Function {
 
     fn print_as_is(&self) -> String {
         let mut o = String::new();
-        for s in &self.structs {
-            let _ = writeln!(o, "{}", struct_declaration(s));
-        }
         let mut params: Vec<String> = self
             .params
             .iter()

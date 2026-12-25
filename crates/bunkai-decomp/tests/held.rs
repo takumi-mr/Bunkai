@@ -1,6 +1,6 @@
 //! Pieces of the stack frame that hold addresses are declared as pointers.
 
-use bunkai_decomp::ast::{BinOp, Expr, Function, Stmt, Ty};
+use bunkai_decomp::ast::{BinOp, Expr, Field, Function, Stmt, Struct, Ty};
 
 fn var(n: &str) -> Expr {
     Expr::Var(n.into())
@@ -48,6 +48,10 @@ fn call(f: &str, args: Vec<Expr>) -> Expr {
 
 /// A function with the parameters `s` (`char *`) and `n` (`long`), and a frame of 32 bytes.
 fn printed(body: Vec<Stmt>) -> String {
+    printed_with(vec![], body)
+}
+
+fn printed_with(structs: Vec<Struct>, body: Vec<Stmt>) -> String {
     Function {
         name: "f".into(),
         ret: Ty::Int(64),
@@ -56,7 +60,7 @@ fn printed(body: Vec<Stmt>) -> String {
         locals: vec![("frame".into(), Ty::Other("uint8_t [32]".into()))],
         slots: vec![],
         body,
-        structs: vec![],
+        structs,
         reaches: Default::default(),
     }
     .to_c()
@@ -112,6 +116,65 @@ fn a_piece_that_is_mostly_a_number_stays_one() {
     ]);
     assert!(c.contains("int64_t frame_8;"), "{c}");
     assert!(c.contains("puts((char *)frame_8)"), "{c}");
+}
+
+/// `struct s1 { long id; char *name; int count; }`
+fn record() -> Struct {
+    let field = |offset, bits, name: &str, ty| Field {
+        offset,
+        bits,
+        name: name.into(),
+        ty,
+    };
+    Struct {
+        id: 0,
+        name: "s1".into(),
+        packed: false,
+        size: None,
+        fields: vec![
+            field(0, 64, "id", Ty::Int(64)),
+            field(8, 64, "name", pointer("char")),
+            field(16, 32, "count", Ty::Int(32)),
+        ],
+    }
+}
+
+#[test]
+fn a_piece_that_is_used_as_a_structure_is_one() {
+    let record_at = |k| cast(pointer("struct s1"), at(k));
+    let id = Expr::Field(Box::new(record_at(8)), "id".into());
+    let c = printed_with(
+        vec![record()],
+        vec![
+            Stmt::Expr(call("fill", vec![record_at(8)])),
+            write(id.clone(), var("n")),
+            // a pointer goes where one is
+            write(at(16), var("n")),
+            Stmt::Return(Some(Expr::bin(BinOp::Add, read(id), read(at(16))))),
+        ],
+    );
+    assert!(c.contains("struct s1 field_8;"), "{c}");
+    assert!(c.contains("fill(&frame.field_8);"), "{c}");
+    assert!(c.contains("frame.field_8.id = n;"), "{c}");
+    assert!(c.contains("frame.field_8.name = (char *)n;"), "{c}");
+    assert!(
+        c.contains("return frame.field_8.id + (int64_t)frame.field_8.name;"),
+        "{c}"
+    );
+}
+
+#[test]
+fn a_structure_that_does_not_fit_the_frame_is_none() {
+    // 24 bytes with the padding, of which only 16 are left
+    let c = printed_with(
+        vec![record()],
+        vec![
+            Stmt::Expr(call("fill", vec![cast(pointer("struct s1"), at(16))])),
+            write(at(8), var("n")),
+            Stmt::Return(Some(read(at(8)))),
+        ],
+    );
+    assert!(!c.contains("struct s1 field"), "{c}");
 }
 
 /// `frame + 24 + (n ? -24 : -8)` reaches the pieces at 0 and 16, however its offset is chosen.

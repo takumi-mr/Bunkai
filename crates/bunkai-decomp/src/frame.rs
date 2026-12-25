@@ -15,12 +15,15 @@
 //! init((int *)((char *)frame + 0x38));    init(&frame.field_38);
 //! ```
 //!
+//! A piece whose address is used as that of a structure is one: `((struct s1 *)(frame + 0x30))->x`
+//! is `frame.field_30.x`.
+//!
 //! The layout is that of the array, so nothing changes for a callee that goes past a field. What
 //! does not fit a field (another width, a place in the middle) is still read through a cast.
 //!
 //! Like the pieces, this is made on a copy when the C text is printed.
 
-use crate::ast::{BinOp, Expr, Function, Stmt, Ty};
+use crate::ast::{BinOp, Expr, Function, Stmt, Struct, Ty};
 use crate::pointers::elements;
 use crate::stack::{byte_array, fixed_addresses, read_ty};
 use std::collections::{BTreeMap, HashMap};
@@ -336,6 +339,8 @@ pub(crate) struct At {
     types: Vec<(Ty, bool, usize)>,
     /// something follows it: its address goes on, or an index is added
     pub(crate) array: bool,
+    /// an index is added
+    indexed: bool,
     /// it is read or written itself
     pub(crate) direct: bool,
 }
@@ -450,9 +455,107 @@ pub(crate) fn layout(at: &BTreeMap<i128, At>, size: i128) -> BTreeMap<i128, Fiel
     fields
 }
 
+/// A piece of the frame that is a structure.
+struct Piece {
+    of: Struct,
+    size: i128,
+}
+
+/// What `s` takes in C, and what its offset has to be a multiple of. `None`: that is not said.
+fn extent(s: &Struct) -> Option<(i128, i128)> {
+    let (mut end, mut align) = (0, 1);
+    for f in &s.fields {
+        if f.bits < 8 {
+            return None;
+        }
+        end = end.max(f.offset + u64::from(f.bits / 8));
+        let element = match &f.ty {
+            Ty::Other(t) if t.contains('[') => match s.field_type(&format!("{}[0]", f.name))? {
+                Ty::Other(t) if t.ends_with('*') => 8,
+                t => scalar(&t)?,
+            },
+            _ => i128::from(f.bits / 8),
+        };
+        if !matches!(element, 1 | 2 | 4 | 8) {
+            return None;
+        }
+        align = align.max(element);
+    }
+    let size = i128::from(end.max(s.size.unwrap_or(0)));
+    Some(match s.packed {
+        true => (size, 1),
+        false => ((size + align - 1) / align * align, align),
+    })
+}
+
+/// The structure that a pointer type points to.
+fn tag(ty: &Ty) -> Option<&str> {
+    let Ty::Other(t) = ty else { return None };
+    let tag = t.strip_prefix("struct ")?.strip_suffix('*')?.trim_end();
+    (!tag.contains('*')).then_some(tag)
+}
+
+impl Piece {
+    /// The field at `k`, or the element of an array there: its name and type.
+    fn field(&self, k: i128) -> Option<(String, Ty)> {
+        let at = u64::try_from(k).ok()?;
+        let f = self.of.fields.iter().rev().find(|f| f.offset <= at)?;
+        if !matches!(&f.ty, Ty::Other(t) if t.contains('[')) {
+            return (f.offset == at).then(|| (f.name.clone(), f.ty.clone()));
+        }
+        let ty = self.of.field_type(&format!("{}[0]", f.name))?;
+        let bytes = scalar(&ty)? as u64;
+        let i = (at - f.offset) / bytes;
+        let inside = at < f.offset + u64::from(f.bits / 8) && (at - f.offset) % bytes == 0;
+        inside.then(|| (format!("{}[{i}]", f.name), ty))
+    }
+}
+
+/// The pieces of the frame that are used as a structure: `asked` says how often each is asked
+/// for, and `at` what else is done there.
+fn pieces(
+    structs: &[Struct],
+    asked: &BTreeMap<(i128, String), usize>,
+    at: &BTreeMap<i128, At>,
+    size: i128,
+) -> BTreeMap<i128, Piece> {
+    let mut wanted: Vec<(i128, Piece, usize)> = asked
+        .iter()
+        .filter_map(|((k, tag), n)| {
+            let of = structs.iter().find(|s| s.name == *tag)?;
+            let (bytes, align) = extent(of)?;
+            let fits = *k >= 0 && k + bytes <= size && k % align == 0;
+            let of = of.clone();
+            fits.then_some((*k, Piece { of, size: bytes }, *n))
+        })
+        .collect();
+    // one inside another is a part of it
+    wanted.sort_by_key(|(k, p, n)| (std::cmp::Reverse((p.size, *n)), *k));
+    let mut out: BTreeMap<i128, Piece> = BTreeMap::new();
+    for (k, piece, n) in wanted {
+        let end = k + piece.size;
+        let apart = out.iter().all(|(o, p)| end <= *o || o + p.size <= k);
+        let (mut good, mut bad) = (n, 0);
+        for (&o, a) in at.range(k..end) {
+            let field = piece.field(o - k);
+            for (ty, _, n) in &a.types {
+                match &field {
+                    Some((_, f)) if f.bits() == ty.bits() => good += n,
+                    _ => bad += n,
+                }
+            }
+        }
+        if apart && bad <= good && !at.range(k..end).any(|(_, a)| a.indexed) {
+            out.insert(k, piece);
+        }
+    }
+    out
+}
+
 fn structure(f: &mut Function, array: &str, size: i128) {
     let root = |e: &Expr| matches!(e, Expr::Var(v) if v == array).then(|| array.to_string());
     let mut at: BTreeMap<i128, At> = BTreeMap::new();
+    let mut asked: BTreeMap<(i128, String), usize> = BTreeMap::new();
     let mut wide = false;
     let mut body = std::mem::take(&mut f.body);
     Walk {
@@ -460,6 +563,13 @@ fn structure(f: &mut Function, array: &str, size: i128) {
         place: &mut |s: Site| {
             let a = at.entry(s.offset).or_default();
             a.array |= s.rest.is_some();
+            a.indexed |= s.rest.is_some();
+            if let Use::Address(Some(ty)) = &s.what
+                && let Some(tag) = tag(ty)
+                && s.rest.is_none()
+            {
+                *asked.entry((s.offset, tag.to_string())).or_default() += 1;
+            }
             match s.what {
                 Use::Read(ty, signed) => {
                     wide |= ty.bits() > 64;
@@ -484,10 +594,22 @@ fn structure(f: &mut Function, array: &str, size: i128) {
         },
     }
     .stmts(&mut body);
-    let fields = layout(&at, size);
+    let pieces = pieces(&f.structs, &asked, &at, size);
+    // the fields between them
+    let mut fields = BTreeMap::new();
+    let mut from = 0;
+    let bounds = pieces.iter().map(|(k, p)| (*k, k + p.size));
+    for (start, end) in bounds.chain([(size, size)]) {
+        let between = at.split_off(&from);
+        at = between;
+        let after = at.split_off(&start);
+        fields.extend(layout(&at, start));
+        at = after;
+        from = end;
+    }
     // an array of one thing is an array already
     let whole = |(k, f): (&i128, &Field)| *k == 0 && f.end(0) == size;
-    if fields.is_empty() || fields.iter().all(whole) {
+    if pieces.is_empty() && (fields.is_empty() || fields.iter().all(whole)) {
         f.body = body;
         return;
     }
@@ -512,11 +634,23 @@ fn structure(f: &mut Function, array: &str, size: i128) {
         Expr::PtrAdd(whole, Box::new(by))
     };
     // the field `k` is in, or the element of it that `rest` more bytes lead to
-    let find = |k: i128, rest: Option<&Expr>| -> Option<(Expr, &Field)> {
+    let find = |k: i128, rest: Option<&Expr>| -> Option<(Expr, Field)> {
+        if let Some((start, piece)) = pieces.range(..=k).next_back()
+            && k < start + piece.size
+        {
+            let (name, ty) = piece.field(k - start).filter(|_| rest.is_none())?;
+            let ty = match ty {
+                // what holds an address is read and written as a number
+                Ty::Other(t) if t.ends_with('*') => Ty::Ptr,
+                ty => ty,
+            };
+            let e = Expr::Member(Box::new(member(*start)), name);
+            return Some((e, Field { ty, len: None }));
+        }
         let (&start, f) = fields.range(..=k).next_back()?;
         let n = f.size();
         if f.len.is_none() {
-            return (k == start && rest.is_none()).then(|| (member(start), f));
+            return (k == start && rest.is_none()).then(|| (member(start), f.clone()));
         }
         if k >= f.end(start) || (k - start) % n != 0 {
             return None;
@@ -528,7 +662,8 @@ fn structure(f: &mut Function, array: &str, size: i128) {
             Some(Some(i)) if k == 0 => number(i),
             Some(Some(i)) => Expr::bin(BinOp::Add, number(i), Expr::Int(k)),
         };
-        Some((Expr::Index(Box::new(member(start)), Box::new(index)), f))
+        let e = Expr::Index(Box::new(member(start)), Box::new(index));
+        Some((e, f.clone()))
     };
     let cast = |ty: Ty, e: Expr| Expr::Cast {
         ty,
@@ -538,13 +673,25 @@ fn structure(f: &mut Function, array: &str, size: i128) {
     Walk {
         root: &root,
         place: &mut |s: Site| {
+            if let Use::Address(ty) = &s.what
+                && s.rest.is_none()
+                && let Some(piece) = pieces.get(&s.offset)
+            {
+                let address = Expr::AddrOf(Box::new(member(s.offset)));
+                return Some(match ty {
+                    Some(ty) if tag(ty) == Some(&piece.of.name) => address,
+                    Some(Ty::Ptr) if s.whole => address,
+                    Some(ty) => cast(ty.clone(), address),
+                    None => cast(Ty::Other("char *".into()), address),
+                });
+            }
             let place = find(s.offset, s.rest.as_ref());
             Some(match s.what {
                 Use::Read(ty, signed) => match place {
                     Some((e, f)) if f.ty == read_ty(&ty, signed) => e,
                     // the same bits with the other sign
                     Some((e, f))
-                        if f.ty.bits() == ty.bits()
+                        if (f.ty.bits() == ty.bits() || f.ty == Ty::Ptr && ty.bits() == 64)
                             && !matches!(ty, Ty::Other(_) | Ty::Ptr)
                             && !matches!(f.ty, Ty::Other(_)) =>
                     {
@@ -594,7 +741,7 @@ fn structure(f: &mut Function, array: &str, size: i128) {
                         Some((e, f)) => (Expr::AddrOf(Box::new(e)), Some(f)),
                         None => (raw(s.offset, s.rest), None),
                     };
-                    let points = of.map(|f| f.ty.clone());
+                    let points = of.map(|f| f.ty);
                     match ty {
                         Some(Ty::Ptr) if s.whole => address,
                         Some(ty) => {
@@ -622,6 +769,21 @@ fn structure(f: &mut Function, array: &str, size: i128) {
         },
     }
     .stmts(&mut body);
+    if !pieces.is_empty() {
+        for s in &mut body {
+            s.each_expr_mut(&mut |e| e.walk_mut(&mut |x| through(x)));
+        }
+        // the type of the pointer that a field holds
+        let pointer_at = |ptr: &Expr| -> Option<Ty> {
+            let Expr::AddrOf(x) = ptr else { return None };
+            let Expr::Member(of, name) = &**x else {
+                return None;
+            };
+            let piece = pieces.iter().find(|(k, _)| **of == member(**k))?.1;
+            piece.of.field_type(name).filter(crate::proto::is_pointer)
+        };
+        convert(&mut body, &pointer_at, &vars);
+    }
     let mut held: HashMap<i128, Ty> = HashMap::new();
     let names: HashMap<String, i128> = fields
         .iter()
@@ -640,10 +802,18 @@ fn structure(f: &mut Function, array: &str, size: i128) {
         "struct {\n"
     });
     let mut end = 0;
-    for (k, f) in &fields {
+    let mut starts: Vec<i128> = fields.keys().chain(pieces.keys()).copied().collect();
+    starts.sort_unstable();
+    for k in &starts {
         if *k > end {
             text += &format!("        uint8_t gap_{end:x}[{:#x}];\n", k - end);
         }
+        if let Some(piece) = pieces.get(k) {
+            text += &format!("        struct {} field_{k:x};\n", piece.of.name);
+            end = k + piece.size;
+            continue;
+        }
+        let f = &fields[k];
         let ty = held.get(k).unwrap_or(&f.ty).c(true);
         text += &match f.len {
             Some(n) => format!("        {ty} field_{k:x}[{n:#x}];\n"),
@@ -660,6 +830,50 @@ fn structure(f: &mut Function, array: &str, size: i128) {
         if n == array {
             *t = Ty::Other(std::mem::take(&mut text));
         }
+    }
+}
+
+/// Convert what is stored where `pointer_at` says that a pointer is.
+fn convert(
+    body: &mut [Stmt],
+    pointer_at: &dyn Fn(&Expr) -> Option<Ty>,
+    vars: &HashMap<String, Ty>,
+) {
+    for s in body {
+        if let Stmt::Store { ptr, val, .. } = s
+            && let Some(to) = pointer_at(ptr)
+        {
+            while let Expr::Cast { ty, e, .. } = val
+                && matches!(ty, Ty::Int(64) | Ty::UInt(64) | Ty::Ptr)
+            {
+                *val = std::mem::replace(&mut **e, Expr::Undef);
+            }
+            let same = match val {
+                Expr::Int(0) => true,
+                Expr::Var(v) => vars.get(v).is_some_and(|t| *t == Ty::Ptr || *t == to),
+                Expr::Cast { ty, .. } => *ty == to,
+                _ => false,
+            };
+            if !same {
+                let e = Box::new(std::mem::replace(val, Expr::Undef));
+                let (ty, signed) = (to, true);
+                *val = Expr::Cast { ty, signed, e };
+            }
+        }
+        for b in s.blocks_mut() {
+            convert(b, pointer_at, vars);
+        }
+    }
+}
+
+/// `(&frame.field_30)->x` is `frame.field_30.x`.
+fn through(e: &mut Expr) {
+    if let Expr::Field(base, name) = e
+        && let Expr::AddrOf(of) = &mut **base
+    {
+        let of = std::mem::replace(&mut **of, Expr::Undef);
+        let member = Expr::Member(Box::new(of), std::mem::take(name));
+        *e = Expr::AddrOf(Box::new(member));
     }
 }
 
