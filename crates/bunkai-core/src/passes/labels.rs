@@ -1,7 +1,7 @@
 //! Seed labels from symbols, exports, imports and strings.
 
 use crate::analysis::Program;
-use crate::loader::SymbolKind;
+use crate::loader::{Format, Symbol, SymbolKind};
 use crate::plugin::{AnalysisPass, PluginInfo, PluginKind};
 use std::collections::HashMap;
 
@@ -34,6 +34,19 @@ fn is_place(name: &str) -> bool {
     )
 }
 
+/// Of the names a function has, the one it is known by: `free` rather than `__libc_free`.
+fn best_known<'a>(names: &[&'a Symbol]) -> &'a Symbol {
+    let first = names[0];
+    if first.kind != SymbolKind::Function {
+        return first;
+    }
+    names
+        .iter()
+        .filter(|s| s.kind == SymbolKind::Function)
+        .min_by_key(|s| s.name.bytes().take_while(|c| *c == b'_').count())
+        .unwrap_or(&first)
+}
+
 impl AnalysisPass for LabelsPass {
     fn info(&self) -> PluginInfo {
         PluginInfo::builtin(
@@ -51,7 +64,12 @@ impl AnalysisPass for LabelsPass {
         // what stands at the start of a section has a better name than the place
         let (places, named): (Vec<_>, Vec<_>) =
             p.bin.symbols.iter().partition(|s| is_place(&s.name));
-        for s in named.into_iter().chain(places) {
+        // (elsewhere every C name starts with an underscore)
+        let elf = p.bin.info.format == Format::Elf;
+        let named = named
+            .chunk_by(|a, b| a.addr == b.addr)
+            .map(|names| if elf { best_known(names) } else { names[0] });
+        for s in named.chain(places) {
             p.labels.entry(s.addr).or_insert_with(|| {
                 if s.kind != SymbolKind::Object {
                     return s.name.clone();
@@ -113,5 +131,21 @@ mod tests {
         assert_eq!(without_version("counter"), "counter");
         assert_eq!(without_version("@feat.00"), "@feat.00");
         assert!(is_place("__bss_start") && !is_place("stderr"));
+    }
+
+    #[test]
+    fn a_function_goes_by_its_public_name() {
+        let symbol = |name: &str, kind| Symbol {
+            name: name.into(),
+            addr: 0x1000,
+            size: 0,
+            kind,
+        };
+        let known = |names: &[Symbol]| best_known(&names.iter().collect::<Vec<_>>()).name.clone();
+        let f = |name| symbol(name, SymbolKind::Function);
+        assert_eq!(known(&[f("__libc_free"), f("free"), f("cfree")]), "free");
+        assert_eq!(known(&[f("_ZN1AC2Ev"), f("_ZN1AC1Ev")]), "_ZN1AC2Ev");
+        let object = symbol("__environ", SymbolKind::Object);
+        assert_eq!(known(&[object, f("environ")]), "__environ");
     }
 }

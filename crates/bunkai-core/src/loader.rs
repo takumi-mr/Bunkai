@@ -322,6 +322,9 @@ pub struct Binary {
     pub got: std::collections::BTreeMap<u64, u64>,
     /// GOT slots that the dynamic loader fills with an address in another file
     pub got_imports: std::collections::BTreeMap<u64, GotImport>,
+    /// Functions of a symbol that stands for what they return (ELF `STT_GNU_IFUNC`): the dynamic
+    /// loader calls them, and a call of the symbol reaches the implementation they chose
+    pub resolvers: std::collections::BTreeSet<u64>,
     /// On-disk chained pointers resolved to their unslid addresses.
     pub rebases: std::collections::BTreeMap<u64, u64>,
     pub exports: Vec<Export>,

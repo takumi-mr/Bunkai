@@ -51,6 +51,7 @@ pub(crate) fn empty(
         imports: vec![],
         got: Default::default(),
         got_imports: Default::default(),
+        resolvers: Default::default(),
         rebases: Default::default(),
         exports: vec![],
         debug: Default::default(),
