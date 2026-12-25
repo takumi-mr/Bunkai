@@ -344,6 +344,19 @@ impl Seen {
                 self.accessed = true;
             }
         }
+        // The vector accesses are not places of the frame: one that reaches it could change
+        // what the other accesses are written as.
+        if let Expr::Call { callee, args } = e
+            && let Expr::Global(name) = &**callee
+            && name.starts_with("__wasm_v128_")
+            && (name.contains("load") || name.contains("store"))
+        {
+            for arg in args.iter() {
+                arg.walk(&mut |x| {
+                    self.unknown |= matches!(value(x, known), Some(Value::Stack(_)));
+                });
+            }
+        }
         match e {
             Expr::Name(name) if name == pointer => self.unknown = true,
             // the caller's stack pointer is what a callee works with

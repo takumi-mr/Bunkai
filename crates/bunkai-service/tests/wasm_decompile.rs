@@ -1108,3 +1108,63 @@ fn a_tail_call_inside_a_try_is_not_written() {
         .unwrap();
     assert!(error.contains("tail call inside a `try`"), "{error}");
 }
+
+#[test]
+fn writes_vector_operators_as_intrinsics() {
+    let result = decompile(
+        r#"
+        (module
+          (memory 1)
+          (func $test (param i32 v128) (result i32) (local v128)
+            local.get 0
+            local.get 1
+            v128.const i64x2 1 2
+            i32x4.add
+            v128.store offset=16
+            local.get 0
+            local.get 2
+            v128.load32_lane offset=4 2
+            local.get 1
+            i8x16.shuffle 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1 0
+            i32x4.extract_lane 3))
+    "#,
+        "test",
+    );
+    for part in [
+        "wasm_v128 local_2",
+        "__wasm_v128_store(local_0, __wasm_i32x4_add(local_1, __wasm_v128_const(1, 2)), 0x10)",
+        "__wasm_v128_load32_lane(local_0, local_2, 4, 2)",
+        "__wasm_i32x4_extract_lane(",
+    ] {
+        assert!(result.text.contains(part), "{part}: {}", result.text);
+    }
+}
+
+/// A vector access writes 16 bytes, which the frame would not know of.
+#[test]
+fn a_vector_access_to_the_stack_keeps_the_frame_as_it_is() {
+    let module = |access: &str| {
+        format!(
+            r#"
+            (module
+              (memory 1)
+              (global $sp (mut i32) (i32.const 65536))
+              (func $test (param i32) (result i32) (local i32)
+                global.get $sp i32.const 32 i32.sub local.tee 1 global.set $sp
+                local.get 1 local.get 0 i32.store offset=4
+                {access}
+                local.get 1 i32.load offset=4
+                local.get 1 i32.const 32 i32.add global.set $sp))
+            "#
+        )
+    };
+    let scalar = decompile(&module("local.get 1 i64.const 0 i64.store"), "test").text;
+    assert!(scalar.contains("frame"), "{scalar}");
+    let vector = decompile(
+        &module("local.get 1 v128.const i64x2 0 0 v128.store"),
+        "test",
+    )
+    .text;
+    assert!(vector.contains("global_0"), "{vector}");
+    assert!(!vector.contains("frame"), "{vector}");
+}

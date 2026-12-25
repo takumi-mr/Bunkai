@@ -47,9 +47,12 @@ fn call_eff(callee: &Expr) -> Eff {
         || (op.contains("trunc_f") && !op.contains("sat"))
     {
         Eff::Reads
-    } else if ["i32_", "i64_", "f32_", "f64_"]
-        .iter()
-        .any(|ty| op.starts_with(ty))
+    } else if [
+        "i32_", "i64_", "f32_", "f64_", "v128_", "i8x16_", "i16x8_", "i32x4_", "i64x2_", "f32x4_",
+        "f64x2_",
+    ]
+    .iter()
+    .any(|ty| op.starts_with(ty))
     {
         Eff::Pure
     } else {
