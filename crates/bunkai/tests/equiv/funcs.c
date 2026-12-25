@@ -527,6 +527,11 @@ struct tally { long sum; int count, last; short low, high; long seen[2]; };
 F void tally_init(struct tally *t, int last) { t->sum = 0; t->count = 0; t->last = last; t->low = t->high = 0; t->seen[0] = last; }
 F int tally_add(struct tally *t, int v) { t->sum += v; t->count++; t->last ^= v; if ((short)v > t->high) t->high = v; else t->low = v; t->seen[1] = v; return t->count; }
 F long tally_up(long a, int n) { long before = (a ^ n) & 0xffffff; struct tally t, u; tally_init(&t, n); tally_init(&u, 5); for (int i = 0; i < (n & 7); i++) if (tally_add(&t, (short)a + i) & 1) tally_add(&u, t.last & 0xff); t.sum -= u.sum; tally_add(&t, u.high); return t.sum * 3 + t.count + t.low + u.last + before; }
+// arrays inside a structure
+struct ring { long total; int slot[6]; short mark; unsigned char name[10]; long seen[3]; };
+F void ring_put(struct ring *r, long i, int v) { r->total += v; r->slot[i % 6] = v; r->mark ^= v; r->name[i % 10] = v; r->seen[i % 3] = i; }
+F long ring_get(const struct ring *r, unsigned i) { return r->slot[i % 6] + r->total + r->name[i % 9 + 1] * 3L + r->mark + (r->seen[i % 3] ^ r->seen[0]); }
+F long ring_scan(struct ring *r, int n) { long s = r->mark; for (int i = 0; i < n; i++) { s += r->slot[i]; r->slot[i] = i; } for (int i = 0; r->name[i] && i < 9; i++) s ^= (long)r->name[i] << i; return s + r->total; }
 // structures of the C library: in the stack frame, and right from its result
 F long day_of(long t) { extern struct tm *gmtime_r(const time_t *, struct tm *); struct tm x; time_t s = t; gmtime_r(&s, &x); return x.tm_year * 1000L + x.tm_yday * 10 + x.tm_wday; }
 F long seconds_of(int y, int m, int d) { extern long timegm(struct tm *); struct tm x; __builtin_memset(&x, 0, sizeof x); x.tm_year = y; x.tm_mon = m; x.tm_mday = d; return timegm(&x); }

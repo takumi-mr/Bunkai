@@ -688,6 +688,9 @@ fn prec(e: &Expr) -> u8 {
             }
         }
         Expr::Call { .. } | Expr::ObjcMessage { .. } | Expr::Index(..) | Expr::Member(..) => 16,
+        // an array: `p->list`
+        Expr::Field(_, name) if name.ends_with("[0]") => 16,
+        Expr::AddrOf(x) if matches!(&**x, Expr::Member(_, name) if name.ends_with("[0]")) => 16,
         Expr::InstanceOf(..) => 10,
         Expr::AddrOf(x) if later(x).is_some() => 12,
         Expr::Global(_)

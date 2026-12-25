@@ -240,6 +240,18 @@ const REQUIRED_CASES: &[(&str, &str)] = &[
         r#"long a = rnd(); long n = (short)rnd(); CHECK(name, tally_up(a, n), D(tally_up)(a, n));"#,
     ),
     (
+        "ring_put",
+        r#"long v[8], w[8]; for (int k = 0; k < 8; k++) v[k] = w[k] = rnd() & 0xffffffffff; long i = rnd() & 0xffff, n = (short)rnd(); ring_put((void *)v, i, n); D(ring_put)(w, i, n); CHECK(name, memcmp(v, w, sizeof v), 0);"#,
+    ),
+    (
+        "ring_get",
+        r#"long v[8], w[8]; for (int k = 0; k < 8; k++) v[k] = w[k] = rnd() & 0xffffffffff; long i = rnd() & 0xffff; CHECK(name, ring_get((void *)v, i), D(ring_get)(w, i));"#,
+    ),
+    (
+        "ring_scan",
+        r#"long v[8], w[8]; for (int k = 0; k < 8; k++) v[k] = w[k] = rnd() & 0xffffffffff; long n = it % 7; CHECK(name, ring_scan((void *)v, n), D(ring_scan)(w, n)); CHECK(name, memcmp(v, w, sizeof v), 0);"#,
+    ),
+    (
         "count_up",
         r#"int v[8], w[8]; for (int k = 0; k < 8; k++) v[k] = w[k] = (short)rnd(); int n = rnd() & 7; count_up(v, n); D(count_up)(w, n); CHECK(name, memcmp(v, w, sizeof v), 0);"#,
     ),
