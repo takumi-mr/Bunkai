@@ -304,6 +304,18 @@ const REQUIRED_CASES: &[(&str, &str)] = &[
         r#"struct held a[2], b[2]; long m[2][2][16]; for (int k = 0; k < 32; k++) m[0][0][k] = m[1][0][k] = rnd() | 0x0101010101010101; ((char *)m)[79] = ((char *)m)[207] = ((char *)m)[335] = ((char *)m)[463] = 0; for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) { long *w = m[j][i]; (j ? b : a)[i] = (struct held){m[0][i][0], (unsigned char *)(w + 8), (int *)(w + 2), (unsigned *)(w + 4), i ? 0 : (j ? b : a) + 1, (short *)(w + 6), (signed char *)(w + 10), w + 12}; } long n = rnd() & 1 ? a[0].id : rnd(); CHECK(name, held_walk(a, n), D(held_walk)(b, n)); CHECK(name, memcmp(m[0], m[1], sizeof m[0]), 0); CHECK(name, a[0].counts - (int *)m[0], b[0].counts - (int *)m[1]);"#,
     ),
     (
+        "parts_bits",
+        r#"struct parts a[2], b[2]; for (int k = 0; k < sizeof a / 4; k++) ((int *)a)[k] = ((int *)b)[k] = rnd(); long n = rnd(); CHECK(name, parts_bits(a, n), D(parts_bits)(b, n)); CHECK(name, memcmp(a, b, sizeof a), 0);"#,
+    ),
+    (
+        "parts_bytes",
+        r#"struct parts a[2], b[2]; for (int k = 0; k < sizeof a / 4; k++) ((int *)a)[k] = ((int *)b)[k] = rnd(); long n = rnd(); CHECK(name, parts_bytes(a, n), D(parts_bytes)(b, n)); CHECK(name, memcmp(a, b, sizeof a), 0);"#,
+    ),
+    (
+        "parts_reset",
+        r#"struct parts a[2], b[2]; for (int k = 0; k < sizeof a / 4; k++) ((int *)a)[k] = ((int *)b)[k] = rnd(); long n = (int)rnd(); CHECK(name, parts_reset(a, a + 1, n), D(parts_reset)(b, b + 1, n)); CHECK(name, memcmp(a, b, sizeof a), 0);"#,
+    ),
+    (
         "small_divs",
         r#"long a = rnd(); CHECK(name, small_divs(a), D(small_divs)(a));"#,
     ),
