@@ -361,7 +361,7 @@ dependencies = [
 
 [[package]]
 name = "bunkai"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -391,7 +391,7 @@ dependencies = [
 
 [[package]]
 name = "bunkai-ai"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "bunkai-service",
@@ -402,7 +402,7 @@ dependencies = [
 
 [[package]]
 name = "bunkai-api"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "bunkai-service",
@@ -417,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "bunkai-app"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bunkai-api",
  "bunkai-service",
@@ -428,7 +428,7 @@ dependencies = [
 
 [[package]]
 name = "bunkai-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "capstone",
  "flate2",
@@ -446,7 +446,7 @@ dependencies = [
 
 [[package]]
 name = "bunkai-debug"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bunkai-core",
  "regex",
@@ -458,7 +458,7 @@ dependencies = [
 
 [[package]]
 name = "bunkai-decomp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bunkai-core",
  "bunkai-llvm",
@@ -467,18 +467,18 @@ dependencies = [
 
 [[package]]
 name = "bunkai-emu"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bunkai-core",
 ]
 
 [[package]]
 name = "bunkai-flow"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "bunkai-java"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bunkai-core",
  "bunkai-decomp",
@@ -486,7 +486,7 @@ dependencies = [
 
 [[package]]
 name = "bunkai-lang"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bunkai-core",
  "bunkai-decomp",
@@ -496,7 +496,7 @@ dependencies = [
 
 [[package]]
 name = "bunkai-llvm"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bunkai-core",
  "inkwell",
@@ -504,7 +504,7 @@ dependencies = [
 
 [[package]]
 name = "bunkai-mcp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bunkai-core",
  "bunkai-debug",
@@ -516,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "bunkai-py"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bunkai-flow",
  "serde_json",
@@ -527,7 +527,7 @@ dependencies = [
 
 [[package]]
 name = "bunkai-python"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bunkai-service",
  "pyo3",
@@ -537,14 +537,14 @@ dependencies = [
 
 [[package]]
 name = "bunkai-rewrite"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bunkai-decomp",
 ]
 
 [[package]]
 name = "bunkai-service"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bunkai-core",
  "bunkai-decomp",
@@ -568,7 +568,7 @@ dependencies = [
 
 [[package]]
 name = "bunkai-vuln"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bunkai-core",
  "bunkai-decomp",
