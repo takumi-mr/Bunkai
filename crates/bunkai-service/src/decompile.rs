@@ -1208,35 +1208,43 @@ pub fn demangled(p: &Program, lang: &dyn Lang) -> Arc<HashMap<String, String>> {
 }
 
 fn demangle_all(p: &Program, lang: &dyn Lang) -> HashMap<String, String> {
-    let shown = |l: &str| lang.code_name(l).map(|d| display_ident(lang, &d));
-    if !lang.overloaded_names() {
-        return p
-            .labels
-            .values()
-            .filter_map(|l| Some((c_ident(l), shown(l)?)))
-            .collect();
-    }
+    let wasm = p.bin.wasm.is_some();
+    // the readable name, and whether another symbol could have the same
+    let shown = |l: &str| -> Option<(String, bool)> {
+        if let Some(d) = lang.code_name(l) {
+            return Some((display_ident(lang, &d), lang.overloaded_names()));
+        }
+        // a WebAssembly module can hold names that the linker already demangled
+        let d = bunkai_lang::readable_path(l).filter(|_| wasm)?;
+        Some((display_ident(lang, &d), true))
+    };
     let names: Vec<_> = p
         .labels
         .iter()
-        .map(|(addr, l)| (addr, c_ident(l), shown(l)))
+        .map(|(addr, l)| (addr, l, c_ident(l), shown(l)))
         .collect();
     let mut uses: HashMap<&str, usize> = HashMap::new();
-    for (_, raw, shown) in &names {
-        *uses.entry(shown.as_ref().unwrap_or(raw)).or_default() += 1;
+    for (_, _, raw, shown) in &names {
+        let name = shown.as_ref().map_or(raw, |(name, _)| name);
+        *uses.entry(name).or_default() += 1;
     }
-    names
-        .iter()
-        .filter_map(|(addr, raw, shown)| {
-            let shown = shown.as_ref()?;
-            let name = if uses[shown.as_str()] > 1 {
-                format!("{shown}_{addr:x}")
-            } else {
-                shown.clone()
-            };
-            Some((raw.clone(), name))
-        })
-        .collect()
+    let mut all = HashMap::new();
+    for (addr, label, raw, shown) in &names {
+        let Some((shown, ambiguous)) = shown else {
+            continue;
+        };
+        let name = if *ambiguous && uses[shown.as_str()] > 1 {
+            format!("{shown}_{addr:x}")
+        } else {
+            shown.clone()
+        };
+        // the decompiler of WebAssembly keeps more of a symbol than the native one does
+        if wasm {
+            all.insert(bunkai_llvm::ident(label), name.clone());
+        }
+        all.insert(raw.clone(), name);
+    }
+    all
 }
 
 /// The identifier that decompiled code has for a symbol.

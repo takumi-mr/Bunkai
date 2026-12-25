@@ -19,6 +19,7 @@ mod v0;
 mod zig;
 
 pub use catalog::{CompilerMetadata, Version, VersionEvidence};
+pub use cpp::readable_path;
 
 use bunkai_core::Program;
 use bunkai_decomp::ast;
@@ -205,8 +206,9 @@ pub fn resolve_demangled(p: &Program, lang: &dyn Lang, name: &str) -> Result<Opt
         .map(|(&addr, label)| (addr, label.as_str()))
         .chain(p.functions.values().map(|f| (f.addr, f.name.as_str())))
         .filter_map(|(addr, raw)| {
-            let shown = lang.demangle(raw)?;
-            (shown == name || lang.code_name(raw).as_deref() == Some(name)).then_some(addr)
+            (lang.demangle(raw).as_deref() == Some(name)
+                || lang.code_name(raw).as_deref() == Some(name))
+            .then_some(addr)
         });
     let Some(addr) = matches.next() else {
         return Ok(None);
