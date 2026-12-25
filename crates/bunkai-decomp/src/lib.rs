@@ -56,6 +56,7 @@ mod tidy;
 pub mod unit;
 pub mod varargs;
 pub mod vector;
+mod votes;
 
 pub use datamodel::{DataModel, Layouts, TypeStyle, with_style};
 

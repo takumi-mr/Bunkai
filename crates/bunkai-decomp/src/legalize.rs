@@ -192,6 +192,20 @@ impl<'a> Pass<'a> {
         st.field_type(name)
     }
 
+    /// What the pointer that is read from a field points to.
+    pub(crate) fn pointed_to(&self, p: &Expr) -> Option<Ty> {
+        let Expr::Deref { ptr, .. } = p else {
+            return None;
+        };
+        let Expr::Field(base, name) = &**ptr else {
+            return None;
+        };
+        match self.field(base, name)? {
+            Ty::Other(t) => Some(Ty::Other(t.strip_suffix('*')?.trim_end().into())),
+            _ => None,
+        }
+    }
+
     /// The type of a global variable, or of a field or an element of one.
     pub(crate) fn global_place(&self, e: &Expr) -> Option<Ty> {
         match e {
@@ -468,7 +482,10 @@ impl<'a> Pass<'a> {
                     }
                     _ => (false, int),
                 },
-                _ => (false, int),
+                p => match self.pointed_to(p) {
+                    Some(t) => self.promoted(&t),
+                    None => (false, int),
+                },
             },
             Expr::Un(UnOp::Neg | UnOp::Not, a) => self.sign(a),
             Expr::Bin(Shl | LShr | AShr, a, _) => self.sign(a),
