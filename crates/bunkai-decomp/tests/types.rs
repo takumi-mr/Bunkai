@@ -1035,3 +1035,55 @@ define i32 @f(i64 %p, i64 %i) {
     // a number is one
     assert!(out.contains("int64_t field_8;"), "{out}");
 }
+
+#[test]
+fn a_global_variable_holds_what_all_functions_do_with_it() {
+    // `f` takes the first node of the list, of which `g` uses another part
+    let ir = r#"
+@list = external global i8
+@text = external global i8
+@total = external global i8
+declare i64 @strlen(i64)
+define i64 @f() {
+  %h = load i64, ptr @list
+  %a = add i64 %h, 8
+  %p = inttoptr i64 %a to ptr
+  %n = load i64, ptr %p
+  store i64 %n, ptr @list
+  %b = add i64 %h, 24
+  %q = inttoptr i64 %b to ptr
+  %v = load i32, ptr %q
+  %w = sext i32 %v to i64
+  ret i64 %w
+}
+define i64 @g() {
+  %h = load i64, ptr @list
+  %a = add i64 %h, 16
+  %p = inttoptr i64 %a to ptr
+  %v = load i64, ptr %p
+  %b = add i64 %h, 24
+  %q = inttoptr i64 %b to ptr
+  store i32 1, ptr %q
+  %t = load i64, ptr @text
+  %l = call i64 @strlen(i64 %t)
+  %m = mul i64 %v, %l
+  store i64 %m, ptr @total
+  ret i64 %m
+}
+"#;
+    let model = DataModel::LP64;
+    let fs = decompile(ir, &Options::default()).unwrap();
+    let facts: Vec<_> = (0..)
+        .zip(fs.iter().map(|f| structs::facts(f, 64)))
+        .collect();
+    let table = structs::solve(&facts, &|_| None, &model);
+    let held = |name: &str| {
+        table.held_by(name, 0, &[], &model).map(|t| match t {
+            bunkai_decomp::ast::Ty::Other(t) => t,
+            t => format!("{t:?}"),
+        })
+    };
+    assert!(held("list").is_some_and(|t| t.starts_with("struct s") && t.ends_with(" *")));
+    assert_eq!(held("text").as_deref(), Some("char *"));
+    assert_eq!(held("total"), None);
+}

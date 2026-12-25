@@ -556,6 +556,11 @@ F long held_sum(struct held *h, long n) { long s = 0; for (; h; h = h->next) { s
 F long held_text(struct held *h, long n) { extern unsigned long strlen(const char *); long s = strlen((char *)h->text) + strlen((char *)h->next->text) * 3; s += h->text[n & 7] * 5 + (h->text[1] > 0x80) + (h->next->text[2] >> 2) + (h->text[3] < h->next->text[3]); return s * 2 + h->id; }
 F void held_set(struct held *h, long n) { h->next->counts[1] = n; h->counts[n & 3] += 5; h->small[3] = h->small[2] - 1; *h->signs = n >> 8; h->marks[n & 3] >>= 3; h->text[n & 7] ^= 0x15; h->longs++; *h->longs = h->id; h->next->text += 1; }
 F long held_walk(struct held *h, long n) { while (h->next && h->id != n) { *h->text += 1; h->counts++; h = h->next; } return *h->counts + h->counts[-1] * 3L + *h->small; }
+// the same in global variables
+struct held *held_first;
+unsigned char *held_now;
+int *held_counts;
+F long held_globals(long n) { extern unsigned long strlen(const char *); unsigned long s = strlen((char *)held_now); for (struct held *h = held_first; h; h = h->next) s = s * 3 + h->id + h->signs[n & 7]; s += held_counts[n & 3] + held_now[n & 7] * 3L + (held_now[1] > 0x80) + (held_counts[1] >> 3) + held_first->small[n >> 2 & 3]; held_first->next->id = n; held_now++; *held_counts++ = n; held_first = held_first->next; return s + *held_now; }
 // fields that are read and written in part, or several at once
 struct parts { int id, flags; unsigned long when; unsigned state; short low, high; unsigned char kind, level; short pad; int count; };
 F long parts_bits(struct parts *p, long n) { long s = p->id * 3L + p->count; if (p->flags & 0x1000) p->flags |= 0x200000; if ((p->state >> 16 & 0xff) >= 0x80) p->state &= ~0x4000u; p->flags ^= n & 1 ? 0x80000000u : 0x100; if (n & 2) p->state |= 0x81000000u; s += (signed char)(p->state >> 8) + (p->when >> 24 & 0xff) * 5 + (p->flags & 0x400000 ? 7 : 0); return s ^ p->low; }

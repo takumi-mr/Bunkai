@@ -276,7 +276,7 @@ fn element_of(pointer: Expr, index: Expr) -> Expr {
     }
 }
 
-/// Write what is read and written through the pointers that fields hold as what they are
+/// Write what is read and written through the pointers that fields and global variables hold as what they are
 /// declared to point to: `*(int *)(v->field_8 + 4)` as `v->field_8[1]`.
 fn through_fields(f: &mut Function, env: &Env) {
     let mut body = std::mem::take(&mut f.body);
@@ -285,6 +285,10 @@ fn through_fields(f: &mut Function, env: &Env) {
         let known = |e: &Expr| match e {
             Expr::Deref { ptr, .. } if let Expr::Field(base, name) = &**ptr => {
                 let t = pass.field(base, name)?;
+                crate::proto::is_pointer(&t).then(|| Element::of(&t, &env.model))
+            }
+            Expr::Deref { ptr, .. } if let Expr::AddrOf(x) = &**ptr => {
+                let t = pass.global_place(x)?;
                 crate::proto::is_pointer(&t).then(|| Element::of(&t, &env.model))
             }
             Expr::Var(v) => crate::proto::is_pointer(pass.vars.get(v)?).then_some(None),

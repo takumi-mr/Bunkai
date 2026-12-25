@@ -3,6 +3,7 @@
 
 use crate::ast::{BinOp, Expr, Field, Function, Stmt, Struct, Ty, UnOp};
 use crate::datamodel::{DataModel, TypeStyle, with_style};
+use crate::legalize::{Env, Pass, points_to};
 use crate::proto::{self, Proto};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
@@ -191,26 +192,21 @@ fn mentions(text: &str, word: &str) -> bool {
 
 /// Characters read through a `char *`, with the sign they have in the binary: the `char` of
 /// another compiler may have the other one.
-struct PlainChar {
-    /// the variables that are a `char *`
-    texts: HashSet<String>,
-    /// the variables that point to a structure with a `char *`, with its field
-    fields: HashSet<(String, String)>,
+struct PlainChar<'a> {
+    pass: Pass<'a>,
     signed: bool,
 }
 
-impl PlainChar {
+impl PlainChar<'_> {
     fn is_read(&self, e: &Expr) -> bool {
         let (Expr::Pointee(p) | Expr::Index(p, _)) = e else {
             return false;
         };
-        match &**p {
-            Expr::Var(v) => self.texts.contains(v),
-            Expr::Deref { ptr, .. } => matches!(&**ptr, Expr::Field(base, name)
-                if matches!(&**base, Expr::Var(v)
-                    if self.fields.contains(&(v.clone(), name.clone())))),
-            _ => false,
-        }
+        let to = match &**p {
+            Expr::Var(v) => self.pass.vars.get(v).and_then(points_to),
+            p => self.pass.pointed_to(p),
+        };
+        matches!(to, Some(Ty::Other(t)) if matches!(t.as_str(), "char" | "const char"))
     }
 
     fn expr(&self, e: &mut Expr) {
@@ -276,33 +272,6 @@ impl PlainChar {
             });
         }
     }
-
-    fn write(f: &mut Function, signed: bool) {
-        let text =
-            |t: &Ty| matches!(t, Ty::Other(s) if matches!(s.as_str(), "char *" | "const char *"));
-        let texts: HashSet<String> = (f.params.iter().chain(&f.locals))
-            .filter(|v| text(&v.1))
-            .map(|v| v.0.clone())
-            .collect();
-        let mut fields = HashSet::new();
-        for (v, t) in f.params.iter().chain(&f.locals) {
-            if let Ty::Other(t) = t
-                && let Some(tag) = t.strip_prefix("struct ").and_then(|t| t.strip_suffix('*'))
-                && let Some(s) = f.structs.iter().find(|s| s.name == tag.trim_end())
-            {
-                let own = s.fields.iter().filter(|f| text(&f.ty));
-                fields.extend(own.map(|f| (v.clone(), f.name.clone())));
-            }
-        }
-        if !texts.is_empty() || !fields.is_empty() {
-            PlainChar {
-                texts,
-                fields,
-                signed,
-            }
-            .stmts(&mut f.body);
-        }
-    }
 }
 
 /// The C file of `functions`, with the structures they use. `signature` gives the
@@ -332,8 +301,20 @@ pub fn emit(
             f.name = format!("{}_{i}", f.name);
         }
     }
+    let env = Env {
+        signature,
+        is_function,
+        global,
+        model: *model,
+    };
     for f in &mut functions {
-        PlainChar::write(f, model.char_signed);
+        let mut body = std::mem::take(&mut f.body);
+        PlainChar {
+            pass: Pass::new(f, &env),
+            signed: model.char_signed,
+        }
+        .stmts(&mut body);
+        f.body = body;
     }
     let defined: HashSet<String> = functions.iter().map(|f| f.name.clone()).collect();
     // Each function has the fields it uses; the file has them all, one definition for

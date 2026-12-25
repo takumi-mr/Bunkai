@@ -18,7 +18,7 @@ fn c(ir: &str, size: u64) -> String {
     };
     let mut out = String::new();
     for f in &mut functions {
-        table.apply(f);
+        table.apply(f, &|_, _| None);
         legalize(f, &env);
         out += &f.to_c();
     }
