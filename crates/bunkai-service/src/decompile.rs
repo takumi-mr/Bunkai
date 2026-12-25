@@ -1110,19 +1110,21 @@ impl Analysis {
                 valued.insert(addr);
             }
         }
+        let extents = extent::solve(
+            &extents,
+            &|name| own_target(targets, name),
+            &exported_names(p),
+        );
+        let structs = profile::time(Stage::Structs, || {
+            let resolve = |name: &str| targets.get(name).copied().flatten();
+            let model = model_for(p);
+            let mut table = structs::solve(&facts, &resolve, &model);
+            table.enlarge(&facts, &extents, &resolve, &model);
+            table
+        });
         let whole = Arc::new(Whole {
-            extents: extent::solve(
-                &extents,
-                &|name| own_target(targets, name),
-                &exported_names(p),
-            ),
-            structs: Arc::new(profile::time(Stage::Structs, || {
-                structs::solve(
-                    &facts,
-                    &|name| targets.get(name).copied().flatten(),
-                    &model_for(p),
-                )
-            })),
+            extents,
+            structs: Arc::new(structs),
             signatures,
             pointers,
             globals: globals::solve(globals, &|name| {

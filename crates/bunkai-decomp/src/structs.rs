@@ -30,9 +30,10 @@
 use crate::ast::{BinOp, Expr, Field, Function, Stmt, Struct, Ty};
 use crate::catalog::{self, StructDef};
 use crate::datamodel::DataModel;
+use crate::extent::Ends;
 use crate::pointers::elements;
 use crate::proto;
-use crate::stack::each_child;
+use crate::stack::{Uses as FrameUses, byte_array, each_child};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -40,7 +41,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 /// Offsets beyond this are more likely addresses than field offsets.
 const MAX_OFFSET: i128 = 0x1000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
     Signed,
     Unsigned,
@@ -197,6 +198,42 @@ pub struct Facts {
     links: Vec<(usize, u64, usize)>,
     /// (group, byte offset, origin) of each non-null, pointer-sized store.
     writes: Vec<(usize, u64, FieldWrite)>,
+    frames: Vec<FrameFacts>,
+}
+
+/// What a function does with an array on its stack frame.
+#[derive(Debug, Clone)]
+struct FrameFacts {
+    /// (callee, argument, offset): it is given the address
+    args: Vec<(String, usize, i128)>,
+    accesses: Vec<(i128, u32, Kind)>,
+}
+
+impl FrameFacts {
+    fn all(f: &Function, pointer: u32) -> Vec<FrameFacts> {
+        let arrays = f.locals.iter().filter(|(_, t)| byte_array(t).is_some());
+        let of = |(name, _): &(String, Ty)| {
+            let uses = FrameUses::of(f, name);
+            let mut accesses: Vec<_> = uses
+                .accesses()
+                .map(|(k, ty)| {
+                    let kind = match ty {
+                        ty if is_float(ty) => Kind::Float,
+                        Ty::UInt(_) => Kind::Unsigned,
+                        _ => Kind::Signed,
+                    };
+                    (k, access_width(ty, pointer), kind)
+                })
+                .collect();
+            accesses.sort();
+            accesses.dedup();
+            FrameFacts {
+                args: uses.args,
+                accesses,
+            }
+        };
+        arrays.map(of).filter(|f| !f.args.is_empty()).collect()
+    }
 }
 
 impl Facts {
@@ -469,6 +506,7 @@ pub fn facts(f: &Function, pointer: u32) -> Facts {
             .collect::<Vec<_>>(),
         ..Facts::default()
     };
+    out.frames = FrameFacts::all(f, pointer);
     for s in &statements {
         s.each_expr_shallow(&mut |e| {
             e.walk(&mut |y| {
@@ -976,6 +1014,8 @@ struct Class {
     layout: Layout,
     /// of an element of an array, in bytes
     size: Option<u64>,
+    /// how far the functions go that take a pointer to one
+    reach: Option<u64>,
     /// the catalog structure that a library function takes a pointer to (`stat`)
     hint: Option<StructHint>,
     /// offset of a pointer field -> the structure it points to
@@ -1212,6 +1252,7 @@ fn solve_inner(
                 table.classes.push(Class {
                     layout,
                     size: sets.shape[root].size(),
+                    reach: None,
                     hint: None,
                     links: BTreeMap::new(),
                     pointer_fields: BTreeMap::new(),
@@ -1447,6 +1488,158 @@ fn default_field(offset: u64) -> String {
 }
 
 impl Table {
+    /// Learn from `ends`, how far each function goes from its parameters, how large the
+    /// structures are at least, and from those that the callers keep on their stack frames
+    /// which fields they have besides.
+    pub fn enlarge(
+        &mut self,
+        functions: &[(u64, Facts)],
+        ends: &HashMap<u64, Ends>,
+        resolve: &dyn Fn(&str) -> Option<u64>,
+        model: &DataModel,
+    ) {
+        for (addr, params) in &self.params {
+            let Some(ends) = ends.get(addr) else { continue };
+            for (k, end) in params.iter().zip(ends) {
+                if let (Some(k), Some(n)) = (k, end) {
+                    let reach = &mut self.classes[*k].reach;
+                    *reach = (*reach).max(Some(*n));
+                }
+            }
+        }
+        let known: Vec<bool> = (0..self.classes.len())
+            .map(|k| self.known(k, model).is_some())
+            .collect();
+        for (class, known) in self.classes.iter_mut().zip(known) {
+            let fields = class.layout.iter();
+            let end = fields.map(|(o, f)| o + u64::from(f.0 / 8)).max();
+            class.reach = class
+                .reach
+                .max(end)
+                .filter(|_| !known && class.size.is_none());
+        }
+        for (_, f) in functions {
+            for frame in &f.frames {
+                for (callee, i, start) in &frame.args {
+                    let of = || {
+                        let addr = resolve(callee)?;
+                        (*ends.get(&addr)?.get(*i)?)?;
+                        *self.params.get(&addr)?.get(*i)?
+                    };
+                    let Some(k) = of() else { continue };
+                    let Some(size) = self.classes[k].reach else {
+                        continue;
+                    };
+                    let layout = &mut self.classes[k].layout;
+                    for &(at, bits, kind) in &frame.accesses {
+                        let n = u64::from(bits / 8);
+                        let Ok(at) = u64::try_from(at - start) else {
+                            continue;
+                        };
+                        let free = layout
+                            .iter()
+                            .all(|(&o, f)| o + u64::from(f.0 / 8) <= at || at + n <= o);
+                        if matches!(bits, 8 | 16 | 32 | 64)
+                            && at.is_multiple_of(n)
+                            && at + n <= size
+                            && free
+                        {
+                            layout.insert(at, (bits, kind));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Give each structure on the stack frame of `f` that is handed to a function of the
+    /// program a variable of its own. So far that stands for its address, as a pointer does.
+    fn place(
+        &self,
+        f: &mut Function,
+        resolve: &dyn Fn(&str) -> Option<u64>,
+        names: &dyn Fn(usize) -> String,
+    ) -> Vec<(String, usize)> {
+        let mut out: Vec<(String, usize)> = vec![];
+        let arrays: Vec<(String, i128)> = f
+            .locals
+            .iter()
+            .filter_map(|(n, t)| Some((n.clone(), i128::from(byte_array(t)?))))
+            .collect();
+        for (array, whole) in arrays {
+            let uses = FrameUses::of(f, &array);
+            // offset -> the structure there, `None` for more than one
+            let mut starts: BTreeMap<i128, Option<usize>> = BTreeMap::new();
+            for (callee, i, start) in &uses.args {
+                let class = resolve(callee).and_then(|a| *self.params.get(&a)?.get(*i)?);
+                if let Some(k) = class {
+                    let of = starts.entry(*start).or_insert(Some(k));
+                    *of = of.filter(|old| *old == k);
+                }
+            }
+            let mut found: Vec<(i128, i128, usize)> = starts
+                .into_iter()
+                .filter_map(|(start, k)| {
+                    let end = start + i128::from(self.classes[k?].reach?);
+                    Some((start, end, k?))
+                })
+                .filter(|&(start, end, _)| start >= 0 && end <= whole && uses.apart(start, end))
+                .collect();
+            // one inside another is a part of it
+            found.sort_by_key(|&(start, end, _)| (start - end, start));
+            let mut taken: Vec<(i128, i128, String)> = vec![];
+            for (start, end, k) in found {
+                if taken.iter().all(|t| end <= t.0 || t.1 <= start) {
+                    let mut name = format!("{}_buf", names(k));
+                    let used = |n: &String| {
+                        f.params.iter().chain(&f.locals).any(|(v, _)| v == n)
+                            || out.iter().any(|(v, _)| v == n)
+                    };
+                    while used(&name) {
+                        name.push('_');
+                    }
+                    out.push((name.clone(), k));
+                    taken.push((start, end, name));
+                }
+            }
+            if taken.is_empty() {
+                continue;
+            }
+            let address = |e: &Expr| {
+                let k = uses.offset(e, &array)?;
+                let (start, _, name) = taken.iter().find(|t| (t.0..t.1).contains(&k))?;
+                let of = Expr::Var(name.clone());
+                Some(match k - start {
+                    0 => of,
+                    n => Expr::bin(BinOp::Add, of, Expr::Int(n)),
+                })
+            };
+            fn put(e: &mut Expr, array: &str, address: &dyn Fn(&Expr) -> Option<Expr>) {
+                if let Some(new) = address(e) {
+                    *e = new;
+                    return;
+                }
+                if let Expr::Index(p, i) = e
+                    && matches!(&**p, Expr::Var(v) if v == array)
+                    && let Some(ptr) = address(&Expr::PtrAdd(p.clone(), i.clone()))
+                {
+                    *e = Expr::Deref {
+                        ty: Ty::Int(8),
+                        signed: false,
+                        ptr: Box::new(ptr),
+                    };
+                    return;
+                }
+                e.children_mut(&mut |x| put(x, array, address));
+            }
+            for s in &mut f.body {
+                s.each_expr_mut(&mut |e| put(e, &array, &address));
+            }
+            drop_unread(f, &|v| uses.holds_address(v));
+        }
+        out
+    }
+
     /// The catalog layout of a class's hinted structure, when the target's build is in
     /// the catalog and the class reaches only offsets that the layout has.
     fn known<'a>(&self, k: usize, model: &'a DataModel) -> Option<Definition<'a>> {
@@ -1569,8 +1762,12 @@ impl Table {
             read_results(f, model);
         }
         let pointer = model.pointer;
-        let none = HashMap::new();
-        let of_var = self.vars.get(&function).unwrap_or(&none);
+        let mut of_var = self.vars.get(&function).cloned().unwrap_or_default();
+        let names: std::cell::OnceCell<Vec<String>> = Default::default();
+        let names = || names.get_or_init(|| self.names(edits, model));
+        let placed = self.place(f, resolve, &|k| names()[k].clone());
+        of_var.extend(placed.iter().cloned());
+        let of_var = &of_var;
         let returns = self
             .returns
             .get(&function)
@@ -1582,6 +1779,7 @@ impl Table {
         for k in declared
             .filter_map(|(n, _)| of_var.get(n).copied())
             .chain(returns)
+            .chain(placed.iter().map(|p| p.1))
         {
             if !used.contains(&k) {
                 used.push(k);
@@ -1590,7 +1788,7 @@ impl Table {
         if used.is_empty() {
             return;
         }
-        let names = self.names(edits, model);
+        let names = names();
         let edited = self.edited(edits);
         let pointer_to = |k: usize| Ty::Other(format!("struct {} *", names[k]));
 
@@ -1892,6 +2090,42 @@ impl Table {
             }
         }
         parts(&mut f.body, &part);
+        // those on the stack frame are no pointers
+        let on_frame = |e: &Expr| matches!(e, Expr::Var(v) if placed.iter().any(|p| p.0 == *v));
+        fn settle(e: &mut Expr, on_frame: &dyn Fn(&Expr) -> bool) {
+            let member = |ptr: &Expr| match ptr {
+                Expr::Field(of, name) if on_frame(of) => {
+                    Some(Expr::Member(of.clone(), name.clone()))
+                }
+                _ => None,
+            };
+            if let Expr::Deref { ptr, .. } = e
+                && let Some(field) = member(ptr)
+            {
+                *e = field;
+                return;
+            }
+            // the address of a field
+            if let Some(field) = member(e) {
+                *e = Expr::AddrOf(Box::new(field));
+                return;
+            }
+            match e {
+                Expr::Var(v) if on_frame(&Expr::Var(v.clone())) => {
+                    *e = Expr::Name(format!("&{v}"));
+                }
+                e => e.children_mut(&mut |x| settle(x, on_frame)),
+            }
+        }
+        if !placed.is_empty() {
+            for s in &mut f.body {
+                s.each_expr_mut(&mut |e| settle(e, &on_frame));
+            }
+        }
+        for (name, k) in &placed {
+            let ty = Ty::Other(format!("struct {}", names[*k]));
+            f.locals.push((name.clone(), ty));
+        }
 
         // those of the catalog in the stack frame (`frame_structs`) stay, unless one of
         // the table has the name
@@ -1905,7 +2139,7 @@ impl Table {
                     || !self.classes[k].layout.contains_key(&field.offset)
                         && !field.offset.is_multiple_of(width)
             }),
-            size: self.classes[k].size,
+            size: self.classes[k].size.or(self.classes[k].reach),
             fields: described[&k].values().map(|f| f.0.clone()).collect(),
         };
         let mut structs: Vec<Struct> = vec![];
@@ -2285,7 +2519,7 @@ fn frame_structs<'a>(
     for st in &mut f.body {
         st.each_expr_mut(&mut |e| e.walk_mut(&mut |x| rewrite(x)));
     }
-    drop_unread(f, &frames.kept);
+    drop_unread(f, &|v| frames.kept.contains_key(v));
     for (region, name) in taken.iter().zip(&names) {
         let tag = &region.def.def.name;
         f.locals
@@ -2297,7 +2531,7 @@ fn frame_structs<'a>(
 }
 
 /// Take out the variables of `of` that nothing reads any more.
-fn drop_unread(f: &mut Function, of: &HashMap<String, (String, i128)>) {
+fn drop_unread(f: &mut Function, of: &dyn Fn(&str) -> bool) {
     let mut read: HashSet<String> = HashSet::new();
     for s in &f.body {
         s.each_expr(&mut |e| {
@@ -2308,7 +2542,7 @@ fn drop_unread(f: &mut Function, of: &HashMap<String, (String, i128)>) {
             });
         });
     }
-    let gone = |v: &String| of.contains_key(v) && !read.contains(v);
+    let gone = |v: &String| of(v) && !read.contains(v);
     fn drop(body: &mut Vec<Stmt>, gone: &dyn Fn(&String) -> bool) {
         body.retain(|s| !matches!(s, Stmt::Assign(v, _) if gone(v)));
         for s in body {

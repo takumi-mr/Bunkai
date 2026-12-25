@@ -201,14 +201,17 @@ struct Access {
     read: bool,
 }
 
+/// What a function does with the bytes of one of its arrays.
 #[derive(Default)]
-struct Uses {
+pub(crate) struct Uses {
     /// offset -> the accesses there
     at: HashMap<i128, Vec<Access>>,
     /// offsets whose address goes somewhere else
     escapes: Vec<i128>,
     /// (offset, bytes, type) of an address that a callee is given, and how far it goes
     given: Vec<(i128, i128, Option<Ty>)>,
+    /// (callee, argument, offset) of every address that a callee is given
+    pub(crate) args: Vec<(String, usize, i128)>,
     reaches: Reaches,
     /// variable -> the offsets it is set to (`v = frame + k`)
     set_to: HashMap<String, Vec<i128>>,
@@ -232,8 +235,50 @@ pub(crate) fn read_ty(ty: &Ty, signed: bool) -> Ty {
 }
 
 impl Uses {
+    pub(crate) fn of(f: &Function, array: &str) -> Uses {
+        let mut uses = Uses {
+            reaches: f.reaches.clone(),
+            ..Uses::default()
+        };
+        uses.find_bases(f, array);
+        uses.stmts(&f.body, array);
+        // variables that only hold the address of one piece
+        for (v, ks) in std::mem::take(&mut uses.set_to) {
+            let one = ks.iter().all(|k| *k == ks[0]);
+            if one && !uses.other.contains(&v) && f.params.iter().all(|(n, _)| *n != v) {
+                let through = uses.through.get(&v).cloned().unwrap_or_default();
+                uses.at.entry(ks[0]).or_default().extend(through);
+            } else {
+                uses.escapes.extend(ks);
+            }
+        }
+        uses
+    }
+
+    /// The offset and the type of each read and write.
+    pub(crate) fn accesses(&self) -> impl Iterator<Item = (i128, &Ty)> {
+        let all = self.at.iter();
+        all.flat_map(|(k, a)| a.iter().map(|a| (*k, &a.ty)))
+    }
+
+    /// Do the bytes `start..end` hold a thing of their own: nobody reads, writes or goes over
+    /// some of them and others beside them?
+    pub(crate) fn apart(&self, start: i128, end: i128) -> bool {
+        let fine = |a: i128, b: i128| b <= start || end <= a || (start <= a && b <= end);
+        self.escapes.iter().all(|k| end <= *k)
+            && self
+                .accesses()
+                .all(|(k, ty)| fine(k, k + i128::from(ty.bits() / 8)))
+            && self.given.iter().all(|&(k, n, _)| fine(k, k + n))
+    }
+
+    /// Does `v` always hold one address in the array?
+    pub(crate) fn holds_address(&self, v: &str) -> bool {
+        self.bases.contains_key(v)
+    }
+
     /// The offset into `array` that `e` is the address of.
-    fn offset(&self, e: &Expr, array: &str) -> Option<i128> {
+    pub(crate) fn offset(&self, e: &Expr, array: &str) -> Option<i128> {
         match e {
             Expr::Var(v) if v == array => Some(0),
             Expr::Var(v) => self.bases.get(v).copied(),
@@ -404,6 +449,9 @@ impl Uses {
             Expr::Call { callee, args } if let Expr::Global(name) = &**callee => {
                 let known = self.reaches.get(name).cloned().unwrap_or_default();
                 for (i, a) in args.iter().enumerate() {
+                    if let Some(k) = self.offset(a, array) {
+                        self.args.push((name.clone(), i, k));
+                    }
                     match (self.offset(a, array), known.get(i).copied().flatten()) {
                         (Some(k), Some(n)) => {
                             self.given.push((k, i128::from(n), pointed(a)));
@@ -506,30 +554,8 @@ pub(crate) fn each_child(e: &Expr, f: &mut dyn FnMut(&Expr)) {
 }
 
 fn split_one(f: &mut Function, array: &str, size: u64) {
-    let mut uses = Uses {
-        reaches: std::mem::take(&mut f.reaches),
-        ..Uses::default()
-    };
-    uses.find_bases(f, array);
-    uses.stmts(&f.body, array);
-    f.reaches = std::mem::take(&mut uses.reaches);
-    let params: HashSet<&String> = f.params.iter().map(|(n, _)| n).collect();
-    // variables that only hold the address of one piece
-    let mut aliases: HashMap<String, i128> = HashMap::new();
-    for (v, ks) in &uses.set_to {
-        let one = ks.iter().all(|k| *k == ks[0]);
-        if one && !uses.other.contains(v) && !params.contains(v) {
-            aliases.insert(v.clone(), ks[0]);
-        } else {
-            uses.escapes.extend(ks);
-        }
-    }
+    let uses = Uses::of(f, array);
     let mut at = uses.at.clone();
-    for (v, k) in &aliases {
-        at.entry(*k)
-            .or_default()
-            .extend(uses.through.get(v).cloned().unwrap_or_default());
-    }
     // what only the callee writes or reads
     for (k, n, ty) in &uses.given {
         if let Some(ty) = ty
