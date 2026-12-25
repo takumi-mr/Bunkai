@@ -171,6 +171,18 @@ impl Pass<'_> {
         }
     }
 
+    /// `a & m`, where a cast of `a` cuts off nothing that the mask leaves.
+    fn masked(&self, a: &mut Expr, m: &Expr) {
+        let Expr::Int(m) = *m else { return };
+        while let Some((cast, from)) = self.conversion(a)
+            && m >= 0
+            && m >> (cast.1 - u32::from(!cast.0)).min(126) == 0
+            && self.promote(cast) == self.promote(from)
+        {
+            strip(a);
+        }
+    }
+
     fn simplify(&self, e: &mut Expr) {
         use BinOp::*;
         e.children_mut(&mut |x| self.simplify(x));
@@ -189,6 +201,9 @@ impl Pass<'_> {
                 }
                 FLt | FLe | FGt | FGe => {}
                 op => {
+                    if op == And {
+                        self.masked(a, b);
+                    }
                     self.operand(op, a, b);
                     self.operand(op, b, a);
                 }

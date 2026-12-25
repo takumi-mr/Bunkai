@@ -182,6 +182,29 @@ F long checked(int a, int b, long c, unsigned long d) {
     return r ? r : m + s + n + (long)u;
 }
 
+// Arrays of numbers and of structures that are variables of their own, read whole and in parts
+int syntax_bits[32];
+struct entry { char *name; int value; short kind; unsigned char flag; } entries[8];
+F void fill_tables(long a) {
+    for (int i = 0; i < 32; i++) syntax_bits[i] = (int)(a * (i + 3) ^ a >> i);
+    for (int i = 0; i < 8; i++) {
+        entries[i].name = 0;
+        entries[i].value = (int)(a >> i);
+        entries[i].kind = (short)(a * i);
+        entries[i].flag = (unsigned char)(a >> 8 * i);
+    }
+}
+F long table_sum(long a, int n) {
+    unsigned char c = (unsigned char)a;
+    long r = (syntax_bits[c >> 5] >> (c & 31) & 1) + (unsigned)syntax_bits[a & 31];
+    if (syntax_bits[c & 15] & 0x2000) r += 7;
+    for (int i = n & 3; i < 8; i++) {
+        if (entries[i].name) break;
+        r = r * 3 + entries[i].value + entries[i].kind * (entries[i].flag & 6);
+    }
+    entries[n & 7].kind++;
+    return r + entries[(n + 1) & 7].value;
+}
 // Conditions a CPU folds without a branch (`ccmp`, `csinc`, `csneg`), and operands that are also
 // the destination
 F long cond_chain(long a, long b, int c, double x) {

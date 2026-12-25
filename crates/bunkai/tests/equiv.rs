@@ -214,6 +214,19 @@ const CASES: &[(&str, &str)] = &[
 /// Floating-point results go through memory to check fractions and signed zero.
 const REQUIRED_CASES: &[(&str, &str)] = &[
     (
+        "table_sum",
+        r#"long a = rnd(), b = rnd(); int n = (int)rnd(); fill_tables(b); long x = table_sum(a, n);
+           fill_tables(b); CHECK(name, x, D(table_sum)(a, n));"#,
+    ),
+    (
+        "fill_tables",
+        r#"long a = rnd(); static char t1[sizeof syntax_bits + sizeof entries], t2[sizeof t1];
+           fill_tables(a); memcpy(t1, syntax_bits, sizeof syntax_bits); memcpy(t1 + sizeof syntax_bits, entries, sizeof entries);
+           memset(syntax_bits, 0, sizeof syntax_bits); D(fill_tables)(a);
+           memcpy(t2, syntax_bits, sizeof syntax_bits); memcpy(t2 + sizeof syntax_bits, entries, sizeof entries);
+           CHECK(name, memcmp(t1, t2, sizeof t1), 0);"#,
+    ),
+    (
         "va_text",
         r#"long a = rnd(); double x = fp_input(it);
            int r = va_text(s1, "%ld %g %d %s %ld %g %d", a, x, 7, "text", a + 1, x + 1, it);

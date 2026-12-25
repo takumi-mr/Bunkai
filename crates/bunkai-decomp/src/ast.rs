@@ -834,9 +834,14 @@ pub fn expr(e: &Expr, min: u8) -> String {
             // converting what is read to the same width: read it as that type
             Expr::Deref { ty: read, ptr, .. }
                 if matches!((ty, read), (Ty::Int(a), Ty::Int(b)) if a == b)
-                    && !matches!(**ptr, Expr::Field(..)) =>
+                    && !matches!(**ptr, Expr::Field(..) | Expr::AddrOf(_)) =>
             {
                 format!("*({} *){}", ty.c(*signed), expr(ptr, 14))
+            }
+            Expr::Cast { ty: inner, .. }
+                if inner == ty && matches!(ty, Ty::Other(t) if t.ends_with('*')) =>
+            {
+                expr(e, 14)
             }
             _ => format!("({}){}", ty.c(*signed), expr(e, 14)),
         },

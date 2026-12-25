@@ -10,19 +10,27 @@
 //! ```
 //!
 //! What all functions together do with a variable makes it an integer or a floating-point
-//! number, an array, or a structure with the fields that are used. As for the stack frame
+//! number, an array, a structure with the fields that are used, or an array of such structures:
+//! where an index is multiplied by more than what is read (`&table + i * 24 + 8`). As for the stack frame
 //! ([`crate::frame`]), an access that does not fit stays a cast at the same place, so nothing
 //! depends on the choice but how the text reads.
 
-use crate::ast::{Expr, Function, Stmt, Struct, Ty};
+use crate::ast::{BinOp, Expr, Function, Stmt, Struct, Ty};
 use crate::frame::{At, Field, Site, Use, Walk, layout, scalar, target};
 use crate::pointers::elements;
 use crate::stack::read_ty;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// What one function does with global variables: the name, the offset, the type of the access,
-/// whether that says the sign, and whether an index is added.
-pub type Facts = Vec<(String, i128, Ty, bool, bool)>;
+/// whether that says the sign, and by how many bytes the next element is away, if an index is
+/// added (1: not known).
+pub type Facts = Vec<(String, i128, Ty, bool, Option<i128>)>;
+
+/// One of [`Facts`], without the name.
+type Access = (i128, Ty, bool, Option<i128>);
+
+/// How many bytes a variable has at most, and the width of one that is always read whole.
+pub type Extent = (u64, Option<Ty>);
 
 /// What a global variable is declared as.
 #[derive(Debug, Clone)]
@@ -30,11 +38,17 @@ enum Shape {
     One(Ty),
     Array(Ty),
     Fields(BTreeMap<i128, Field>),
+    /// structures of so many bytes, one after the other
+    Rows(i128, BTreeMap<i128, Field>),
 }
 
 /// The global variables of a program that have a type.
 #[derive(Debug, Default)]
-pub struct Table(HashMap<String, Shape>);
+pub struct Table {
+    shapes: HashMap<String, Shape>,
+    /// arrays of which the first element was taken for a variable of its own
+    first: HashSet<String>,
+}
 
 fn name_of(e: &Expr) -> Option<String> {
     match e {
@@ -58,10 +72,16 @@ pub fn facts(f: &Function) -> Facts {
             let (ty, sure) = match s.what {
                 Use::Read(ty, signed) => (read_ty(&ty, signed), true),
                 Use::Write(ty) => (read_ty(&ty, ty.bits() > 8), false),
+                // which element it is, and of what
+                Use::Address(Some(to)) if s.rest.is_some() => match target(&to) {
+                    Some(ty) if ty.bits() > 8 => (ty, false),
+                    _ => return None,
+                },
                 Use::Address(_) => return None,
             };
             if scalar(&ty).is_some() {
-                out.push((s.root, s.offset, ty, sure, s.rest.is_some()));
+                let index = s.rest.as_ref().map(crate::scale::stride);
+                out.push((s.root, s.offset, ty, sure, index));
             }
             None
         },
@@ -70,20 +90,83 @@ pub fn facts(f: &Function) -> Facts {
     out
 }
 
-/// Decide what each variable is. `size` gives how far one reaches, if that is known, and `None`
-/// for a name that is no variable, or one that has a type already.
-pub fn solve(facts: impl IntoIterator<Item = Facts>, size: &dyn Fn(&str) -> Option<u64>) -> Table {
-    let mut all: HashMap<String, BTreeMap<i128, At>> = HashMap::new();
-    for (name, offset, ty, sure, index) in facts.into_iter().flatten() {
-        let at = all.entry(name).or_default().entry(offset).or_default();
-        at.array |= index;
-        at.direct |= !index;
-        at.add(ty, sure);
+fn is_int(t: &Ty) -> bool {
+    matches!(t, Ty::Int(_) | Ty::UInt(_))
+}
+
+/// What a variable of `size` bytes is an array of, when an index is multiplied by the `stride`
+/// that is read there, and nothing reads across two elements.
+fn element(accesses: &[Access], stride: i128, size: i128) -> Option<Ty> {
+    if stride < 2 || size < 2 * stride {
+        return None;
     }
-    let mut table = HashMap::new();
-    for (name, at) in all {
-        let Some(size) = size(&name) else { continue };
-        let fields = layout(&at, i128::from(size));
+    let mut all = At::default();
+    let mut indexed = false;
+    for (offset, ty, sure, index) in accesses {
+        let (width, start) = (scalar(ty)?, offset.rem_euclid(stride));
+        if width == stride && start == 0 {
+            all.add(ty.clone(), *sure);
+            indexed |= index.is_some();
+        } else if !is_int(ty) || start + width > stride {
+            return None;
+        }
+    }
+    all.ty().map(|t| t.0).filter(|_| indexed)
+}
+
+/// Decide what each variable is. `extent` gives how far one reaches, if that is known, and the
+/// width of one that is always read whole where its name says which it is; `None` for a name that
+/// is no variable.
+pub fn solve(
+    facts: impl IntoIterator<Item = Facts>,
+    extent: &dyn Fn(&str) -> Option<Extent>,
+) -> Table {
+    let mut all: HashMap<String, Vec<Access>> = HashMap::new();
+    for (name, offset, ty, sure, index) in facts.into_iter().flatten() {
+        all.entry(name).or_default().push((offset, ty, sure, index));
+    }
+    let mut table = Table::default();
+    for (name, accesses) in all {
+        let Some((size, whole)) = extent(&name) else {
+            continue;
+        };
+        let size = i128::from(size);
+        // an index in a variable of its own does not say what it was multiplied by
+        let known: Vec<i128> = accesses.iter().filter_map(|a| a.3).collect();
+        let multiplied = || known.iter().copied().filter(|s| *s > 1);
+        let stride = match multiplied().reduce(crate::scale::gcd) {
+            Some(s) if 2 * multiplied().count() >= known.len() => Some(s),
+            _ => known.first().map(|_| 1),
+        };
+        if let Some(whole) = whole {
+            // a variable by itself, unless others follow it
+            let width = i128::from(whole.bits() / 8);
+            if stride.is_some_and(|s| s == width) && size >= 2 * width {
+                let ty = match whole {
+                    Ty::Int(8) => Ty::UInt(8),
+                    ty => ty,
+                };
+                table.first.insert(name.clone());
+                table.shapes.insert(name, Shape::Array(ty));
+            }
+            continue;
+        }
+        let shape = stride.and_then(|s| {
+            let array = || Some(Shape::Array(element(&accesses, s, size)?));
+            array().or_else(|| rows(&accesses, s, size))
+        });
+        if let Some(shape) = shape {
+            table.shapes.insert(name, shape);
+            continue;
+        }
+        let mut at: BTreeMap<i128, At> = BTreeMap::new();
+        for (offset, ty, sure, index) in accesses {
+            let at = at.entry(offset).or_default();
+            at.array |= index.is_some();
+            at.direct |= index.is_none();
+            at.add(ty, sure);
+        }
+        let fields = layout(&at, size);
         let shape = match fields.first_key_value() {
             None => continue,
             Some((0, f)) if fields.len() == 1 => match f.len {
@@ -92,18 +175,39 @@ pub fn solve(facts: impl IntoIterator<Item = Facts>, size: &dyn Fn(&str) -> Opti
             },
             _ => Shape::Fields(fields),
         };
-        table.insert(name, shape);
+        table.shapes.insert(name, shape);
     }
-    Table(table)
+    table
+}
+
+/// A variable of `size` bytes as structures of `stride` bytes.
+fn rows(accesses: &[Access], stride: i128, size: i128) -> Option<Shape> {
+    const LARGEST: i128 = 1 << 12;
+    if !(2..=LARGEST).contains(&stride) || size < 2 * stride {
+        return None;
+    }
+    let mut at: BTreeMap<i128, At> = BTreeMap::new();
+    for (offset, ty, sure, _) in accesses {
+        let at = at.entry(offset.rem_euclid(stride)).or_default();
+        at.direct = true;
+        at.add(ty.clone(), *sure);
+    }
+    let fields = layout(&at, stride);
+    let widest = fields.values().map(Field::size).max()?;
+    // as large as the compiler makes it
+    let fits = stride % widest == 0;
+    let whole = fields.get(&0).is_some_and(|f| f.size() == stride);
+    (fits && !whole).then_some(Shape::Rows(stride, fields))
 }
 
 impl Table {
     /// The type `name` is declared with (`int64_t []` for an array).
     pub fn type_of(&self, name: &str) -> Option<Ty> {
-        Some(match self.0.get(&crate::ast::global_name(name))? {
+        Some(match self.shapes.get(&crate::ast::global_name(name))? {
             Shape::One(ty) => ty.clone(),
             Shape::Array(ty) => Ty::Other(format!("{} []", exact(ty))),
             Shape::Fields(_) => Ty::Other(format!("struct {}", tag(name))),
+            Shape::Rows(..) => Ty::Other(format!("struct {} []", tag(name))),
         })
     }
 
@@ -120,12 +224,12 @@ impl Table {
                 None => Expr::Int(k),
                 Some(r) => match (elements(r, n)?, k) {
                     (i, 0) => i,
-                    (i, k) => Expr::bin(crate::ast::BinOp::Add, i, Expr::Int(k)),
+                    (i, k) => Expr::bin(BinOp::Add, i, Expr::Int(k)),
                 },
             };
             Some((Expr::Index(Box::new(of), Box::new(index)), ty.clone()))
         };
-        match self.0.get(name)? {
+        match self.shapes.get(name)? {
             Shape::One(ty) => (k == 0 && rest.is_none()).then(|| (variable(), ty.clone())),
             Shape::Array(ty) => element(variable(), k, ty),
             Shape::Fields(fields) => {
@@ -137,6 +241,56 @@ impl Table {
                     Some(_) => None,
                 }
             }
+            Shape::Rows(stride, fields) => {
+                let (row, start) = (k.div_euclid(*stride), k.rem_euclid(*stride));
+                let f = fields.get(&start)?;
+                let index = match (rest, row) {
+                    (None, row) => Expr::Int(row),
+                    (Some(r), 0) => elements(r, *stride)?,
+                    (Some(r), row) => {
+                        let i = elements(r, *stride)?;
+                        Expr::bin(BinOp::Add, i, Expr::Int(row))
+                    }
+                };
+                let row = Expr::Index(Box::new(variable()), Box::new(index));
+                Some((
+                    Expr::Member(Box::new(row), format!("field_{start:x}")),
+                    f.ty.clone(),
+                ))
+            }
+        }
+    }
+
+    /// The first elements of arrays that `body` reads and writes as variables.
+    fn first_elements(&self, body: &mut [Stmt]) {
+        for s in body {
+            for b in s.blocks_mut() {
+                self.first_elements(b);
+            }
+            s.each_expr_shallow_mut(&mut |e| {
+                e.walk_mut(&mut |x| {
+                    if let Expr::AddrOf(g) = x
+                        && matches!(&**g, Expr::Name(n) if self.first.contains(n))
+                    {
+                        let name = std::mem::replace(&mut **g, Expr::Undef);
+                        **g = Expr::Index(Box::new(name), Box::new(Expr::Int(0)));
+                    }
+                });
+            });
+        }
+    }
+
+    /// Note the field that is used at `s`.
+    fn note(&self, s: &Site, used: &mut BTreeMap<String, Vec<i128>>) {
+        match self.shapes.get(&s.root) {
+            Some(Shape::Fields(fields)) => {
+                let start = fields.range(..=s.offset).next_back().map(|(&k, _)| k);
+                used.entry(s.root.clone()).or_default().extend(start);
+            }
+            Some(Shape::Rows(..)) => {
+                used.entry(s.root.clone()).or_default();
+            }
+            _ => {}
         }
     }
 
@@ -144,14 +298,48 @@ impl Table {
     /// structures among them, with the fields it uses.
     pub fn apply(&self, f: &mut Function) {
         let mut used: BTreeMap<String, Vec<i128>> = BTreeMap::new();
-        let known = |e: &Expr| name_of(e).filter(|n| self.0.contains_key(n));
+        let known = |e: &Expr| name_of(e).filter(|n| self.shapes.contains_key(n));
         let mut body = std::mem::take(&mut f.body);
+        if !self.first.is_empty() {
+            self.first_elements(&mut body);
+        }
         Walk {
             root: &known,
             place: &mut |s: Site| {
-                let (e, ty) = self.place(&s.root, s.offset, s.rest.as_ref())?;
-                let e = match s.what {
+                // where the element starts that a part is read of
+                let inside = match (self.shapes.get(&s.root), &s.what) {
+                    (Some(Shape::Array(ty)), Use::Read(read, _)) if is_int(ty) && is_int(read) => {
+                        let at = s.offset.rem_euclid(i128::from(ty.bits() / 8));
+                        if at * 8 + i128::from(read.bits()) > i128::from(ty.bits()) {
+                            return None;
+                        }
+                        at
+                    }
+                    _ => 0,
+                };
+                let (e, ty) = self.place(&s.root, s.offset - inside, s.rest.as_ref())?;
+                let e = match s.what.clone() {
                     Use::Read(read, signed) => {
+                        let part = is_int(&read) && is_int(&ty) && read.bits() <= ty.bits();
+                        if part && read_ty(&read, signed) != ty {
+                            self.note(&s, &mut used);
+                            // the low part comes first; or it is the same with another sign
+                            let (bits, sign) = (ty.bits(), matches!(ty, Ty::Int(_)));
+                            let mut value = Expr::Deref {
+                                ty: Ty::Int(bits),
+                                signed: sign,
+                                ptr: Box::new(Expr::AddrOf(Box::new(e))),
+                            };
+                            if inside > 0 {
+                                let shift = if sign { BinOp::AShr } else { BinOp::LShr };
+                                value = Expr::bin(shift, value, Expr::Int(inside * 8));
+                            }
+                            return Some(Expr::Cast {
+                                ty: read,
+                                signed,
+                                e: Box::new(value),
+                            });
+                        }
                         if read_ty(&read, signed) != ty {
                             return None;
                         }
@@ -162,8 +350,7 @@ impl Table {
                         }
                     }
                     Use::Write(written) => {
-                        let number = |t: &Ty| matches!(t, Ty::Int(_) | Ty::UInt(_));
-                        if written.bits() != ty.bits() || number(&written) != number(&ty) {
+                        if written.bits() != ty.bits() || is_int(&written) != is_int(&ty) {
                             return None;
                         }
                         Expr::AddrOf(Box::new(e))
@@ -191,10 +378,7 @@ impl Table {
                         }
                     }
                 };
-                if let Some(Shape::Fields(fields)) = self.0.get(&s.root) {
-                    let start = fields.range(..=s.offset).next_back().map(|(&k, _)| k);
-                    used.entry(s.root).or_default().extend(start);
-                }
+                self.note(&s, &mut used);
                 Some(e)
             },
         }
@@ -206,7 +390,7 @@ impl Table {
                 x.each_expr_shallow(&mut |e| {
                     e.walk(&mut |y| {
                         if let Some(n) = known(y)
-                            && matches!(self.0[&n], Shape::Fields(_))
+                            && matches!(self.shapes[&n], Shape::Fields(_) | Shape::Rows(..))
                         {
                             used.entry(n).or_default();
                         }
@@ -215,19 +399,37 @@ impl Table {
             });
         }
         for (name, mut starts) in used {
-            let Shape::Fields(fields) = &self.0[&name] else {
-                continue;
+            let (fields, size) = match &self.shapes[&name] {
+                Shape::Fields(fields) => (fields, None),
+                Shape::Rows(size, fields) => (fields, Some(*size)),
+                _ => continue,
             };
             starts.sort_unstable();
             starts.dedup();
             if starts.is_empty() {
                 starts = fields.keys().copied().collect();
             }
+            let mut fields: Vec<_> = starts.into_iter().map(|k| field(k, &fields[&k])).collect();
+            let end = fields
+                .last()
+                .map_or(0, |f| f.offset + u64::from(f.bits / 8));
+            // the next one starts where the last field does not reach
+            if let Some(rest) = size
+                .and_then(|s| (s as u64).checked_sub(end))
+                .filter(|r| *r > 0)
+            {
+                fields.push(crate::ast::Field {
+                    offset: end,
+                    bits: rest as u32 * 8,
+                    name: format!("gap_{end:x}"),
+                    ty: Ty::Other(format!("uint8_t [{rest:#x}]")),
+                });
+            }
             f.structs.push(Struct {
                 id: Struct::FIXED,
                 name: tag(&name),
                 packed: false,
-                fields: starts.into_iter().map(|k| field(k, &fields[&k])).collect(),
+                fields,
             });
         }
     }
