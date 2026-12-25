@@ -1023,3 +1023,26 @@ fn takes_the_names_of_variables_from_dwarf() {
     // a structure keeps the names of its offsets
     assert!(run.contains("frame.field_14 = "), "{run}");
 }
+
+/// `wasm-ld` writes the names of C++ functions demangled into the module.
+#[test]
+fn cuts_the_demangled_names_of_the_linker_to_their_paths() {
+    let result = decompile(
+        r#"
+        (module
+          (func $"app::put(long)" (param i32) (result i32) local.get 0)
+          (func $"app::put(int)" (param i32) (result i32) local.get 0)
+          (func $"app::Box<int>::get(int) const" (param i32) (result i32) local.get 0)
+          (func $"app::run(int)" (param i32) (result i32)
+            local.get 0
+            call $"app::put(long)"
+            call $"app::put(int)"
+            call $"app::Box<int>::get(int) const"))
+    "#,
+        "app::run(int)",
+    );
+    for part in [" app::run(", "app::Box::get(", "app::put_"] {
+        assert!(result.text.contains(part), "{part}: {}", result.text);
+    }
+    assert!(!result.text.contains("(long)"), "{}", result.text);
+}

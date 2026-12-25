@@ -16,7 +16,7 @@ impl Lang for Cpp {
         "C++"
     }
     fn detect(&self, e: &Evidence) -> u8 {
-        let cpp = |s: &String| !rust::is_mangled(s) && parse(s).is_some();
+        let cpp = |s: &String| !rust::is_mangled(s) && (parse(s).is_some() || is_signature(s));
         if e.wasm && e.symbols.iter().any(cpp) {
             60
         } else {
@@ -35,7 +35,10 @@ impl Lang for Cpp {
         if rust::is_mangled(symbol) {
             return rust::demangle(symbol);
         }
-        path(&parse(symbol)?.root())
+        match parse(symbol) {
+            Some(ast) => path(&ast.root()),
+            None => readable_path(symbol),
+        }
     }
     fn overloaded_names(&self) -> bool {
         true
@@ -43,6 +46,113 @@ impl Lang for Cpp {
     fn qualified_symbols(&self) -> bool {
         true
     }
+}
+
+/// `ns::f(int) const`, which no identifier looks like.
+fn is_signature(name: &str) -> bool {
+    name.contains("::") && (name.ends_with(')') || name.ends_with(") const"))
+}
+
+/// The path of a name that was demangled before we saw it (`wasm-ld` writes such names into
+/// WebAssembly modules): without the parameters, the template arguments and the return type, and
+/// with every segment an identifier, as [`Lang::code_name`] writes a mangled symbol. `None` for
+/// a name that needs no change.
+pub fn readable_path(name: &str) -> Option<String> {
+    if !(name.contains("::") || name.contains('(') || name.contains('<')) {
+        return None;
+    }
+    // Rust writes `<Type as Trait>::method`, which is printed like a demangled symbol.
+    if name.starts_with('<') {
+        return Some(name.to_string());
+    }
+    let text = name.replace("(anonymous namespace)", "anonymous");
+    let mut segments: Vec<String> = Vec::new();
+    let mut segment = String::new();
+    let mut rest = text.as_str();
+    while let Some(c) = rest.chars().next() {
+        if segment.is_empty()
+            && let Some((word, after)) = leading_operator(rest)
+        {
+            segment = word;
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("::") {
+            segments.push(std::mem::take(&mut segment));
+            rest = after;
+        } else if c == '<' {
+            rest = after_brackets(rest)?;
+        } else if c == '(' {
+            // the parameters; only an entity inside the function goes on after them
+            let after = after_brackets(rest)?;
+            let after = after.strip_prefix(" const").unwrap_or(after);
+            if !after.starts_with("::") {
+                break;
+            }
+            rest = after;
+        } else if c == ' ' {
+            // what came before was the return type
+            segments.clear();
+            segment.clear();
+            rest = &rest[1..];
+        } else {
+            segment.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    segments.push(segment);
+    if segments.last().is_some_and(|s| rust::is_hash(s)) {
+        segments.pop();
+    }
+    let segments: Vec<String> = segments
+        .iter()
+        .map(|s| match s.strip_prefix('~') {
+            Some(_) => "dtor".into(),
+            None => ast_name(s),
+        })
+        .collect();
+    let path = segments.join("::");
+    (!path.is_empty() && path != name).then_some(path)
+}
+
+/// `operator<<` at the start of `text`, as an identifier, and what follows it.
+fn leading_operator(text: &str) -> Option<(String, &str)> {
+    let after = text.strip_prefix("operator")?;
+    // the longer spellings first
+    const SPELLINGS: &[&str] = &[
+        "<=>", "<<=", ">>=", "->*", "()", "[]", "->", "<<", ">>", "<=", ">=", "==", "!=", "&&",
+        "||", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<", ">", "+", "-", "*",
+        "/", "%", "&", "|", "^", "~", "!", "=", ",",
+    ];
+    if let Some(s) = SPELLINGS.iter().find(|s| after.starts_with(**s)) {
+        return Some((operator(s), &after[s.len()..]));
+    }
+    // `operator new`, or a conversion to a type
+    let named = after.strip_prefix(' ')?;
+    let rest = &named[named.find('(').unwrap_or(named.len())..];
+    let word = match &named[..named.len() - rest.len()] {
+        kind @ ("new" | "new[]" | "delete" | "delete[]") => operator(kind),
+        _ => operator(""),
+    };
+    Some((word, rest))
+}
+
+/// What follows the brackets that `text` starts with.
+fn after_brackets(text: &str) -> Option<&str> {
+    let mut depth = 0;
+    let mut previous = ' ';
+    for (at, c) in text.char_indices() {
+        match c {
+            '<' | '(' => depth += 1,
+            // not the arrow of `->`
+            '>' if previous == '-' => {}
+            '>' | ')' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return Some(&text[at + c.len_utf8()..]);
+        }
+        previous = c;
+    }
+    None
 }
 
 fn parse(symbol: &str) -> Option<Ast<'_>> {
@@ -205,6 +315,42 @@ mod tests {
     }
 
     #[test]
+    fn a_demangled_name_is_cut_to_its_path() {
+        for (name, path) in [
+            ("app::put(long)", "app::put"),
+            ("app::Box<int>::get(int) const", "app::Box::get"),
+            (
+                "app::Box<int>::operator==(app::Box<int> const&) const",
+                "app::Box::operator_eq",
+            ),
+            ("app::Box<int>::~Box()", "app::Box::dtor"),
+            (
+                "app::(anonymous namespace)::hidden(int (*)(int), unsigned long long)",
+                "app::anonymous::hidden",
+            ),
+            ("run::$_0::operator()(int) const", "run::__0::operator_call"),
+            ("f(int)::local(char)", "f::local"),
+            ("void std::__2::sort<int*>(int*, int*)", "std::__2::sort"),
+            ("A::operator<<(int)", "A::operator_shl"),
+            ("A::operator bool() const", "A::operator_convert"),
+            ("A::operator new(unsigned long)", "A::operator_new"),
+            ("ns::operator<<<char>(ns::Os&, char)", "ns::operator_shl"),
+            (
+                "core::panicking::panic_fmt::h0123456789abcdef",
+                "core::panicking::panic_fmt",
+            ),
+        ] {
+            assert_eq!(readable_path(name).as_deref(), Some(path), "{name}");
+        }
+        for plain in ["main", "_Z3addii", "core::fmt::write", "f(unclosed"] {
+            assert_ne!(readable_path(plain).as_deref(), Some("f"), "{plain}");
+        }
+        assert_eq!(readable_path("main"), None);
+        assert_eq!(readable_path("core::fmt::write"), None);
+        assert_eq!(Cpp.code_name("app::put(long)").as_deref(), Some("app::put"));
+    }
+
+    #[test]
     fn only_webassembly_is_detected() {
         let of = |wasm, symbols: &[&str]| {
             Cpp.detect(&Evidence {
@@ -216,6 +362,8 @@ mod tests {
         assert_eq!(of(true, &["main", "_Z3addii"]), 60);
         assert_eq!(of(false, &["main", "_Z3addii"]), 0);
         assert_eq!(of(true, &["main"]), 0);
+        assert_eq!(of(true, &["app::put(long)"]), 60);
+        assert_eq!(of(true, &["core::fmt::write"]), 0);
         assert_eq!(
             of(true, &["_ZN4core9panicking5panic17h0123456789abcdefE"]),
             0
