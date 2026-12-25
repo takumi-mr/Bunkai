@@ -653,3 +653,108 @@ fn a_compare_in_another_block_of_a_value_read_again_bounds_the_table() {
     let t = &p.functions[&0x1000].jump_tables[&0x101d];
     assert_eq!(t.entries, [0x1009, 0x100a, 0x100b]);
 }
+
+/// The entries of the tables that the function at 0x1000 of raw code has.
+fn tables(arch: Arch, bytes: Vec<u8>) -> Vec<Vec<u64>> {
+    let p = raw_switch(arch, false, bytes);
+    let f = &p.functions[&0x1000];
+    f.jump_tables.values().map(|t| t.entries.clone()).collect()
+}
+
+fn words(words: &[u32]) -> Vec<u8> {
+    words.iter().copied().flat_map(u32::to_le_bytes).collect()
+}
+
+#[test]
+fn riscv_bounds_come_in_several_forms() {
+    // `li a3, 2; bgeu a0, a3, default`, then slli, auipc + addi, add, lw, add, jr
+    let code = words(&[
+        0x00200693, 0x02d57463, 0x00251793, 0x00000717, 0x02470713, 0x00e787b3, 0x0007a783,
+        0x00e787b3, 0x00078067, 0x00008067, 0x00008067, 0x00008067, 0xfffffff4, 0xfffffff8,
+    ]);
+    assert_eq!(tables(Arch::RiscV64, code), [[0x1024, 0x1028]]);
+    // `li a3, 1; bgeu a3, a0, 1f; j default; 1:` enters the table over a jump
+    let code = words(&[
+        0x00100693, 0x00a6f463, 0x0280006f, 0x00251793, 0x00000717, 0x02470713, 0x00e787b3,
+        0x0007a783, 0x00e787b3, 0x00078067, 0x00008067, 0x00008067, 0x00008067, 0xfffffff4,
+        0xfffffff8,
+    ]);
+    assert_eq!(tables(Arch::RiscV64, code), [[0x1028, 0x102c]]);
+    // `andi a0, a0, 1` leaves two values
+    let code = words(&[
+        0x00157513, 0x00251793, 0x00000717, 0x02470713, 0x00e787b3, 0x0007a783, 0x00e787b3,
+        0x00078067, 0x00008067, 0x00008067, 0x00008067, 0xfffffff4, 0xfffffff8,
+    ]);
+    assert_eq!(tables(Arch::RiscV64, code), [[0x1020, 0x1024]]);
+    // `bgeu a1, a3, default` says nothing about the index a0
+    let code = words(&[
+        0x00200693, 0x02d5f463, 0x00251793, 0x00000717, 0x02470713, 0x00e787b3, 0x0007a783,
+        0x00e787b3, 0x00078067, 0x00008067, 0x00008067, 0x00008067, 0xfffffff4, 0xfffffff8,
+    ]);
+    assert!(tables(Arch::RiscV64, code).is_empty());
+}
+
+#[test]
+fn riscv_table_and_bound_are_set_before_the_loop() {
+    // s2 = table, s3 = 1; loop: lbu a0, 0(a1); ...; bltu s3, a0, loop; ...; c0: j loop
+    let code = words(&[
+        0x00000917, 0x03490913, 0x00100993, 0x0005c503, 0x00158593, 0xfea9ece3, 0x00251793,
+        0x012787b3, 0x0007a783, 0x012787b3, 0x00078067, 0xfe1ff06f, 0x00008067, 0xfffffff8,
+        0xfffffffc,
+    ]);
+    assert_eq!(tables(Arch::RiscV64, code), [[0x102c, 0x1030]]);
+}
+
+#[test]
+fn aarch64_bounds_are_looked_for_along_the_path() {
+    // cmp w0, #1; b.ls 1f; ret x 3; 1: adr, ldrb, adr, add, br
+    let code = words(&[
+        0x7100041f, 0x54000089, 0xd65f03c0, 0xd65f03c0, 0xd65f03c0, 0x100000a2, 0x38604841,
+        0x10ffff83, 0x8b218861, 0xd61f0020, 0x00000100,
+    ]);
+    assert_eq!(tables(Arch::Arm64, code), [[0x100c, 0x1010]]);
+    // x19 = table; loop: ldrb w0, [x4], #1; cmp w0, #1; b.hi loop; ...; c0: b loop
+    let code = words(&[
+        0x10000153, 0x38401480, 0x7100041f, 0x54ffffc8, 0x38604a61, 0x10000063, 0x8b218861,
+        0xd61f0020, 0x17fffff9, 0xd65f03c0, 0x00000100,
+    ]);
+    assert_eq!(tables(Arch::Arm64, code), [[0x1020, 0x1024]]);
+    // and w0, w0, #1; ...
+    let code = words(&[
+        0x12000000, 0x100000e2, 0x38604841, 0x10000063, 0x8b218861, 0xd61f0020, 0xd65f03c0,
+        0xd65f03c0, 0x00000100,
+    ]);
+    assert_eq!(tables(Arch::Arm64, code), [[0x1018, 0x101c]]);
+}
+
+#[test]
+fn x86_masked_index_needs_no_compare() {
+    // mov eax, edi; lea rdx, [rip + table]; and eax, 1; movsxd, add, jmp rax; ret x 2; table
+    let code = vec![
+        0x89, 0xf8, 0x48, 0x8d, 0x15, 0x0e, 0x00, 0x00, 0x00, 0x83, 0xe0, 0x01, 0x48, 0x63, 0x04,
+        0x82, 0x48, 0x01, 0xd0, 0xff, 0xe0, 0xc3, 0xc3, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff,
+    ];
+    assert_eq!(tables(Arch::X86_64, code), [[0x1015, 0x1016]]);
+}
+
+#[test]
+fn x86_mask_yields_to_a_compare_of_the_same_value() {
+    // mov ecx, edi; and cl, 3; cmp cl, 1; ja 1f; mov eax, edi; lea rdx, [rip + table];
+    // and eax, 3; movsxd rax, [rdx + rax*4]; add rax, rdx; jmp rax; 1: ret x 3; table
+    let guard = |compared: [u8; 2]| {
+        let mut code = compared.to_vec();
+        code.extend([0x80, 0xe1, 0x03, 0x80, 0xf9, 0x01, 0x77, 0x17]);
+        code.extend([0x89, 0xf8, 0x48, 0x8d, 0x15, 0x0f, 0, 0, 0]);
+        code.extend([0x83, 0xe0, 0x03, 0x48, 0x63, 0x04, 0x82]);
+        code.extend([0x48, 0x01, 0xd0, 0xff, 0xe0, 0xc3, 0xc3, 0xc3]);
+        for _ in 0..4 {
+            code.extend((-2i32).to_le_bytes());
+        }
+        code
+    };
+    let entries = |code| tables(Arch::X86_64, code).concat().len();
+    assert_eq!(entries(guard([0x89, 0xf9])), 2);
+    // mov ecx, esi: another value, which says nothing about the index
+    assert_eq!(entries(guard([0x89, 0xf1])), 4);
+}

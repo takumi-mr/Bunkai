@@ -15,7 +15,8 @@
 //! Entries that are relative to the table itself (`ldrsw`, `add x8, x8, x9`) are the same
 //! shape with the table as the label.
 
-use crate::disasm::{Insn, JumpTable, last_operand_value};
+use super::back::{Back, Step};
+use crate::disasm::{Flow, Insn, JumpTable, last_operand_value};
 use crate::loader::Binary;
 use std::collections::BTreeMap;
 
@@ -53,10 +54,9 @@ fn writer(window: &[&Insn], from: usize, reg: u8) -> Option<usize> {
     })
 }
 
-/// The address a register holds after `adr` / `adrp` + `add`, as of window position `from`.
-fn address_of(window: &[&Insn], from: usize, reg: u8) -> Option<u64> {
-    let k = writer(window, from, reg)?;
-    let i = window[k];
+/// The address that an `adr`, or the `add` after an `adrp`, puts in its register.
+/// `older` are the instructions before it, nearest first.
+fn address_made(i: &Insn, older: &[&Insn]) -> Option<u64> {
     let ops = operands(i);
     match i.mnemonic.as_str() {
         "adr" | "adrp" => i.mem_ref,
@@ -64,29 +64,72 @@ fn address_of(window: &[&Insn], from: usize, reg: u8) -> Option<u64> {
             let offset = ops[2].strip_prefix('#').and_then(|v| {
                 last_operand_value(&format!("x, {v}")).and_then(|n| u64::try_from(n).ok())
             })?;
-            Some(address_of(window, k + 1, number(ops[1])?)?.wrapping_add(offset))
+            let k = writer(older, 0, number(ops[1])?)?;
+            Some(address_made(older[k], &older[k + 1..])?.wrapping_add(offset))
         }
         _ => None,
     }
 }
 
-/// How many cases the compare and conditional branch before `from` let into the table.
-fn bound(window: &[&Insn], from: usize) -> Option<u64> {
-    window[from..].windows(2).find_map(|w| {
-        let (jcc, cmp) = (w[0], w[1]);
+/// The address a register holds as of window position `from`: set in the window, or, where a
+/// loop has it set before it starts, on every path that leads there.
+fn address_of(back: &Back, window: &[&Insn], from: usize, reg: u8) -> Option<u64> {
+    if let Some(k) = writer(window, from, reg) {
+        return address_made(window[k], &window[k + 1..]);
+    }
+    back.on_every_path(window.last()?.addr, |i| {
+        if writer(&[i], 0, reg).is_some() {
+            address_made(i, &back.path(i.addr, WINDOW)).map_or(Step::Lost, Step::Found)
+        } else if loads_second(i, reg)
+            || (matches!(i.flow, Flow::Call | Flow::IndirectCall) && !(19..=28).contains(&reg))
+        {
+            Step::Lost
+        } else {
+            Step::Past
+        }
+    })
+}
+
+/// Is `reg` the second register that a `ldp` loads?
+fn loads_second(i: &Insn, reg: u8) -> bool {
+    i.mnemonic.starts_with("ldp") && operands(i).get(1).is_some_and(|r| number(r) == Some(reg))
+}
+
+/// How many cases the compare and conditional branch before `from` let into the table of the
+/// jump at `jump`, or how many a masked index has.
+fn bound(window: &[&Insn], from: usize, jump: u64, index: u8) -> Option<u64> {
+    let cases = |n: i128| {
+        u64::try_from(n)
+            .ok()
+            .filter(|&n| (1..=MAX_ENTRIES).contains(&n))
+    };
+    if let Some(k) = writer(window, from, index)
+        && window[k].mnemonic == "and"
+        && let Some(m) = last_operand_value(&window[k].op_str)
+        && (0..MAX_ENTRIES as i128).contains(&m)
+        && m & (m + 1) == 0
+        // compared after all: the compare says more
+        && !window[from..k].iter().any(|i| {
+            i.mnemonic == "cmp" && operands(i).first().is_some_and(|r| number(r) == Some(index))
+        })
+    {
+        return cases(m + 1);
+    }
+    (from..window.len().saturating_sub(1)).find_map(|k| {
+        let (jcc, cmp) = (window[k], window[k + 1]);
         if cmp.mnemonic != "cmp" {
             return None;
         }
         let n = last_operand_value(&cmp.op_str)?;
-        // the branch leaves the table (`hi`, `hs`) or enters it (`ls`, `lo`)
-        let inclusive = match jcc.mnemonic.as_str() {
-            "b.hi" | "b.ls" => 1,
-            "b.hs" | "b.cs" | "b.lo" | "b.cc" => 0,
-            _ => return None,
-        };
-        u64::try_from(n + inclusive)
-            .ok()
-            .filter(|&n| (1..=MAX_ENTRIES).contains(&n))
+        // the branch enters the table when it goes on to the way to the jump
+        let enters = jcc
+            .target
+            .is_some_and(|t| t == jump || window[..k].iter().any(|i| i.addr == t));
+        match (jcc.mnemonic.as_str(), enters) {
+            ("b.hi", false) | ("b.ls", true) => cases(n + 1),
+            ("b.hs" | "b.cs", false) | ("b.lo" | "b.cc", true) => cases(n),
+            _ => None,
+        }
     })
 }
 
@@ -114,16 +157,24 @@ pub fn jump_table(bin: &Binary, before: &BTreeMap<u64, Insn>, jump: &Insn) -> Op
     if jump.mnemonic != "br" {
         return None;
     }
-    let window: Vec<&Insn> = before
-        .range(..jump.addr)
-        .rev()
-        .take(WINDOW)
-        .map(|(_, i)| i)
-        .collect();
+    let back = Back::new(before);
+    // the one path that leads to the jump; where it is too short, what comes before in the code
+    table(bin, &back, &back.path(jump.addr, WINDOW), jump).or_else(|| {
+        let window: Vec<&Insn> = before
+            .range(..jump.addr)
+            .rev()
+            .take(WINDOW)
+            .map(|(_, i)| i)
+            .collect();
+        table(bin, &back, &window, jump)
+    })
+}
+
+fn table(bin: &Binary, back: &Back, window: &[&Insn], jump: &Insn) -> Option<JumpTable> {
     let target = number(operands(jump).first()?)?;
 
     // add target, base, entry{, extend #shift}
-    let k_add = writer(&window, 0, target)?;
+    let k_add = writer(window, 0, target)?;
     let add_ops = operands(window[k_add]);
     if window[k_add].mnemonic != "add" || !(3..=4).contains(&add_ops.len()) {
         return None;
@@ -133,7 +184,7 @@ pub fn jump_table(bin: &Binary, before: &BTreeMap<u64, Insn>, jump: &Insn) -> Op
     let (add_ext, add_shift) = add_ops.get(3).map_or(("", 0), |e| extend(e));
 
     // ldr{b,h,sb,sh,sw} entry, [table, index{, extend #shift}]
-    let k_ld = writer(&window, k_add + 1, entry_reg)?;
+    let k_ld = writer(window, k_add + 1, entry_reg)?;
     let load = window[k_ld];
     let m = load.mnemonic.as_str();
     let size: u64 = match m {
@@ -161,9 +212,9 @@ pub fn jump_table(bin: &Binary, before: &BTreeMap<u64, Insn>, jump: &Insn) -> Op
     }
     let index_reg = number(index)?;
 
-    let table = address_of(&window, k_ld + 1, number(table_reg)?)?;
-    let base = address_of(&window, k_add + 1, base_reg)?;
-    let n = bound(&window, k_ld + 1)?;
+    let table = address_of(back, window, k_ld + 1, number(table_reg)?)?;
+    let base = address_of(back, window, k_add + 1, base_reg)?;
+    let n = bound(window, k_ld + 1, jump.addr, index_reg)?;
     let entries = (0..n)
         .map(|k| {
             let b = bin.read(table + (k << ld_shift), size as usize)?;

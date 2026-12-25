@@ -1,7 +1,8 @@
 //! Jump tables of x86 / x86-64: `switch` statements that the compiler turned into an
 //! indirect jump through a table.
 //!
-//! Two shapes are recognised, both guarded by a compare of the index against a constant:
+//! Two shapes are recognised, both guarded by a compare of the index against a constant
+//! (or by an index that is masked, `and idx, 7`):
 //!
 //! - entries relative to the table (gcc, clang; the table is read-only data):
 //!   `lea base, [rip + table]; movsxd r, dword ptr [base + idx*4]; add r, base; jmp r`.
@@ -9,15 +10,13 @@
 //!   compiler sets `base` once, before it, and an early return between them may pop it.
 //! - entries that are addresses (older or 32-bit code): `jmp [idx*8 + table]`
 
+use super::back::{Back, Step};
 use crate::disasm::{Flow, Insn, JumpTable, last_operand_value};
 use crate::loader::{Arch, Binary};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// How far back along the path to the jump the pattern is looked for.
 const WINDOW: usize = 24;
-/// How many instructions on the paths back from the load are searched for the `lea` of
-/// the table base.
-const FAR: usize = 2048;
 /// The most entries a table is believed to have.
 const MAX_ENTRIES: u64 = 4096;
 
@@ -63,7 +62,7 @@ fn absolute_scaled(mem: &str) -> Option<(u32, u64)> {
 /// constant), and has to start at or above zero and not wrap. So `cmp idx, N; ja out`
 /// lets `0..=N` through, and `lea eax, [x + 5]; cmp x, -5; jb out` lets `x` from -5
 /// to -1, which are the entries `0..5`.
-fn bound(window: &[&Insn], next: u64, idx: &str) -> Option<u64> {
+fn bound(window: &[&Insn], next: u64, idx: &str, masked: bool) -> Option<u64> {
     window.iter().enumerate().find_map(|(k, jcc)| {
         // the compare is the nearest instruction before the branch that sets the flags
         let c = k
@@ -115,10 +114,13 @@ fn bound(window: &[&Insn], next: u64, idx: &str) -> Option<u64> {
         }
         // where the index is not seen to come from `x` (spilled to the stack and read
         // back, made in another block), it is taken to be `x` itself; only for a range
-        // from zero, the usual `cmp idx, N; ja out`
+        // from zero, the usual `cmp idx, N; ja out`. A masked index has its bound without
+        // the compare, so the two then have to be the same value.
         let (shift, mask) = match index_of(&window[..c], &window[c + 1..], idx, cmp) {
             Some(made) => made,
-            None if lo == 0 => (0, None),
+            None if lo == 0 && (!masked || origin(&window[c + 1..], x) == origin(window, idx)) => {
+                (0, None)
+            }
             None => return None,
         };
         let (lo, hi) = (lo as i128 + shift, hi as i128 + shift);
@@ -327,90 +329,17 @@ fn family(r: &str) -> String {
     format!("r{core}")
 }
 
-/// The instructions decoded so far, with where each can be reached from.
-struct Back<'a> {
-    before: &'a BTreeMap<u64, Insn>,
-    jumps_to: BTreeMap<u64, Vec<u64>>,
-}
-
-impl<'a> Back<'a> {
-    fn new(before: &'a BTreeMap<u64, Insn>) -> Back<'a> {
-        let mut jumps_to: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
-        for i in before.values() {
-            if matches!(i.flow, Flow::Jump | Flow::CondJump)
-                && let Some(t) = i.target
-            {
-                jumps_to.entry(t).or_default().push(i.addr);
-            }
-            for &t in &i.targets {
-                jumps_to.entry(t).or_default().push(i.addr);
-            }
-        }
-        Back { before, jumps_to }
-    }
-
-    /// The instructions that run right before `a`.
-    fn preds(&self, a: u64) -> Vec<u64> {
-        let fall = self
-            .before
-            .range(..a)
-            .next_back()
-            .filter(|(_, p)| p.end() == a && p.flow.falls_through())
-            .map(|(&p, _)| p);
-        fall.into_iter()
-            .chain(self.jumps_to.get(&a).into_iter().flatten().copied())
-            .collect()
-    }
-
-    /// The path that leads to `a`, nearest first, as far back as it is the only one
-    /// (up to `n` instructions).
-    fn path(&self, a: u64, n: usize) -> Vec<&'a Insn> {
-        let mut out = vec![];
-        let mut seen = BTreeSet::new();
-        let mut cur = a;
-        while out.len() < n {
-            let [p] = self.preds(cur)[..] else { break };
-            if !seen.insert(p) {
-                break;
-            }
-            out.push(&self.before[&p]);
-            cur = p;
-        }
-        out
-    }
-}
-
 /// The address that a `lea base, [rip + table]` before `load` sets `base` to: every path
-/// that leads back from `load`, through the instructions decoded so far, has to meet
-/// the same `lea`, and none may write `base` on the way (a call clobbers the registers
-/// it may use). Paths are followed rather than addresses, so that a write on another
-/// path, such as the `pop` of an epilogue placed between them, does not count.
+/// that leads back from `load` has to meet the same `lea`, and none may write `base` on the
+/// way (a call clobbers the registers it may use).
 fn table_base(back: &Back, load: &Insn, base: &str) -> Option<u64> {
     let base = family(base);
     let saved = matches!(base.as_str(), "rbx" | "rbp" | "r12" | "r13" | "r14" | "r15");
-    let preds = |a: u64| back.preds(a);
-    let mut found = None;
-    let mut seen = BTreeSet::new();
-    let mut work: Vec<u64> = preds(load.addr);
-    if work.is_empty() {
-        return None;
-    }
-    while let Some(a) = work.pop() {
-        if !seen.insert(a) {
-            continue;
-        }
-        if seen.len() > FAR {
-            return None;
-        }
-        let i = &back.before[&a];
+    back.on_every_path(load.addr, |i| {
         let ops = operands(i);
         let first = ops.first().map(|o| family(o));
         if i.mnemonic == "lea" && first.as_deref() == Some(base.as_str()) {
-            if found.is_some_and(|f| Some(f) != i.mem_ref) {
-                return None;
-            }
-            found = Some(i.mem_ref?);
-            continue;
+            return i.mem_ref.map_or(Step::Lost, Step::Found);
         }
         let reads_only = matches!(
             i.mnemonic.as_str(),
@@ -421,16 +350,65 @@ fn table_base(back: &Back, load: &Insn, base: &str) -> Option<u64> {
         let swaps = i.mnemonic == "xchg" && ops.iter().any(|o| family(o) == base);
         let clobbers = i.mnemonic == "call" && !saved;
         if writes || swaps || clobbers {
-            return None;
+            Step::Lost
+        } else {
+            Step::Past
         }
-        let before_this = work.len();
-        work.extend(preds(a));
-        // the entry, or code not decoded yet: what `base` holds there is unknown
-        if work.len() == before_this {
-            return None;
+    })
+}
+
+/// Does the instruction leave its first operand as it is?
+fn reads_only(i: &Insn) -> bool {
+    matches!(i.mnemonic.as_str(), "cmp" | "test" | "push" | "nop") || i.flow != Flow::Seq
+}
+
+/// The register that `reg` was copied from, through extensions and masks, and how many
+/// instructions are left of `window` (nearest first) where that was set.
+fn origin(window: &[&Insn], reg: &str) -> (String, usize) {
+    let mut cur = family(reg);
+    for (k, i) in window.iter().enumerate() {
+        let ops = operands(i);
+        if reads_only(i) || ops.first().is_none_or(|o| family(o) != cur) {
+            continue;
+        }
+        match (i.mnemonic.as_str(), ops.as_slice()) {
+            ("mov" | "movzx" | "movsxd", [_, s]) if is_register(s) => cur = family(s),
+            ("and", [_, m]) if signed(m).is_some() => {}
+            _ => return (cur, window.len() - k),
         }
     }
-    found
+    (cur, 0)
+}
+
+/// How many values `and idx, 7` before the read of the table leaves the index: no compare is
+/// needed then. `window` is the path that leads to the read, nearest first.
+fn masked(window: &[&Insn], idx: &str) -> Option<u64> {
+    let mut cur = family(idx);
+    for i in window {
+        let ops = operands(i);
+        if reads_only(i) || ops.first().is_none_or(|o| family(o) != cur) {
+            continue;
+        }
+        match (i.mnemonic.as_str(), ops.as_slice()) {
+            ("mov" | "movzx" | "movsxd", [_, s]) if is_register(s) => cur = family(s),
+            // a narrower `and` leaves the upper bits
+            ("and", [d, m]) if width(d)? >= 32 => {
+                let m = u64::try_from(signed(m)?).ok()?;
+                return (m & (m + 1) == 0 && m < MAX_ENTRIES).then_some(m + 1);
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// The number of entries of the table that `idx` reads at the end of `window`.
+fn count(window: &[&Insn], next: u64, idx: &str) -> Option<u64> {
+    match masked(window, idx) {
+        // a compare of the same value may leave less than the mask does
+        Some(n) => Some(bound(window, next, idx, true).map_or(n, |b| b.min(n))),
+        None => bound(window, next, idx, false),
+    }
 }
 
 fn is_exec_all(bin: &Binary, targets: &[u64]) -> bool {
@@ -457,7 +435,8 @@ pub fn jump_table(
         if scale != size {
             return None;
         }
-        let n = bound(&window, jump.addr, index_reg(target)?)?;
+        let idx = index_reg(target)?;
+        let n = count(&window, jump.addr, idx)?;
         let entries = (0..n)
             .map(|k| {
                 let bytes = bin.read(table + k * size as u64, size as usize)?;
@@ -504,7 +483,7 @@ fn relative_table(
         })?;
     let table = table_base(back, window[load], &base)?;
     let idx = index_reg(operands(window[load]).get(1)?)?;
-    let n = bound(&window[load + 1..], window[load].addr, idx)?;
+    let n = count(&window[load + 1..], window[load].addr, idx)?;
     let entries = (0..n)
         .map(|k| {
             let b = bin.read(table + k * 4, 4)?;
