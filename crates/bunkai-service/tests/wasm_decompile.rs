@@ -57,8 +57,10 @@ fn carries_multiple_results_to_a_nonlocal_label() {
         "test",
     );
     assert!(result.text.contains("if ("), "{}", result.text);
-    assert!(result.text.contains("s0_i32 = s1_i32"), "{}", result.text);
-    assert!(result.text.contains("s1_i64 = s2_i64"), "{}", result.text);
+    // the results go where the label takes them, without the operand that was below them
+    assert!(result.text.contains("s0_i32 = 7;"), "{}", result.text);
+    assert!(result.text.contains("s1_i64 = 8;"), "{}", result.text);
+    assert!(!result.text.contains("0x2c"), "{}", result.text);
     assert!(result.text.contains("__wasm_tuple"), "{}", result.text);
 }
 
@@ -77,8 +79,9 @@ fn structures_loops_switch_and_if_else() {
                 br $again))
             local.get 0
             (if (result i32)
-              (then i32.const 11)
-              (else i32.const 22))))
+              (then i32.const 11 call $f)
+              (else i32.const 22 call $f)))
+          (func $f (param i32) (result i32) local.get 0))
     "#,
         "test",
     );
@@ -198,12 +201,14 @@ fn writes_conversions_and_comparisons_as_c() {
     let result = decompile(
         r#"
         (module
+          (func $i (param i32))
+          (func $f (param f64))
           (func $test (param i32 i64 f64) (result i64)
-            local.get 0 local.get 0 i32.lt_s drop
-            local.get 0 i32.eqz drop
-            local.get 2 f64.neg drop
-            local.get 1 i32.wrap_i64 drop
-            local.get 0 local.get 0 i32.shr_s drop
+            local.get 0 local.get 0 i32.lt_s call $i
+            local.get 0 i32.eqz call $i
+            local.get 2 f64.neg call $f
+            local.get 1 i32.wrap_i64 call $i
+            local.get 0 local.get 0 i32.shr_s call $i
             local.get 0 i64.extend_i32_s))
     "#,
         "test",
@@ -567,4 +572,200 @@ fn keeps_try_apart_from_the_control_flow_around_it() {
         text.contains("throw empty(); } catch (empty) { done(local_0); return; }"),
         "{text}"
     );
+}
+
+const ACROSS_BLOCKS: &str = r#"
+    (module
+      (memory 1)
+      (tag $error)
+      (func $get (result i32) i32.const 1)
+      (func $work)
+      (func $use (param i32))
+      (func $use2 (param i32 i32))
+      (func $drops (param i32)
+        call $get
+        drop
+        local.get 0
+        i32.const 1
+        i32.add
+        drop
+        (if (local.get 0) (then call $work))
+        local.get 0
+        call $use)
+      (func $flag (param i32)
+        local.get 0
+        i32.load
+        local.tee 0
+        i32.const 7
+        i32.const 8
+        local.get 0
+        select
+        call $use2)
+      (func $assigns (param i32) (result i32) (local i32)
+        (if (result i32) (local.get 0) (then call $get) (else call $work i32.const 5))
+        local.set 1
+        (loop $again
+          local.get 1
+          call $use
+          local.get 1
+          br_if $again)
+        local.get 1)
+      (func $selects (param i32)
+        local.get 0
+        i32.load offset=4
+        (if (result i32) (local.get 0)
+          (then local.get 0 i32.load offset=8)
+          (else i32.const 5))
+        call $use2)
+      (func $effects (param i32)
+        (if (result i32) (local.get 0) (then call $get) (else i32.const 5))
+        call $use)
+      (func $forward (param i32 i32)
+        local.get 0
+        i32.const 12
+        i32.add
+        (if (local.get 1) (then call $work))
+        call $use)
+      (func $changed (param i32 i32)
+        local.get 0
+        i32.const 12
+        i32.add
+        (if (local.get 1) (then call $get local.set 0))
+        local.get 0
+        call $use2)
+      (func $order (param i32 i32)
+        local.get 0
+        i32.load
+        (if (local.get 1) (then call $work))
+        call $use)
+      (func $copy (param i32) (result i32)
+        call $get
+        local.tee 0
+        local.get 0
+        i32.load
+        local.tee 0
+        call $use2
+        local.get 0)
+      (func $memory (param i32)
+        local.get 0 i32.const 1 i32.const 2 memory.copy
+        local.get 0 i32.const 3 i32.const 4 memory.fill
+        memory.size
+        call $use)
+      ;; the clause can run after the body changed the local
+      (func $clause (param i32) (result i32)
+        local.get 0
+        try
+          call $get
+          local.set 0
+          call $work
+          i32.const 0
+          return
+        catch_all
+        end)
+      ;; the clause must see the parameter if `$work` throws
+      (func $late (param i32) (result i32)
+        try
+          (if (result i32) (call $get) (then call $get) (else call $work i32.const 5))
+          call $work
+          local.set 0
+          local.get 0
+          call $use
+        catch_all
+        end
+        local.get 0)
+      ;; the clause must see the first value if `$work` throws
+      (func $repeats (param i32) (result i32)
+        try
+          call $get
+          local.tee 0
+          call $work
+          local.get 0
+          i32.load
+          local.tee 0
+          call $use2
+        catch_all
+        end
+        local.get 0))
+"#;
+
+fn across(name: &str) -> String {
+    let text = decompile(ACROSS_BLOCKS, name).text;
+    let lines: Vec<_> = text.lines().map(str::trim).collect();
+    lines.join(" ")
+}
+
+#[track_caller]
+fn has(text: &str, part: &str) {
+    assert!(text.contains(part), "missing {part}\n{text}");
+}
+
+#[test]
+fn drops_values_that_nothing_uses() {
+    let text = across("drops");
+    has(&text, "{ get(); if (local_0) { work(); } use(local_0);");
+}
+
+#[test]
+fn folds_values_into_the_condition_of_a_select() {
+    let text = across("flag");
+    has(&text, "local_0 = __wasm_i32_load(local_0, 0);");
+    has(&text, "use2(local_0, (local_0 ? 7 : 8));");
+}
+
+#[test]
+fn sets_the_local_where_the_value_comes_from() {
+    let text = across("assigns");
+    has(&text, "local_1 = get(); } else { work(); local_1 = 5; }");
+    assert!(!text.contains("s0_i32"), "{text}");
+}
+
+#[test]
+fn writes_a_branch_between_two_values_as_a_conditional_expression() {
+    let text = across("selects");
+    has(
+        &text,
+        "use2(__wasm_i32_load(local_0, 4), (local_0 ? __wasm_i32_load(local_0, 8) : 5));",
+    );
+    // a call is easier to see in a branch
+    let text = across("effects");
+    has(&text, "s0_i32 = get(); } else { s0_i32 = 5; } use(s0_i32);");
+}
+
+#[test]
+fn folds_values_into_later_blocks_only_if_they_stay_the_same() {
+    has(&across("forward"), "work(); } use(local_0 + 0xc);");
+    let text = across("changed");
+    has(&text, "s0_i32 = local_0 + 0xc;");
+    has(&text, "use2(s0_i32, local_0);");
+    // the call can write to the memory
+    let text = across("order");
+    has(&text, "s0_i32 = __wasm_i32_load(local_0, 0); if (local_1)");
+}
+
+#[test]
+fn does_not_copy_a_temporary_to_a_local_that_is_overwritten() {
+    let text = across("copy");
+    has(
+        &text,
+        "s0_i32 = get(); local_0 = __wasm_i32_load(s0_i32, 0); use2(s0_i32, local_0);",
+    );
+}
+
+#[test]
+fn leaves_out_the_index_of_the_first_memory() {
+    let text = across("memory");
+    has(&text, "__wasm_memory_copy(local_0, 1, 2);");
+    has(&text, "__wasm_memory_fill(local_0, 3, 4);");
+    has(&text, "use(__wasm_memory_size());");
+}
+
+#[test]
+fn keeps_what_the_clause_of_a_try_can_see() {
+    let text = across("clause");
+    has(&text, "s0_i32 = local_0;");
+    has(&text, "return s0_i32;");
+    let text = across("late");
+    has(&text, "work(); local_0 = s0_i32; use(local_0);");
+    let text = across("repeats");
+    has(&text, "local_0 = s0_i32; work();");
 }
