@@ -252,6 +252,58 @@ const REQUIRED_CASES: &[(&str, &str)] = &[
         r#"long v[8], w[8]; for (int k = 0; k < 8; k++) v[k] = w[k] = rnd() & 0xffffffffff; long n = it % 7; CHECK(name, ring_scan((void *)v, n), D(ring_scan)(w, n)); CHECK(name, memcmp(v, w, sizeof v), 0);"#,
     ),
     (
+        "udiv_long",
+        r#"long a = rnd(); CHECK(name, udiv_long(a), D(udiv_long)(a));"#,
+    ),
+    (
+        "sdiv_long",
+        r#"long a = rnd(); CHECK(name, sdiv_long(a), D(sdiv_long)(a));"#,
+    ),
+    (
+        "umod_long",
+        r#"long a = rnd(); CHECK(name, umod_long(a), D(umod_long)(a));"#,
+    ),
+    (
+        "smod_long",
+        r#"long a = rnd(); CHECK(name, smod_long(a), D(smod_long)(a));"#,
+    ),
+    (
+        "small_divs",
+        r#"long a = rnd(); CHECK(name, small_divs(a), D(small_divs)(a));"#,
+    ),
+    (
+        "small_signs",
+        r#"long a = rnd(), b = rnd(); CHECK(name, small_signs(a, b), D(small_signs)(a, b));"#,
+    ),
+    (
+        "hashes",
+        r#"long a = (int)rnd(), b = rnd(); CHECK(name, hashes(a, b), (unsigned)D(hashes)(a, b));"#,
+    ),
+    (
+        "udiv_int",
+        r#"long a = (int)rnd(); CHECK(name, udiv_int(a), D(udiv_int)(a));"#,
+    ),
+    (
+        "sdiv_int",
+        r#"long a = (int)rnd(); CHECK(name, sdiv_int(a), D(sdiv_int)(a));"#,
+    ),
+    (
+        "umod_int",
+        r#"long a = (int)rnd(); CHECK(name, umod_int(a), D(umod_int)(a));"#,
+    ),
+    (
+        "smod_int",
+        r#"long a = (int)rnd(); CHECK(name, smod_int(a), D(smod_int)(a));"#,
+    ),
+    (
+        "by_powers",
+        r#"long a = rnd(), b = (int)rnd(); CHECK(name, by_powers(a, b), D(by_powers)(a, b));"#,
+    ),
+    (
+        "digits",
+        r#"unsigned char p[32] = {0}, q[32] = {0}; long a = rnd(), b = (int)rnd(); CHECK(name, digits(p, a, b), D(digits)(q, a, b)); CHECK(name, memcmp(p, q, 32), 0);"#,
+    ),
+    (
         "count_up",
         r#"int v[8], w[8]; for (int k = 0; k < 8; k++) v[k] = w[k] = (short)rnd(); int n = rnd() & 7; count_up(v, n); D(count_up)(w, n); CHECK(name, memcmp(v, w, sizeof v), 0);"#,
     ),

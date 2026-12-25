@@ -527,6 +527,22 @@ struct tally { long sum; int count, last; short low, high; long seen[2]; };
 F void tally_init(struct tally *t, int last) { t->sum = 0; t->count = 0; t->last = last; t->low = t->high = 0; t->seen[0] = last; }
 F int tally_add(struct tally *t, int v) { t->sum += v; t->count++; t->last ^= v; if ((short)v > t->high) t->high = v; else t->low = v; t->seen[1] = v; return t->count; }
 F long tally_up(long a, int n) { long before = (a ^ n) & 0xffffff; struct tally t, u; tally_init(&t, n); tally_init(&u, 5); for (int i = 0; i < (n & 7); i++) if (tally_add(&t, (short)a + i) & 1) tally_add(&u, t.last & 0xff); t.sum -= u.sum; tally_add(&t, u.high); return t.sum * 3 + t.count + t.low + u.last + before; }
+// divisions by constants, which are multiplications to a compiler
+#define DIVS(T, x) ((x) / 3 ^ (T)((x) / 5) << 1 ^ (T)((x) / 6) << 2 ^ (T)((x) / 7) << 3 ^ (T)((x) / 10) << 4 ^ (T)((x) / 14) << 5 ^ (T)((x) / 25) << 6 ^ (T)((x) / 641) << 7 ^ (T)((x) / 1000) << 8 ^ (T)((x) / 1000000007) << 9)
+#define MODS(T, x) ((x) % 3 + (T)((x) % 7) * 5 + (T)((x) % 10) * 11 + (T)((x) % 100) * 13 + (T)((x) % 86400) * 17 + (T)((x) % 1000003) * 19)
+F unsigned long udiv_long(unsigned long x) { return DIVS(unsigned long, x); }
+F unsigned long udiv_int(unsigned x) { return DIVS(unsigned long, x); }
+F unsigned long sdiv_long(long x) { return DIVS(unsigned long, x); }
+F unsigned long sdiv_int(int x) { return DIVS(unsigned long, x); }
+F unsigned long umod_long(unsigned long x) { return MODS(unsigned long, x); }
+F unsigned long umod_int(unsigned x) { return MODS(unsigned long, x); }
+F unsigned long smod_long(long x) { return MODS(unsigned long, x); }
+F unsigned long smod_int(int x) { return MODS(unsigned long, x); }
+F long by_powers(long x, int y) { return (x / 2 ^ x / 8 * 3 ^ x / 4096 * 5) + (y / 2 ^ y / 16 * 3L) + x % 2 * 7 + x % 64 * 11 + y % 4 * 13L + y % 1024; }
+F long digits(unsigned char *p, unsigned long x, int y) { int n = 0; do p[n++] = '0' + x % 10; while ((x /= 10) != 0); p[n++] = y / 100 % 10 + '0'; p[n++] = y % 10 + '0'; return n; }
+F long small_divs(long x) { unsigned char a = x; short b = x >> 8; unsigned short c = x >> 24; signed char d = x >> 40; return a / 10 + a % 10 * 3L + b / 7 * 5L + b % 100 * 7L + c / 1000 * 11L + c % 60 * 13L + d / 3 * 17L + d % 5 * 19L + b % 16 * 23L + d / 4 * 29L; }
+F long small_signs(long x, long y) { signed char a = x, b = y; short c = x >> 8, d = y >> 8; signed char s = a + b, t = a - b * 3; short u = c - d; return (s < 0) + (t > 5) * 2 + (u >= -7) * 4 + (s >> 2) * 5 + (t >> 3) * 7L + (u >> 4) * 11L + ((signed char)(x >> 32) < b) * 13 + ((unsigned char)s == (unsigned char)(x >> 24)) * 17 + ((short)(y >> 32) >> 5) * 19L + ((signed char)(y >> 40) <= -3) * 23 + s % 7 * 29; }
+F unsigned hashes(unsigned x, long n) { unsigned h = 0x811c9dc5u; unsigned long g = 0xcbf29ce484222325ul; for (int i = 0; i < 4; i++) { h = (h ^ (x >> i * 8 & 0xff)) * 0x01000193u; g = (g ^ (n >> i * 8 & 0xff)) * 0x100000001b3ul; } return h ^ g ^ g >> 32 ^ x * 0x9e3779b1u; }
 // arrays inside a structure
 struct ring { long total; int slot[6]; short mark; unsigned char name[10]; long seen[3]; };
 F void ring_put(struct ring *r, long i, int v) { r->total += v; r->slot[i % 6] = v; r->mark ^= v; r->name[i % 10] = v; r->seen[i % 3] = i; }
