@@ -18,15 +18,27 @@
 //! A piece whose address is used as that of a structure is one: `((struct s1 *)(frame + 0x30))->x`
 //! is `frame.field_30.x`.
 //!
+//! A place that holds variables of different widths at different times is a union:
+//!
+//! ```text
+//! *(int *)&frame.field_38 = 1;            union {
+//!                                             long field_38;
+//!                                             int field_38_int;
+//!                                         };
+//!                                         frame.field_38_int = 1;
+//! ```
+//!
 //! The layout is that of the array, so nothing changes for a callee that goes past a field. What
-//! does not fit a field (another width, a place in the middle) is still read through a cast.
+//! does not fit a field (more than there is up to the next, a place in the middle) is still read
+//! through a cast.
 //!
 //! Like the pieces, this is made on a copy when the C text is printed.
 
 use crate::ast::{BinOp, Expr, Function, Stmt, Struct, Ty};
 use crate::pointers::elements;
 use crate::stack::{byte_array, fixed_addresses, read_ty};
-use std::collections::{BTreeMap, HashMap};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Write each byte array of `f` that is still there as a structure.
 pub fn fields(f: &mut Function) {
@@ -595,6 +607,16 @@ fn structure(f: &mut Function, array: &str, size: i128) {
     }
     .stmts(&mut body);
     let pieces = pieces(&f.structs, &asked, &at, size);
+    let written: HashSet<(i128, u32)> = (at.iter())
+        .flat_map(|(k, a)| a.types.iter().map(move |t| (*k, t)))
+        .filter(|(_, t)| !t.1)
+        .map(|(k, t)| (k, t.0.bits()))
+        .collect();
+    // the low part of a number, where nothing else is kept in it
+    let is_part = |k: i128, of: &Ty, ty: &Ty| {
+        let number = |t: &Ty| matches!(t, Ty::Int(_) | Ty::UInt(_));
+        number(of) && number(ty) && ty.bits() < of.bits() && !written.contains(&(k, ty.bits()))
+    };
     // the fields between them
     let mut fields = BTreeMap::new();
     let mut from = 0;
@@ -665,6 +687,25 @@ fn structure(f: &mut Function, array: &str, size: i128) {
         let e = Expr::Index(Box::new(member(start)), Box::new(index));
         Some((e, f.clone()))
     };
+    // the same place as something of another width, where that is free
+    let views: RefCell<BTreeMap<(i128, &str), Ty>> = RefCell::default();
+    let other = |k: i128, ty: &Ty| -> Option<(Expr, Ty)> {
+        fields.get(&k).filter(|f| f.len.is_none())?;
+        let (ty, name) = view(ty)?;
+        let n = scalar(&ty)?;
+        let next = |k: i128| {
+            let field = fields.range(k + 1..).next().map(|f| *f.0);
+            field
+                .into_iter()
+                .chain(pieces.range(k + 1..).next().map(|p| *p.0))
+        };
+        if k % n != 0 || k + n > next(k).min().unwrap_or(size) {
+            return None;
+        }
+        views.borrow_mut().insert((k, name), ty.clone());
+        let whole = Box::new(Expr::Var(array.to_string()));
+        Some((Expr::Member(whole, format!("field_{k:x}_{name}")), ty))
+    };
     let cast = |ty: Ty, e: Expr| Expr::Cast {
         ty,
         signed: true,
@@ -701,6 +742,28 @@ fn structure(f: &mut Function, array: &str, size: i128) {
                             e: Box::new(e),
                         }
                     }
+                    Some((e, f))
+                        if s.rest.is_none() && f.len.is_none() && is_part(s.offset, &f.ty, &ty) =>
+                    {
+                        Expr::Cast {
+                            ty,
+                            signed,
+                            e: Box::new(e),
+                        }
+                    }
+                    Some(_)
+                        if s.rest.is_none()
+                            && let Some((e, own)) = other(s.offset, &ty) =>
+                    {
+                        match own == read_ty(&ty, signed) {
+                            true => e,
+                            false => Expr::Cast {
+                                ty,
+                                signed,
+                                e: Box::new(e),
+                            },
+                        }
+                    }
                     Some((e, _)) if s.rest.is_none() => Expr::Deref {
                         ptr: Box::new(cast(
                             Ty::Other(format!("{} *", ty.c(signed))),
@@ -720,6 +783,12 @@ fn structure(f: &mut Function, array: &str, size: i128) {
                         if f.ty.bits() == ty.bits()
                             && ty != Ty::Ptr
                             && matches!(ty, Ty::Other(_)) == matches!(f.ty, Ty::Other(_)) =>
+                    {
+                        Expr::AddrOf(Box::new(e))
+                    }
+                    Some(_)
+                        if s.rest.is_none()
+                            && let Some((e, _)) = other(s.offset, &ty) =>
                     {
                         Expr::AddrOf(Box::new(e))
                     }
@@ -784,15 +853,17 @@ fn structure(f: &mut Function, array: &str, size: i128) {
         };
         convert(&mut body, &pointer_at, &vars);
     }
-    let mut held: HashMap<i128, Ty> = HashMap::new();
-    let names: HashMap<String, i128> = fields
-        .iter()
-        .filter(|(_, f)| f.len.is_none() && matches!(f.ty, Ty::Int(64) | Ty::UInt(64)))
-        .map(|(k, _)| (format!("{array}.field_{k:x}"), *k))
+    let views = views.into_inner();
+    let single = fields.iter().filter(|(_, f)| f.len.is_none());
+    let names = single
+        .map(|(k, f)| (format!("{array}.field_{k:x}"), &f.ty))
+        .chain((views.iter()).map(|((k, name), ty)| (format!("{array}.field_{k:x}_{name}"), ty)))
+        .filter(|(_, ty)| matches!(ty, Ty::Int(64) | Ty::UInt(64)))
+        .map(|(name, _)| name)
         .collect();
-    for (n, t) in crate::held::choose(&mut body, names.keys().cloned().collect(), &vars) {
-        held.insert(names[&n], t);
-    }
+    let held: HashMap<String, Ty> = crate::held::choose(&mut body, names, &vars)
+        .into_iter()
+        .collect();
     f.body = body;
 
     let mut text = String::from(if wide {
@@ -814,13 +885,30 @@ fn structure(f: &mut Function, array: &str, size: i128) {
             continue;
         }
         let f = &fields[k];
-        let ty = held.get(k).unwrap_or(&f.ty).c(true);
-        text += &match f.len {
-            Some(n) => format!("        {ty} field_{k:x}[{n:#x}];\n"),
-            None if ty.ends_with('*') => format!("        {ty}field_{k:x};\n"),
-            None => format!("        {ty} field_{k:x};\n"),
+        let declared = |name: &str, ty: &Ty| {
+            let ty = held.get(&format!("{array}.{name}")).unwrap_or(ty).c(true);
+            match ty.ends_with('*') {
+                true => format!("{ty}{name};\n"),
+                false => format!("{ty} {name};\n"),
+            }
         };
         end = f.end(*k);
+        if let Some(n) = f.len {
+            text += &format!("        {} field_{k:x}[{n:#x}];\n", f.ty.c(true));
+            continue;
+        }
+        let mut all = declared(&format!("field_{k:x}"), &f.ty);
+        for ((_, name), ty) in views.range((*k, "")..(k + 1, "")) {
+            all += &format!(
+                "            {}",
+                declared(&format!("field_{k:x}_{name}"), ty)
+            );
+            end = end.max(k + scalar(ty).unwrap_or(1));
+        }
+        text += &match all.lines().count() {
+            1 => format!("        {all}"),
+            _ => format!("        union {{\n            {all}        }};\n"),
+        };
     }
     if size > end {
         text += &format!("        uint8_t gap_{end:x}[{:#x}];\n", size - end);
@@ -875,6 +963,19 @@ fn through(e: &mut Expr) {
         let member = Expr::Member(Box::new(of), std::mem::take(name));
         *e = Expr::AddrOf(Box::new(member));
     }
+}
+
+/// What `ty` is as another member of a union: its type, and how the name ends.
+fn view(ty: &Ty) -> Option<(Ty, &'static str)> {
+    Some(match ty {
+        Ty::Int(8) | Ty::UInt(8) => (Ty::UInt(8), "char"),
+        Ty::Int(16) | Ty::UInt(16) => (Ty::Int(16), "short"),
+        Ty::Int(32) | Ty::UInt(32) => (Ty::Int(32), "int"),
+        Ty::Int(64) | Ty::UInt(64) => (Ty::Int(64), "long"),
+        Ty::Other(t) if t == "float" => (ty.clone(), "float"),
+        Ty::Other(t) if t == "double" => (ty.clone(), "double"),
+        _ => return None,
+    })
 }
 
 /// The type of the pointer variable that the sum `e` starts from.
