@@ -618,6 +618,16 @@ fn structure(f: &mut Function, array: &str, size: i128) {
         },
     }
     .stmts(&mut body);
+    let mut held: HashMap<i128, Ty> = HashMap::new();
+    let names: HashMap<String, i128> = fields
+        .iter()
+        .filter(|(_, f)| f.len.is_none() && matches!(f.ty, Ty::Int(64) | Ty::UInt(64)))
+        .map(|(k, _)| (format!("{array}.field_{k:x}"), *k))
+        .collect();
+    let vars = crate::held::variables(f);
+    for (n, t) in crate::held::choose(&mut body, names.keys().cloned().collect(), &vars) {
+        held.insert(names[&n], t);
+    }
     f.body = body;
 
     let mut text = String::from(if wide {
@@ -631,9 +641,10 @@ fn structure(f: &mut Function, array: &str, size: i128) {
         if *k > end {
             text += &format!("        uint8_t gap_{end:x}[{:#x}];\n", k - end);
         }
-        let ty = f.ty.c(true);
+        let ty = held.get(k).unwrap_or(&f.ty).c(true);
         text += &match f.len {
             Some(n) => format!("        {ty} field_{k:x}[{n:#x}];\n"),
+            None if ty.ends_with('*') => format!("        {ty}field_{k:x};\n"),
             None => format!("        {ty} field_{k:x};\n"),
         };
         end = f.end(*k);

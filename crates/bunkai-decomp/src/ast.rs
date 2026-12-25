@@ -1131,6 +1131,7 @@ impl Function {
         crate::stack::split(&mut f);
         crate::frame::fields(&mut f);
         crate::tidy::drop_undefined(&mut f.body);
+        crate::held::declare(&mut f);
         crate::pointee::declare(&mut f);
         crate::chars::name(&mut f);
         f.print_as_is()

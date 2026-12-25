@@ -111,3 +111,73 @@ fn an_argument_converts_only_where_the_type_is_known() {
     let unknown = call("sub_10", vec![long()]);
     assert_eq!(assigned(Ty::Int(64), unknown), "sub_10((int64_t)i);");
 }
+
+#[test]
+fn the_operands_of_a_sum_keep_it_unsigned() {
+    let sum = |a, b| assigned(Ty::Int(32), Expr::bin(BinOp::Add, a, b));
+    let signed = |v| cast(Ty::Int(32), var(v));
+    let unsigned = |v| cast(Ty::UInt(32), var(v));
+    // the low bits are the same, and an unsigned sum may wrap
+    assert_eq!(sum(signed("u"), var("i")), "u + i;");
+    // one cast has to stay: a signed sum may not
+    assert_eq!(sum(unsigned("i"), unsigned("i")), "i + (uint32_t)i;");
+}
+
+/// The declaration and the uses of a variable `v` set to `g()` and used by `body`.
+fn chosen(ty: Ty, body: Vec<Stmt>) -> String {
+    let model = DataModel::LP64;
+    let g = Expr::Call {
+        callee: Box::new(Expr::Global("g".into())),
+        args: vec![],
+    };
+    let mut f = Function {
+        name: "f".into(),
+        ret: Ty::Int(32),
+        params: vec![("u".into(), Ty::UInt(32))],
+        variadic: false,
+        locals: vec![("v".into(), ty)],
+        slots: vec![],
+        body: [vec![Stmt::Assign("v".into(), g)], body].concat(),
+        structs: vec![],
+    };
+    let env = Env {
+        signature: &|name| proto::lookup(name, &model),
+        is_function: &|_| true,
+        global: &|_| None,
+        model,
+    };
+    implicit::leave_out(&mut f, &env);
+    f.to_c()
+}
+
+fn less(a: Expr, b: Expr) -> Stmt {
+    Stmt::If {
+        cond: Expr::bin(BinOp::SLt, a, b),
+        then: vec![Stmt::Return(Some(Expr::Int(1)))],
+        els: vec![],
+    }
+}
+
+#[test]
+fn a_variable_has_the_sign_most_uses_read_it_with() {
+    let unsigned = || cast(Ty::UInt(32), var("v"));
+    let below = || Stmt::If {
+        cond: Expr::bin(BinOp::ULt, unsigned(), Expr::Int(10)),
+        then: vec![Stmt::Return(Some(Expr::Int(1)))],
+        els: vec![],
+    };
+    let c = chosen(
+        Ty::Int(32),
+        vec![below(), below(), less(var("v"), Expr::Int(0))],
+    );
+    assert!(c.contains("uint32_t v;"), "{c}");
+    assert_eq!(c.matches("if (v < 0xa)").count(), 2, "{c}");
+    // the one that is signed says so
+    assert!(c.contains("(int32_t)v < 0"), "{c}");
+    // as many casts either way: it stays what it was
+    let c = chosen(Ty::Int(32), vec![below(), less(var("v"), Expr::Int(0))]);
+    assert!(
+        c.contains("int32_t v;") && !c.contains("uint32_t v;"),
+        "{c}"
+    );
+}
