@@ -728,3 +728,43 @@ fn a_stat_buffer_in_the_frame_has_the_whole_structure() {
     assert!(out.contains("uint8_t st_atim[16];"), "{out}");
     assert!(out.contains("int64_t __glibc_reserved2;"), "{out}");
 }
+
+#[test]
+fn an_index_over_more_than_is_read_goes_over_structures() {
+    let out = c(r#"
+define i64 @get(i64 %rdi, i64 %rsi) {
+  %o = mul i64 %rsi, 24
+  %e = add i64 %rdi, %o
+  %a = add i64 %e, 8
+  %p = inttoptr i64 %a to ptr
+  %x = load i32, ptr %p
+  %b = add i64 %e, 16
+  %q = inttoptr i64 %b to ptr
+  %y = load i64, ptr %q
+  %w = sext i32 %x to i64
+  %t = add i64 %w, %y
+  ret i64 %t
+}
+"#);
+    assert!(out.contains("= &rdi[rsi];"), "{out}");
+    assert!(out.contains("->field_10"), "{out}");
+    assert!(out.contains("get(struct s1 *rdi"), "{out}");
+}
+
+#[test]
+fn an_array_of_numbers_is_not_one_of_structures() {
+    let out = c(r#"
+define i64 @get(i64 %rdi, i64 %rsi) {
+  %o = shl i64 %rsi, 3
+  %a = add i64 %rdi, %o
+  %p = inttoptr i64 %a to ptr
+  %x = load i64, ptr %p
+  %b = add i64 %a, 8
+  %q = inttoptr i64 %b to ptr
+  %y = load i64, ptr %q
+  %t = add i64 %x, %y
+  ret i64 %t
+}
+"#);
+    assert!(!out.contains("struct"), "{out}");
+}

@@ -220,6 +220,21 @@ const REQUIRED_CASES: &[(&str, &str)] = &[
            CHECK(name, x, D(tl_step)(a, n)); CHECK(name, tl_count, c + (short)a);"#,
     ),
     (
+        "row_sum",
+        r#"struct row r[9]; for (int k = 0; k < 9; k++) { r[k].a = (int)rnd() >> 8; r[k].b = (int)rnd(); r[k].d = (short)rnd(); r[k].f = (int)rnd(); }
+           int n = rnd() & 7; CHECK(name, row_sum(r, n), D(row_sum)(r, n));"#,
+    ),
+    (
+        "row_swap",
+        r#"static struct row r[8], q[8]; for (unsigned k = 0; k < sizeof r; k++) ((char *)r)[k] = ((char *)q)[k] = (char)rnd();
+           long i = rnd() & 7, j = rnd() & 7; row_swap(r, i, j); D(row_swap)(q, i, j); CHECK(name, memcmp(r, q, sizeof r), 0);"#,
+    ),
+    (
+        "row_find",
+        r#"struct row r[8]; for (int k = 0; k < 8; k++) r[k].b = (int)(rnd() & 7);
+           int n = rnd() & 7, b = rnd() & 7; CHECK(name, (long)row_find(r, n, b), (long)D(row_find)(r, n, b));"#,
+    ),
+    (
         "table_sum",
         r#"long a = rnd(), b = rnd(); int n = (int)rnd(); fill_tables(b); long x = table_sum(a, n);
            fill_tables(b); CHECK(name, x, D(table_sum)(a, n));"#,

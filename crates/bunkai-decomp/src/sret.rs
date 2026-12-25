@@ -611,6 +611,7 @@ pub fn restore(f: &mut Function, own: Option<&Aggregate>, callee: Callee) {
                     .iter()
                     .any(|m| m.offset % u64::from(m.bits / 8).max(1) != 0),
                 name: agg.name,
+                size: None,
                 fields: agg.fields,
             });
         }

@@ -138,7 +138,7 @@ impl Element {
 type Typed = HashMap<String, Option<Element>>;
 
 /// The terms of a sum.
-fn terms<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
+pub(crate) fn terms<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
     match e {
         Expr::Bin(BinOp::Add, a, b) | Expr::PtrAdd(a, b) => {
             terms(a, out);

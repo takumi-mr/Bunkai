@@ -511,6 +511,11 @@ F void crc_steps(uint8_t *r, const uint8_t *a) {
 // variables of each thread
 __thread int tl_count = 3; __thread signed char tl_text[16]; __thread long tl_pair[2] = { 5, 7 };
 F long tl_step(long a, int i) { tl_count += (short)a; tl_text[i & 15] = (signed char)a; tl_pair[1] ^= a; return tl_pair[1] * 31 + tl_count + tl_text[(i + 1) & 15]; }
+// structures in an array, through a pointer
+struct row { long a; int b; short c, d; int e, f; };
+F long row_sum(struct row *p, int n) { long t = 0; for (int i = 0; i < n; i++) t = t * 3 + (p[i].a ^ p[i].b) - p[i].d; return (long)((unsigned long)t ^ p[n].f); }
+F void row_swap(struct row *p, long i, long j) { struct row t = p[i]; p[i] = p[j]; p[j] = t; p[i].b ^= 5; p[j].c = p[i].d; }
+F struct row *row_find(struct row *p, int n, int b) { for (struct row *q = p + n; q-- > p;) if (q->b == b) return q; return 0; }
 // products without carries
 F void clmul_steps(uint8_t *r, const uint8_t *a) {
     uint64_t x, y, l, h, m; __builtin_memcpy(&x, a, 8); __builtin_memcpy(&y, a + 16, 8);
