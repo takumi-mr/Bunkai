@@ -250,18 +250,65 @@ impl Chars {
 
     /// The byte at `ptr` as an element of the variable that points to bytes.
     fn place(&self, ptr: &Expr) -> Option<Expr> {
-        let element = |v: &Expr, i: Expr| {
-            let known = self.points_to_bytes(v);
-            known.then(|| Expr::Index(Box::new(v.clone()), Box::new(i)))
-        };
-        match ptr {
-            Expr::Var(_) if self.points_to_bytes(ptr) => Some(Expr::Pointee(Box::new(ptr.clone()))),
-            Expr::PtrAdd(v, i) => element(v, (**i).clone()),
-            Expr::Bin(BinOp::Add, v, i) if matches!(**i, Expr::Int(_)) => element(v, (**i).clone()),
-            Expr::Bin(BinOp::Sub, v, i) => match **i {
-                Expr::Int(k) => element(v, Expr::Int(-k)),
-                _ => None,
-            },
+        let (v, i) = self.element(ptr)?;
+        let v = Box::new(v.clone());
+        Some(match i {
+            Some(i) => Expr::Index(v, Box::new(i)),
+            None => Expr::Pointee(v),
+        })
+    }
+
+    /// Is `e` a number for C too, and no pointer?
+    fn number(&self, e: &Expr) -> bool {
+        let int = |t: &Ty| matches!(t, Ty::Int(_) | Ty::UInt(_));
+        match e {
+            Expr::Int(_) => true,
+            Expr::Var(v) => self.types.get(v).is_some_and(int),
+            Expr::Cast { ty, .. } | Expr::Deref { ty, .. } => int(ty),
+            Expr::Bin(BinOp::Add | BinOp::Sub, a, b) => self.number(a) && self.number(b),
+            Expr::Bin(..) => true,
+            _ => false,
+        }
+    }
+
+    /// Is `e` a number of 64 bits, so that a sum with it is one?
+    fn wide(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Var(v) => {
+                (self.types.get(v)).is_some_and(|t| matches!(t, Ty::Int(64) | Ty::UInt(64)))
+            }
+            Expr::Cast { ty, .. } => matches!(ty, Ty::Int(64) | Ty::UInt(64)),
+            Expr::Bin(BinOp::Add | BinOp::Sub | BinOp::Mul, a, b) => self.wide(a) || self.wide(b),
+            _ => false,
+        }
+    }
+
+    /// The variable that the sum `e` starts from, and what is added to it. An `int` that would
+    /// be added to another first could pass its limits, which the address does not.
+    fn element<'a>(&self, e: &'a Expr) -> Option<(&'a Expr, Option<Expr>)> {
+        match e {
+            Expr::Var(_) => self.points_to_bytes(e).then_some((e, None)),
+            Expr::PtrAdd(a, b) | Expr::Bin(BinOp::Add, a, b) if self.number(b) => {
+                let (v, i) = self.element(a)?;
+                let b = (**b).clone();
+                Some(match i {
+                    None => (v, Some(b)),
+                    Some(i) if self.wide(&i) || self.wide(&b) => {
+                        (v, Some(Expr::bin(BinOp::Add, i, b)))
+                    }
+                    Some(_) => return None,
+                })
+            }
+            Expr::Bin(BinOp::Sub, a, b) if self.number(b) => {
+                let (v, i) = self.element(a)?;
+                Some(match (i, &**b) {
+                    (Some(i), b) if self.wide(&i) || self.wide(b) => {
+                        (v, Some(Expr::bin(BinOp::Sub, i, b.clone())))
+                    }
+                    (None, Expr::Int(k)) => (v, Some(Expr::Int(-k))),
+                    _ => return None,
+                })
+            }
             _ => None,
         }
     }

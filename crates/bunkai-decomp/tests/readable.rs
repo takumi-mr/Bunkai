@@ -90,11 +90,18 @@ fn a_byte_behind_a_text_is_converted_and_not_the_pointer() {
         val: Expr::Int(0),
     };
     let c = printed(
-        &[("s", Ty::Other("char *".into())), ("n", Ty::Int(64))],
+        &[
+            ("s", Ty::Other("char *".into())),
+            ("n", Ty::Int(64)),
+            ("k", Ty::UInt(32)),
+        ],
         vec![
             write(var("s")),
             write(at(var("n"))),
             Stmt::Assign("n".into(), byte(at(Expr::Int(-1)))),
+            Stmt::Expr(byte(bin(BinOp::Sub, at(var("n")), Expr::Int(2)))),
+            Stmt::Expr(byte(bin(BinOp::Sub, at(var("k")), Expr::Int(2)))),
+            Stmt::Expr(byte(bin(BinOp::Sub, at(var("n")), var("s")))),
             // its bytes, two at once
             Stmt::Store {
                 ty: Ty::Int(16),
@@ -106,6 +113,11 @@ fn a_byte_behind_a_text_is_converted_and_not_the_pointer() {
     assert!(c.contains("    *s = 0;"), "{c}");
     assert!(c.contains("    s[n] = 0;"), "{c}");
     assert!(c.contains("n = (uint8_t)s[-1];"), "{c}");
+    assert!(c.contains("(uint8_t)s[n - 2];"), "{c}");
+    // `k - 2` has no sign
+    assert!(!c.contains("s[k"), "{c}");
+    // nor is a pointer taken from a number
+    assert!(!c.contains("s[n - s"), "{c}");
     assert!(c.contains("*(int16_t *)s = "), "{c}");
 }
 
