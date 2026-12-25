@@ -961,6 +961,24 @@ entry:
 }
 
 #[test]
+fn a_pointer_that_takes_or_returns_floating_point_numbers_has_a_type() {
+    let ir = r#"
+define double @f(i64 %arg_rdi, i64 %arg_rsi, double %arg_xmm0, float %arg_xmm1) {
+entry:
+  %p = inttoptr i64 %arg_rdi to ptr
+  %a = call double %p(i64 5, i64 undef, double %arg_xmm0)
+  %q = inttoptr i64 %arg_rsi to ptr
+  %b = call i64 %q(i64 7, i64 undef, float %arg_xmm1)
+  ret double %a
+}
+"#;
+    let out = decompile(ir, &Options::default()).unwrap()[0].to_c();
+    assert!(out.contains("((double (*)())"), "{out}");
+    // without a list, C would pass a `double`
+    assert!(out.contains("(*)(int64_t, float))"), "{out}");
+}
+
+#[test]
 fn microsoft_x64_floating_point_arguments_keep_their_positions() {
     // each argument has the register of its position: `ldexp(x, 3)` passes x in xmm0 and 3 in
     // edx, `g(2, 1.5f)` 2 in ecx and 1.5f in xmm1

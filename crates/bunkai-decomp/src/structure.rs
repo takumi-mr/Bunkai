@@ -2212,15 +2212,55 @@ impl<'a> S<'a> {
         }
     }
 
-    fn call(&mut self, callee: &Value, args: &[Value]) -> Expr {
+    /// A call through a pointer. Where numbers with a fraction are passed or come back, the
+    /// pointer has a type that says so.
+    fn pointer_call(&self, callee: Expr, a: Vec<Expr>, args: &[Value], result: &Ty) -> Expr {
+        let float = |v: &Value| self.is_float(v) && !self.is_long_double(v);
+        // the floating-point arguments come after those in the integer registers, which are trimmed
+        let (floats, mut ints): (Vec<_>, Vec<_>) =
+            (a.into_iter().zip(args)).partition(|(_, v)| float(v) && !self.o.positional_floats);
+        while ints.last().is_some_and(|(e, _)| self.no_argument(e)) {
+            ints.pop();
+        }
+        let all: Vec<(Expr, &Value)> = ints.into_iter().chain(floats).collect();
+        let single = |t: Option<&Ty>| matches!(t, Some(Ty::Other(t)) if t == "float");
+        // without a list of them, C passes a `float` as a `double`
+        let list = if all.iter().any(|(_, v)| single(self.type_of(v))) {
+            let types = all.iter().map(|(_, v)| match self.type_of(v) {
+                t if single(t) => "float",
+                _ if float(v) => "double",
+                _ => "i64",
+            });
+            types.collect::<Vec<_>>().join(", ")
+        } else {
+            String::new()
+        };
+        let returns = is_float(result) && !is_long(result);
+        let callee = if returns || !list.is_empty() {
+            let result = if returns {
+                result.c(true)
+            } else {
+                "i64".into()
+            };
+            Expr::Cast {
+                ty: Ty::Other(format!("{result} (*)({list})")),
+                signed: true,
+                e: Box::new(callee),
+            }
+        } else {
+            callee
+        };
+        Expr::Call {
+            callee: Box::new(callee),
+            args: all.into_iter().map(|(e, _)| e).collect(),
+        }
+    }
+
+    fn call(&mut self, callee: &Value, args: &[Value], result: &Ty) -> Expr {
         let mut a: Vec<Expr> = args.iter().map(|v| self.val(v)).collect();
         let Value::Global(name) = callee else {
             let c = self.val(callee);
-            self.trim_args(&mut a);
-            return Expr::Call {
-                callee: Box::new(c),
-                args: a,
-            };
+            return self.pointer_call(c, a, args, result);
         };
         self.texts(name, args, &mut a);
         let mut name = name.clone();
@@ -2538,7 +2578,7 @@ impl<'a> S<'a> {
                     Expr::PtrAdd(Box::new(p), Box::new(o))
                 })
             }
-            Op::Call { callee, args } => self.call(callee, args),
+            Op::Call { callee, args } => self.call(callee, args, &i.ty),
             Op::Copy(v) => self.val(v),
             Op::Phi { .. } | Op::Dbg { .. } | Op::Store { .. } | Op::Other(_) => {
                 Expr::Raw("?".into())

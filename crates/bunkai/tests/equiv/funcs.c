@@ -764,6 +764,27 @@ F long other_case(unsigned char *out, const unsigned char *s, long n) {
     }
     return k;
 }
+// what a function called through a pointer takes and returns
+struct shape { double (*area)(const struct shape *, double); float (*mix)(float, float, long); double (*none)(void); void (*put)(double *, double, double); double w, h; };
+static double shape_box(const struct shape *s, double k) { return s->w * s->h * k; }
+static double shape_disc(const struct shape *s, double k) { return s->w * s->w * 3.25 + k; }
+static float shape_mix(float a, float b, long n) { return n & 1 ? a - b * 2 : b; }
+static float shape_first(float a, float b, long n) { return a + (b - b) + (float)(n & 3); }
+static double shape_none(void) { return 0.75; }
+static void shape_put(double *out, double a, double b) { out[0] = a - b; out[1] = b; }
+F double by_pointer(const struct shape *s, double k) {
+    double total = s->area(s, k + 1.5);
+    return total * 2 + s->area(s, k - 0.5) + s->none();
+}
+F float by_pointer_single(const struct shape *s, const float *v, long n) {
+    float sum = 0;
+    for (long i = 0; i + 1 < n; i++) sum = sum * 0.5f + s->mix(v[i], v[i + 1] * 0.25f, i);
+    return sum;
+}
+F void by_pointer_put(const struct shape *s, double *out, const double *in) {
+    s->put(out, in[0] * in[1], 1.5 - in[1]);
+    if (s->area(s, in[0]) > 2) out[1] = -out[1];
+}
 F long va_total(int n, ...) {
     va_list ap;
     long sum = 0;

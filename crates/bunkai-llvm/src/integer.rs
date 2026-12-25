@@ -2258,6 +2258,7 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
         cleanup: Default::default(),
         canary: canary::reports(prog, f),
         float_sigs: Default::default(),
+        pointer_sigs: None,
         out: String::new(),
         tmp: 0,
         decls: Default::default(),

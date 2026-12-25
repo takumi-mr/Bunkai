@@ -501,6 +501,27 @@ const REQUIRED_CASES: &[(&str, &str)] = &[
        CHECK(name, lhs[0], rhs[0]); CHECK(name, lhs[1], rhs[1]);"#,
     ),
     (
+        "by_pointer",
+        r#"struct shape s = { it & 1 ? shape_box : shape_disc, shape_mix, shape_none, shape_put, (double)(rnd() % 100) / 4, (double)(rnd() % 100) / 8 };
+       double k = (double)(rnd() % 1000) / 16 - 20;
+       double (*d)(const void *, double) = (double (*)(const void *, double))d_by_pointer;
+       CHECK(name, by_pointer(&s, k) * 1024, d(&s, k) * 1024);"#,
+    ),
+    (
+        "by_pointer_single",
+        r#"struct shape s = { shape_box, it & 1 ? shape_mix : shape_first, shape_none, shape_put, 1, 2 };
+       float v[8]; for (int k = 0; k < 8; k++) v[k] = (float)(rnd() % 1000) / 8;
+       float (*d)(const void *, const float *, long) = (float (*)(const void *, const float *, long))d_by_pointer_single;
+       CHECK(name, by_pointer_single(&s, v, it % 9) * 1024, d(&s, v, it % 9) * 1024);"#,
+    ),
+    (
+        "by_pointer_put",
+        r#"struct shape s = { it & 1 ? shape_box : shape_disc, shape_mix, shape_none, shape_put, (double)(rnd() % 10) / 4, (double)(rnd() % 10) / 8 };
+       double in[2] = { (double)(rnd() % 100) / 8, (double)(rnd() % 100) / 4 }, x[2], y[2];
+       by_pointer_put(&s, x, in); ((void (*)(const void *, double *, const double *))d_by_pointer_put)(&s, y, in);
+       CHECK(name, x[0] * 1024, y[0] * 1024); CHECK(name, x[1] * 1024, y[1] * 1024);"#,
+    ),
+    (
         "char_classes",
         r#"for (int k = 0; k < 64; k++) s1[k] = (char)rnd();
        CHECK(name, char_classes((unsigned char *)s1, it % 64), D(char_classes)(s1, (long)(it % 64)));"#,

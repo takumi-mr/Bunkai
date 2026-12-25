@@ -17,8 +17,11 @@ use bunkai_core::{Arch, Function, Program};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+mod pointer;
 mod results;
 mod variadic;
+
+pub(crate) use pointer::pointer_calls;
 
 /// One bit per register, numbered like the lifter numbers them.
 pub(crate) type Set = u128;
