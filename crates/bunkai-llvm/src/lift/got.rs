@@ -50,6 +50,27 @@ impl Lifter<'_> {
         self.calc("call i64 @__builtin_thread_pointer()")
     }
 
+    fn thread_width(&self, name: &str) -> Option<u32> {
+        self.prog.bin.thread_data.width(name)
+    }
+
+    /// What the function of the TLS descriptor at `slot` gives: how far the variable is from the
+    /// thread pointer. It is written as what `__tls_get_addr` would say.
+    pub(crate) fn described(&mut self, slot: u64) -> Option<String> {
+        self.prog.bin.thread_data.slots.get(&slot)?;
+        let slot = self.global(slot);
+        self.decls
+            .entry("__tls_get_addr".into())
+            .or_insert_with(|| {
+                "declare i64 @__tls_get_addr(i64) memory(none) nounwind willreturn".into()
+            });
+        let v = self.calc(format!(
+            "call i64 @__tls_get_addr(i64 ptrtoint (ptr {slot} to i64))"
+        ));
+        let thread = self.thread_pointer();
+        Some(self.calc(format!("sub i64 {v}, {thread}")))
+    }
+
     /// The pointer the slot at `a` holds.
     fn got_entry(&mut self, a: u64) -> Option<String> {
         if let Some(&target) = self.prog.bin.got.get(&a) {
@@ -67,7 +88,10 @@ impl Lifter<'_> {
         if import.function {
             return Some(self.import_ref(&name));
         }
-        let ty = width(&name).map_or("i8".into(), |b| format!("i{b}, align {}", b / 8));
+        let ty = self
+            .thread_width(&import.name)
+            .or_else(|| width(&name))
+            .map_or("i8".into(), |b| format!("i{b}, align {}", b / 8));
         self.decls
             .entry(format!("g:{name}"))
             .or_insert_with(|| format!("@\"{name}\" = external global {ty}"));

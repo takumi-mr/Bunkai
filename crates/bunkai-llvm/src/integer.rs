@@ -2096,6 +2096,16 @@ impl Lifter<'_> {
                 true
             }
             Flow::Call | Flow::IndirectCall => {
+                // the function of a TLS descriptor takes it in x0, and changes nothing else
+                if i.flow == Flow::IndirectCall
+                    && self.prog.bin.info.arch == Arch::Arm64
+                    && let Some(slot) = known.get(&0).and_then(|&a| u64::try_from(a).ok())
+                    && let Some(v) = self.described(slot)
+                {
+                    self.int_write(Reg { id: 0, bits: 64 }, v, 64, false, regs);
+                    known.remove(&0);
+                    return false;
+                }
                 self.st.rsp = sp_offset(stack, regs);
                 let target = i.target.filter(|_| i.flow == Flow::Call);
                 let callee = if let Some(target) = target {

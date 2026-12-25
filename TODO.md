@@ -93,7 +93,7 @@
   - 構造体の配列は、要素の大きさが添字から分かるグローバル変数だけ。ポインタの先の配列（`p[i].name`）は残る
   - 申し送り：シンボル表にないグローバル変数は、`lea` で取ったアドレスを入れたレジスタを関数の中で追い（後続のブロック・レジスタのコピーを含む。呼び出しの引数・戻り値・保存・演算に使われたら打ち切る）、その読み書きの幅を使う。シンボルを隠して答え合わせすると、1 つの幅に決まるスカラーは bash 0 → 220 / 516、perl 0 → 21 / 54、tar 0 → 4 / 5、python 96 → 96 / 107、誤り 0、配列・構造体に幅を付けたもの 0。配布されている bash・ls・find は `.dynsym` にデータオブジェクトがあるので出力は変わらない
   - アドレスが関数に渡るものにも、直接の読み書きの幅が 1 つなら幅を付けると、bash のスカラーは 220 → 442 / 516 になるが、先頭のフィールドだけを直接読む構造体・配列 147 個のうち 15 個（`current_user`・`trap_list` など。python では `Py*_Type` など 10 個）に誤った幅が付く。渡す先が libc の関数ならプロトタイプから幅や型が分かるので、その分を先に使う
-- [ ] 🟢 スレッド局所変数の残り：`errno` のように GOT のスロットからオフセットを読むもの（initial-exec）は名前で表示する。オフセットが命令に入っている実行ファイル（local-exec）は `*(int *)(__builtin_thread_pointer() - 4)` のまま。`__tls_get_addr` と AArch64 の TLS 記述子（general-dynamic）は呼び出しのまま
+- [ ] 🟢 スレッド局所変数の残り：x86-64 と RISC-V の TLS 記述子（`-mtls-dialect=gnu2` / `desc`）、オブジェクトファイル（`.o`）、Windows の `gs:[0x58]` と macOS の TLV。GOT や命令に入っているオフセット、`__tls_get_addr`、AArch64 の TLS 記述子は名前で表示する
 - [ ] 🟡 浮動小数点の引数と戻り値の残り
   - 済んでいること：x86-64 の System V・AArch64・RISC-V（[ADR-0049](docs/adr/0049-give-x86-64-functions-floating-point-parameters-and-results.md)、[ADR-0050](docs/adr/0050-give-aarch64-and-riscv-functions-floating-point-parameters-and-results.md)）、Microsoft x64（[ADR-0051](docs/adr/0051-keep-microsoft-x64-floating-point-arguments-in-their-positions.md)）
   - ポインタ経由の呼び出しと、カタログにないインポート：浮動小数点の引数を渡さず、戻り値も受け取らない（呼び出し後の xmm0 は `undef`）
