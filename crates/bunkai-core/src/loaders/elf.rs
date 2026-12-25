@@ -446,6 +446,9 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
     for d in &e.dynsyms {
         let function = matches!(d.st_type(), elf::sym::STT_FUNC | elf::sym::STT_GNU_IFUNC);
         let object = d.st_type() == elf::sym::STT_OBJECT;
+        if d.st_type() == elf::sym::STT_GNU_IFUNC {
+            b.resolvers.insert(d.st_value);
+        }
         if d.st_shndx == 0
             || d.st_bind() == elf::sym::STB_LOCAL
             || !matches!(

@@ -375,6 +375,11 @@ fn split_type(s: &str) -> (&str, &str) {
     {
         return (&s[..end + 1], s[end + 1..].trim_start());
     }
+    if s.starts_with('{')
+        && let Some(end) = s.find('}')
+    {
+        return (&s[..end + 1], s[end + 1..].trim_start());
+    }
     split_word(s)
 }
 
@@ -676,6 +681,7 @@ pub fn parse_module(src: &str) -> Result<Vec<Func>, String> {
     }
     for f in &mut funcs {
         lower_overflow(f);
+        split_pairs(f)?;
         lower_cmpxchg(f);
     }
     let globals: HashMap<String, u32> = src.lines().filter_map(global_width).collect();
@@ -777,6 +783,95 @@ fn lower_overflow(f: &mut Func) {
             _ => {}
         }
     }
+}
+
+/// `phi { iN, i1 }` of what `cmpxchg` gives on each path: a `phi` of each part.
+fn split_pairs(f: &mut Func) -> Result<(), String> {
+    use std::collections::{HashMap, HashSet};
+    // the pairs that `phi`s make, with the type of the first part
+    let mut joined: HashMap<String, Ty> = HashMap::new();
+    let mut parts: HashSet<String> = HashSet::new();
+    let mut exchanges: HashSet<String> = HashSet::new();
+    for i in f.blocks.iter().flat_map(|b| &b.insts) {
+        let Some(d) = &i.dest else { continue };
+        match (&i.op, &i.ty) {
+            (Op::Phi { incoming }, Ty::Other(t)) if t.starts_with('{') => {
+                let first = t.trim_start_matches('{').split(',').next();
+                joined.insert(d.clone(), Ty::parse(first.unwrap_or_default().trim()));
+                for (v, _) in incoming {
+                    match v {
+                        Value::Local(n) => drop(parts.insert(n.clone())),
+                        Value::Undef => {}
+                        _ => return Err(format!("`%{d}` joins an unknown pair")),
+                    }
+                }
+            }
+            (Op::Other(t), _) if t.starts_with("cmpxchg ") => drop(exchanges.insert(d.clone())),
+            _ => {}
+        }
+    }
+    if joined.is_empty() {
+        return Ok(());
+    }
+    if let Some(n) = parts
+        .iter()
+        .find(|n| !joined.contains_key(*n) && !exchanges.contains(*n))
+    {
+        return Err(format!(
+            "a `phi` joins `%{n}`, which is no compare-exchange"
+        ));
+    }
+    let name = |d: &str, part: &str| format!("{d}.part{part}");
+    for b in &mut f.blocks {
+        for mut i in std::mem::take(&mut b.insts) {
+            let of = |dest: String, ty: Ty, op: Op| Inst {
+                dest: Some(dest),
+                opty: ty.clone(),
+                ty,
+                op,
+                loc: i.loc,
+            };
+            if let Op::Phi { incoming } = &i.op
+                && let Some((d, ty)) = i.dest.as_ref().and_then(|d| joined.get_key_value(d))
+            {
+                for (part, ty) in [("0", ty.clone()), ("1", Ty::Bool)] {
+                    let incoming = incoming.iter().map(|(v, l)| match v {
+                        Value::Local(n) => (Value::Local(name(n, part)), l.clone()),
+                        v => (v.clone(), l.clone()),
+                    });
+                    let incoming = incoming.collect();
+                    b.insts.push(of(name(d, part), ty, Op::Phi { incoming }));
+                }
+                continue;
+            }
+            if let Some(d) = i.dest.clone().filter(|d| exchanges.contains(d))
+                && parts.contains(&d)
+            {
+                let taken = ["0", "1"].map(|part| {
+                    let op = Op::Other(format!("extractvalue {{ ?, i1 }} %{d}, {part}"));
+                    of(name(&d, part), Ty::Other("?".into()), op)
+                });
+                b.insts.push(i);
+                b.insts.extend(taken);
+                continue;
+            }
+            if let Op::Other(t) = &i.op
+                && let Some((head, part)) = t
+                    .strip_prefix("extractvalue ")
+                    .and_then(|t| t.rsplit_once(','))
+                && let Some((_, from)) = head.rsplit_once(' ')
+                && let from = unquote(from.trim().trim_start_matches('%'))
+                && let Some(ty) = joined.get(&from)
+            {
+                let part = part.trim();
+                i.ty = if part == "0" { ty.clone() } else { Ty::Bool };
+                i.opty = i.ty.clone();
+                i.op = Op::Copy(Value::Local(name(&from, part)));
+            }
+            b.insts.push(i);
+        }
+    }
+    Ok(())
 }
 
 /// `cmpxchg ptr %p, iN %cmp, iN %new ...` + `extractvalue`: rewrite into atomic compare-exchange calls.
@@ -1099,7 +1194,7 @@ fn parse_line(line: &str) -> Result<Item, String> {
             )
         }
         "phi" => {
-            let (t, r) = split_word(rest);
+            let (t, r) = split_type(rest);
             let mut incoming = vec![];
             for g in split_top(r, ',') {
                 let inner = g.trim().trim_start_matches('[').trim_end_matches(']');
@@ -1448,5 +1543,37 @@ entry:
         assert!(crate::undefined_vars(&funcs[0]).is_empty(), "{c}");
         assert!(c.contains("atomic_fetch_add_i64("), "{c}");
         assert!(c.contains("atomic_compare_exchange_ok_i32("), "{c}");
+    }
+
+    #[test]
+    fn joins_what_two_compare_exchanges_give() {
+        let ir = r#"
+define i32 @test(ptr %p, ptr %q, i32 %x) {
+entry:
+  %c = icmp eq i32 %x, 0
+  br i1 %c, label %a, label %b
+
+a:
+  %m = cmpxchg ptr %p, i32 0, i32 1 seq_cst seq_cst, align 4
+  br label %end
+
+b:
+  %n = cmpxchg ptr %q, i32 2, i32 3 seq_cst seq_cst, align 4
+  br label %end
+
+end:
+  %pn = phi { i32, i1 } [ %m, %a ], [ %n, %b ]
+  %ok = extractvalue { i32, i1 } %pn, 1
+  %old = extractvalue { i32, i1 } %pn, 0
+  %r = select i1 %ok, i32 7, i32 %old
+  ret i32 %r
+}
+"#;
+        let funcs = crate::decompile(ir, &Default::default()).unwrap();
+        let c = funcs[0].to_c();
+        assert!(crate::undefined_vars(&funcs[0]).is_empty(), "{c}");
+        assert_eq!(c.matches("atomic_compare_exchange_i32(").count(), 2, "{c}");
+        assert!(!c.contains("extractvalue"), "{c}");
+        assert!(c.contains("== 0") && c.contains("== 2"), "{c}");
     }
 }
