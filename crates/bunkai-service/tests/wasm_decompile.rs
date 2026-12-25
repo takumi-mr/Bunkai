@@ -162,10 +162,10 @@ fn folds_stack_temporaries_into_expressions() {
     let text = &result.text;
     assert!(text.contains("while (local_1 != 0)"), "{text}");
     assert!(
-        text.contains("local_2 = local_2 + __wasm_i32_load(local_0 + (local_3 << 2), 0);"),
+        text.contains("local_2 += __wasm_i32_load(local_0 + (local_3 << 2), 0);"),
         "{text}"
     );
-    assert!(text.contains("local_3 = local_3 + 1;"), "{text}");
+    assert!(text.contains("local_3 += 1;"), "{text}");
     assert!(text.contains("if (local_3 >= local_1)"), "{text}");
     assert!(text.contains("return local_2;"), "{text}");
     assert!(!text.contains("s0_i32"), "{text}");
@@ -335,10 +335,10 @@ fn subtracts_instead_of_adding_a_negative_number() {
     );
     let text = &result.text;
     for part in [
-        "local_0 = local_0 - 8;",
-        "local_1 = local_1 - 1;",
-        "local_1 + 0xfffffff8",
-        "local_0 + 0x9e3779b9",
+        "local_0 -= 8;",
+        "local_1 -= 1;",
+        "local_1 += 0xfffffff8;",
+        "local_0 += 0x9e3779b9;",
         "local_2 = 0xfffffffc;",
         "(int32_t)local_0 > -1",
         "(int64_t)local_1 < -5",
@@ -381,7 +381,7 @@ fn repeats_the_end_of_the_function_instead_of_jumping_to_it() {
     );
     let text = &result.text;
     assert!(!text.contains("goto"), "{text}");
-    assert!(text.contains("global_0 = global_0 - 0x10;"), "{text}");
+    assert!(text.contains("global_0 -= 0x10;"), "{text}");
     // only the end is repeated: not the calls
     for n in 1..=7 {
         assert_eq!(text.matches(&format!("({n})")).count(), 1, "{n}\n{text}");

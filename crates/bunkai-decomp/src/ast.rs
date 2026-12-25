@@ -1044,7 +1044,7 @@ fn block(out: &mut String, mut body: &[Stmt], ind: usize) {
             separator(out, &body[1..index]);
             let _ = write!(out, "{};", expr(cond, 0));
             separator(out, &prefix[start..]);
-            let _ = writeln!(out, "{v} = {}) {{", expr(step, 0));
+            let _ = writeln!(out, "{}) {{", assignment(v, step));
             block(out, &prefix[..start], ind + 1);
             pad(out, ind);
             out.push_str("}\n");
@@ -1056,6 +1056,29 @@ fn block(out: &mut String, mut body: &[Stmt], ind: usize) {
     }
 }
 
+/// `place = value`, or `place += k` where the value is computed from the place first.
+fn assignment(place: &str, value: &Expr) -> String {
+    use BinOp::*;
+    if let Expr::Bin(op, a, b) = value
+        && matches!(
+            op,
+            Add | Sub | Mul | SDiv | UDiv | SRem | URem | And | Or | Xor | Shl | LShr | AShr
+        )
+        // which would be called once and not twice
+        && !a.has_call()
+        // printed the same, both have the same type; a cast on the way changes the text
+        && expr(value, 0).strip_prefix(place).is_some_and(|rest| {
+            rest.strip_prefix(' ')
+                .and_then(|rest| rest.strip_prefix(op.sym()))
+                .is_some_and(|rest| rest.starts_with(' '))
+        })
+        && expr(a, 0) == place
+    {
+        return format!("{place} {}= {}", op.sym(), expr(b, 0));
+    }
+    format!("{place} = {}", expr(value, 0))
+}
+
 fn stmt(out: &mut String, s: &Stmt, ind: usize, last: bool) {
     let line = |out: &mut String, t: String| {
         pad(out, ind);
@@ -1063,22 +1086,21 @@ fn stmt(out: &mut String, s: &Stmt, ind: usize, last: bool) {
         out.push('\n');
     };
     match s {
-        Stmt::Assign(v, e) => line(out, format!("{v} = {};", expr(e, 0))),
+        Stmt::Assign(v, e) => line(out, assignment(v, e) + ";"),
         Stmt::Results(v, e) => line(out, format!("{} := {};", v.join(", "), expr(e, 0))),
         Stmt::Store { ty, ptr, val } => line(
             out,
-            format!(
-                "{} = {};",
-                expr(
+            assignment(
+                &expr(
                     &Expr::Deref {
                         ty: ty.clone(),
                         signed: ty.bits() > 8,
-                        ptr: Box::new(ptr.clone())
+                        ptr: Box::new(ptr.clone()),
                     },
-                    0
+                    0,
                 ),
-                expr(val, 0)
-            ),
+                val,
+            ) + ";",
         ),
         Stmt::Expr(e) => line(out, format!("{};", expr(e, 0))),
         Stmt::Defer(e) => line(out, format!("defer {};", expr(e, 0))),

@@ -315,7 +315,7 @@ define i64 @h(i64 %rdi) {
         "{flags}"
     );
     assert!(flags.contains("rdi->field_8 >> 8"), "{flags}");
-    assert!(flags.contains("->field_8 | 0x10000000;"), "{flags}");
+    assert!(flags.contains("->field_8 |= 0x10000000;"), "{flags}");
     assert!(
         flags.contains("((int8_t *)&rdi->field_8)[2] = 3;"),
         "{flags}"

@@ -302,3 +302,51 @@ define i1 @f(i64 %c) {
     assert!(out.contains("& 0xc00"), "{out}");
     assert!(out.contains("__ctype_b_loc()"), "{out}");
 }
+
+#[test]
+fn a_value_computed_from_what_it_replaces_is_an_update() {
+    let at = |k| bin(BinOp::Add, var("p"), Expr::Int(k));
+    let word = |ptr| Expr::Deref {
+        ty: Ty::Int(32),
+        signed: true,
+        ptr: Box::new(ptr),
+    };
+    let store = |val| Stmt::Store {
+        ty: Ty::Int(32),
+        ptr: at(4),
+        val,
+    };
+    let set = |e| Stmt::Assign("n".into(), e);
+    let minus = |a, b| bin(BinOp::Sub, a, b);
+    let called = |name: &str| Expr::Call {
+        callee: Box::new(Expr::Global(name.into())),
+        args: vec![],
+    };
+    let out = printed(
+        &[("p", Ty::Int(64)), ("n", Ty::Int(64)), ("k", Ty::Int(64))],
+        vec![
+            set(minus(var("n"), minus(var("k"), Expr::Int(1)))),
+            store(bin(BinOp::Or, word(at(4)), Expr::Int(8))),
+            // another place, another order, and a sum that starts with it
+            store(bin(BinOp::Or, word(at(8)), Expr::Int(8))),
+            set(minus(var("k"), var("n"))),
+            set(minus(bin(BinOp::Add, var("n"), var("k")), Expr::Int(1))),
+            // the function is called twice
+            Stmt::Store {
+                ty: Ty::Int(32),
+                ptr: called("next"),
+                val: bin(BinOp::Add, word(called("next")), Expr::Int(1)),
+            },
+        ],
+    );
+    for line in [
+        "n -= k - 1;",
+        "*(int32_t *)(p + 4) |= 8;",
+        "*(int32_t *)(p + 4) = *(int32_t *)(p + 8) | 8;",
+        "n = k - n;",
+        "n = n + k - 1;",
+        "*(int32_t *)next() = *(int32_t *)next() + 1;",
+    ] {
+        assert!(out.contains(line), "{line}\n{out}");
+    }
+}
