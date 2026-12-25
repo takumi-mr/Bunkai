@@ -3,8 +3,16 @@ use bunkai_decomp::{DataModel, Options, TypeStyle, decompile, proto, unit};
 
 /// The C file of an IR module, as `--standalone` writes it.
 fn standalone(ir: &str) -> String {
+    of_modules(&[ir])
+}
+
+/// The C file of the functions of several modules.
+fn of_modules(modules: &[&str]) -> String {
     let model = DataModel::LP64;
-    let mut fs = decompile(ir, &Options::default()).unwrap();
+    let mut fs: Vec<_> = modules
+        .iter()
+        .flat_map(|ir| decompile(ir, &Options::default()).unwrap())
+        .collect();
     let signature = |name: &str| proto::lookup(name, &model);
     let is_function = |name: &str| proto::lookup(name, &model).is_some();
     let env = Env {
@@ -246,4 +254,23 @@ define void @f(i32 %rdi) {
     );
     assert!(out.contains("extern _Thread_local int32_t errno;"), "{out}");
     assert!(out.contains("extern int32_t count;"), "{out}");
+}
+
+/// A library can define two versions of a function; the calls take the result as the catalog
+/// says it.
+#[test]
+fn a_name_defined_twice_keeps_its_result() {
+    let version = r#"
+define ptr @realpath(ptr %a, ptr %b) {
+  ret ptr %a
+}
+"#;
+    let caller = r#"
+define ptr @g(ptr %a) {
+  %r = call ptr @realpath(ptr %a, ptr null)
+  ret ptr %r
+}
+"#;
+    let out = of_modules(&[version, version, caller]);
+    assert!(out.contains("char *realpath();"), "{out}");
 }

@@ -314,10 +314,12 @@ pub fn emit(
                 continue;
             }
             let several = count.get(name).is_some_and(|&n| n > 1);
-            match signature(name)
-                .or_else(|| proto::lookup(name, model))
-                .filter(|_| !several)
-            {
+            match signature(name).or_else(|| proto::lookup(name, model)) {
+                // the calls take the result as what the name says, whichever they mean
+                Some(p) if several => {
+                    let any = variable(&p.ret, &format!("{name}()"));
+                    let _ = writeln!(body, "{any};");
+                }
                 Some(p) => {
                     let _ = writeln!(body, "{}", prototype(name, &p));
                 }

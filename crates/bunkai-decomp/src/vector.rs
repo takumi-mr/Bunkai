@@ -46,6 +46,10 @@ pub fn is_pure(name: &str) -> bool {
             | "__builtin_thread_pointer"
             | "__riscv_fclass_s"
             | "__riscv_fclass_d"
+            | "__x86_cpuid_eax"
+            | "__x86_cpuid_ebx"
+            | "__x86_cpuid_ecx"
+            | "__x86_cpuid_edx"
     ) || name.starts_with("__builtin_bswap")
         || name.starts_with("__builtin_rotate")
         || name.starts_with("__overflow_")
@@ -363,6 +367,13 @@ const LANES: &[(&str, &str, &str, u32, &str)] = &[
         "z[i] & 128 ? y[i] : x[i]",
     ),
     (
+        "permutex2var_epi32",
+        "uint32_t",
+        "uint32_t",
+        4,
+        "y[i] & 4 ? z[y[i] & 3] : x[y[i] & 3]",
+    ),
+    (
         "blendv_ps",
         "uint32_t",
         "uint32_t",
@@ -456,6 +467,7 @@ pub fn prototype(name: &str) -> Option<Proto> {
     }
     let prefixes = [
         "_mm_", "atomic_", "__x87_", "__read_", "__write_", "__dc_", "__ic_", "__arm_", "__riscv_",
+        "__x86_",
     ];
     if !prefixes.iter().any(|p| name.starts_with(p)) && !crate::neon::is_neon(name) {
         return None;
@@ -513,6 +525,7 @@ pub fn definition(name: &str) -> Option<String> {
         "__x87_quotient_bits" => "static inline uint16_t __x87_quotient_bits(long double x, long double y) { int q; __builtin_remquol(x, y, &q); long double r = __builtin_fmodl(x, y), n = __builtin_remainderl(x, y); q = q < 0 ? -q : q; if (r != n) q--; return (q & 4 ? 0x100 : 0) | (q & 2 ? 0x4000 : 0) | (q & 1 ? 0x200 : 0); }".into(),
         "__riscv_fclass_s" => fclass(name, 32, 23),
         "__riscv_fclass_d" => fclass(name, 64, 52),
+        _ if name.starts_with("__x86_") => return processor(name),
         "__dc_zva" => "static inline void __dc_zva(uint64_t p) { __builtin_memset((void *)(uintptr_t)(p & ~63ull), 0, 64); }".into(),
         _ if name.starts_with("__dc_") || name.starts_with("__ic_") => {
             format!("static inline void {name}(uint64_t p) {{ (void)p; }}")
@@ -534,7 +547,8 @@ pub fn definition(name: &str) -> Option<String> {
             format!("static inline void {name}(uint64_t v) {{ (void)v; }}")
         }
         // see `x87_call` of the lifter
-        "__x87_tanl" | "__x87_logbl" | "__x87_significandl" => {
+        "__x87_significandl" => "static inline long double __x87_significandl(long double x) { return x == 0 || !__builtin_isfinite(x) ? x : __builtin_scalbnl(x, -__builtin_ilogbl(x)); }".into(),
+        "__x87_tanl" | "__x87_logbl" => {
             let f = &name["__x87_".len()..];
             format!("static inline long double {name}(long double x) {{ return __builtin_{f}(x); }}")
         }
@@ -560,6 +574,43 @@ pub fn definition(name: &str) -> Option<String> {
             format!("static inline bool {name}({t} a, {t} b) {{ {t} r; return __builtin_{op}_overflow(a, b, &r); }}")
         }
     })
+}
+
+/// What an instruction of x86 says about the processor; 0 on another one.
+fn processor(name: &str) -> Option<String> {
+    let (ret, params, body) = match name {
+        "__x86_rdtsc" => (
+            "uint64_t",
+            "void".into(),
+            "uint32_t l, h; __asm__ volatile(\"rdtsc\" : \"=a\"(l), \"=d\"(h)); return (uint64_t)h << 32 | l;".to_string(),
+        ),
+        "__x86_processor_id" => (
+            "uint32_t",
+            "void".into(),
+            "uint32_t c; __asm__ volatile(\"rdtscp\" : \"=c\"(c) : : \"eax\", \"edx\"); return c;".into(),
+        ),
+        "__x86_xgetbv" => (
+            "uint64_t",
+            "uint32_t n".to_string(),
+            "uint32_t l, h; __asm__(\"xgetbv\" : \"=a\"(l), \"=d\"(h) : \"c\"(n)); return (uint64_t)h << 32 | l;".into(),
+        ),
+        _ => {
+            let r = name.strip_prefix("__x86_cpuid_e")?;
+            (
+                "uint32_t",
+                "uint32_t a, uint32_t c".into(),
+                format!("uint32_t b, d; __asm__(\"cpuid\" : \"+a\"(a), \"=b\"(b), \"+c\"(c), \"=d\"(d)); return {};", r.strip_suffix('x')?),
+            )
+        }
+    };
+    let unused: String = params
+        .split(", ")
+        .filter(|p| *p != "void")
+        .map(|p| format!("(void){}; ", &p[p.len() - 1..]))
+        .collect();
+    Some(format!(
+        "static inline {ret} {name}({params}) {{\n#if defined(__x86_64__)\n    {body}\n#else\n    {unused}return 0;\n#endif\n}}"
+    ))
 }
 
 /// The class of a floating-point number as RISC-V numbers it, from its bits.
@@ -607,6 +658,12 @@ fn packed(name: &str, op: &str) -> Option<String> {
     }
     let (op, suffix) = op.split_once('_')?;
     let (t, count) = lane(suffix)?;
+    if op == "set1" {
+        let w = 128 / count;
+        return Some(format!(
+            "static inline {S} {name}(uint{w}_t v) {{ {V} r = v; for (unsigned i = {w}; i < 128; i *= 2) r |= r << i; return r; }}"
+        ));
+    }
     let unsigned = t.replace("int", "uint").replace("uuint", "uint");
     let wide = 128 / count;
     if let Some(pred) = op.strip_prefix("cmp") {
@@ -664,6 +721,16 @@ fn packed(name: &str, op: &str) -> Option<String> {
         }
         "min" => function(name, &t, &t, count, "x[i] < y[i] ? x[i] : y[i]"),
         "max" => function(name, &t, &t, count, "x[i] > y[i] ? x[i] : y[i]"),
+        // each lane by the count of its own
+        "sllv" | "srlv" => {
+            let e = if op == "sllv" { "<<" } else { ">>" };
+            let e = format!("y[i] >= {wide} ? 0 : x[i] {e} y[i]");
+            function(name, &unsigned, &unsigned, count, &e)
+        }
+        "srav" => {
+            let e = format!("x[i] >> (({unsigned})y[i] >= {wide} ? {} : y[i])", wide - 1);
+            function(name, &t, &t, count, &e)
+        }
         "slli" | "srli" | "srai" => {
             let (lanes, e) = shift("n", &format!("(n >= {wide})"));
             function(name, &lanes, &lanes, count, &e)
@@ -741,6 +808,17 @@ mod tests {
             [Ty::UInt(32)]
         );
         assert!(prototype("strlen").is_none());
+    }
+
+    #[test]
+    fn what_reads_the_processor_is_zero_elsewhere() {
+        let p = prototype("__x86_cpuid_ebx").unwrap();
+        assert_eq!((p.ret, p.params), (Ty::UInt(32), vec![Ty::UInt(32); 2]));
+        for name in ["__x86_rdtsc", "__x86_xgetbv", "__x86_processor_id"] {
+            assert!(prototype(name).is_some(), "{name}");
+            assert!(definition(name).unwrap().contains("#else"), "{name}");
+        }
+        assert!(definition("_mm_sllv_epi64").unwrap().contains("y[i] >= 64"));
     }
 
     #[test]

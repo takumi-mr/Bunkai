@@ -74,6 +74,11 @@ const BINARY: &[(&str, &str)] = &[
     ("aesenclast", "aesenclast_si128"),
     ("aesdec", "aesdec_si128"),
     ("aesdeclast", "aesdeclast_si128"),
+    ("psllvd", "sllv_epi32"),
+    ("psllvq", "sllv_epi64"),
+    ("psrlvd", "srlv_epi32"),
+    ("psrlvq", "srlv_epi64"),
+    ("psravd", "srav_epi32"),
 ];
 
 /// One operand and a result, and perhaps an immediate.
@@ -121,6 +126,13 @@ const PREDICATES: [(&str, &str); 16] = [
     ("true", "true"),
 ];
 
+/// The names of the predicates 16 to 31 of AVX, which only differ from those of the first 16 in
+/// whether a quiet NaN raises an exception.
+const SIGNALING: [&str; 16] = [
+    "eq_os", "lt_oq", "le_oq", "unord_s", "neq_us", "nlt_uq", "nle_uq", "ord_s", "eq_us", "nge_uq",
+    "ngt_uq", "false_os", "neq_os", "ge_oq", "gt_oq", "true_us",
+];
+
 fn named(table: &[(&str, &'static str)], m: &str) -> Option<&'static str> {
     table.iter().find(|e| e.0 == m).map(|e| e.1)
 }
@@ -142,7 +154,7 @@ fn float_lane(m: &str) -> Option<(&'static str, u32, bool)> {
 
 impl Lifter<'_> {
     /// A pure function named after an Intel intrinsic. `args` are (type, value) pairs.
-    fn intrinsic(&mut self, name: &str, ret: &str, args: &[(&str, String)]) -> String {
+    pub(super) fn intrinsic(&mut self, name: &str, ret: &str, args: &[(&str, String)]) -> String {
         let name = format!("_mm_{name}");
         let types: Vec<&str> = args.iter().map(|a| a.0).collect();
         self.decls.entry(name.clone()).or_insert_with(|| {
@@ -156,7 +168,7 @@ impl Lifter<'_> {
     }
 
     /// Lane `n` of an xmm value as an integer of `w` bits.
-    fn lane(&mut self, x: &str, n: u32, w: u32) -> String {
+    pub(super) fn lane(&mut self, x: &str, n: u32, w: u32) -> String {
         let v = if n == 0 {
             x.to_owned()
         } else {
@@ -171,7 +183,7 @@ impl Lifter<'_> {
     }
 
     /// The xmm value of these lanes, the lowest first.
-    fn join(&mut self, lanes: &[String], w: u32) -> String {
+    pub(super) fn join(&mut self, lanes: &[String], w: u32) -> String {
         let mut result = String::from("0");
         for (n, lane) in lanes.iter().enumerate() {
             let v = self.calc(format!("zext i{w} {lane} to i128"));
@@ -474,42 +486,44 @@ impl Lifter<'_> {
             }),
             // (source, lane) of each lane of the result
             "punpckldq" | "punpckhdq" | "punpcklqdq" | "punpckhqdq" | "unpcklps" | "unpckhps"
-            | "unpcklpd" | "unpckhpd" | "shufps" | "shufpd" | "blendps" | "blendpd" => run!({
-                let (a, b) = two()?;
-                let a = self.read(a, 128, i)?;
-                let b = self.read(b, 128, i)?;
-                let w = if base.ends_with("pd") || base.ends_with("qdq") {
-                    64
-                } else {
-                    32
-                };
-                let count = 128 / w;
-                let lanes: Vec<(bool, u32)> = match base {
-                    "shufps" => {
-                        let n = imm?;
-                        (0..4).map(|k| (k >= 2, n >> (2 * k) & 3)).collect()
-                    }
-                    "shufpd" => {
-                        let n = imm?;
-                        (0..2).map(|k| (k == 1, n >> k & 1)).collect()
-                    }
-                    "blendps" | "blendpd" => {
-                        let n = imm?;
-                        (0..count).map(|k| (n >> k & 1 == 1, k)).collect()
-                    }
-                    _ => {
-                        let high = base.contains("ckh");
-                        let from = if high { count / 2 } else { 0 };
-                        (0..count).map(|k| (k % 2 == 1, from + k / 2)).collect()
-                    }
-                };
-                let lanes: Vec<String> = lanes
-                    .into_iter()
-                    .map(|(second, n)| self.lane(if second { &b } else { &a }, n, w))
-                    .collect();
-                let v = self.join(&lanes, w);
-                self.write(dst, &v, 128, i)
-            }),
+            | "unpcklpd" | "unpckhpd" | "shufps" | "shufpd" | "blendps" | "blendpd" | "pblendd" => {
+                run!({
+                    let (a, b) = two()?;
+                    let a = self.read(a, 128, i)?;
+                    let b = self.read(b, 128, i)?;
+                    let w = if base.ends_with("pd") || base.ends_with("qdq") {
+                        64
+                    } else {
+                        32
+                    };
+                    let count = 128 / w;
+                    let lanes: Vec<(bool, u32)> = match base {
+                        "shufps" => {
+                            let n = imm?;
+                            (0..4).map(|k| (k >= 2, n >> (2 * k) & 3)).collect()
+                        }
+                        "shufpd" => {
+                            let n = imm?;
+                            (0..2).map(|k| (k == 1, n >> k & 1)).collect()
+                        }
+                        "blendps" | "blendpd" | "pblendd" => {
+                            let n = imm?;
+                            (0..count).map(|k| (n >> k & 1 == 1, k)).collect()
+                        }
+                        _ => {
+                            let high = base.contains("ckh");
+                            let from = if high { count / 2 } else { 0 };
+                            (0..count).map(|k| (k % 2 == 1, from + k / 2)).collect()
+                        }
+                    };
+                    let lanes: Vec<String> = lanes
+                        .into_iter()
+                        .map(|(second, n)| self.lane(if second { &b } else { &a }, n, w))
+                        .collect();
+                    let v = self.join(&lanes, w);
+                    self.write(dst, &v, 128, i)
+                })
+            }
             "pshufd" | "permilps" | "movshdup" | "movsldup" => run!({
                 let a = self.read(one()?, 128, i)?;
                 let n = match base {
@@ -618,38 +632,15 @@ impl Lifter<'_> {
                     _ => self.write(dst, &v, w, i),
                 }
             }),
-            "pmovmskb" => run!({
+            "pmovmskb" | "movmskpd" | "movmskps" => run!({
                 let a = self.read(one()?, 128, i)?;
-                let v = self.intrinsic("movemask_epi8", "i32", &[("i128", a)]);
-                self.put_mask(dst, v, i)
-            }),
-            "movmskpd" | "movmskps" => run!({
-                let a = self.read(one()?, 128, i)?;
-                let w = if base == "movmskpd" { 64 } else { 32 };
-                let mut v = String::from("0");
-                for n in 0..128 / w {
-                    let x = self.lane(&a, n, w);
-                    let c = self.calc(format!("icmp slt i{w} {x}, 0"));
-                    let c = self.calc(format!("zext i1 {c} to i32"));
-                    let c = self.calc(format!("shl i32 {c}, {n}"));
-                    v = self.calc(format!("or i32 {v}, {c}"));
-                }
+                let v = self.mask_of(base, &a);
                 self.put_mask(dst, v, i)
             }),
             "ptest" => run!({
                 let a = self.read(dst, 128, i)?;
                 let b = self.read(one()?, 128, i)?;
-                let both = self.calc(format!("and i128 {a}, {b}"));
-                let zf = self.calc(format!("icmp eq i128 {both}, 0"));
-                let not = self.calc(format!("xor i128 {a}, -1"));
-                let rest = self.calc(format!("and i128 {not}, {b}"));
-                let cf = self.calc(format!("icmp eq i128 {rest}, 0"));
-                self.emit(format!("store i1 {zf}, ptr %zf"));
-                self.emit(format!("store i1 {cf}, ptr %cf"));
-                for f in ["pf", "sf", "of"] {
-                    self.emit(format!("store i1 false, ptr %{f}"));
-                }
-                self.flags = Some(Flags::Comis);
+                self.bit_test(&[a], &[b]);
                 Some(())
             }),
             "pblendvb" | "blendvps" | "blendvpd" => run!({
@@ -773,8 +764,53 @@ impl Lifter<'_> {
         }
     }
 
+    /// The sign bits of the lanes of `a`, for `pmovmskb`, `movmskps` and `movmskpd`.
+    pub(super) fn mask_of(&mut self, base: &str, a: &str) -> String {
+        if base == "pmovmskb" {
+            return self.intrinsic("movemask_epi8", "i32", &[("i128", a.to_owned())]);
+        }
+        let w = if base == "movmskpd" { 64 } else { 32 };
+        let mut v = String::from("0");
+        for n in 0..128 / w {
+            let x = self.lane(a, n, w);
+            let c = self.calc(format!("icmp slt i{w} {x}, 0"));
+            let c = self.calc(format!("zext i1 {c} to i32"));
+            let c = self.calc(format!("shl i32 {c}, {n}"));
+            v = self.calc(format!("or i32 {v}, {c}"));
+        }
+        v
+    }
+
+    /// The flags of `ptest`, over the parts of the two operands.
+    pub(super) fn bit_test(&mut self, a: &[String], b: &[String]) {
+        let mut any = |invert: bool| {
+            let mut set = String::new();
+            for (a, b) in a.iter().zip(b) {
+                let a = if invert {
+                    self.calc(format!("xor i128 {a}, -1"))
+                } else {
+                    a.clone()
+                };
+                let both = self.calc(format!("and i128 {a}, {b}"));
+                set = if set.is_empty() {
+                    both
+                } else {
+                    self.calc(format!("or i128 {set}, {both}"))
+                };
+            }
+            self.calc(format!("icmp eq i128 {set}, 0"))
+        };
+        let (zf, cf) = (any(false), any(true));
+        self.emit(format!("store i1 {zf}, ptr %zf"));
+        self.emit(format!("store i1 {cf}, ptr %cf"));
+        for f in ["pf", "sf", "of"] {
+            self.emit(format!("store i1 false, ptr %{f}"));
+        }
+        self.flags = Some(Flags::Comis);
+    }
+
     /// The mask `movmskpd` and the like leave in a register of 32 or 64 bits.
-    fn put_mask(&mut self, dst: &Operand, v: String, i: &Insn) -> Option<()> {
+    pub(super) fn put_mask(&mut self, dst: &Operand, v: String, i: &Insn) -> Option<()> {
         let w = width_of(dst);
         let v = if w == 64 {
             self.calc(format!("zext i32 {v} to i64"))
@@ -798,7 +834,11 @@ impl Lifter<'_> {
             if name.is_empty() {
                 PREDICATES.get((imm? & 15) as usize)
             } else {
-                PREDICATES.iter().find(|p| p.0 == name)
+                let other = SIGNALING.iter().position(|p| *p == name);
+                PREDICATES
+                    .iter()
+                    .find(|p| p.0 == name)
+                    .or_else(|| PREDICATES.get(other?))
             }
         });
         let known = pred.is_some()

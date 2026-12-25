@@ -21,7 +21,7 @@ static double fp_input(int it) {
 }
 
 #ifdef __x86_64__
-static __m128i v1[24], v2[24], in[7];
+static __m128i v1[40], v2[40], in[7];
 #define VEC_INPUT do { \
     long *l_ = (long *)in; float *f_ = (float *)(in + 2); double *d_ = (double *)(in + 4); \
     for (int k = 0; k < 4; k++) l_[k] = it % 3 ? rnd() : (k > 1 ? l_[k - 2] ^ (rnd() & 0xff) : rnd()); \
