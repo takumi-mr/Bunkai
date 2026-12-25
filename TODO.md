@@ -81,8 +81,9 @@
 
 ### リフト
 
-- [ ] 🟢 x86-64 の未対応命令の残り：ymm / zmm（上位の半分をモデル化していない。[ADR-0071](docs/adr/0071-lift-packed-x86-operations-to-pure-calls.md)）、`fnstenv` / `fldenv`、浮動小数点の例外フラグ（`fnstsw` は比較の結果だけを返す）
-  - 申し送り：libm の AVX2 / FMA 版の関数に ymm が残る。ymm を 2 つの `i128` に分けて持てば、128 ビットの表をそのまま使える
+- [ ] 🟢 x86-64 の未対応命令の残り：AVX-512（zmm、xmm16〜31、マスクレジスタ。glibc の EVEX 版の文字列関数に約 4,900 命令）、`vpgather*`・`vpmaskmov*`・`vtestps`・変数で並べ替える `vpermilps`、`pcmpistri`、`rdrand` / `rdseed`、浮動小数点の例外フラグ（`fnstsw` は比較の結果だけを返す）
+  - 申し送り：ymm は xmm と上位の半分の 2 つの `i128` に分けて持つ（[ADR-0076](docs/adr/0076-lift-256-bit-avx-as-two-halves.md)）。`__m256` の引数と戻り値は復元しない
+  - 申し送り：`and rsp, -32` のような桁揃えは、フレームの位置を変えないとみなしている
 - [ ] 🟢 AArch64 の NEON の残り：`ld3` / `st3`、暗号・多項式の乗算・内積（`aese`・`pmull`・`sdot` など）。SVE / SME は対象外（libc に 18 命令）
 - [ ] 🟢 x86-64 の `long double _Complex`（st(0) と st(1) で返す。libm の `csqrtl` など）と、スタックの引数を整数でしか読まない関数（`__signbitl`）の `long double` の引数
 - [ ] 🟢 AArch64 / RISC-V の 128 ビットの `long double`（libgcc の `__divtf3` などとの間で q / 整数レジスタの組で受け渡す値を渡さない）。差分テストの `ld_trunc` が既知の差分になっている
@@ -138,7 +139,7 @@
 - [ ] 🟢 AST を `naming_context` に渡し、AI の仮ラベルの精度を上げる
 - [ ] 🟡 再コンパイルした出力をリンクできるようにする（バイナリ内のデータを定義として書き出す。今はグローバル変数が宣言だけ）
 - [ ] 🟢 `--standalone` の C に残るコンパイルエラーをなくす
-  - 申し送り：`clang -fsyntax-only` で、bash・find・ls・tar・perl・python3.12・RISC-V の libc は 0 件、AArch64 の libc は 1 件（libc 自身の `fmemopen` が版ごとに 2 つあり、戻り値の型が呼び出しに伝わらない）
+  - 申し送り：`clang -fsyntax-only` で、bash・find・ls・tar・perl・python3.12・libstdc++・libm・libc（x86-64 / AArch64 / RISC-V）は 0 件
   - 残り：C にない幅の整数（`i24`・`i80` など）は次に大きい型に直す（`odd.rs`）。`switch` の値、関数の引数、`llvm.bswap.i48` のような組み込みに使われる関数は直していない（今のところ実例はない）
 - [ ] 🟢 型の整合で増えたキャストを減らす（変数の型を使われ方から決め直す）
   - [ ] ポインタのキャストの残り（bash で約 4.2 万のうち）

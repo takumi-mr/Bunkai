@@ -459,6 +459,35 @@ __attribute__((target("avx,fma,bmi,bmi2"))) F long vec_vex(__m128i *r, const __m
     unsigned long long h; unsigned long l = _mulx_u64(x, y, &h);
     return l + h + _bzhi_u64(x, y) + _blsr_u64(x) * 3 + _blsi_u64(y) + (~x & y) + (x << (y & 63)) + (long)((long)x >> (y & 63));
 }
+#define W(k) _mm256_loadu_si256((const __m256i *)(a + (k)))
+#define WS(k) _mm256_loadu_ps((const float *)(a + (k)))
+#define WD(k) _mm256_loadu_pd((const double *)(a + (k)))
+#define Q(e) (_mm256_storeu_si256((__m256i *)r, (e)), r += 2)
+#define QS(e) (_mm256_storeu_ps((float *)r, (e)), r += 2)
+#define QD(e) (_mm256_storeu_pd((double *)r, (e)), r += 2)
+__attribute__((target("avx2"))) F long vec_avx2(__m128i *r, const __m128i *a) {
+    Q(_mm256_add_epi8(W(0), W(2))); Q(_mm256_add_epi64(W(0), W(2))); Q(_mm256_xor_si256(W(0), W(2))); Q(_mm256_cmpeq_epi32(W(0), W(2)));
+    Q(_mm256_shuffle_epi8(W(0), W(2))); Q(_mm256_alignr_epi8(W(0), W(2), 5)); Q(_mm256_unpackhi_epi16(W(0), W(2))); Q(_mm256_slli_epi32(W(0), 7));
+    Q(_mm256_srl_epi64(W(0), _mm_cvtsi32_si128(9))); Q(_mm256_sllv_epi32(W(0), _mm256_and_si256(W(2), _mm256_set1_epi32(47)))); Q(_mm256_srav_epi32(W(0), W(2)));
+    return _mm256_movemask_epi8(W(1)) + 3L * _mm256_testz_si256(W(0), W(2)) + 5L * _mm256_testc_si256(W(0), W(0));
+}
+__attribute__((target("avx2"))) F long vec_avx2_cross(__m128i *r, const __m128i *a) {
+    Q(_mm256_permute4x64_epi64(W(0), 0x4b)); Q(_mm256_permute2x128_si256(W(0), W(2), 0x21)); Q(_mm256_permute2x128_si256(W(0), W(2), 0x83)); Q(_mm256_permutevar8x32_epi32(W(0), W(2)));
+    Q(_mm256_inserti128_si256(W(0), V(2), 1)); Q(_mm256_inserti128_si256(W(0), V(3), 0)); R(_mm256_extracti128_si256(W(0), 1)); Q(_mm256_broadcastb_epi8(V(0))); Q(_mm256_broadcastq_epi64(V(1))); R(_mm_broadcastw_epi16(V(2)));
+    Q(_mm256_cvtepu8_epi16(V(0))); Q(_mm256_cvtepi8_epi32(V(0))); Q(_mm256_cvtepu32_epi64(V(1))); Q(_mm256_blend_epi32(W(0), W(2), 0xa5));
+    return _mm256_extract_epi32(W(0), 6);
+}
+__attribute__((target("avx"))) F long vec_avx(__m128i *r, const __m128i *a) {
+    QD(_mm256_add_pd(WD(4), WD(4))); QS(_mm256_mul_ps(WS(2), WS(2))); QD(_mm256_shuffle_pd(WD(0), WD(2), 6)); QD(_mm256_blend_pd(WD(0), WD(2), 9)); QS(_mm256_blend_ps(WS(0), WS(2), 0x5c)); QD(_mm256_permute_pd(WD(0), 6));
+    QD(_mm256_cvtps_pd(VS(2))); QD(_mm256_cvtepi32_pd(V(0))); RS(_mm256_cvtpd_ps(WD(4))); R(_mm256_cvttpd_epi32(WD(4))); QS(_mm256_cvtepi32_ps(W(0))); QS(_mm256_cmp_ps(WS(2), WS(2), _CMP_LE_OQ)); QS(_mm256_broadcast_ss((const float *)a + 3));
+    return _mm256_movemask_pd(WD(0)) * 16 + _mm256_movemask_ps(WS(1));
+}
+// a loop the compiler turns into one on ymm registers at -O2
+__attribute__((target("avx2"), optimize("O2", "tree-vectorize"))) F long vec_avx2_loop(const int *p, int n) {
+    long s = 0;
+    for (int i = 0; i < n; i++) s += p[i] > 3 ? p[i] * 5 : p[i];
+    return s;
+}
 #endif
 #if defined(__x86_64__)
 // `long double` parameters and results: on the stack, and in st(0)

@@ -2255,6 +2255,7 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
         uses_parity: false,
         unlifted: 0,
         unlifted_mn: Vec::new(),
+        uses_ymm: false,
         extra: String::new(),
         cur: None,
         table_index: None,
