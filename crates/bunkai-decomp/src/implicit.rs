@@ -133,6 +133,37 @@ impl Pass<'_> {
         {
             strip(e);
         }
+        self.low_bits(e, to.1);
+    }
+
+    /// Only the low `bits` of `e` count: those of a sum are the same whatever the signs of its
+    /// operands. The sum becomes an unsigned one at most, which is allowed to wrap.
+    fn low_bits(&self, e: &mut Expr, bits: u32) {
+        use BinOp::*;
+        let Expr::Bin(Add | Sub | Mul | And | Or | Xor, a, b) = e else {
+            return;
+        };
+        let promoted = |e: &Expr| self.type_of(e).map(|t| self.promote(t));
+        let (Some(x), Some(y)) = (promoted(a), promoted(b)) else {
+            return;
+        };
+        let width = common(x, y).1;
+        if bits > width {
+            return;
+        }
+        let strip_next_to = |a: &mut Expr, b: &Expr| {
+            while let Some((cast, from)) = self.conversion(a)
+                && cast.1 == width
+                && from.1 == width
+                && promoted(b).is_some_and(|b| common(from, b) == (true, width))
+            {
+                strip(a);
+            }
+        };
+        strip_next_to(a, b);
+        strip_next_to(b, a);
+        self.low_bits(a, width);
+        self.low_bits(b, width);
     }
 
     /// `e` goes where only its value counts, and not its type.
@@ -250,7 +281,7 @@ impl Pass<'_> {
         }
     }
 
-    fn leave_out(&self, body: &mut [Stmt], ret: &Ty) {
+    pub(crate) fn leave_out(&self, body: &mut [Stmt], ret: &Ty) {
         for s in body {
             s.each_expr_shallow_mut(&mut |e| self.simplify(e));
             match s {
@@ -297,7 +328,12 @@ fn strip(e: &mut Expr) {
 /// (see [`crate::legalize`]).
 pub fn leave_out(f: &mut Function, env: &Env) {
     let mut body = std::mem::take(&mut f.body);
-    Pass::new(f, env).leave_out(&mut body, &f.ret);
+    let mut locals = std::mem::take(&mut f.locals);
+    let mut pass = Pass::new(f, env);
+    pass.vars.extend(locals.iter().cloned());
+    pass.leave_out(&mut body, &f.ret);
+    crate::signs::choose(&mut pass, &mut body, &mut locals, &f.ret);
+    f.locals = locals;
     // what was only computed for an argument that is gone
     let before = crate::tidy::variables(&body);
     crate::structure::remove_dead(&mut body);

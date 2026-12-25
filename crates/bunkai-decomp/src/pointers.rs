@@ -376,7 +376,7 @@ fn rewrite(s: &mut Stmt, typed: &Typed, model: &DataModel) {
 }
 
 /// `s` without the statements in it, if it has an expression of its own.
-fn shallow(s: &Stmt) -> Option<Stmt> {
+pub(crate) fn shallow(s: &Stmt) -> Option<Stmt> {
     Some(match s {
         Stmt::If { cond: e, .. } | Stmt::While { cond: e, .. } | Stmt::DoWhile { cond: e, .. } => {
             Stmt::While {
@@ -418,7 +418,7 @@ fn casts(e: &Expr) -> usize {
     n
 }
 
-fn casts_in(s: &Stmt) -> usize {
+pub(crate) fn casts_in(s: &Stmt) -> usize {
     let mut n = match s {
         Stmt::Store { ptr, .. } => usize::from(!matches!(ptr, Expr::Field(..) | Expr::AddrOf(_))),
         _ => 0,
