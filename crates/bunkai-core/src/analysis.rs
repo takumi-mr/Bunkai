@@ -579,16 +579,13 @@ impl Program {
         {
             parts.push(n);
         }
-        let refs: Vec<u64> = self
-            .xrefs_from
-            .get(&i.addr)
-            .map(|v| {
-                v.iter()
-                    .filter(|x| x.kind == XrefKind::Data)
-                    .map(|x| x.to)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut refs: Vec<u64> = vec![];
+        for x in self.xrefs_from.get(&i.addr).into_iter().flatten() {
+            // code that several functions share is referred from by each of them
+            if x.kind == XrefKind::Data && !refs.contains(&x.to) {
+                refs.push(x.to);
+            }
+        }
         if let Some(image) = self.bin.dex.as_deref() {
             parts.extend(image.notes_at(i.addr));
         }

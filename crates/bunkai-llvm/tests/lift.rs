@@ -1425,7 +1425,14 @@ fn a_load_from_the_got_gives_the_address_the_slot_is_for() {
     };
     let ir = |mut b: Binary, name: &str, function| {
         let name = name.to_string();
-        b.got_imports.insert(0x1100, GotImport { name, function });
+        b.got_imports.insert(
+            0x1100,
+            GotImport {
+                name,
+                function,
+                thread: false,
+            },
+        );
         let p = Program::analyze(b).unwrap();
         bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap().ir
     };
@@ -2381,12 +2388,94 @@ fn the_check_of_the_stack_canary_is_left_out() {
 }
 
 #[test]
+fn a_thread_local_variable_is_named_by_its_slot() {
+    let ir = |arch, code: &[u8]| {
+        let opts = LoadOptions {
+            raw_arch: Some(arch),
+            raw_base: 0x1000,
+            raw_big_endian: false,
+        };
+        let mut b = Binary::load("test", code.to_vec(), &opts).unwrap();
+        let import = bunkai_core::loader::GotImport {
+            name: "errno".into(),
+            function: false,
+            thread: true,
+        };
+        b.got_imports.insert(0x1100, import);
+        let p = Program::analyze(b).unwrap();
+        bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap().ir
+    };
+    let x86 = [
+        0x48, 0x8b, 0x05, 0xf9, 0, 0, 0, // mov rax, [rip + slot]
+        0x64, 0x8b, 0, 0xc3, // mov eax, fs:[rax]; ret
+    ];
+    let arm = [
+        0x00, 0x00, 0x00, 0x90, // adrp x0, 0x1000
+        0x00, 0x80, 0x40, 0xf9, // ldr x0, [x0, #0x100]
+        0x41, 0xd0, 0x3b, 0xd5, // mrs x1, tpidr_el0
+        0x20, 0x68, 0x60, 0xb8, // ldr w0, [x1, x0]
+        0xc0, 0x03, 0x5f, 0xd6, // ret
+    ];
+    let riscv = [
+        0x17, 0x05, 0x00, 0x00, // auipc a0, 0
+        0x03, 0x35, 0x05, 0x10, // ld a0, 0x100(a0)
+        0x33, 0x05, 0x45, 0x00, // add a0, a0, tp
+        0x03, 0x25, 0x05, 0x00, // lw a0, 0(a0)
+        0x67, 0x80, 0x00, 0x00, // ret
+    ];
+    for (arch, code) in [
+        (Arch::X86_64, &x86[..]),
+        (Arch::Arm64, &arm[..]),
+        (Arch::RiscV64, &riscv[..]),
+    ] {
+        let ir = ir(arch, code);
+        assert!(
+            ir.contains("@\"errno\" = external global i32, align 4"),
+            "{ir}"
+        );
+        assert!(ir.contains("call i64 @__builtin_thread_pointer()"), "{ir}");
+        assert!(!ir.contains("g_1100"), "{ir}");
+    }
+}
+
+#[test]
+fn a_return_through_a_copy_of_the_return_address_is_one() {
+    let ir = |code: &[u8]| {
+        let opts = LoadOptions {
+            raw_arch: Some(Arch::RiscV64),
+            raw_base: 0x1000,
+            raw_big_endian: false,
+        };
+        let p = Program::analyze(Binary::load("test", code.to_vec(), &opts).unwrap()).unwrap();
+        bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap().ir
+    };
+    let back = ir(&[
+        0x86, 0x82, // mv t0, ra
+        0x7d, 0x55, // li a0, -1
+        0x82, 0x82, // jr t0
+    ]);
+    assert!(back.contains("ret i64"), "{back}");
+    assert!(!back.contains("inttoptr"), "{back}");
+    // a copy of something else is a pointer to a function
+    let on = ir(&[
+        0xae, 0x82, // mv t0, a1
+        0x7d, 0x55, // li a0, -1
+        0x82, 0x82, // jr t0
+    ]);
+    assert!(on.contains("inttoptr"), "{on}");
+}
+
+#[test]
 fn a_thread_local_read_at_an_offset_in_a_register_is_lifted() {
     // mov rax, rdi; mov rax, qword ptr fs:[rax]; ret: initial-exec TLS reads its offset first
     let p = raw(&[0x48, 0x89, 0xf8, 0x64, 0x48, 0x8b, 0x00, 0xc3]);
     let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
     assert_eq!(l.unlifted, 0, "{}", l.ir);
-    assert!(l.ir.contains("call ptr @__bunkai_tls(i64 %"), "{}", l.ir);
+    assert!(
+        l.ir.contains("call i64 @__builtin_thread_pointer()"),
+        "{}",
+        l.ir
+    );
 }
 
 #[test]

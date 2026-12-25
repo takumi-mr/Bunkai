@@ -30,6 +30,8 @@ impl AnalysisPass for ThunksPass {
             .bin
             .imports
             .iter()
+            // what is read through the slot of a variable is not the import
+            .filter(|i| p.bin.got_imports.get(&i.slot).is_none_or(|g| g.function))
             .map(|i| (i.slot, i.name.clone()))
             .collect();
         let mut renames = vec![];

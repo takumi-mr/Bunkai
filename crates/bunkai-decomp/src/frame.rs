@@ -492,6 +492,8 @@ fn structure(f: &mut Function, array: &str, size: i128) {
         return;
     }
 
+    let vars = crate::held::variables(f);
+    let number = |e: Expr| number(e, &vars);
     let member = |k: i128| {
         Expr::Member(
             Box::new(Expr::Var(array.to_string())),
@@ -581,6 +583,8 @@ fn structure(f: &mut Function, array: &str, size: i128) {
                     _ => raw(s.offset, s.rest),
                 },
                 Use::Address(ty) => {
+                    // the number of the frame and a pointer variable made a pointer
+                    let ty = s.rest.as_ref().and_then(|r| pointer(r, &vars)).or(ty);
                     let (address, of) = match place {
                         // an array stands for its address
                         Some((Expr::Index(a, i), f)) if *i == Expr::Int(0) => (*a, Some(f)),
@@ -624,7 +628,6 @@ fn structure(f: &mut Function, array: &str, size: i128) {
         .filter(|(_, f)| f.len.is_none() && matches!(f.ty, Ty::Int(64) | Ty::UInt(64)))
         .map(|(k, _)| (format!("{array}.field_{k:x}"), *k))
         .collect();
-    let vars = crate::held::variables(f);
     for (n, t) in crate::held::choose(&mut body, names.keys().cloned().collect(), &vars) {
         held.insert(names[&n], t);
     }
@@ -660,16 +663,34 @@ fn structure(f: &mut Function, array: &str, size: i128) {
     }
 }
 
+/// The type of the pointer variable that the sum `e` starts from.
+fn pointer(e: &Expr, vars: &HashMap<String, Ty>) -> Option<Ty> {
+    match e {
+        Expr::Var(v) => vars.get(v).filter(|t| crate::proto::is_pointer(t)).cloned(),
+        Expr::Bin(BinOp::Add, a, b) => pointer(a, vars).or_else(|| pointer(b, vars)),
+        Expr::Bin(BinOp::Sub, a, _) => pointer(a, vars),
+        _ => None,
+    }
+}
+
 /// What is added to the address of the frame, as a number: the variable that counts may be
 /// declared as a pointer.
-fn number(e: Expr) -> Expr {
+fn number(e: Expr, vars: &HashMap<String, Ty>) -> Expr {
     match e {
+        Expr::Var(v) if vars.get(&v).is_some_and(crate::proto::is_pointer) => Expr::Cast {
+            ty: Ty::Int(64),
+            signed: true,
+            e: Box::new(Expr::Var(v)),
+        },
+        Expr::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) => {
+            Expr::bin(op, number(*a, vars), number(*b, vars))
+        }
         Expr::Cast { ty, e, .. } if crate::proto::is_pointer(&ty) => Expr::Cast {
             ty: Ty::Int(64),
             signed: true,
             e,
         },
-        Expr::PtrAdd(a, b) => Expr::bin(BinOp::Add, number(*a), number(*b)),
+        Expr::PtrAdd(a, b) => Expr::bin(BinOp::Add, number(*a, vars), number(*b, vars)),
         e => e,
     }
 }
