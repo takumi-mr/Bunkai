@@ -985,3 +985,41 @@ fn cpp_overloads_stay_apart_and_link_to_their_functions() {
     let out = svc.decompile(&run).unwrap();
     assert_eq!(out.names[&shown(&int)].name, "store");
 }
+
+/// `samples/wasm_dwarf.c`, built with `-g -O0`.
+#[test]
+fn takes_the_names_of_variables_from_dwarf() {
+    let bytes = include_bytes!("../../../samples/wasm_dwarf.wasm").to_vec();
+    let binary = Binary::load("test.wasm", bytes, &LoadOptions::default()).unwrap();
+    let p = Program::analyze(binary).unwrap();
+    let text = |name: &str| {
+        let f = p.functions.values().find(|f| f.name == name).unwrap();
+        let lang = bunkai_lang::select(&p, None).unwrap();
+        render(&p, f, lang, Default::default(), &|_| None, &[])
+            .unwrap()
+            .text
+    };
+
+    let dot = text("dot");
+    // the parameters are copied into the frame, and the code reads the copies
+    for part in [
+        "uint32_t dot(uint32_t a_arg, uint32_t b_arg)",
+        "/* int dot(const Point *a, const Point *b) */",
+        "a = a_arg;",
+        "b = b_arg;",
+    ] {
+        assert!(dot.contains(part), "{part}: {dot}");
+    }
+
+    let run = text("run");
+    for part in [
+        "uint32_t run(uint32_t n)",
+        "frame.n = n;",
+        "total = ",
+        "i = ",
+    ] {
+        assert!(run.contains(part), "{part}: {run}");
+    }
+    // a structure keeps the names of its offsets
+    assert!(run.contains("frame.field_14 = "), "{run}");
+}

@@ -51,6 +51,13 @@ pub mod varargs;
 pub mod vector;
 
 pub use datamodel::{DataModel, Layouts, TypeStyle, with_style};
+
+/// Give the pieces of the stack frame their variables and fields, as printing does, for callers
+/// that then work on their names. Printing does not do it twice.
+pub fn lay_out_frame(f: &mut ast::Function) {
+    stack::split(f);
+    frame::fields(f);
+}
 pub use structure::{
     ArityEnv, Options, Variadic, arity, arity_in, decompile_func, unset_arguments, variadic,
 };

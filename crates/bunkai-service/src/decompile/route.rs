@@ -114,9 +114,9 @@ impl Stage<Request<'_>> for Print {
             bunkai_decomp::with_style(cx.style, || {
                 line_addrs_now(
                     cx.f,
-                    ast.functions
-                        .iter()
-                        .map(|f| rewrite_bytecode(f, Bytecode::Wasm)),
+                    ast.functions.iter().map(|f| {
+                        crate::wasm_names::apply(cx.p, cx.f, rewrite_bytecode(f, Bytecode::Wasm))
+                    }),
                 )
             })
         };
