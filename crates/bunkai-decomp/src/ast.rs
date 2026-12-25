@@ -36,7 +36,8 @@ impl Ty {
                 "half" | "bfloat" => 16,
                 "float" => 32,
                 "double" => 64,
-                "fp128" => 128,
+                // C keeps the ten bytes of a `long double` of the x87 in sixteen
+                "fp128" | "x86_fp80" => 128,
                 _ => 64,
             },
             _ => 64,

@@ -126,6 +126,7 @@ pub trait Lang: Sync {
 pub fn default_abi(p: &Program) -> Abi {
     Abi {
         import_floats,
+        import_longs,
         ..Abi::of(p.bin.info.format)
     }
 }
@@ -140,6 +141,12 @@ pub fn import_floats(name: &str) -> Option<bunkai_llvm::FloatSig> {
         void: t.void,
         variadic: t.variadic,
     })
+}
+
+/// The `long double` parameters and result of a library function (see [`Abi::import_longs`]).
+pub fn import_longs(name: &str) -> Option<bunkai_llvm::abi::LongSig> {
+    let (params, result) = bunkai_decomp::proto::long_doubles(name)?;
+    Some(bunkai_llvm::abi::LongSig { params, result })
 }
 
 static LANGS: [&dyn Lang; 6] = [

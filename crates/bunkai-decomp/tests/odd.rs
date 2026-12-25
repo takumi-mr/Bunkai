@@ -77,3 +77,24 @@ entry:
     );
     assert!(c.contains("return (int8_t)a;"), "{c}");
 }
+
+#[test]
+fn the_bits_of_a_long_double_are_no_conversion() {
+    let c = c_of(
+        "define i64 @f(ptr %arg_p, ptr %arg_q) {
+entry:
+  %x = load x86_fp80, ptr %arg_p, align 16
+  %y = fadd x86_fp80 %x, %x
+  %b = bitcast x86_fp80 %y to i80
+  %m = load i80, ptr %arg_p, align 16
+  store i80 %m, ptr %arg_q, align 16
+  %r = trunc i80 %b to i64
+  ret i64 %r
+}
+",
+    );
+    assert!(!c.contains("int80_t"), "{c}");
+    assert!(c.contains("= __x87_bits(v1 + v1);"), "{c}");
+    // only moved
+    assert!(c.contains("*(long double *)q = "), "{c}");
+}

@@ -241,7 +241,19 @@ fn local_type(t: &str) -> Option<String> {
 }
 
 pub(crate) fn is_float(t: &Ty) -> bool {
-    matches!(t, Ty::Other(s) if matches!(s.as_str(), "double" | "float"))
+    matches!(t, Ty::Other(s) if matches!(s.as_str(), "double" | "float")) || is_long(t)
+}
+
+/// A `long double` of the x87. It is passed on the stack, so it can be in the middle of the
+/// integer arguments.
+fn is_long(t: &Ty) -> bool {
+    matches!(t, Ty::Other(s) if s == "x86_fp80")
+}
+
+/// An argument of a call that is a floating-point value.
+struct FloatArg {
+    e: Expr,
+    long: bool,
 }
 
 struct Phi {
@@ -1818,11 +1830,19 @@ pub(crate) fn format_of(name: &str) -> Option<usize> {
     PRINTF.iter().find(|p| p.0 == name).map(|p| p.1)
 }
 
+/// Takes the next argument out of `floats` that is a `long double`, or is none.
+fn next_float(floats: &mut Vec<FloatArg>, long: bool) -> Option<Expr> {
+    let k = floats.iter().position(|f| f.long == long)?;
+    Some(floats.remove(k).e)
+}
+
 /// An argument a conversion of a `printf` format takes.
 #[derive(Clone, Copy)]
 pub(crate) struct Conversion {
     /// a floating-point one (`%f`, `%g`, ...)
     pub float: bool,
+    /// a `long double` (`%Lf`)
+    pub long: bool,
     /// an `int` or less (`%d`, `%x`, `%c`, and the `*` of a width)
     pub int: bool,
     /// a string (`%s`)
@@ -1845,6 +1865,7 @@ pub(crate) fn conversions(fmt: &str) -> Vec<Conversion> {
                 if b[j] == b'*' {
                     out.push(Conversion {
                         float: false,
+                        long: false,
                         int: true,
                         text: false,
                     });
@@ -1859,6 +1880,7 @@ pub(crate) fn conversions(fmt: &str) -> Vec<Conversion> {
             let of = |kinds: &[u8]| b.get(j).is_some_and(|c| kinds.contains(c));
             out.push(Conversion {
                 float: of(b"fFeEgGaA"),
+                long: b[from..j].contains(&b'L'),
                 int: of(b"diouxXc") && b[from..j].iter().all(|c| *c == b'h'),
                 text: from == j && of(b"s"),
             });
@@ -2115,13 +2137,29 @@ impl<'a> S<'a> {
             // the floating-point arguments come last, as many as the callee takes (or stand at
             // their positions)
             let positional = self.o.positional_floats;
-            let floats = match positional {
-                true => vec![],
-                false => {
-                    let n = args.iter().rev().take_while(|v| self.is_float(v)).count();
-                    a.split_off(a.len() - n)
-                }
-            };
+            let mut floats: Vec<FloatArg> = vec![];
+            if !positional {
+                let n = args.iter().rev().take_while(|v| self.is_float(v)).count();
+                let named = proto::lookup(&name, &self.model).is_some()
+                    || PRINTF.iter().any(|p| p.0 == name);
+                // where the types of the parameters are known, those between the others too
+                let from = a.len() - n;
+                let mut k = 0;
+                let (own, rest) = std::mem::take(&mut a).into_iter().partition(|_| {
+                    k += 1;
+                    k > from || named && self.is_float(&args[k - 1])
+                });
+                a = rest;
+                let own: Vec<Expr> = own;
+                let types = (0..args.len())
+                    .filter(|&k| k >= from || named && self.is_float(&args[k]))
+                    .map(|k| self.is_long_double(&args[k]));
+                floats = own
+                    .into_iter()
+                    .zip(types)
+                    .map(|(e, long)| FloatArg { e, long })
+                    .collect();
+            }
             if let Some(&(_, fmt, drop, plain)) = PRINTF.iter().find(|p| p.0 == name) {
                 self.formatted(fmt, true, &mut a, floats);
                 for &d in drop.iter().rev() {
@@ -2135,7 +2173,7 @@ impl<'a> S<'a> {
             } else if positional {
                 self.trim_positional(&name, &mut a, args);
             } else {
-                self.trim_call(&name, &mut a, floats);
+                self.trim_call(&name, &mut a, args, floats);
             }
         }
         Expr::Call {
@@ -2153,21 +2191,22 @@ impl<'a> S<'a> {
     /// The arguments of a function that takes any number of them after the one at `fmt`: what the
     /// conversions of the format there take, or else as many as were set. `known`: it is a format,
     /// even when nothing in it takes an argument.
-    fn formatted(&mut self, fmt: usize, known: bool, a: &mut Vec<Expr>, floats: Vec<Expr>) {
+    fn formatted(&mut self, fmt: usize, known: bool, a: &mut Vec<Expr>, mut floats: Vec<FloatArg>) {
         if let Some(Expr::Str(s)) = a.get(fmt)
             && let kinds = conversions(s)
             && (known || !kinds.is_empty())
         {
             // each conversion takes the next argument of its class
             let mut ints = a.split_off(fmt + 1).into_iter();
-            let mut floats = floats.into_iter();
             for kind in kinds {
                 let next = if !kind.float {
                     ints.next()
+                } else if kind.long {
+                    next_float(&mut floats, true)
                 } else if self.o.float_varargs_in_ints {
                     ints.next().map(double_from_bits)
                 } else {
-                    floats.next()
+                    next_float(&mut floats, false)
                 };
                 a.push(next.unwrap_or(Expr::Undef));
             }
@@ -2182,7 +2221,7 @@ impl<'a> S<'a> {
             {
                 a.pop();
             }
-            a.extend(floats);
+            a.extend(floats.into_iter().map(|f| f.e));
         }
     }
 
@@ -2226,15 +2265,20 @@ impl<'a> S<'a> {
     }
 
     fn is_float(&self, v: &Value) -> bool {
+        matches!(v, Value::Float(_)) || self.type_of(v).is_some_and(is_float)
+    }
+
+    fn is_long_double(&self, v: &Value) -> bool {
         match v {
-            Value::Float(_) => true,
-            Value::Local(n) => self
-                .local_ty
-                .get(n)
-                .or_else(|| self.f.params.iter().find(|p| p.0 == *n).map(|p| &p.1))
-                .is_some_and(is_float),
-            _ => false,
+            Value::Float(s) => s.ends_with('L') || s.starts_with("0xK"),
+            v => self.type_of(v).is_some_and(is_long),
         }
+    }
+
+    fn type_of(&self, v: &Value) -> Option<&Ty> {
+        let Value::Local(n) = v else { return None };
+        let param = || self.f.params.iter().find(|p| p.0 == *n).map(|p| &p.1);
+        self.local_ty.get(n).or_else(param)
     }
 
     /// [`Self::trim_call`] where each argument has a position (Microsoft x64): the arguments are in
@@ -2291,16 +2335,15 @@ impl<'a> S<'a> {
 
     /// Drop the integer arguments the callee `name` does not take, and add the floating-point
     /// ones (`floats`): where its prototype puts them (`ldexp(x, n)`), or else last.
-    fn trim_call(&self, name: &str, a: &mut Vec<Expr>, floats: Vec<Expr>) {
+    fn trim_call(&self, name: &str, a: &mut Vec<Expr>, args: &[Value], mut floats: Vec<FloatArg>) {
         if name == self.f.name {
             a.truncate(self.self_arity);
         } else if let Some(p) = proto::lookup(name, &self.model) {
             let fixed = p.params.len();
             let mut ints = std::mem::take(a).into_iter();
-            let mut floats = floats.into_iter();
             for t in &p.params {
                 let next = if is_float(t) {
-                    floats.next()
+                    next_float(&mut floats, is_long(t))
                 } else {
                     ints.next()
                 };
@@ -2315,15 +2358,19 @@ impl<'a> S<'a> {
                 {
                     a.pop();
                 }
-                a.extend(floats);
+                a.extend(floats.into_iter().map(|f| f.e));
             }
             return;
         } else if let Some(n) = known_arity(name).or_else(|| self.o.arity.get(name).copied()) {
-            a.truncate(n);
+            let mut k = 0;
+            a.retain(|_| {
+                k += 1;
+                k <= n || self.is_long_double(&args[k - 1])
+            });
         } else {
             self.trim_args(a);
         }
-        a.extend(floats);
+        a.extend(floats.into_iter().map(|f| f.e));
     }
 
     fn build(&mut self, i: &Inst) -> Expr {

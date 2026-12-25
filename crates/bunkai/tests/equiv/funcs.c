@@ -461,6 +461,14 @@ __attribute__((target("avx,fma,bmi,bmi2"))) F long vec_vex(__m128i *r, const __m
 }
 #endif
 #if defined(__x86_64__)
+// `long double` parameters and results: on the stack, and in st(0)
+F long double ld_half(long double x) { return x < 0 ? -x : x / 2; }
+F long double ld_mix(long a, long double x, int b, long double y) { return b & 1 ? ld_half(x) + a : y; }
+F long double ld_of(double x) { return x; }
+F long ld_sum(long a, long b) {
+    long double x = (long double)a / 3, y = ld_mix(b, x, (int)a, (long double)(b >> 9));
+    return (long)(ld_half(y) + ld_of((double)(a >> 7)) + __builtin_fmodl(y, 7));
+}
 // x87: comparisons through the status word, remainders and constants
 F long x87_ops(long a, long b) {
     long double x = (long double)a / 3, y = (long double)(b | 1) / 7, rem, lg, root;

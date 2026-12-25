@@ -242,10 +242,23 @@ fn stack_params(f: &Function, heights: &HashMap<u64, Stack>, abi: &Abi) -> usize
         .filter(|(_, i)| i.mnemonic != "lea")
         .flat_map(|(st, i)| slots(st, i))
         .filter(|(_, o, m)| m.index.is_none() && *o >= first)
-        .map(|(_, o, _)| (o - first) / 8 + 1)
+        .map(|(_, o, m)| (o - first) / 8 + if m.size == 10 { 2 } else { 1 })
         .filter(|n| *n <= MAX_STACK_ARGS)
         .max()
         .unwrap_or(0) as usize
+}
+
+/// Which of the stack parameters of `f` are the first half of a `long double` (see
+/// [`crate::x87`]): a load takes it whole, from a slot aligned for one.
+fn long_params(f: &Function, heights: &HashMap<u64, Stack>, abi: &Abi) -> BTreeSet<usize> {
+    let first = abi.stack_args.map_or(0, |o| o + 8);
+    with_stack(f, heights)
+        .filter(|(_, i)| i.mnemonic == "fld")
+        .flat_map(|(st, i)| slots(st, i))
+        .filter(|(_, o, m)| m.size == 10 && m.index.is_none() && *o >= first)
+        .filter(|(_, o, _)| (o - first) % 16 == 0 && (o - first) / 8 + 1 < MAX_STACK_ARGS)
+        .map(|(_, o, _)| ((o - first) / 8) as usize)
+        .collect()
 }
 
 /// Stack slots the function reads or takes the address of: they are its variables, not
@@ -467,6 +480,8 @@ struct Lifter<'a> {
     outgoing: BTreeMap<i64, u32>,
     /// [`stack_params`] of the functions of the binary asked about so far
     stack_params: HashMap<u64, usize>,
+    /// [`long_params`] of the same functions
+    long_params: HashMap<u64, BTreeSet<usize>>,
     go_stack: Option<std::sync::Arc<go_stack::Layout>>,
     /// see [`stack_probes`]
     probes: BTreeSet<u64>,
@@ -581,7 +596,10 @@ impl Lifter<'_> {
             return;
         }
         if let Some(t) = self.float_sig(self.f.addr).result {
-            let v = self.float_reg(0, t);
+            let v = match t {
+                crate::x87::LONG => self.st(0),
+                _ => self.float_reg(0, t),
+            };
             self.emit(format!("ret {t} {v}"));
             return;
         }
@@ -702,10 +720,40 @@ impl Lifter<'_> {
             return Default::default();
         };
         let (prog, abi) = (self.prog, &self.abi);
-        self.float_sigs
-            .entry(a)
-            .or_insert_with(|| clobber::float_sig(prog, g, abi))
-            .clone()
+        let sig = self.float_sigs.entry(a).or_insert_with(|| {
+            let mut sig = clobber::float_sig(prog, g, abi);
+            let found = crate::x87::results(prog, abi);
+            if crate::x87::applies(prog, abi) && crate::x87::returns(prog, abi, a, &found) {
+                sig.result = Some(crate::x87::LONG);
+            }
+            sig
+        });
+        sig.clone()
+    }
+
+    /// The `long double` parameters and result of an imported function, from the catalog.
+    fn import_long_sig(&self, name: &str) -> Option<crate::abi::LongSig> {
+        let applies = self.registers.is_none() && crate::x87::applies(self.prog, &self.abi);
+        applies.then(|| (self.abi.import_longs)(name)).flatten()
+    }
+
+    /// How many stack slots the call of `target`, or of the function `import`, passes, and which
+    /// of them are the first half of a `long double`.
+    fn stack_layout(
+        &mut self,
+        target: Option<u64>,
+        import: Option<&str>,
+    ) -> (Option<usize>, BTreeSet<usize>) {
+        let thunk = target
+            .and_then(|a| self.prog.functions.get(&a)?.thunk_of.as_deref())
+            .or(import);
+        if let Some(sig) = thunk.and_then(|n| self.import_long_sig(n)) {
+            let slots = (0..sig.params).map(|k| 2 * k).collect();
+            return (Some(2 * sig.params), slots);
+        }
+        let count = target.and_then(|a| self.callee_stack_params(a));
+        let longs = target.and_then(|a| self.long_params.get(&a)).cloned();
+        (count, longs.unwrap_or_default())
     }
 
     /// The floating-point parameters and result of an imported function, from the catalog.
@@ -713,14 +761,30 @@ impl Lifter<'_> {
         if self.go_stack.is_some() || self.abi.float_args.is_empty() {
             return Default::default();
         }
-        self.abi.import_sig(name).unwrap_or_default()
+        let mut sig = self.abi.import_sig(name).unwrap_or_default();
+        if self.import_long_sig(name).is_some_and(|s| s.result) {
+            sig.result = Some(crate::x87::LONG);
+        }
+        sig
     }
 
     /// The IR types of the parameters of a function that takes `count` integer ones (registers,
     /// then the stack) and the floating-point ones of `float`: those after the others, or where
-    /// each argument has a position, in place of the integer register of their position.
-    fn param_types(&self, count: usize, float: &crate::abi::FloatSig) -> Vec<String> {
-        let mut types = vec![self.word(); count];
+    /// each argument has a position, in place of the integer register of their position. `longs`:
+    /// the parameters that are the first half of a `long double`.
+    fn param_types(
+        &self,
+        count: usize,
+        longs: &BTreeSet<usize>,
+        float: &crate::abi::FloatSig,
+    ) -> Vec<String> {
+        let mut types: Vec<String> = (0..count)
+            .filter(|k| *k == 0 || !longs.contains(&(k - 1)))
+            .map(|k| match longs.contains(&k) {
+                true => crate::x87::LONG.into(),
+                false => self.word(),
+            })
+            .collect();
         if self.abi.positional() {
             for (k, t) in float.floats() {
                 if let Some(slot) = types.get_mut(k) {
@@ -831,7 +895,11 @@ impl Lifter<'_> {
             if let Some(regs) = regs {
                 integer::callee_stack_params(prog, g, abi, regs)
             } else if abi.stack_args.is_some() {
-                stack_params(g, &stack_heights(g), abi)
+                let heights = stack_heights(g);
+                if crate::x87::applies(prog, abi) {
+                    self.long_params.insert(a, long_params(g, &heights, abi));
+                }
+                stack_params(g, &heights, abi)
             } else {
                 0
             }
@@ -876,9 +944,12 @@ impl Lifter<'_> {
             ("void".to_owned(), "ptr".to_owned())
         } else {
             let word = self.word();
-            let count = self.abi.args.len() + usize::from(self.swift_call(name).context);
+            let registers = self.abi.args.len() + usize::from(self.swift_call(name).context);
             let float = self.import_float_sig(name);
-            let params = self.param_types(count, &float).join(", ");
+            let (stack, longs) = self.stack_layout(None, Some(name));
+            let longs = longs.into_iter().map(|k| registers + k).collect();
+            let count = registers + stack.unwrap_or(0);
+            let params = self.param_types(count, &longs, &float).join(", ");
             (float.result.map_or(word, str::to_owned), params)
         };
         self.decls
@@ -906,14 +977,12 @@ impl Lifter<'_> {
                 )
             } else {
                 let word = self.word();
-                let count = self.abi.args.len()
-                    + usize::from(self.swift_call(&n).context)
-                    + self
-                        .go_concat_stack_words(a)
-                        .or_else(|| self.callee_stack_params(a))
-                        .unwrap_or(0);
+                let registers = self.abi.args.len() + usize::from(self.swift_call(&n).context);
+                let (stack, longs) = self.stack_layout(Some(a), None);
+                let longs = longs.into_iter().map(|k| registers + k).collect();
+                let count = registers + self.go_concat_stack_words(a).or(stack).unwrap_or(0);
                 let float = self.float_sig(a);
-                let params = self.param_types(count, &float).join(", ");
+                let params = self.param_types(count, &longs, &float).join(", ");
                 (float.result.map_or(word, str::to_owned), params)
             };
             if self.go_stack.is_some()
@@ -1135,6 +1204,13 @@ impl Lifter<'_> {
 
     /// A pure function of the x87 (or C library) that has no operation in LLVM.
     fn x87_call(&mut self, name: &str, ret: &str, args: &[&str]) -> String {
+        // `atan2l` itself is made of the instruction
+        let own = ident(&self.name_of(self.f.addr)) == name;
+        let name = &if own {
+            format!("__x87_{name}")
+        } else {
+            name.to_string()
+        };
         self.decls.entry(name.into()).or_insert_with(|| {
             format!(
                 "declare {ret} @{name}({}) memory(none) nounwind willreturn",
@@ -1174,6 +1250,14 @@ impl Lifter<'_> {
         let read = |lf: &mut Self| -> Option<String> {
             if let Some(op) = &mem {
                 let w = width_of(op);
+                if w == 80 {
+                    let Operand::Mem(place) = op else { return None };
+                    if let Some(c) = lf.constant(op, w, i) {
+                        return Some(lf.calc(format!("bitcast i80 {c} to x86_fp80")));
+                    }
+                    let p = lf.address(place, i)?;
+                    return Some(lf.calc(format!("load x86_fp80, ptr {p}, align 1")));
+                }
                 let v = match lf.constant(op, w, i) {
                     Some(c) => c,
                     None => lf.read(op, w, i)?,
@@ -1184,15 +1268,10 @@ impl Lifter<'_> {
                 let t = match w {
                     32 => "float",
                     64 => "double",
-                    80 => "x86_fp80",
                     _ => return None,
                 };
                 let x = lf.calc(format!("bitcast i{w} {v} to {t}"));
-                Some(if w == 80 {
-                    x
-                } else {
-                    lf.calc(format!("fpext {t} {x} to x86_fp80"))
-                })
+                Some(lf.calc(format!("fpext {t} {x} to x86_fp80")))
             } else {
                 Some(lf.st(index(last?)?))
             }
@@ -1219,16 +1298,16 @@ impl Lifter<'_> {
                     let t = match w {
                         32 => "float",
                         64 => "double",
-                        80 => "x86_fp80",
+                        80 => "",
                         _ => return None,
                     };
-                    let x = if w == 80 {
-                        x
+                    if w == 80 {
+                        self.write(op, &x, w, i)?;
                     } else {
-                        self.calc(format!("fptrunc x86_fp80 {x} to {t}"))
-                    };
-                    let v = self.calc(format!("bitcast {t} {x} to i{w}"));
-                    self.write(op, &v, w, i)?;
+                        let x = self.calc(format!("fptrunc x86_fp80 {x} to {t}"));
+                        let v = self.calc(format!("bitcast {t} {x} to i{w}"));
+                        self.write(op, &v, w, i)?;
+                    }
                 } else {
                     self.put_st(index(last?)?, &x);
                 }
@@ -2015,13 +2094,22 @@ impl Lifter<'_> {
                     && let Some(rsp) = self.st.rsp
                 {
                     let o = rsp + m.disp;
-                    self.outgoing.insert(o, bits.min(64));
+                    self.outgoing
+                        .insert(o, if bits == 80 { 80 } else { bits.min(64) });
                     if bits == 128 {
                         self.outgoing.insert(o + 8, 64);
                     }
                 }
-                self.emit(format!("store {} {v}, ptr {p}, align 1", ty(bits)));
-                if let Some(k) = slot {
+                // the only value of ten bytes is that of a register of the x87
+                let t = if bits == 80 {
+                    crate::x87::LONG.into()
+                } else {
+                    ty(bits)
+                };
+                self.emit(format!("store {t} {v}, ptr {p}, align 1"));
+                if let Some(k) = slot
+                    && bits != 80
+                {
                     self.slot_value(&k, bits, v);
                 }
             }
@@ -2358,9 +2446,15 @@ impl Lifter<'_> {
     }
 
     // ---- calls
-    /// Values of the stack arguments of a call to `target` (`tail`: a `jmp`, so they sit where
-    /// the return address of this function's own frame says, one slot higher on x86-64).
-    fn stack_arguments(&mut self, target: Option<u64>, tail: bool) -> Vec<String> {
+    /// The stack arguments of a call to `target`, or to the imported function `import`, with their
+    /// types (`tail`: a `jmp`, so they sit where the return address of this function's own frame
+    /// says, one slot higher on x86-64).
+    fn stack_arguments(
+        &mut self,
+        target: Option<u64>,
+        import: Option<&str>,
+        tail: bool,
+    ) -> Vec<String> {
         let go_extra = target.and_then(|a| self.go_concat_stack_words(a));
         let Some(shadow) = self.abi.stack_args.or(go_extra.map(|_| 0)) else {
             return vec![];
@@ -2374,11 +2468,18 @@ impl Lifter<'_> {
                 .rsp
                 .map(|r| r + shadow + if tail { step } else { 0 })
         };
-        let known = go_extra.or_else(|| target.and_then(|a| self.callee_stack_params(a)));
-        let n = known.unwrap_or_else(|| match first {
+        let (count, mut longs) = match go_extra {
+            Some(_) => (go_extra, BTreeSet::new()),
+            None => self.stack_layout(target, import),
+        };
+        let whole = |lf: &Self, o: i64| lf.outgoing.get(&o) == Some(&80);
+        let n = count.unwrap_or_else(|| match first {
             Some(first) if !tail => (0..MAX_STACK_ARGS)
                 .map(|k| first + step * k)
                 .take_while(|o| {
+                    if whole(self, *o) || whole(self, o - 8) {
+                        return true;
+                    }
                     let stored = self.outgoing.contains_key(o) && !self.read_slots.contains(o);
                     // pushed for this call: freed again right after it
                     let freed = self.cur.and_then(|a| self.cleanup.get(&a)).copied();
@@ -2387,12 +2488,32 @@ impl Lifter<'_> {
                 .count(),
             _ => 0,
         });
+        if count.is_none()
+            && let Some(first) = first
+        {
+            longs = (0..n)
+                .filter(|&k| whole(self, first + step * k as i64))
+                .collect();
+        }
         let top = self.frame_low + self.frame_size;
-        (0..n as i64)
+        let word = ty(word_bits);
+        (0..n)
+            .filter(|&k| k == 0 || !longs.contains(&(k - 1)))
             .map(|k| {
-                let Some(o) = first.map(|f| f + step * k).filter(|o| o + step <= top) else {
-                    return "undef".to_string();
+                let long = longs.contains(&k);
+                let (t, size) = match long {
+                    true => (crate::x87::LONG, 2 * step),
+                    false => (word.as_str(), step),
                 };
+                let at = first.map(|f| f + step * k as i64);
+                let Some(o) = at.filter(|o| o + size <= top) else {
+                    return format!("{t} undef");
+                };
+                if long {
+                    let p = self.stack_ptr(o);
+                    let v = self.calc(format!("load {t}, ptr {p}, align 1"));
+                    return format!("{t} {v}");
+                }
                 let bits = self
                     .outgoing
                     .get(&o)
@@ -2401,11 +2522,12 @@ impl Lifter<'_> {
                     .min(word_bits);
                 let p = self.stack_ptr(o);
                 let v = self.calc(format!("load {}, ptr {p}, align 1", ty(bits)));
-                if bits < word_bits {
-                    self.calc(format!("zext {} {v} to {}", ty(bits), ty(word_bits)))
+                let v = if bits < word_bits {
+                    self.calc(format!("zext {} {v} to {word}", ty(bits)))
                 } else {
                     v
-                }
+                };
+                format!("{word} {v}")
             })
             .collect()
     }
@@ -2431,9 +2553,7 @@ impl Lifter<'_> {
             let v = self.calc(format!("load {word}, ptr %{}", self.names()[r]));
             args.push(format!("{word} {v}"));
         }
-        for v in self.stack_arguments(target, tail) {
-            args.push(format!("{word} {v}"));
-        }
+        args.extend(self.stack_arguments(target, import, tail));
         let fixed = args.len();
         let mut float = match (target, import) {
             (Some(tg), _) => self.float_sig(tg),
@@ -2496,7 +2616,9 @@ impl Lifter<'_> {
                 self.emit(format!("store {rt} undef, ptr %{}", self.names()[reg]));
             }
         }
-        if let Some(t) = float.result {
+        if float.result == Some(crate::x87::LONG) {
+            self.push_st(&r);
+        } else if let Some(t) = float.result {
             // the result comes back in xmm0 / v0 / fa0 (rax was clobbered above)
             self.set_float_reg(0, t, &r);
         } else if !survives(self.return_index()) {
@@ -3624,6 +3746,11 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         },
         |layout| layout.args.len(),
     );
+    let longs = if nstack > 0 && go_stack.is_none() && crate::x87::applies(prog, abi) {
+        long_params(f, &heights, abi)
+    } else {
+        BTreeSet::new()
+    };
     // offset from the entry rsp of the first stack parameter
     let first_param = abi.stack_args.map_or(0, |o| o + 8);
     let size = -low + above.max(first_param + 8 * nstack as i64);
@@ -3664,6 +3791,7 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         read_slots: read_slots(f, &heights),
         outgoing: BTreeMap::new(),
         stack_params: HashMap::from([(f.addr, nstack)]),
+        long_params: HashMap::from([(f.addr, longs.clone())]),
         go_stack,
         probes: stack_probes(f),
         pushed: BTreeSet::new(),
@@ -3701,8 +3829,12 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         .map(|r| GPRS[*r])
         .chain(stack_names.iter().map(String::as_str))
         .enumerate()
+        .filter(|(k, _)| *k <= entry_args.len() || !longs.contains(&(k - entry_args.len() - 1)))
         .map(|(k, n)| match in_place(k) {
             Some(t) => format!("{t} %arg_xmm{k}"),
+            None if k >= entry_args.len() && longs.contains(&(k - entry_args.len())) => {
+                format!("{} %arg_{n}", crate::x87::LONG)
+            }
             None => format!("i64 %arg_{n}"),
         })
         .collect();
@@ -3735,10 +3867,19 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
             let _ = writeln!(head, "  %{r} = alloca i64");
         }
     }
-    if f.blocks
-        .iter()
-        .flat_map(|b| &b.insns)
-        .any(|i| i.mnemonic.starts_with('f'))
+    let returned = crate::x87::results(prog, abi);
+    let on_x87 = |i: &Insn| {
+        i.mnemonic.starts_with('f')
+            || i.flow == Flow::IndirectCall
+            || i.target
+                .is_some_and(|t| crate::x87::returns(prog, abi, t, &returned))
+    };
+    if ret == crate::x87::LONG
+        || crate::x87::applies(prog, abi) && f.blocks.iter().flat_map(|b| &b.insns).any(on_x87)
+        || f.blocks
+            .iter()
+            .flat_map(|b| &b.insns)
+            .any(|i| i.mnemonic.starts_with('f'))
     {
         for k in 0..8 {
             let _ = writeln!(head, "  %st{k} = alloca x86_fp80");
@@ -3808,11 +3949,17 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
                 (layout.args[k].offset, layout.args[k].bits)
             });
         let idx = offset - lf.frame_low;
+        if k > 0 && longs.contains(&(k - 1)) {
+            continue;
+        }
         let _ = writeln!(
             head,
             "  %slot_{n} = getelementptr inbounds i8, ptr %frame, i64 {idx}"
         );
-        if bits == 64 {
+        if longs.contains(&k) {
+            let t = crate::x87::LONG;
+            let _ = writeln!(head, "  store {t} %arg_{n}, ptr %slot_{n}");
+        } else if bits == 64 {
             let _ = writeln!(head, "  store i64 %arg_{n}, ptr %slot_{n}");
         } else {
             let _ = writeln!(head, "  %narrow_{n} = trunc i64 %arg_{n} to i{bits}");

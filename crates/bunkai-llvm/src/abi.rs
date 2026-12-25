@@ -2,6 +2,7 @@
 //! The lifter models a function as `T f(T %arg_<reg>, ...)` over these registers.
 
 use crate::operand::{GPRS, XMM};
+pub use crate::x87::LongSig;
 use bunkai_core::{Arch, Format, Program};
 
 #[derive(Debug, Clone)]
@@ -29,6 +30,9 @@ pub struct Abi {
     /// position of the argument (`ldexp`: `[Some("double"), None]`) and list the integer ones too,
     /// which tells the registers a call reads (`strcpy`: `[None, None]`); see [`Abi::import_sig`]
     pub import_floats: fn(&str) -> Option<FloatSig>,
+    /// the same for one that takes or returns a `long double` (`fabsl`), which System V x86-64
+    /// passes on the stack and returns in st(0)
+    pub import_longs: fn(&str) -> Option<LongSig>,
     /// runtime helpers that preserve general registers except the returned slice (index 0 receives
     /// the call return value; any remaining indices receive `undef`)
     pub custom_clobbers: fn(&str) -> Option<&'static [usize]>,
@@ -47,6 +51,10 @@ fn none(_: &str) -> bool {
 }
 
 fn no_custom_clobbers(_: &str) -> Option<&'static [usize]> {
+    None
+}
+
+fn no_import_longs(_: &str) -> Option<LongSig> {
     None
 }
 
@@ -229,6 +237,7 @@ impl Abi {
             live_in: (XMM..XMM + 8).collect(),
             float_args: (XMM..XMM + 8).collect(),
             import_floats: no_import_floats,
+            import_longs: no_import_longs,
             custom_clobbers: no_custom_clobbers,
             swift: None,
         }
@@ -251,6 +260,7 @@ impl Abi {
             live_in: (XMM..XMM + 4).collect(),
             float_args: (XMM..XMM + 4).collect(),
             import_floats: no_import_floats,
+            import_longs: no_import_longs,
             custom_clobbers: no_custom_clobbers,
             swift: None,
         }
@@ -285,6 +295,7 @@ impl Abi {
             live_in: regs(&["rdx", "r14"]),
             float_args: vec![],
             import_floats: no_import_floats,
+            import_longs: no_import_longs,
             custom_clobbers: go_custom_clobbers,
             swift: None,
         }
@@ -304,6 +315,7 @@ impl Abi {
             live_in: regs(&["rdx"]),
             float_args: vec![],
             import_floats: no_import_floats,
+            import_longs: no_import_longs,
             custom_clobbers: no_custom_clobbers,
             swift: None,
         }
@@ -327,6 +339,7 @@ impl Abi {
             live_in: (33..=40).collect(),
             float_args: (33..=40).collect(),
             import_floats: no_import_floats,
+            import_longs: no_import_longs,
             custom_clobbers: no_custom_clobbers,
             swift: None,
         }
@@ -353,6 +366,7 @@ impl Abi {
             live_in: (42..=49).collect(),
             float_args: (42..=49).collect(),
             import_floats: no_import_floats,
+            import_longs: no_import_longs,
             custom_clobbers: no_custom_clobbers,
             swift: None,
         }
@@ -370,6 +384,7 @@ impl Abi {
             live_in: [26, 28].into_iter().chain(33..=48).collect(),
             float_args: vec![],
             import_floats: no_import_floats,
+            import_longs: no_import_longs,
             custom_clobbers: go_arm64_custom_clobbers,
             swift: None,
         }
@@ -387,6 +402,7 @@ impl Abi {
             live_in: [26, 27].into_iter().chain(40..=49).chain(50..=55).collect(),
             float_args: vec![],
             import_floats: no_import_floats,
+            import_longs: no_import_longs,
             custom_clobbers: go_riscv64_custom_clobbers,
             swift: None,
         }

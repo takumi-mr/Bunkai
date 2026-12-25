@@ -1753,10 +1753,11 @@ fn x86_constant_results_after_optimization() {
             &[0x31, 0xc0, 0x31, 0xc9, 0xf2, 0xae, 0x0f, 0x94, 0xc0, 0xc3][..],
             1,
         ),
-        // fldz, fld1, fxch, fcomip, setb: 0 < 1.
+        // fldz, fld1, fxch, fcomip, fstp st(0), setb: 0 < 1.
         (
             &[
-                0x31, 0xc0, 0xd9, 0xee, 0xd9, 0xe8, 0xd9, 0xc9, 0xdf, 0xf1, 0x0f, 0x92, 0xc0, 0xc3,
+                0x31, 0xc0, 0xd9, 0xee, 0xd9, 0xe8, 0xd9, 0xc9, 0xdf, 0xf1, 0xdd, 0xd8, 0x0f, 0x92,
+                0xc0, 0xc3,
             ],
             1,
         ),
@@ -1912,6 +1913,26 @@ fn an_argument_that_may_be_returned_as_it_is_is_a_result() {
         0x66, 0x0f, 0x2e, 0xc1, 0x77, 0x04, 0xf2, 0x0f, 0x59, 0xc0, 0xf2, 0x0f, 0x11, 0x07, 0xc3,
     ]);
     assert!(got.starts_with("define i64 "), "{got}");
+}
+
+#[test]
+fn x87_values_are_long_double_parameters_and_results() {
+    let ir = |code: &[u8]| {
+        let p = raw(code);
+        bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap().ir
+    };
+    // fld xword ptr [rsp + 8]; fabs; ret
+    let got = ir(&[0xdb, 0x6c, 0x24, 0x08, 0xd9, 0xe1, 0xc3]);
+    assert!(got.contains("define x86_fp80 @"), "{got}");
+    assert!(got.contains("i64 %arg_r9, x86_fp80 %arg_a7)"), "{got}");
+    assert!(got.contains("ret x86_fp80 "), "{got}");
+    // the value is stored: fld xword ptr [rsp + 8]; fstp qword ptr [rdi]; ret
+    let got = ir(&[0xdb, 0x6c, 0x24, 0x08, 0xdd, 0x1f, 0xc3]);
+    assert!(got.contains("define i64 @"), "{got}");
+    // call over; ret; over: fld1; ret
+    let got = ir(&[0xe8, 0x01, 0x00, 0x00, 0x00, 0xc3, 0xd9, 0xe8, 0xc3]);
+    assert!(got.contains("call x86_fp80 @"), "{got}");
+    assert!(got.contains("ret x86_fp80 "), "{got}");
 }
 
 #[test]
