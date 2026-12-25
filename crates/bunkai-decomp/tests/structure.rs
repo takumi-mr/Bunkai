@@ -1303,3 +1303,76 @@ define i64 @f(i64 %a) {
     // half of a field
     assert!(out.contains("*(int16_t *)&frame.field_38"), "{out}");
 }
+
+/// The place of each of `parts` in `out`, which must be in this order.
+fn in_order(out: &str, parts: &[&str]) {
+    let at: Vec<Option<usize>> = parts.iter().map(|p| out.find(p)).collect();
+    assert!(at.iter().all(Option::is_some), "{at:?}\n{out}");
+    assert!(at.is_sorted(), "{at:?}\n{out}");
+}
+
+#[test]
+fn a_read_after_a_call_stays_after_it() {
+    // the call is used through a comparison that comes after the read
+    let out = c(r#"
+declare i64 @fill(ptr)
+
+define i64 @f(ptr %p) {
+entry:
+  %r = call i64 @fill(ptr %p)
+  %x = load i64, ptr %p
+  %low = and i64 %r, 255
+  %c = icmp eq i64 %low, 0
+  %y = select i1 %c, i64 7, i64 %x
+  ret i64 %y
+}
+"#);
+    in_order(&out, &["fill(", "*(int64_t *)p"]);
+    // the read is needed twice
+    let out = c(r#"
+declare i64 @fill(ptr)
+
+define i64 @f(ptr %p) {
+entry:
+  %r = call i64 @fill(ptr %p)
+  %x = load i64, ptr %p
+  %y = mul i64 %x, %x
+  %z = sub i64 %y, %r
+  ret i64 %z
+}
+"#);
+    in_order(&out, &["fill(", "*(int64_t *)p"]);
+    // the result is stored, and the read used after that
+    let out = c(r#"
+declare i64 @fill(ptr)
+
+define i64 @f(ptr %p, ptr %q) {
+entry:
+  %r = call i64 @fill(ptr %p)
+  %x = load i64, ptr %p
+  store i64 %r, ptr %q
+  ret i64 %x
+}
+"#);
+    in_order(&out, &["fill(", "= *"]);
+}
+
+#[test]
+fn a_call_that_one_way_uses_is_made_on_both() {
+    let out = c(r#"
+declare i64 @fill(ptr)
+
+define i64 @f(ptr %p, i1 %c) {
+entry:
+  %r = call i64 @fill(ptr %p)
+  br i1 %c, label %a, label %b
+a:
+  call void @fill(ptr null)
+  br label %b
+b:
+  %x = phi i64 [ %r, %entry ], [ 0, %a ]
+  ret i64 %x
+}
+"#);
+    in_order(&out, &["fill(p)", "if ("]);
+}

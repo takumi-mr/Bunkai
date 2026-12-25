@@ -1046,6 +1046,16 @@ fn terminates(b: &[Stmt]) -> bool {
     b.last().is_some_and(Stmt::is_terminator)
 }
 
+/// Does `e` call something that may do more than give a value?
+fn calls(e: &Expr) -> bool {
+    let mut found = false;
+    e.walk(&mut |x| {
+        found |= matches!(x, Expr::ObjcMessage { .. })
+            || (matches!(x, Expr::Call { .. }) && !x.is_result_of() && !x.is_pure_call());
+    });
+    found
+}
+
 pub fn negate(e: Expr) -> Expr {
     match e {
         Expr::Bin(op, a, b) if op.negated().is_some() => Expr::Bin(op.negated().unwrap(), a, b),
@@ -2453,27 +2463,52 @@ impl<'a> S<'a> {
         }
     }
 
-    /// Two operands that both depend on evaluation order (one of them calling)
-    /// must be fixed in order first: C leaves argument evaluation unspecified.
-    fn order_operands(&mut self, i: &Inst, out: &mut Vec<Stmt>) {
-        let live: Vec<&String> =
-            i.op.values()
-                .into_iter()
-                .filter_map(|v| {
-                    if let Value::Local(n) = v {
-                        Some(n)
-                    } else {
-                        None
-                    }
-                })
-                .filter(|n| self.pending.contains(n))
-                .collect();
-        if live.len() >= 2
-            && live
-                .iter()
-                .any(|n| self.deferred.get(*n).is_some_and(Expr::has_call))
-        {
+    /// Is the oldest pending value one that calls something? Only that one can be: whatever is
+    /// pending is written before the next call, and a value made from it takes its place.
+    fn call_waits(&self) -> bool {
+        self.pending
+            .first()
+            .and_then(|n| self.deferred.get(n))
+            .is_some_and(calls)
+    }
+
+    /// Write the pending call, before whatever may read what it has written.
+    fn emit_call(&mut self, out: &mut Vec<Stmt>) {
+        if self.call_waits() {
+            let later = self.pending.split_off(1);
             self.flush(out);
+            self.pending = later;
+        }
+    }
+
+    /// C leaves the order open in which the operands of `i` are evaluated, and what is pending
+    /// but no operand is written before a store and a call: a call that waits goes first.
+    fn order_operands(&mut self, i: &Inst, out: &mut Vec<Stmt>) {
+        if self.pending.len() < 2 || !self.call_waits() {
+            return;
+        }
+        let one = |v: &&Value| matches!(v, Value::Local(n) if self.pending.contains(n));
+        if matches!(i.op, Op::Store { .. } | Op::Call { .. })
+            || i.op.values().iter().filter(|v| one(v)).count() >= 2
+        {
+            self.emit_call(out);
+        }
+    }
+
+    /// The same at the end of block `b`: its condition may use the call, but what goes to the
+    /// next blocks is evaluated after the condition, and maybe on one of the ways only.
+    fn order_exit(&mut self, b: usize, out: &mut Vec<Stmt>) {
+        let used = match &self.f.blocks[b].term {
+            Term::CondBr(Value::Local(n), ..)
+            | Term::Ret(Some(Value::Local(n)))
+            | Term::Switch {
+                v: Value::Local(n), ..
+            } => self.pending.first() == Some(n),
+            Term::Br(_) => self.pending.len() == 1,
+            _ => false,
+        };
+        if !used {
+            self.emit_call(out);
         }
     }
 
@@ -2544,11 +2579,16 @@ impl<'a> S<'a> {
                             self.deferred.insert(d.clone(), e);
                         }
                         1 if users[0] == b => {
-                            self.pending.push(d.clone());
+                            // it is as old as the call in it
+                            let at = if calls(&e) { 0 } else { self.pending.len() };
+                            self.pending.insert(at, d.clone());
                             self.defer_loc(d);
                             self.deferred.insert(d.clone(), e);
                         }
                         _ => {
+                            if e.has_effect() && !calls(&e) {
+                                self.emit_call(&mut out);
+                            }
                             let v = self.var(d);
                             self.mark(&mut out);
                             out.push(Stmt::Assign(v, e));
@@ -2557,6 +2597,7 @@ impl<'a> S<'a> {
                 }
             }
         }
+        self.order_exit(b, &mut out);
         out
     }
 
