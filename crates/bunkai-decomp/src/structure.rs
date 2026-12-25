@@ -684,10 +684,7 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
     // after `opt`, which hoists what follows an arm that jumps away
     let mut body = opt(body);
     crate::shortcircuit::merge(&mut body);
-    crate::tail::inline(&mut body);
-    crate::exits::simplify(&mut body);
-    crate::exits::copy_short(&mut body);
-    crate::tail::inline(&mut body);
+    crate::exits::settle(&mut body);
     crate::shortcircuit::merge(&mut body);
     remove_dead(&mut body);
     // labels nobody jumps to

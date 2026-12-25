@@ -18,7 +18,7 @@ mod coalesce;
 mod crypto;
 pub mod datamodel;
 mod early;
-mod exits;
+pub mod exits;
 pub mod extent;
 mod frame;
 pub mod globals;

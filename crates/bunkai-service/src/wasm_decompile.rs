@@ -365,6 +365,10 @@ fn repeat_endings(body: &mut Vec<Stmt>) {
 fn tidy(mut body: Vec<Stmt>) -> Vec<Stmt> {
     repeat_endings(&mut body);
     let mut body = structure::opt(body);
+    // moving code into or out of a `try` would change which exceptions it catches
+    if count(&body, |s| matches!(s, Stmt::Try { .. })) == 0 {
+        bunkai_decomp::exits::settle(&mut body);
+    }
     let mut targets = HashSet::new();
     for s in &body {
         s.walk(&mut |s| {

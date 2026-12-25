@@ -1168,3 +1168,40 @@ fn a_vector_access_to_the_stack_keeps_the_frame_as_it_is() {
     assert!(vector.contains("global_0"), "{vector}");
     assert!(!vector.contains("frame"), "{vector}");
 }
+
+const TWO_WAYS_TO_AN_END: &str = r#"
+    (module
+      (tag $error)
+      (func $a (param i32) (result i32) local.get 0)
+      (func $done (param i32) (result i32) local.get 0)
+      (func $test (param i32) (result i32)
+        ;; (here)
+        (block $ready
+          (block $slow
+            local.get 0 call $a i32.eqz br_if $slow
+            local.get 0 call $done br_if $ready)
+          i32.const 10 call $done i32.eqz
+          (if (then i32.const 30 return)))
+        i32.const 20 call $done call $a call $done))
+"#;
+
+/// A short end that two ways lead to is written on both.
+#[test]
+fn writes_a_short_end_instead_of_jumping_to_it() {
+    let text = decompile(TWO_WAYS_TO_AN_END, "test").text;
+    assert!(!text.contains("goto"), "{text}");
+    assert_eq!(text.matches("done(0xa)").count(), 1, "{text}");
+    assert_eq!(text.matches("done(0x14)").count(), 2, "{text}");
+}
+
+/// Nothing is moved in a function with a `try`: it might get under the protection of the `try`.
+#[test]
+fn moves_no_code_in_a_function_with_a_try() {
+    let source = TWO_WAYS_TO_AN_END.replace(
+        ";; (here)",
+        "try local.get 0 call $done drop catch $error end",
+    );
+    let text = decompile(&source, "test").text;
+    assert!(text.contains("try {"), "{text}");
+    assert!(text.contains("goto"), "{text}");
+}
