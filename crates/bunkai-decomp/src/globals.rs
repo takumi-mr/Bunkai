@@ -429,6 +429,7 @@ impl Table {
                 id: Struct::FIXED,
                 name: tag(&name),
                 packed: false,
+                size: None,
                 fields,
             });
         }

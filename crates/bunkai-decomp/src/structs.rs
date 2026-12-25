@@ -13,7 +13,11 @@
 //! 2. [`solve`]: which of them point to the same structure,
 //! 3. [`Table::apply`]: rewrite a function, with the user's names and types ([`Edit`]).
 //!
-//! The pass is conservative: anything that looks like an array (a variable
+//! An index that is multiplied by more than what is read (`p + i * 24 + 8`), or a pointer that
+//! goes on by as much, says the size of a structure: `p` points to an array of them, and the
+//! access is `p[i].field_8`.
+//!
+//! The pass is conservative: anything that looks like an array of numbers (another variable
 //! index, a run of bytes or words) or contradicts a layout (writes of two widths
 //! at one offset, overlapping or misaligned fields) leaves the code as it was.
 //! A narrower read at a field's offset is taken as its low part, which is how
@@ -26,7 +30,9 @@
 use crate::ast::{BinOp, Expr, Field, Function, Stmt, Struct, Ty};
 use crate::catalog::{self, StructDef};
 use crate::datamodel::DataModel;
+use crate::pointers::elements;
 use crate::proto;
+use crate::stack::each_child;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -68,6 +74,59 @@ fn split(e: &Expr) -> Option<(&str, i128)> {
         },
         _ => None,
     }
+}
+
+/// An element of an array that a variable points to: `v + rest + offset`, where `rest` is a
+/// multiple of `stride`.
+struct Row {
+    var: String,
+    rest: Expr,
+    stride: i128,
+    offset: i128,
+}
+
+/// The largest size of an element that is looked for.
+const LARGEST: i128 = 1 << 12;
+
+/// `e` as a place in an array that one of the variables `base` knows points to.
+fn row(mut e: &Expr, base: &dyn Fn(&str) -> bool) -> Option<Row> {
+    let mut offset = 0;
+    while let Expr::Bin(BinOp::Sub, a, b) = e
+        && let Expr::Int(k) = **b
+    {
+        offset -= k;
+        e = a;
+    }
+    let mut all = vec![];
+    crate::pointers::terms(e, &mut all);
+    let mut var = None;
+    let mut rest: Option<Expr> = None;
+    for t in all {
+        match t {
+            Expr::Int(k) => offset += k,
+            Expr::Var(v) if base(v) => {
+                // two pointers are not added: which of them is an index is unknown
+                if var.replace(v).is_some() {
+                    return None;
+                }
+            }
+            t => {
+                rest = Some(match rest {
+                    Some(r) => Expr::bin(BinOp::Add, r, t.clone()),
+                    None => t.clone(),
+                });
+            }
+        }
+    }
+    let (var, rest) = (var?, rest?);
+    let stride = crate::scale::stride(&rest);
+    let fits = (2..=LARGEST).contains(&stride) && (-stride..stride).contains(&offset);
+    (fits && elements(&rest, stride).is_some()).then(|| Row {
+        var: var.clone(),
+        rest,
+        stride,
+        offset,
+    })
 }
 
 fn uncast(e: &Expr) -> &Expr {
@@ -115,7 +174,13 @@ pub struct Facts {
     /// the group of each parameter (`None`: not a candidate)
     params: Vec<Option<usize>>,
     accesses: Vec<(usize, Access)>,
-    /// groups that are indexed or computed with, so no structure pointers
+    /// (group, bytes): it points to an array of elements of this size
+    strides: Vec<(usize, u64)>,
+    /// (group, bytes): it goes on by this much, as it does from one element to the next
+    steps: Vec<(usize, u64)>,
+    /// groups that are read or written without an index
+    direct: HashSet<usize>,
+    /// groups that are computed with, so no structure pointers
     other: HashSet<usize>,
     /// (callee, argument index, what is handed over)
     args: Vec<(String, usize, Source)>,
@@ -138,6 +203,8 @@ struct Uses {
     var: HashMap<String, usize>,
     parent: Vec<usize>,
     accesses: Vec<(usize, Access)>,
+    strides: Vec<(usize, u64)>,
+    direct: HashSet<usize>,
     other: HashSet<usize>,
 }
 
@@ -155,46 +222,67 @@ impl Uses {
             && let Some(&x) = self.var.get(v)
         {
             self.accesses.push((x, (k, bits, read)));
+            self.direct.insert(x);
         }
     }
 
-    fn expr(&mut self, e: &Expr, pointer: u32) {
-        let mut found = vec![];
-        e.walk(&mut |x| found.push(x.clone()));
-        for x in found {
-            match &x {
-                Expr::Deref { ty, signed, ptr } => {
-                    let read = Read {
-                        signed: Some(*signed),
-                        float: is_float(ty),
-                    };
-                    self.access(ptr, access_width(ty, pointer), read);
-                }
-                Expr::Bin(op, a, b) => {
-                    let constant_offset = matches!(op, BinOp::Add | BinOp::Sub)
-                        && matches!((&**a, &**b), (Expr::Var(_), Expr::Int(_)));
-                    let arithmetic = matches!(
-                        op,
-                        BinOp::Add
-                            | BinOp::Sub
-                            | BinOp::Mul
-                            | BinOp::SDiv
-                            | BinOp::UDiv
-                            | BinOp::And
-                            | BinOp::Or
-                            | BinOp::Xor
-                            | BinOp::Shl
-                    );
-                    if arithmetic && !constant_offset {
-                        self.computed(a);
-                        self.computed(b);
-                    }
-                }
-                Expr::PtrAdd(a, b) if !matches!(**b, Expr::Int(_)) => self.computed(a),
-                Expr::Index(a, _) => self.computed(a),
-                _ => {}
-            }
+    fn row(&self, e: &Expr) -> Option<Row> {
+        row(e, &|v| self.var.contains_key(v))
+    }
+
+    /// The address `ptr`, of a place that is read or written.
+    fn address(&mut self, ptr: &Expr, bits: u32, read: Read, pointer: u32) {
+        if let Some(r) = self.row(ptr) {
+            let x = self.var[&r.var];
+            let at = r.offset.rem_euclid(r.stride);
+            self.accesses.push((x, (at, bits, read)));
+            self.strides.push((x, r.stride as u64));
+            return self.expr(&r.rest, pointer);
         }
+        self.access(ptr, bits, read);
+        self.expr(ptr, pointer);
+    }
+
+    fn expr(&mut self, e: &Expr, pointer: u32) {
+        match e {
+            Expr::Deref { ty, signed, ptr } => {
+                let read = Read {
+                    signed: Some(*signed),
+                    float: is_float(ty),
+                };
+                return self.address(ptr, access_width(ty, pointer), read, pointer);
+            }
+            Expr::Bin(BinOp::Add | BinOp::Sub, ..) | Expr::PtrAdd(..)
+                if let Some(r) = self.row(e) =>
+            {
+                self.strides.push((self.var[&r.var], r.stride as u64));
+                return self.expr(&r.rest, pointer);
+            }
+            Expr::Bin(op, a, b) => {
+                let constant_offset = matches!(op, BinOp::Add | BinOp::Sub)
+                    && matches!((&**a, &**b), (Expr::Var(_), Expr::Int(_)));
+                let arithmetic = matches!(
+                    op,
+                    BinOp::Add
+                        | BinOp::Sub
+                        | BinOp::Mul
+                        | BinOp::SDiv
+                        | BinOp::UDiv
+                        | BinOp::And
+                        | BinOp::Or
+                        | BinOp::Xor
+                        | BinOp::Shl
+                );
+                if arithmetic && !constant_offset {
+                    self.computed(a);
+                    self.computed(b);
+                }
+            }
+            Expr::PtrAdd(a, b) if !matches!(**b, Expr::Int(_)) => self.computed(a),
+            Expr::Index(a, _) => self.computed(a),
+            _ => {}
+        }
+        each_child(e, &mut |x| self.expr(x, pointer));
     }
 
     fn computed(&mut self, e: &Expr) {
@@ -277,7 +365,7 @@ pub fn facts(f: &Function, pointer: u32) -> Facts {
                 signed: None,
                 float: is_float(ty),
             };
-            uses.access(ptr, access_width(ty, pointer), write);
+            uses.address(ptr, access_width(ty, pointer), write, pointer);
         }
         for name in s.defines() {
             let value = match s {
@@ -290,11 +378,15 @@ pub fn facts(f: &Function, pointer: u32) -> Facts {
                 .and_modify(|known| *known = None)
                 .or_insert(value);
         }
-        s.each_expr_shallow(&mut |e| uses.expr(e, pointer));
+        match s {
+            Stmt::Store { val, .. } => uses.expr(val, pointer),
+            s => s.each_expr_shallow(&mut |e| uses.expr(e, pointer)),
+        }
     }
     // A copy joins two variables only if one of them is dereferenced or meets a call:
     // a chain of plain copies (a merged result) often brings unrelated pointers together.
     let mut anchored: HashSet<usize> = uses.accesses.iter().map(|a| a.0).collect();
+    anchored.extend(uses.strides.iter().map(|s| s.0));
     for s in &statements {
         if let Stmt::Assign(v, e) = s
             && called(e).is_some()
@@ -317,8 +409,14 @@ pub fn facts(f: &Function, pointer: u32) -> Facts {
         });
     }
     for s in &statements {
-        if let Stmt::Assign(a, Expr::Var(b)) = s
-            && let (Some(&x), Some(&y)) = (uses.var.get(a), uses.var.get(b))
+        // `v = &p[i]` points to the same kind of thing as `p`
+        let from = |e: &Expr| match e {
+            Expr::Var(b) => Some(b.clone()),
+            e => uses.row(e).filter(|r| r.offset == 0).map(|r| r.var),
+        };
+        if let Stmt::Assign(a, e) = s
+            && let Some(b) = from(e)
+            && let (Some(&x), Some(&y)) = (uses.var.get(a), uses.var.get(&b))
             && (anchored.contains(&x) || anchored.contains(&y))
         {
             let (x, y) = (uses.find(x), uses.find(y));
@@ -350,6 +448,8 @@ pub fn facts(f: &Function, pointer: u32) -> Facts {
         groups: number.len(),
         params: f.params.iter().map(|(n, _)| of(n)).collect(),
         accesses: uses.accesses.iter().map(|&(x, a)| (group[x], a)).collect(),
+        strides: uses.strides.iter().map(|&(x, n)| (group[x], n)).collect(),
+        direct: uses.direct.iter().map(|&x| group[x]).collect(),
         other: uses.other.iter().map(|&x| group[x]).collect(),
         vars: names
             .into_iter()
@@ -382,6 +482,13 @@ pub fn facts(f: &Function, pointer: u32) -> Facts {
         match s {
             Stmt::Assign(v, e) => {
                 if let Some(g) = of(v) {
+                    if let Expr::Bin(BinOp::Add | BinOp::Sub, b, k) = e
+                        && let (Expr::Var(b), Expr::Int(k)) = (&**b, &**k)
+                        && of(b) == Some(g)
+                        && (2..=LARGEST).contains(&k.abs())
+                    {
+                        out.steps.push((g, k.unsigned_abs() as u64));
+                    }
                     if let Some((callee, _)) = called(e) {
                         out.results.push((g, callee.to_string()));
                     } else if let Expr::Deref { ptr, .. } = e
@@ -459,6 +566,12 @@ impl Seen {
 #[derive(Debug, Clone, Default)]
 struct Shape {
     fields: BTreeMap<u64, Seen>,
+    /// the sizes that an index is multiplied by
+    strides: BTreeSet<u64>,
+    /// how far the pointer goes from one to the next
+    steps: BTreeSet<u64>,
+    /// read or written without an index
+    direct: bool,
     /// the accesses contradict each other, or the pointer is computed with
     broken: bool,
 }
@@ -495,6 +608,49 @@ impl Shape {
         })
     }
 
+    /// Where the last field ends.
+    fn end(&self) -> u64 {
+        let ends = self.fields.iter().map(|(&o, f)| o + u64::from(f.bits / 8));
+        ends.max().unwrap_or(0)
+    }
+
+    /// The indexes do not agree on the size, or a field is beyond it.
+    fn misfits(&self) -> bool {
+        let end = self.end();
+        self.strides.len() > 1 || self.strides.iter().any(|&n| n < end)
+    }
+
+    /// Can elements of `size` bytes be structures with these fields?
+    fn fits(&self, size: u64) -> bool {
+        let widths = || self.fields.values().map(|f| u64::from(f.bits / 8));
+        let (Some(widest), Some(narrowest)) = (widths().max(), widths().min()) else {
+            return false;
+        };
+        // two numbers can be copied as one that is wider than the structure is aligned to
+        if size < self.end() || !size.is_multiple_of(widest.min(4)) {
+            return false;
+        }
+        let count = self.fields.len() as u64;
+        if count == 1 {
+            return widest >= 4 && size > widest;
+        }
+        // a loop that does several numbers at once goes over them like this
+        let run = widest == narrowest && count * widest == size && count.is_power_of_two();
+        !run || (self.direct && !self.strides.is_empty())
+    }
+
+    /// The size of the structure, if it is one of an array.
+    fn size(&self) -> Option<u64> {
+        let of = |set: &BTreeSet<u64>| match set.len() {
+            1 => set.first().copied().filter(|&n| self.fits(n)),
+            _ => None,
+        };
+        match self.strides.is_empty() {
+            true => of(&self.steps),
+            false => of(&self.strides),
+        }
+    }
+
     /// Both together, if they can describe one thing.
     fn merged(&self, other: &Shape) -> Option<Shape> {
         if self.broken || other.broken {
@@ -507,22 +663,34 @@ impl Shape {
                 .and_modify(|f| f.join(seen))
                 .or_insert(seen);
         }
-        (!Shape::contradicts(&s.fields)).then_some(s)
+        s.strides.extend(&other.strides);
+        s.steps.extend(&other.steps);
+        s.direct |= other.direct;
+        (!Shape::contradicts(&s.fields) && !s.misfits()).then_some(s)
     }
 
     /// Says more than "points to a value": worth handing on to a caller.
     fn reaches_in(&self) -> bool {
-        !self.broken && (self.fields.len() >= 2 || self.fields.keys().any(|&o| o > 0))
+        !self.broken
+            && (self.fields.len() >= 2
+                || self.fields.keys().any(|&o| o > 0)
+                || self.size().is_some())
     }
 
     /// The layout, if this is a structure.
     fn layout(&self) -> Option<Layout> {
-        if self.broken || self.fields.len() < 2 || Shape::contradicts(&self.fields) {
+        let size = self.size();
+        if self.broken
+            || (self.fields.len() < 2 && size.is_none())
+            || (!self.strides.is_empty() && size.is_none())
+            || Shape::contradicts(&self.fields)
+        {
             return None;
         }
         // a few characters of a string are no structure
         let first = self.fields.values().next()?.bits;
-        if first <= 16 && self.fields.values().all(|f| f.bits == first) {
+        let alike = self.fields.values().all(|f| f.bits == first);
+        if first <= 16 && alike && size.is_none() {
             return None;
         }
         // settle the signedness, so that structures that read alike compare equal
@@ -596,6 +764,8 @@ impl StructHint {
 #[derive(Debug, Clone)]
 struct Class {
     layout: Layout,
+    /// of an element of an array, in bytes
+    size: Option<u64>,
     /// the catalog structure that a library function takes a pointer to (`stat`)
     hint: Option<StructHint>,
     /// offset of a pointer field -> the structure it points to
@@ -662,12 +832,23 @@ fn solve_inner(
         for &(g, a) in &f.accesses {
             sets.shape[b + g].add(a);
         }
+        for &(g, n) in &f.strides {
+            sets.shape[b + g].strides.insert(n);
+        }
+        for &(g, n) in &f.steps {
+            sets.shape[b + g].steps.insert(n);
+        }
+        for &g in &f.direct {
+            sets.shape[b + g].direct = true;
+        }
         for &g in &f.other {
             sets.shape[b + g].broken = true;
         }
     }
     for s in &mut sets.shape {
-        s.broken |= Shape::contradicts(&s.fields);
+        // an array of numbers is no structure
+        let numbers = !s.strides.is_empty() && !s.fields.is_empty() && s.size().is_none();
+        s.broken |= numbers || s.misfits() || Shape::contradicts(&s.fields);
     }
 
     // callee side of a call: a parameter's group, or the return value
@@ -756,6 +937,7 @@ fn solve_inner(
             let k = *class_of.entry(root).or_insert_with(|| {
                 table.classes.push(Class {
                     layout,
+                    size: sets.shape[root].size(),
                     hint: None,
                     links: BTreeMap::new(),
                     pointer_fields: BTreeMap::new(),
@@ -962,7 +1144,8 @@ pub fn field_type_of(text: &str, model: &DataModel) -> Result<(String, u32, Opti
 
 /// The field an address points to.
 struct Found {
-    var: String,
+    /// the variable that points to the structure, or an element of the array it points to
+    base: Expr,
     name: String,
     /// the signedness of its declared type (`None`: not an integer)
     signed: Option<bool>,
@@ -972,7 +1155,10 @@ struct Found {
 
 impl Found {
     fn address(self) -> Expr {
-        Expr::Field(Box::new(Expr::Var(self.var)), self.name)
+        match self.base {
+            of @ Expr::Index(..) => Expr::AddrOf(Box::new(Expr::Member(Box::new(of), self.name))),
+            of => Expr::Field(Box::new(of), self.name),
+        }
     }
 
     /// Whether an access as `ty` must read or write the bits as they are, instead of
@@ -1226,19 +1412,56 @@ impl Table {
         if let Some(k) = returns {
             f.ret = pointer_to(k);
         }
+        // an element of an array of structures, and the offset in it
+        let element = |e: &Expr| -> Option<(Expr, usize, i128)> {
+            let r = row(e, &|v| of_var.contains_key(v))?;
+            let k = of_var[&r.var];
+            if self.classes[k].size != Some(r.stride as u64) {
+                return None;
+            }
+            let index = match (elements(&r.rest, r.stride)?, r.offset.div_euclid(r.stride)) {
+                (i, 0) => i,
+                (i, n) if n < 0 => Expr::bin(BinOp::Sub, i, Expr::Int(-n)),
+                (i, n) => Expr::bin(BinOp::Add, i, Expr::Int(n)),
+            };
+            let of = Expr::Index(Box::new(Expr::Var(r.var)), Box::new(index));
+            Some((of, k, r.offset.rem_euclid(r.stride)))
+        };
+        // `v - 16` is in the element before
+        let before = |e: &Expr| -> Option<(Expr, usize, i128)> {
+            let Expr::Bin(BinOp::Sub, a, b) = e else {
+                return None;
+            };
+            let (Expr::Var(v), Expr::Int(n)) = (&**a, &**b) else {
+                return None;
+            };
+            let k = *of_var.get(v)?;
+            let size = i128::from(self.classes[k].size?);
+            let index = Expr::Int((-n).div_euclid(size));
+            let of = Expr::Index(a.clone(), Box::new(index));
+            Some((of, k, (-n).rem_euclid(size)))
+        };
         let field = |ptr: &Expr| {
-            let (v, offset) = split(ptr)?;
-            let k = of_var.get(v)?;
+            let (base, k, offset) = match split(ptr) {
+                Some((v, offset)) => (Expr::Var(v.to_string()), *of_var.get(v)?, offset),
+                None => element(ptr).or_else(|| before(ptr))?,
+            };
+            let k = &k;
             let offset = u64::try_from(offset).ok()?;
             self.classes[*k].layout.get(&offset)?;
             let (field, signed) = described[k].get(&offset)?;
             Some(Found {
-                var: v.to_string(),
+                base,
                 name: field.name.clone(),
                 signed: *signed,
                 float: is_float(&field.ty),
                 bits: field.bits,
             })
+        };
+        let bytes = |e: Expr| Expr::Cast {
+            ty: Ty::Other("char *".into()),
+            signed: true,
+            e: Box::new(e),
         };
         let rewrite = |e: &mut Expr| match e {
             Expr::Deref { ty, signed, ptr } => {
@@ -1261,24 +1484,42 @@ impl Table {
                     }
                 }
             }
-            // `p + 8` outside an access: the address of a field, or arithmetic in bytes
+            // `p + i * 24` outside an access: the address of an element
+            Expr::Bin(BinOp::Add | BinOp::Sub, ..) | Expr::PtrAdd(..)
+                if let Some((of, k, offset)) = element(e) =>
+            {
+                let field = u64::try_from(offset).ok();
+                let field = field.and_then(|o| described[&k].get(&o));
+                *e = match (offset, field) {
+                    (0, _) => Expr::AddrOf(Box::new(of)),
+                    (_, Some((field, _))) => {
+                        Expr::AddrOf(Box::new(Expr::Member(Box::new(of), field.name.clone())))
+                    }
+                    (n, None) => {
+                        Expr::bin(BinOp::Add, bytes(Expr::AddrOf(Box::new(of))), Expr::Int(n))
+                    }
+                };
+            }
+            // `p + 8`: the address of a field, or arithmetic in bytes
             Expr::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) => {
                 let Expr::Var(v) = &**a else { return };
-                if !of_var.contains_key(v) {
-                    return;
-                }
+                let Some(&k) = of_var.get(v) else { return };
                 if *op == BinOp::Add
                     && let Expr::Int(k) = **b
                     && k != 0
                     && let Some(found) = field(&Expr::Bin(*op, a.clone(), b.clone()))
                 {
                     *e = found.address();
+                } else if let Expr::Int(n) = **b
+                    && let Some(size) = self.classes[k].size.map(i128::from)
+                    && n != 0
+                    && n % size == 0
+                {
+                    let n = if *op == BinOp::Add { n } else { -n };
+                    let of = Expr::Index(a.clone(), Box::new(Expr::Int(n / size)));
+                    *e = Expr::AddrOf(Box::new(of));
                 } else {
-                    **a = Expr::Cast {
-                        ty: Ty::Other("char *".into()),
-                        signed: true,
-                        e: a.clone(),
-                    };
+                    **a = bytes((**a).clone());
                 }
             }
             _ => {}
@@ -1307,6 +1548,39 @@ impl Table {
             s.each_expr_mut(&mut |e| e.walk_mut(&mut |x| rewrite(x)));
         }
 
+        // an element that is not read or written as one of its fields
+        let part = |ty: &Ty, ptr: &mut Expr| {
+            if let Expr::AddrOf(x) = ptr
+                && let Expr::Index(p, _) = &**x
+                && matches!(&**p, Expr::Var(v) if of_var.contains_key(v))
+            {
+                let of = std::mem::replace(ptr, Expr::Undef);
+                *ptr = Expr::Cast {
+                    ty: Ty::Other(format!("{} *", ty.c(true))),
+                    signed: true,
+                    e: Box::new(of),
+                };
+            }
+        };
+        fn parts(body: &mut [Stmt], part: &dyn Fn(&Ty, &mut Expr)) {
+            for s in body {
+                if let Stmt::Store { ptr, ty, .. } = s {
+                    part(ty, ptr);
+                }
+                for b in s.blocks_mut() {
+                    parts(b, part);
+                }
+                s.each_expr_shallow_mut(&mut |e| {
+                    e.walk_mut(&mut |x| {
+                        if let Expr::Deref { ty, ptr, .. } = x {
+                            part(ty, ptr);
+                        }
+                    });
+                });
+            }
+        }
+        parts(&mut f.body, &part);
+
         // those of the catalog in the stack frame (`frame_structs`) stay, unless one of
         // the table has the name
         let mut structs: Vec<Struct> = used
@@ -1315,9 +1589,13 @@ impl Table {
                 id: k,
                 name: names[k].clone(),
                 packed: described[&k].values().any(|(field, _)| {
-                    !self.classes[k].layout.contains_key(&field.offset)
-                        && !field.offset.is_multiple_of(u64::from(field.bits / 8))
+                    let width = u64::from(field.bits / 8);
+                    let apart = (self.classes[k].size).is_some_and(|n| !n.is_multiple_of(width));
+                    apart
+                        || !self.classes[k].layout.contains_key(&field.offset)
+                            && !field.offset.is_multiple_of(width)
                 }),
+                size: self.classes[k].size,
                 fields: described[&k].values().map(|f| f.0.clone()).collect(),
             })
             .collect();
@@ -1564,6 +1842,7 @@ fn whole(def: &StructDef, model: &DataModel) -> Struct {
         id: Struct::FIXED,
         name: def.name.clone(),
         packed: false,
+        size: None,
         fields,
     }
 }

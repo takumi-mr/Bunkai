@@ -192,6 +192,14 @@ impl<'a> Pass<'a> {
     pub(crate) fn global_place(&self, e: &Expr) -> Option<Ty> {
         match e {
             Expr::Name(n) => (self.env.global)(n),
+            // `p[i]`, of a pointer to structures
+            Expr::Index(p, _) if let Expr::Var(v) = &**p => match self.vars.get(v)? {
+                Ty::Other(t) if t.starts_with("struct ") => {
+                    let to = t.strip_suffix('*')?.trim_end();
+                    (!to.ends_with('*')).then(|| Ty::Other(to.into()))
+                }
+                _ => None,
+            },
             Expr::Index(p, _) => match self.global_place(p)? {
                 Ty::Other(t) => {
                     let (element, _) = t.split_once(" [")?;

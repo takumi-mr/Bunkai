@@ -369,6 +369,7 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
     }
     crate::scale::apply(&mut func);
     crate::tidy::inline_addresses(&mut func);
+    crate::rebase::apply(&mut func);
     func
 }
 
