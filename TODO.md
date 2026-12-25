@@ -154,16 +154,12 @@
 - [ ] 🟢 既知の関数のポインタ戻り値以外を手がかりにしたフィールド型、固定長配列（構造体の中の配列、スタックの配列）の復元
 - [ ] 🟢 カタログの拡充：プロトタイプの残り（C++ 標準ライブラリ、Windows API の残り、macOS の `$INODE64` 付きの名前、Objective-C / Swift のランタイムの精査）、対象 OS による絞り込み、カタログ一覧の CLI / API / GUI 表示
   - 申し送り：`va_list` を取る関数は `void *` で書き、可変長にしない（引数は呼び出し側のレジスタではなく `va_list` の指す先にある）。同じ名前を 2 つのファイルに書くと後の方が黙って勝つので、`names_are_declared_once` が重複を弾く
-- [ ] 🟡 型ライブラリ：`struct stat` や `FILE`、Windows の構造体の定義（フィールドの名前・型・オフセット）をカタログに持ち、`p->field_8` を `st->st_size` のように表示する
-  - 申し送り：版ごとの管理は入った（`catalog/types/` に 1 ファイル 1 版、`catalog.rs` の `find_struct` が `library` / `arch` / `version` で選ぶ。版を指定しないと同じ arch で最新の版、指定した版がなければ別の版から推定しない）。
-  - 申し送り：`stat` / `fstat` / `lstat` の引数（`struct stat *`）から構造体に名前を当てる。対象は `DataModel.layouts` が決まるバイナリだけ。構造体にないオフセットの読み書きがあれば当てない
-  - 申し送り：呼び出しに渡すバッファがスタックフレームのローカル変数（`struct stat st;`）のときは、`frame_structs`（`structs.rs`）が `struct stat stat_buf;` と `stat_buf.st_size` に書き換える。ポインタ変数（`v = frame` のように別名を作った形）に入れた場合は、これまでのポインタの経路になる。バッファへの書き込み・別の関数への受け渡し・フィールド全体でない読み出しがあれば書き換えない。
-  - 申し送り：実測したもの：glibc x86-64（2.28・2.39、gcc）、glibc aarch64（2.27・2.31・2.36・2.39、クロスコンパイラを qemu-user で実行）、musl x86-64（1.2.5、Alpine 3.20 の gcc）。musl aarch64 は実行せず、Alpine の aarch64 ヘッダーの `struct stat` をコンパイル時の定数として読んだ。`docker:regress` は `stat` を呼ぶ gcc 製の ELF（x86-64 glibc・aarch64 glibc・x86-64 musl）を含めて、失敗 0・未定義変数 0。musl aarch64 のバイナリは作っていない。そのバイナリは `samples/` に入れていない
-  - 申し送り：版の判定が入った。ELF の `DT_VERNEED` から `Binary.symbol_versions`（`GLIBC_2.34` など）を読み、最も新しい `GLIBC_x.y` を `DataModel.layouts` の `version` にする（`decompile::glibc_version`）。カタログの各ファイルは `@since`（その版から有効。次のファイルが引き継ぐまで続く）を持ち、`find_struct` は版に対して有効なファイルを選ぶ。`@since` より古い版しか分からない場合は当てない
-  - 申し送り：シンボルの版は「その版以降でリンクした」という下限で、実際にリンクした版ではない。`GLIBC_2.2.5` だけを要求するバイナリ（古い版でビルドしたもの）は `@since 2.28` に届かず、名前が付かない。x86-64 の `struct stat` は 2.28 と 2.39 で同じだと実測したが、それより古い版は確認していない。静的リンクのバイナリは版を判定できない（`.rodata` の `glibc 2.xx` のような文字列は読んでいない）
-  - 残り：Darwin の arm64 は macOS SDK 15.5 の Clang のレコード配置と Mach-O の import で確認した。Apple Silicon での実行は未確認。Intel の旧 inode 形式は対象外
-  - 残り：musl の版は判定できない（シンボルの版がない）ので、常にカタログで最新の musl を使う。musl 1.2.5 だけ実測した。RISC-V・32 ビットなど他の arch も入れていない
-  - 残り：`FILE` は不透明な型として扱う。構造体の名前は、同じ名前の変数が複数あるときは `stat_2` のように付く
+- [ ] 🟡 型ライブラリの続き：Windows の構造体、`FILE` の中身、macOS の `struct stat` 以外の構造体、タグのない型（`stack_t`・`glob_t`・`Dl_info`・`siginfo_t`）
+  - 申し送り：glibc と musl の構造体（x86-64 / AArch64 / RISC-V、`catalog/types/`）は、`clang -Xclang -fdump-record-layouts --target=…` にそれぞれのヘッダーを読ませた結果を、typedef を外して書いたもの。glibc は 2.31・2.35・2.39 のヘッダーで配置が同じことを確かめた。x86-64 の 2.28、AArch64 の 2.27 は `struct stat` だけ実測した
+  - 申し送り：シンボルの版は「その版以降でリンクした」という下限で、実際にリンクした版ではない。`GLIBC_2.2.5` だけを要求するバイナリは `@since 2.28` に届かず、名前が付かない。静的リンクのバイナリは版を判定できない（`.rodata` の `glibc 2.xx` のような文字列は読んでいない）。musl には版がないので、常に 1.2.5 を使う
+  - 申し送り：スタックに置いた構造体（`frame_structs`）は、大きさを決められない引数を対象外にしている。配列かもしれないもの（`poll`・`readv`・`epoll_wait`・`utimensat` など）と、長さが定数でない `struct sockaddr *`。フィールドの途中への読み書きがあるときも変えない
+  - 残り：配列のフィールドを変数の添字で読む形（`p + i + 19`）は、ポインタごと構造体にならない
+  - 残り：Darwin の arm64 の `struct stat` は macOS SDK 15.5 の Clang のレコード配置と Mach-O の import で確認した。Apple Silicon での実行は未確認。Intel の旧 inode 形式は対象外
 
 ### 言語ごとの復元
 

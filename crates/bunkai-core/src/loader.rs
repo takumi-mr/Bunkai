@@ -373,8 +373,8 @@ pub struct Binary {
     pub info: BinaryInfo,
     /// OS, compiler and linker, as far as the file says
     pub toolchain: Toolchain,
-    /// The symbol versions the binary needs from its libraries, sorted and without
-    /// repeats (`GLIBC_2.33`, `GCC_3.0`). Empty for formats that have none.
+    /// The symbol versions the binary needs from its libraries and those it defines
+    /// itself, sorted and without repeats (`GLIBC_2.33`, `GCC_3.0`). Empty for formats that have none.
     pub symbol_versions: Vec<String>,
     /// ARM/Thumb interworking: sorted (address, is_thumb) mode switches
     pub arm_modes: Vec<(u64, bool)>,

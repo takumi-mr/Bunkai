@@ -633,6 +633,30 @@ impl Struct {
     /// The `id` of a structure that is not one of the table: the debug information says
     /// what it is, so it cannot be edited.
     pub const FIXED: usize = usize::MAX;
+
+    /// The type of a field, or of an element of one that is an array (`c_cc[6]`).
+    pub fn field_type(&self, name: &str) -> Option<Ty> {
+        let of = |name: &str| self.fields.iter().find(|f| f.name == name);
+        if let Some(f) = of(name) {
+            return Some(f.ty.clone());
+        }
+        let (array, _) = name.strip_suffix(']')?.rsplit_once('[')?;
+        let Ty::Other(t) = &of(array)?.ty else {
+            return None;
+        };
+        let (element, _) = t.split_once(" [")?;
+        Some(match element {
+            "char" => Ty::Int(8),
+            "uint8_t" => Ty::UInt(8),
+            "int16_t" => Ty::Int(16),
+            "uint16_t" => Ty::UInt(16),
+            "int32_t" => Ty::Int(32),
+            "uint32_t" => Ty::UInt(32),
+            "int64_t" => Ty::Int(64),
+            "uint64_t" => Ty::UInt(64),
+            t => Ty::Other(t.into()),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -780,6 +804,8 @@ pub fn struct_declaration(s: &Struct) -> String {
     }
     let _ = writeln!(o, "struct {} {{", s.name);
     let mut end = 0;
+    // the structure inside this one whose fields come (`st_atim` of `st_atim.tv_sec`)
+    let mut inside: Option<&str> = None;
     for Field {
         offset,
         bits,
@@ -787,22 +813,39 @@ pub fn struct_declaration(s: &Struct) -> String {
         ty,
     } in &s.fields
     {
+        let (within, name) = match name.rsplit_once('.') {
+            Some((within, name)) => (Some(within), name),
+            None => (None, name.as_str()),
+        };
+        if within != inside
+            && let Some(done) = inside.take()
+        {
+            let _ = writeln!(o, "    }} {};", done.replace('.', "_"));
+        }
         if *offset > end {
             let gap = Ty::Int(8).c(true);
             let _ = writeln!(o, "    {gap} gap_{end:x}[{:#x}];", offset - end);
         }
+        if within != inside {
+            o.push_str("    struct {\n");
+            inside = within;
+        }
         let t = ty.c(true);
+        let indent = if inside.is_some() { "        " } else { "    " };
         match t.split_once(" [") {
             // bytes of a member that is no scalar (`uint8_t st_atim[16]`)
             Some((base, dim)) => {
-                let _ = writeln!(o, "    {base} {name}[{dim};");
+                let _ = writeln!(o, "{indent}{base} {name}[{dim};");
             }
             None => {
                 let space = if t.ends_with('*') { "" } else { " " };
-                let _ = writeln!(o, "    {t}{space}{name};");
+                let _ = writeln!(o, "{indent}{t}{space}{name};");
             }
         }
         end = offset + u64::from(bits / 8);
+    }
+    if let Some(done) = inside {
+        let _ = writeln!(o, "    }} {};", done.replace('.', "_"));
     }
     if let Some(rest) = s.size.and_then(|n| n.checked_sub(end)).filter(|r| *r > 0) {
         let gap = Ty::Int(8).c(true);
@@ -873,7 +916,17 @@ pub fn expr(e: &Expr, min: u8) -> String {
             }
             _ => format!("*({} *){}", ty.c(*signed), expr(ptr, 14)),
         },
+        // an array is its first element
+        Expr::Field(base, name) if let Some(array) = name.strip_suffix("[0]") => {
+            format!("{}->{array}", expr(base, 16))
+        }
         Expr::Field(base, name) => format!("&{}->{name}", expr(base, 16)),
+        Expr::AddrOf(x)
+            if let Expr::Member(base, name) = &**x
+                && let Some(array) = name.strip_suffix("[0]") =>
+        {
+            format!("{}.{array}", expr(base, 16))
+        }
         Expr::PtrAdd(p, o) => format!("(char *){} + {}", expr(p, 14), expr(o, 13)),
         Expr::Index(p, i) => format!("{}[{}]", expr(p, 16), expr(i, 0)),
         Expr::Call { callee, args } => {

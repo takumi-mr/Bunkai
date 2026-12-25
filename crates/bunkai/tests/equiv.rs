@@ -220,6 +220,18 @@ const REQUIRED_CASES: &[(&str, &str)] = &[
            CHECK(name, x, D(tl_step)(a, n)); CHECK(name, tl_count, c + (short)a);"#,
     ),
     (
+        "day_of",
+        r#"long t = rnd() & 0xffffffffff; CHECK(name, day_of(t), D(day_of)(t));"#,
+    ),
+    (
+        "seconds_of",
+        r#"int y = rnd() & 255, m = rnd() & 15, d = rnd() & 31; CHECK(name, seconds_of(y, m, d), D(seconds_of)(y, m, d));"#,
+    ),
+    (
+        "hour_of",
+        r#"long t = rnd() & 0xffffffffff; CHECK(name, hour_of(t), D(hour_of)(t));"#,
+    ),
+    (
         "row_sum",
         r#"struct row r[9]; for (int k = 0; k < 9; k++) { r[k].a = (int)rnd() >> 8; r[k].b = (int)rnd(); r[k].d = (short)rnd(); r[k].f = (int)rnd(); }
            int n = rnd() & 7; CHECK(name, row_sum(r, n), D(row_sum)(r, n));"#,

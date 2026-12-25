@@ -51,7 +51,8 @@
 //!
 //! A field line is `offset name : type`, and a structure runs until the next `struct`
 //! line. Offsets are written out instead of derived, because the layout depends on the
-//! build, not on the C rules alone.
+//! build, not on the C rules alone. A type is a number of C, a pointer, `struct x` of the
+//! same file or an array of those (`char[256]`).
 
 use std::sync::OnceLock;
 
@@ -188,13 +189,15 @@ pub fn parse_sigs(text: &str) -> SigLibrary {
     lib
 }
 
-const TYPES: [&str; 6] = [
+const TYPES: [&str; 8] = [
     include_str!("../catalog/types/darwin-15.5-x86_64.txt"),
     include_str!("../catalog/types/darwin-15.5-arm64.txt"),
     include_str!("../catalog/types/glibc-2.39-x86_64.txt"),
     include_str!("../catalog/types/glibc-2.39-arm64.txt"),
+    include_str!("../catalog/types/glibc-2.39-riscv64.txt"),
     include_str!("../catalog/types/musl-1.2.5-x86_64.txt"),
     include_str!("../catalog/types/musl-1.2.5-arm64.txt"),
+    include_str!("../catalog/types/musl-1.2.5-riscv64.txt"),
 ];
 
 /// Every structure library of the catalog, one per build.
@@ -502,7 +505,7 @@ mod tests {
         assert_eq!(s.size, 144);
         let at = |offset| s.fields.iter().find(|f| f.offset == offset).unwrap();
         assert_eq!(at(48).name, "st_size");
-        assert_eq!(at(48).ty, "off_t");
+        assert_eq!(at(48).ty, "int64_t");
         assert_eq!(at(72).ty, "struct timespec");
         assert!(s.fields.windows(2).all(|w| w[0].offset < w[1].offset));
         assert!(s.fields.iter().all(|f| f.offset < s.size));

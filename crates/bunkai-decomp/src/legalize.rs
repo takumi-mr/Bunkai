@@ -176,22 +176,33 @@ impl<'a> Pass<'a> {
 
     /// The type of the field `base->name`.
     pub(crate) fn field(&self, base: &Expr, name: &str) -> Option<Ty> {
-        let Expr::Var(v) = base else { return None };
-        let Some(Ty::Other(t)) = self.vars.get(v) else {
-            return None;
+        let tag = match base {
+            Expr::Var(v) => {
+                let Some(Ty::Other(t)) = self.vars.get(v) else {
+                    return None;
+                };
+                t.strip_prefix("struct ")?.strip_suffix('*')?.trim_end()
+            }
+            Expr::Call { callee, .. } if let Expr::Global(name) = &**callee => {
+                proto::struct_result(name)?
+            }
+            _ => return None,
         };
-        let tag = t.strip_prefix("struct ")?.strip_suffix('*')?.trim_end();
         let st = self.structs.iter().find(|s| s.name == tag)?;
-        st.fields
-            .iter()
-            .find(|f| f.name == name)
-            .map(|f| f.ty.clone())
+        st.field_type(name)
     }
 
     /// The type of a global variable, or of a field or an element of one.
     pub(crate) fn global_place(&self, e: &Expr) -> Option<Ty> {
         match e {
             Expr::Name(n) => (self.env.global)(n),
+            Expr::Var(v) => {
+                let whole = |t: &&Ty| {
+                    matches!(t, Ty::Other(t) if t.starts_with("struct ")
+                        && !t.contains(['*', '[']))
+                };
+                self.vars.get(v).filter(whole).cloned()
+            }
             // `p[i]`, of a pointer to structures
             Expr::Index(p, _) if let Expr::Var(v) = &**p => match self.vars.get(v)? {
                 Ty::Other(t) if t.starts_with("struct ") => {
@@ -214,8 +225,7 @@ impl<'a> Pass<'a> {
                 };
                 let tag = t.strip_prefix("struct ")?;
                 let st = self.structs.iter().find(|s| s.name == tag)?;
-                let f = st.fields.iter().find(|f| f.name == *name)?;
-                Some(f.ty.clone())
+                st.field_type(name)
             }
             _ => None,
         }
@@ -391,7 +401,11 @@ impl<'a> Pass<'a> {
                     _ => x,
                 }
             }
-            Expr::Name(_) => Kind::Unknown,
+            // `&stat_buf`, of a variable that is a structure
+            Expr::Name(n) => match n.strip_prefix('&').and_then(|v| self.vars.get(v)) {
+                Some(Ty::Other(t)) if t.starts_with("struct ") => Kind::Ptr(pointee(t, &model)),
+                _ => Kind::Unknown,
+            },
             // made only when printing, after this
             Expr::Assign(v, a) => {
                 self.value(a);
@@ -403,7 +417,13 @@ impl<'a> Pass<'a> {
             },
             Expr::Member(base, _) | Expr::InstanceOf(base, _) => {
                 self.expr(base);
-                Kind::Unknown
+                // of a variable that is a structure
+                match self.global_place(e) {
+                    Some(t) if matches!(e, Expr::Member(of, _) if matches!(**of, Expr::Var(_))) => {
+                        kind(&t, &model)
+                    }
+                    _ => Kind::Unknown,
+                }
             }
         }
     }

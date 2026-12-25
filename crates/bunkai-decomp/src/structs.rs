@@ -168,6 +168,8 @@ enum FieldWrite {
 /// each other form a group, and the rest speaks of groups.
 #[derive(Debug, Clone, Default)]
 pub struct Facts {
+    /// the function of the C library that it is, if it is one
+    library: Option<String>,
     /// candidate variables and their group, in declaration order
     vars: Vec<(String, usize)>,
     groups: usize,
@@ -194,6 +196,15 @@ pub struct Facts {
     links: Vec<(usize, u64, usize)>,
     /// (group, byte offset, origin) of each non-null, pointer-sized store.
     writes: Vec<(usize, u64, FieldWrite)>,
+}
+
+impl Facts {
+    /// The function is the one of the C library with this name: the catalog knows what it
+    /// takes and gives.
+    pub fn of_library(mut self, name: &str) -> Facts {
+        self.library = Some(name.to_string());
+        self
+    }
 }
 
 /// Collects the accesses by variable, before the groups are known.
@@ -693,20 +704,28 @@ impl Shape {
         if first <= 16 && alike && size.is_none() {
             return None;
         }
-        // settle the signedness, so that structures that read alike compare equal
-        Some(
-            self.fields
-                .iter()
-                .map(|(&o, f)| {
-                    let kind = match f.signed.unwrap_or(f.bits > 8) {
-                        _ if f.float => Kind::Float,
-                        true => Kind::Signed,
-                        false => Kind::Unsigned,
-                    };
-                    (o, (f.bits, kind))
-                })
-                .collect(),
-        )
+        Some(self.settled())
+    }
+
+    /// The fields as they are, for a pointer that is known to point to a structure.
+    fn plain(&self) -> Option<Layout> {
+        let sizes = self.strides.is_empty() || self.size().is_some();
+        (!self.broken && sizes && !Shape::contradicts(&self.fields)).then(|| self.settled())
+    }
+
+    /// Settle the signedness, so that structures that read alike compare equal.
+    fn settled(&self) -> Layout {
+        self.fields
+            .iter()
+            .map(|(&o, f)| {
+                let kind = match f.signed.unwrap_or(f.bits > 8) {
+                    _ if f.float => Kind::Float,
+                    true => Kind::Signed,
+                    false => Kind::Unsigned,
+                };
+                (o, (f.bits, kind))
+            })
+            .collect()
     }
 }
 
@@ -759,6 +778,196 @@ impl StructHint {
             }
         }
     }
+
+    /// Its definition for the target.
+    fn known(self, model: &DataModel) -> Option<Definition<'_>> {
+        Definition::find(self.tag(model.layouts?)?, model)
+    }
+}
+
+/// A structure of the catalog for one target.
+#[derive(Clone, Copy)]
+struct Definition<'a> {
+    def: &'static StructDef,
+    model: &'a DataModel,
+}
+
+/// A number or a pointer in a structure of the catalog.
+struct Leaf {
+    field: Field,
+    signed: Option<bool>,
+    /// the bytes of the array it is in, from this element on
+    row: u64,
+}
+
+impl<'a> Definition<'a> {
+    fn find(tag: &str, model: &'a DataModel) -> Option<Self> {
+        let layouts = model.layouts?;
+        let def = catalog::find_struct(
+            layouts.library,
+            Some(layouts.arch),
+            layouts.version_text().as_deref(),
+            tag,
+        )?;
+        Some(Definition { def, model })
+    }
+
+    /// The structure `hint` speaks of, if what is read and written are its fields. A
+    /// `struct sockaddr *` is the address of one of the kinds of network.
+    fn fitting(
+        hint: StructHint,
+        layout: &Layout,
+        size: Option<u64>,
+        model: &'a DataModel,
+    ) -> Option<Self> {
+        let fits = |d: &Self, exact: bool| {
+            size.is_none_or(|n| n == d.def.size)
+                && layout.iter().all(|(&o, f)| d.holds(o, f.0, exact))
+        };
+        let known = hint.known(model)?;
+        if known.def.name != "sockaddr" {
+            return Some(known).filter(|d| fits(d, false));
+        }
+        Some(known).filter(|d| fits(d, true)).or_else(|| {
+            let kinds = ["sockaddr_in", "sockaddr_in6", "sockaddr_un"];
+            let mut all = kinds.iter().filter_map(|k| Definition::find(k, model));
+            all.find(|d| fits(d, false))
+        })
+    }
+
+    /// Is an access of `bits` at `offset` one of a field? More than one field can be copied
+    /// at once, unless it has to be `exact`.
+    fn holds(&self, offset: u64, bits: u32, exact: bool) -> bool {
+        let Some(leaf) = self.leaf(offset) else {
+            return false;
+        };
+        let bytes = u64::from(bits / 8);
+        match leaf.field.name.ends_with(']') {
+            true => bits == leaf.field.bits || (!exact && bytes == leaf.row),
+            false => bits == leaf.field.bits || (!exact && offset + bytes <= self.def.size),
+        }
+    }
+
+    /// What is at `offset`.
+    fn leaf(&self, offset: u64) -> Option<Leaf> {
+        let i = self.def.fields.partition_point(|f| f.offset <= offset);
+        let d = self.def.fields.get(i.checked_sub(1)?)?;
+        let mut leaf = self.inside(d, offset - d.offset)?;
+        leaf.field.offset = offset;
+        Some(leaf)
+    }
+
+    fn inside(&self, d: &catalog::FieldDef, at: u64) -> Option<Leaf> {
+        if let Some((element, dim)) = d.ty.strip_suffix(']').and_then(|t| t.split_once('[')) {
+            let n: u64 = dim.parse().ok()?;
+            let (ty, bits, signed) = number(element, self.model)?;
+            let size = u64::from(bits / 8);
+            let k = at / size;
+            return (at.is_multiple_of(size) && k < n).then(|| Leaf {
+                field: Field {
+                    offset: 0,
+                    bits,
+                    name: format!("{}[{k}]", d.name),
+                    ty,
+                },
+                signed,
+                row: (n - k) * size,
+            });
+        }
+        if let Some(tag) = d.ty.strip_prefix("struct ").filter(|t| !t.ends_with('*'))
+            && let Some(of) = Definition::find(tag, self.model)
+        {
+            let mut leaf = of.leaf(at).filter(|l| !l.field.name.contains('.'))?;
+            leaf.field.name = format!("{}.{}", d.name, leaf.field.name);
+            return Some(leaf);
+        }
+        if at != 0 {
+            return None;
+        }
+        let end = self.def.fields.iter().map(|f| f.offset);
+        let end = end.filter(|&o| o > d.offset).min();
+        let width = end.unwrap_or(self.def.size) - d.offset;
+        let (ty, bits, signed) = number(&d.ty, self.model).unwrap_or_else(|| {
+            let bytes = Ty::Other(format!("uint8_t [{width}]"));
+            (bytes, width as u32 * 8, None)
+        });
+        Some(Leaf {
+            field: Field {
+                offset: 0,
+                bits,
+                name: d.name.clone(),
+                ty,
+            },
+            signed,
+            row: width,
+        })
+    }
+
+    /// Every field, with those of the structures inside.
+    fn fields(&self) -> Vec<Field> {
+        let mut out: Vec<Field> = vec![];
+        let mut at = 0;
+        while at < self.def.size {
+            let Some(Leaf { mut field, row, .. }) = self.leaf(at) else {
+                // padding
+                at += 1;
+                continue;
+            };
+            at += u64::from(field.bits / 8).max(1);
+            if let Some(array) = field.name.strip_suffix("[0]") {
+                let element = match &field.ty {
+                    Ty::Int(8) => "char".into(),
+                    ty => ty.c(true),
+                };
+                field.ty = Ty::Other(format!("{element} [{}]", row / u64::from(field.bits / 8)));
+                field.name = array.into();
+                field.bits = row as u32 * 8;
+                at = field.offset + row;
+            }
+            out.push(field);
+        }
+        out
+    }
+
+    /// The definition, as C declares it.
+    fn whole(&self, id: usize) -> Struct {
+        let fields = self.fields();
+        // `struct epoll_event` of x86-64 has no padding
+        let apart = |f: &Field| {
+            let width = number_width(f);
+            !f.offset.is_multiple_of(width) || !self.def.size.is_multiple_of(width)
+        };
+        Struct {
+            id,
+            name: self.def.name.clone(),
+            packed: fields.iter().any(apart),
+            size: Some(self.def.size),
+            fields,
+        }
+    }
+}
+
+/// The bytes of a field, of one element if it is an array.
+fn number_width(f: &Field) -> u64 {
+    let array = matches!(&f.ty, Ty::Other(t) if t.contains('['));
+    if array {
+        1
+    } else {
+        u64::from(f.bits / 8).max(1)
+    }
+}
+
+/// A type of the catalog that is a number or a pointer.
+fn number(text: &str, model: &DataModel) -> Option<(Ty, u32, Option<bool>)> {
+    let (text, bits, signed) = field_type_of(text, model).ok()?;
+    let ty = match signed {
+        _ if text == "char" => Ty::Int(8),
+        Some(true) => Ty::Int(bits),
+        Some(false) => Ty::UInt(bits),
+        None if text == "void *" => Ty::Ptr,
+        None => Ty::Other(text),
+    };
+    Some((ty, bits, signed))
 }
 
 #[derive(Debug, Clone)]
@@ -791,9 +1000,9 @@ pub struct Table {
 pub fn solve(
     functions: &[(u64, Facts)],
     resolve: &dyn Fn(&str) -> Option<u64>,
-    pointer: u32,
+    model: &DataModel,
 ) -> Table {
-    solve_inner(functions, resolve, pointer, true)
+    solve_inner(functions, resolve, model, true)
 }
 
 /// Recover one function's structures on their own. Use known call targets only
@@ -802,17 +1011,18 @@ pub fn solve_one(
     address: u64,
     facts: Facts,
     resolve: &dyn Fn(&str) -> Option<u64>,
-    pointer: u32,
+    model: &DataModel,
 ) -> Table {
-    solve_inner(&[(address, facts)], resolve, pointer, false)
+    solve_inner(&[(address, facts)], resolve, model, false)
 }
 
 fn solve_inner(
     functions: &[(u64, Facts)],
     resolve: &dyn Fn(&str) -> Option<u64>,
-    pointer: u32,
+    model: &DataModel,
     share_calls: bool,
 ) -> Table {
+    let pointer = model.pointer;
     let mut functions: Vec<&(u64, Facts)> = functions.iter().collect();
     functions.sort_by_key(|f| f.0);
     functions.dedup_by_key(|f| f.0);
@@ -888,8 +1098,50 @@ fn solve_inner(
         }
     }
 
+    // a pointer that a library function takes or gives as a structure of its own
+    let mut hinted: Vec<(usize, StructHint)> = vec![];
+    for (addr, f) in &functions {
+        let b = base[addr].0;
+        if let Some(own) = &f.library {
+            for (i, p) in f.params.iter().enumerate() {
+                if let Some(g) = p
+                    && let Some(hint) = StructHint::param(own, i)
+                {
+                    hinted.push((b + g, hint));
+                }
+            }
+            if let Some(tag) = proto::struct_result(own) {
+                hinted.push((b + f.groups, StructHint::Catalog(tag)));
+            }
+        }
+        for (name, i, from) in &f.args {
+            if let (Source::Group(g), None) = (from, resolve(name))
+                && let Some(hint) = StructHint::param(name, *i)
+            {
+                hinted.push((b + g, hint));
+            }
+        }
+        for (g, name) in &f.results {
+            if resolve(name).is_none()
+                && let Some(tag) = proto::struct_result(name)
+            {
+                hinted.push((b + g, StructHint::Catalog(tag)));
+            }
+        }
+        for name in &f.returned_calls {
+            if resolve(name).is_none()
+                && let Some(tag) = proto::struct_result(name)
+            {
+                hinted.push((b + f.groups, StructHint::Catalog(tag)));
+            }
+        }
+    }
+
     // which pointers lead to a function that reaches into them
     let mut typed: Vec<bool> = sets.shape.iter().map(Shape::reaches_in).collect();
+    for (n, hint) in &hinted {
+        typed[*n] |= !sets.shape[*n].broken && hint.known(model).is_some();
+    }
     let mut users: Vec<Vec<usize>> = vec![vec![]; count];
     for &(u, d) in &edges {
         users[d].push(u);
@@ -908,12 +1160,24 @@ fn solve_inner(
             sets.unite(u, d);
         }
     }
-    // two pointers of one function used alike point to the same kind of thing
+    // two different structures for one pointer: neither is known
+    let mut hints: HashMap<usize, Option<StructHint>> = HashMap::new();
+    for (n, tag) in hinted {
+        let hint = hints.entry(sets.find(n)).or_insert(Some(tag));
+        if *hint != Some(tag) {
+            *hint = None;
+        }
+    }
+    // two pointers of one function used alike point to the same kind of thing, unless a
+    // library function says what one of them is: a list also has two words
     for (addr, f) in &functions {
         let b = base[addr].0;
         let mut seen: Vec<(Layout, usize)> = vec![];
         for g in 0..f.groups {
             let root = sets.find(b + g);
+            if hints.contains_key(&root) {
+                continue;
+            }
             let Some(l) = sets.shape[root].layout() else {
                 continue;
             };
@@ -931,7 +1195,14 @@ fn solve_inner(
         let b = base[addr].0;
         for (name, g) in &f.vars {
             let root = sets.find(b + g);
-            let Some(layout) = sets.shape[root].layout() else {
+            // the catalog says that it is a structure, however little is read of it
+            let known = || {
+                let hint = hints.get(&root).copied().flatten()?;
+                let layout = sets.shape[root].plain()?;
+                Definition::fitting(hint, &layout, sets.shape[root].size(), model)?;
+                Some(layout)
+            };
+            let Some(layout) = sets.shape[root].layout().or_else(known) else {
                 continue;
             };
             let k = *class_of.entry(root).or_insert_with(|| {
@@ -956,25 +1227,6 @@ fn solve_inner(
         }
     }
 
-    // a pointer that a library function takes as a structure of its own (`stat`'s buffer)
-    let mut hints: HashMap<usize, Option<StructHint>> = HashMap::new();
-    for (addr, f) in &functions {
-        let b = base[addr].0;
-        for (name, i, from) in &f.args {
-            let (Source::Group(g), None) = (from, resolve(name)) else {
-                continue;
-            };
-            let Some(tag) = StructHint::param(name, *i) else {
-                continue;
-            };
-            let root = sets.find(b + g);
-            // two different structures for one pointer: neither is known
-            let hint = hints.entry(root).or_insert(Some(tag));
-            if *hint != Some(tag) {
-                *hint = None;
-            }
-        }
-    }
     for (root, hint) in hints {
         if let (Some(&k), Some(tag)) = (class_of.get(&root), hint) {
             table.classes[k].hint = Some(tag);
@@ -1151,6 +1403,8 @@ struct Found {
     signed: Option<bool>,
     float: bool,
     bits: u32,
+    /// of an address
+    pointer: u32,
 }
 
 impl Found {
@@ -1164,7 +1418,9 @@ impl Found {
     /// Whether an access as `ty` must read or write the bits as they are, instead of
     /// converting the number: `*(int *)&p->field_8`.
     fn reinterprets(&self, ty: &Ty) -> bool {
-        self.float != is_float(ty) || (self.float && self.bits != ty.bits())
+        self.float != is_float(ty)
+            || (self.float && self.bits != ty.bits())
+            || access_width(ty, self.pointer) > self.bits
     }
 
     /// The address as one of another type.
@@ -1184,20 +1440,9 @@ fn default_field(offset: u64) -> String {
 impl Table {
     /// The catalog layout of a class's hinted structure, when the target's build is in
     /// the catalog and the class reaches only offsets that the layout has.
-    fn known(&self, k: usize, model: &DataModel) -> Option<&'static StructDef> {
+    fn known<'a>(&self, k: usize, model: &'a DataModel) -> Option<Definition<'a>> {
         let class = &self.classes[k];
-        let layouts = model.layouts?;
-        let known = catalog::find_struct(
-            layouts.library,
-            Some(layouts.arch),
-            layouts.version_text().as_deref(),
-            class.hint?.tag(layouts)?,
-        )?;
-        class
-            .layout
-            .keys()
-            .all(|o| known.fields.iter().any(|f| f.offset == *o))
-            .then_some(known)
+        Definition::fitting(class.hint?, &class.layout, class.size, model)
     }
 
     /// The structure a variable of `function` points to.
@@ -1266,8 +1511,10 @@ impl Table {
                 let named = edited
                     .get(&k)
                     .and_then(|e| e.name.clone())
-                    .or_else(|| self.known(k, model).map(|s| s.name.clone()));
+                    .or_else(|| self.known(k, model).map(|s| s.def.name.clone()));
                 match named {
+                    // the catalog says all of it: there is only one
+                    Some(n) if !edited.contains_key(&k) => n,
                     // two structures that took one name keep different names
                     Some(n) => {
                         let seen = used.entry(n.clone()).or_insert(0);
@@ -1287,6 +1534,9 @@ impl Table {
     /// fields they reach. `model` says how wide the user's field types are.
     pub fn apply(&self, f: &mut Function, function: u64, edits: &[Edit], model: &DataModel) {
         frame_structs(f, model);
+        if model.layouts.is_some() {
+            read_results(f, model);
+        }
         let pointer = model.pointer;
         let none = HashMap::new();
         let of_var = self.vars.get(&function).unwrap_or(&none);
@@ -1318,6 +1568,7 @@ impl Table {
             let class = &self.classes[k];
             let user = edited.get(&k);
             let known = self.known(k, model);
+            let leaf = |offset: u64| known.and_then(|d| d.leaf(offset));
             let mut taken = HashSet::new();
             let mut fields: BTreeMap<_, _> = class
                 .layout
@@ -1333,10 +1584,7 @@ impl Table {
                     // the user's name, then the catalog's, then the offset
                     let mut name = said
                         .and_then(|s| s.name.clone())
-                        .or_else(|| {
-                            let known = known?.fields.iter().find(|f| f.offset == offset)?;
-                            Some(known.name.clone())
-                        })
+                        .or_else(|| Some(leaf(offset)?.field.name))
                         .unwrap_or_else(|| default_field(offset));
                     if !taken.insert(name.clone()) {
                         name = default_field(offset);
@@ -1401,8 +1649,37 @@ impl Table {
             }
             fields
         };
-        let described: HashMap<usize, BTreeMap<u64, (Field, Option<bool>)>> =
+        let mut described: HashMap<usize, BTreeMap<u64, (Field, Option<bool>)>> =
             used.iter().map(|&k| (k, describe(k))).collect();
+        // what the catalog says all of, with the fields that only their address is taken of
+        let mut shown: HashMap<usize, Definition> = HashMap::new();
+        for &k in used.iter().filter(|k| !edited.contains_key(k)) {
+            if let Some(d) = self.known(k, model) {
+                let all = described.entry(k).or_default();
+                for (&offset, (field, signed)) in all.iter_mut() {
+                    if let Some(leaf) = d.leaf(offset) {
+                        (*field, *signed) = (leaf.field, leaf.signed);
+                    }
+                }
+                shown.insert(k, d);
+            }
+        }
+        for s in &f.body {
+            s.each_expr(&mut |e| {
+                e.walk(&mut |x| {
+                    if let Some((v, offset)) = split(x)
+                        && let Some(k) = of_var.get(v)
+                        && let Some(d) = shown.get(k)
+                        && let Some(all) = described.get_mut(k)
+                        && let Ok(offset) = u64::try_from(offset)
+                        && offset != 0
+                        && let Some(leaf) = d.leaf(offset)
+                    {
+                        all.entry(offset).or_insert((leaf.field, leaf.signed));
+                    }
+                });
+            });
+        }
 
         for (n, t) in f.params.iter_mut().chain(&mut f.locals) {
             if let Some(&k) = of_var.get(n) {
@@ -1448,7 +1725,9 @@ impl Table {
             };
             let k = &k;
             let offset = u64::try_from(offset).ok()?;
-            self.classes[*k].layout.get(&offset)?;
+            if !self.classes[*k].layout.contains_key(&offset) && !shown.contains_key(k) {
+                return None;
+            }
             let (field, signed) = described[k].get(&offset)?;
             Some(Found {
                 base,
@@ -1456,6 +1735,7 @@ impl Table {
                 signed: *signed,
                 float: is_float(&field.ty),
                 bits: field.bits,
+                pointer,
             })
         };
         let bytes = |e: Expr| Expr::Cast {
@@ -1531,8 +1811,9 @@ impl Table {
                     && let Some(found) = field(ptr)
                 {
                     // all bits clear are the number 0 too
-                    let zero = matches!(val, Expr::Int(0)) && found.bits == ty.bits();
-                    *ptr = if found.reinterprets(ty) && !zero {
+                    let same = found.bits == access_width(ty, found.pointer);
+                    let zero = matches!(val, Expr::Int(0)) && same;
+                    *ptr = if (found.reinterprets(ty) || !same) && !zero {
                         found.address_as(ty)
                     } else {
                         found.address()
@@ -1583,22 +1864,26 @@ impl Table {
 
         // those of the catalog in the stack frame (`frame_structs`) stay, unless one of
         // the table has the name
-        let mut structs: Vec<Struct> = used
-            .iter()
-            .map(|&k| Struct {
-                id: k,
-                name: names[k].clone(),
-                packed: described[&k].values().any(|(field, _)| {
-                    let width = u64::from(field.bits / 8);
-                    let apart = (self.classes[k].size).is_some_and(|n| !n.is_multiple_of(width));
-                    apart
-                        || !self.classes[k].layout.contains_key(&field.offset)
-                            && !field.offset.is_multiple_of(width)
-                }),
-                size: self.classes[k].size,
-                fields: described[&k].values().map(|f| f.0.clone()).collect(),
-            })
-            .collect();
+        let recovered = |k: usize| Struct {
+            id: k,
+            name: names[k].clone(),
+            packed: described[&k].values().any(|(field, _)| {
+                let width = u64::from(field.bits / 8);
+                let apart = (self.classes[k].size).is_some_and(|n| !n.is_multiple_of(width));
+                apart
+                    || !self.classes[k].layout.contains_key(&field.offset)
+                        && !field.offset.is_multiple_of(width)
+            }),
+            size: self.classes[k].size,
+            fields: described[&k].values().map(|f| f.0.clone()).collect(),
+        };
+        let mut structs: Vec<Struct> = vec![];
+        for &k in &used {
+            let s = shown.get(&k).map_or_else(|| recovered(k), |d| d.whole(k));
+            if structs.iter().all(|t| t.name != s.name) {
+                structs.push(s);
+            }
+        }
         for s in std::mem::take(&mut f.structs) {
             if s.id == Struct::FIXED && structs.iter().all(|t| t.name != s.name) {
                 structs.push(s);
@@ -1610,10 +1895,61 @@ impl Table {
 
 // ------------------------------------------------------------------ stack structures
 
+/// The locals that are the stack frame, and the variables that only ever hold an address in it.
+struct Frames {
+    names: HashSet<String>,
+    kept: HashMap<String, (String, i128)>,
+}
+
+impl Frames {
+    fn of(f: &Function) -> Option<Frames> {
+        let bytes = |t: &Ty| matches!(t, Ty::Other(s) if s.starts_with("uint8_t ["));
+        let locals = f.locals.iter().filter(|(_, t)| bytes(t));
+        let names: HashSet<String> = locals.map(|(n, _)| n.clone()).collect();
+        if names.is_empty() {
+            return None;
+        }
+        let mut found = Frames {
+            names,
+            kept: HashMap::new(),
+        };
+        let mut defined: HashMap<&String, Option<&Expr>> =
+            f.params.iter().map(|(n, _)| (n, None)).collect();
+        let mut all = vec![];
+        for st in &f.body {
+            st.walk(&mut |s| all.push(s.clone()));
+        }
+        for s in &all {
+            for v in s.defines() {
+                let value = match s {
+                    Stmt::Assign(_, e) => Some(e),
+                    _ => None,
+                };
+                let twice = defined.contains_key(v);
+                defined.insert(v, value.filter(|_| !twice));
+            }
+        }
+        // `v = frame + 8; w = v + 16`
+        loop {
+            let more: Vec<_> = defined
+                .iter()
+                .filter(|(v, _)| !found.kept.contains_key(**v))
+                .filter_map(|(v, e)| Some(((*v).clone(), frame_address((*e)?, &found)?)))
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            found.kept.extend(more);
+        }
+        Some(found)
+    }
+}
+
 /// `frame + k`: the stack frame local and the byte offset that an address is made of.
-fn frame_address(e: &Expr, frames: &HashSet<String>) -> Option<(String, i128)> {
+fn frame_address(e: &Expr, frames: &Frames) -> Option<(String, i128)> {
     match e {
-        Expr::Var(v) if frames.contains(v) => Some((v.clone(), 0)),
+        Expr::Var(v) if frames.names.contains(v) => Some((v.clone(), 0)),
+        Expr::Var(v) => frames.kept.get(v).cloned(),
         Expr::Cast { e, .. } => frame_address(e, frames),
         Expr::PtrAdd(a, b) | Expr::Bin(BinOp::Add, a, b) => {
             let Expr::Int(k) = **b else { return None };
@@ -1632,77 +1968,134 @@ fn frame_address(e: &Expr, frames: &HashSet<String>) -> Option<(String, i128)> {
 
 /// A structure of the catalog that lives in the stack frame: its address is handed to
 /// a library function that takes a pointer to it (`stat(path, frame + 0x18)`).
-struct Region {
+struct Region<'a> {
     frame: String,
     start: i128,
-    def: &'static StructDef,
+    def: Definition<'a>,
 }
 
-impl Region {
+impl Region<'_> {
+    fn end(&self) -> i128 {
+        self.start + self.def.def.size as i128
+    }
+
     fn holds(&self, frame: &str, offset: i128) -> bool {
-        self.frame == frame && (self.start..self.start + self.def.size as i128).contains(&offset)
+        self.frame == frame && (self.start..self.end()).contains(&offset)
+    }
+
+    /// Is an access of `bits` at `offset` one of its fields, or of several of them?
+    fn reads(&self, offset: i128, bits: u32) -> bool {
+        self.def.holds((offset - self.start) as u64, bits, false)
+            // the beginning of a field is not the field
+            && (self.def.leaf((offset - self.start) as u64))
+                .is_some_and(|l| l.field.bits <= bits)
+            && offset + i128::from(bits / 8) <= self.end()
+    }
+}
+
+/// How many bytes a library function that fills or copies memory goes over.
+fn filled(callee: &Expr, args: &[Expr]) -> Option<i128> {
+    let Expr::Global(name) = callee else {
+        return None;
+    };
+    let n = match name.as_str() {
+        "memset" | "memcpy" | "memmove" | "__memset_chk" | "__memcpy_chk" | "__memmove_chk" => 2,
+        "bzero" | "explicit_bzero" => 1,
+        _ => return None,
+    };
+    match uncast(args.get(n)?) {
+        Expr::Int(n) => Some(*n),
+        // any amount
+        _ => Some(i128::from(u32::MAX)),
+    }
+}
+
+/// The structure that argument `i` of a call is the address of, when it is one of them. How
+/// many a function takes that goes over an array (`poll`) is unknown here, and which kind of
+/// address a `struct sockaddr *` is, only its length says.
+fn single<'a>(name: &str, args: &[Expr], i: usize, model: &'a DataModel) -> Option<Definition<'a>> {
+    const ARRAYS: [&str; 5] = ["pollfd", "iovec", "option", "sembuf", "epoll_event"];
+    let known = StructHint::param(name, i)?.known(model)?;
+    match known.def.name.as_str() {
+        "sockaddr" => {
+            let Expr::Int(length) = uncast(args.get(i + 1)?) else {
+                return None;
+            };
+            let kind = match length {
+                16 => "sockaddr_in",
+                28 => "sockaddr_in6",
+                110 => "sockaddr_un",
+                _ => return None,
+            };
+            Definition::find(kind, model)
+        }
+        tag if ARRAYS.contains(&tag) => None,
+        // the times of the last access and of the last change
+        "timeval" | "timespec" if name.contains("utime") => None,
+        _ => Some(known),
     }
 }
 
 /// Give the catalog structures that sit in the stack frame their own local variable
-/// (`struct stat stat_buf;`) and name the fields that the code reads
-/// (`stat_buf.st_size`). A region stays as it is when anything else touches it: a
-/// store, an address handed elsewhere, a read that is not a whole field.
+/// (`struct stat stat_buf;`) and name the fields that the code reads and writes
+/// (`stat_buf.st_size`). A region stays as it is when anything touches it that is not a
+/// field, or goes over its end.
 pub fn frame_structs(f: &mut Function, model: &DataModel) {
-    let Some(layouts) = model.layouts else {
-        return;
-    };
-    let version = layouts.version_text();
-    let frames: HashSet<String> = f
-        .locals
-        .iter()
-        .filter(|(_, t)| matches!(t, Ty::Other(s) if s.starts_with("uint8_t [")))
-        .map(|(n, _)| n.clone())
-        .collect();
-    if frames.is_empty() {
+    if model.layouts.is_none() {
         return;
     }
+    let Some(frames) = Frames::of(f) else {
+        return;
+    };
     // the addresses handed to library functions, and the nodes that explains
-    let mut regions: Vec<(Region, &'static str)> = vec![];
+    let mut regions: Vec<Region> = vec![];
     let mut covered: HashSet<*const Expr> = HashSet::new();
-    let mut reads: Vec<(String, i128, u64)> = vec![];
+    let mut touched: Vec<(String, i128, u32)> = vec![];
+    let mut filling: Vec<(String, i128, i128)> = vec![];
     let cover = |e: &Expr, covered: &mut HashSet<*const Expr>| {
         e.walk(&mut |x| {
             covered.insert(x as *const Expr);
         });
     };
     for st in &f.body {
+        st.walk(&mut |s| {
+            if let Stmt::Store { ptr, ty, .. } = s
+                && let Some((v, k)) = frame_address(ptr, &frames)
+            {
+                touched.push((v, k, access_width(ty, model.pointer)));
+                cover(ptr, &mut covered);
+            }
+            // where the variable is used says what for
+            if let Stmt::Assign(v, e) = s
+                && frames.kept.contains_key(v)
+            {
+                cover(e, &mut covered);
+            }
+        });
         st.each_expr(&mut |root| {
             root.walk(&mut |e| match e {
                 Expr::Deref { ty, ptr, .. } => {
                     if let Some((v, k)) = frame_address(ptr, &frames) {
-                        reads.push((v, k, u64::from(access_width(ty, model.pointer) / 8)));
+                        touched.push((v, k, access_width(ty, model.pointer)));
                         cover(ptr, &mut covered);
                     }
                 }
                 Expr::Call { callee, args } => {
+                    if let Some(n) = filled(callee, args) {
+                        for a in args {
+                            if let Some((v, k)) = frame_address(a, &frames) {
+                                filling.push((v, k, k + n));
+                            }
+                        }
+                    }
                     let Expr::Global(name) = &**callee else {
                         return;
                     };
                     for (i, a) in args.iter().enumerate() {
-                        if let Some((v, k)) = frame_address(a, &frames)
-                            && let Some(tag) =
-                                StructHint::param(name, i).and_then(|h| h.tag(layouts))
-                            && let Some(def) = catalog::find_struct(
-                                layouts.library,
-                                Some(layouts.arch),
-                                version.as_deref(),
-                                tag,
-                            )
+                        if let Some((frame, start)) = frame_address(a, &frames)
+                            && let Some(def) = single(name, args, i, model)
                         {
-                            regions.push((
-                                Region {
-                                    frame: v,
-                                    start: k,
-                                    def,
-                                },
-                                tag,
-                            ));
+                            regions.push(Region { frame, start, def });
                             cover(a, &mut covered);
                         }
                     }
@@ -1711,7 +2104,7 @@ pub fn frame_structs(f: &mut Function, model: &DataModel) {
             });
         });
     }
-    // an address that nothing above explains (a store, `memset`, a copy) may write
+    // the other addresses
     let mut loose: Vec<(String, i128)> = vec![];
     for st in &f.body {
         st.each_expr(&mut |root| {
@@ -1730,38 +2123,37 @@ pub fn frame_structs(f: &mut Function, model: &DataModel) {
     let clash: Vec<bool> = regions
         .iter()
         .enumerate()
-        .map(|(i, (a, _))| {
-            regions.iter().enumerate().any(|(j, (b, _))| {
+        .map(|(i, a)| {
+            regions.iter().enumerate().any(|(j, b)| {
                 i != j
                     && a.frame == b.frame
-                    && (a.start != b.start || a.def.name != b.def.name)
-                    && a.start < b.start + b.def.size as i128
-                    && b.start < a.start + a.def.size as i128
+                    && (a.start != b.start || a.def.def.name != b.def.def.name)
+                    && a.start < b.end()
+                    && b.start < a.end()
             })
         })
         .collect();
-    let mut taken: Vec<(Region, &'static str)> = vec![];
-    for ((r, tag), clash) in regions.into_iter().zip(clash) {
-        let touched = |offset: i128| offset >= r.start && offset < r.start + r.def.size as i128;
+    let mut taken: Vec<Region> = vec![];
+    for (r, clash) in regions.into_iter().zip(clash) {
+        let within = |k: i128| r.def.leaf((k - r.start) as u64).is_some();
         let fine = !clash
-            && !loose.iter().any(|(v, k)| r.holds(v, *k))
-            && reads
-                .iter()
-                .filter(|(v, k, _)| r.holds(v, *k))
-                .all(|(_, k, n)| {
-                    let at = (*k - r.start) as u64;
-                    let Some(i) = r.def.fields.iter().position(|d| d.offset == at) else {
-                        return false;
-                    };
-                    let end = r.def.fields.get(i + 1).map_or(r.def.size, |d| d.offset);
-                    touched(*k) && *n == end - at && !r.def.fields[i].ty.starts_with("struct ")
-                });
+            && loose.iter().all(|(v, k)| !r.holds(v, *k) || within(*k))
+            && touched.iter().all(|(v, k, bits)| {
+                let last = k + i128::from(bits.div_ceil(8)) - 1;
+                !(r.holds(v, *k) || r.holds(v, last))
+                    || (r.holds(v, *k)
+                        && matches!(bits, 8 | 16 | 32 | 64 | 128)
+                        && r.reads(*k, *bits))
+            })
+            && filling.iter().all(|(v, a, b)| {
+                *v != r.frame || *b <= r.start || r.end() <= *a || (r.start <= *a && *b <= r.end())
+            });
         if fine
             && !taken
                 .iter()
-                .any(|(t, _)| t.frame == r.frame && t.start == r.start)
+                .any(|t| t.frame == r.frame && t.start == r.start)
         {
-            taken.push((r, tag));
+            taken.push(r);
         }
     }
     if taken.is_empty() {
@@ -1769,81 +2161,170 @@ pub fn frame_structs(f: &mut Function, model: &DataModel) {
     }
     // a variable for each, named after the structure
     let mut names: Vec<String> = vec![];
-    for (_, tag) in &taken {
-        let mut name = format!("{tag}_buf");
+    for r in &taken {
+        let mut name = format!("{}_buf", r.def.def.name);
         while f.params.iter().chain(&f.locals).any(|(n, _)| *n == name) || names.contains(&name) {
             name.push('_');
         }
         names.push(name);
     }
-    let rewrite = &mut |e: &mut Expr| {
-        let hit = |e: &Expr| {
-            let (v, k) = frame_address(e, &frames)?;
-            taken
-                .iter()
-                .position(|(r, _)| r.holds(&v, k))
-                .map(|i| (i, k - taken[i].0.start))
-        };
-        match e {
-            Expr::Deref { ptr, .. } => {
-                if let Some((i, at)) = hit(ptr)
-                    && let Some(d) = taken[i].0.def.fields.iter().find(|d| d.offset == at as u64)
-                {
-                    *e = Expr::Member(Box::new(Expr::Var(names[i].clone())), d.name.clone());
+    let hit = |e: &Expr| {
+        let (v, k) = frame_address(e, &frames)?;
+        let i = taken.iter().position(|r| r.holds(&v, k))?;
+        let of = Expr::Var(names[i].clone());
+        let at = (k - taken[i].start) as u64;
+        Some((of, at, taken[i].def.leaf(at)?))
+    };
+    // the address of what is read or written as `ty`
+    let place = |ptr: &Expr, ty: &Ty| {
+        let (of, _, leaf) = hit(ptr)?;
+        let field = Expr::AddrOf(Box::new(Expr::Member(Box::new(of), leaf.field.name)));
+        let same = leaf.field.bits == access_width(ty, model.pointer) && !is_float(ty);
+        Some(match same {
+            true => field,
+            false => Expr::Cast {
+                ty: Ty::Other(format!("{} *", ty.c(true))),
+                signed: true,
+                e: Box::new(field),
+            },
+        })
+    };
+    fn stores(body: &mut [Stmt], place: &dyn Fn(&Expr, &Ty) -> Option<Expr>) {
+        for s in body {
+            if let Stmt::Store { ptr, ty, .. } = s
+                && let Some(field) = place(ptr, ty)
+            {
+                *ptr = field;
+            }
+            for b in s.blocks_mut() {
+                stores(b, place);
+            }
+        }
+    }
+    stores(&mut f.body, &place);
+    let rewrite = &mut |e: &mut Expr| match e {
+        Expr::Deref { ptr, ty, .. } => {
+            if let Some(field) = place(ptr, ty) {
+                match field {
+                    Expr::AddrOf(field) => *e = *field,
+                    field => **ptr = field,
                 }
             }
-            Expr::Call { callee, args } if matches!(&**callee, Expr::Global(_)) => {
-                for a in args.iter_mut() {
-                    if let Some((i, 0)) = hit(a) {
-                        *a = Expr::Name(format!("&{}", names[i]));
-                    }
+        }
+        Expr::Call { callee, args } if let Expr::Global(name) = &**callee => {
+            let known: Vec<bool> = (0..args.len())
+                .map(|i| single(name, args, i, model).is_some_and(|d| d.def.name != "sockaddr"))
+                .collect();
+            for (a, known) in args.iter_mut().zip(known) {
+                if known && let Some((Expr::Var(of), 0, _)) = hit(a) {
+                    *a = Expr::Name(format!("&{of}"));
                 }
             }
-            _ => {}
+        }
+        // an address that goes elsewhere
+        e => {
+            if let Some((of, at, leaf)) = hit(e) {
+                let place = match at {
+                    0 => of,
+                    _ => Expr::Member(Box::new(of), leaf.field.name),
+                };
+                *e = Expr::Cast {
+                    ty: Ty::Ptr,
+                    signed: true,
+                    e: Box::new(Expr::AddrOf(Box::new(place))),
+                };
+            }
         }
     };
     for st in &mut f.body {
         st.each_expr_mut(&mut |e| e.walk_mut(&mut |x| rewrite(x)));
     }
-    for ((region, tag), name) in taken.iter().zip(&names) {
+    drop_unread(f, &frames.kept);
+    for (region, name) in taken.iter().zip(&names) {
+        let tag = &region.def.def.name;
         f.locals
             .push((name.clone(), Ty::Other(format!("struct {tag}"))));
         if f.structs.iter().all(|s| s.name != *tag) {
-            f.structs.push(whole(region.def, model));
+            f.structs.push(region.def.whole(Struct::FIXED));
         }
     }
 }
 
-/// The definition of a structure of the catalog, every byte of it: a field as wide as
-/// it reaches (to the next one), as an integer of that width or as bytes.
-fn whole(def: &StructDef, model: &DataModel) -> Struct {
-    let fields = def
-        .fields
-        .iter()
-        .enumerate()
-        .map(|(i, d)| {
-            let end = def.fields.get(i + 1).map_or(def.size, |n| n.offset);
-            let width = end.saturating_sub(d.offset);
-            let signed = field_type_of(&d.ty, model).ok().and_then(|t| t.2);
-            let ty = match (width, signed) {
-                (1 | 2 | 4 | 8, Some(false)) => Ty::UInt(width as u32 * 8),
-                (1 | 2 | 4 | 8, _) => Ty::Int(width as u32 * 8),
-                _ => Ty::Other(format!("uint8_t [{width}]")),
-            };
-            Field {
-                offset: d.offset,
-                bits: width as u32 * 8,
-                name: d.name.clone(),
-                ty,
+/// Take out the variables of `of` that nothing reads any more.
+fn drop_unread(f: &mut Function, of: &HashMap<String, (String, i128)>) {
+    let mut read: HashSet<String> = HashSet::new();
+    for s in &f.body {
+        s.each_expr(&mut |e| {
+            e.walk(&mut |x| {
+                if let Expr::Var(v) = x {
+                    read.insert(v.clone());
+                }
+            });
+        });
+    }
+    let gone = |v: &String| of.contains_key(v) && !read.contains(v);
+    fn drop(body: &mut Vec<Stmt>, gone: &dyn Fn(&String) -> bool) {
+        body.retain(|s| !matches!(s, Stmt::Assign(v, _) if gone(v)));
+        for s in body {
+            for b in s.blocks_mut() {
+                drop(b, gone);
             }
+        }
+    }
+    drop(&mut f.body, &gone);
+    f.locals.retain(|(n, _)| !gone(n));
+}
+
+/// `localtime(&t)->tm_year`: what is read right from the structure that a library function
+/// gives, without a variable for it.
+fn read_results(f: &mut Function, model: &DataModel) {
+    let mut found: Vec<Definition> = vec![];
+    let mut place = |ptr: &Expr, ty: Option<&Ty>| {
+        let (call, offset) = match ptr {
+            Expr::Bin(BinOp::Add, a, b) | Expr::PtrAdd(a, b) => match **b {
+                Expr::Int(k) => (&**a, u64::try_from(k).ok()?),
+                _ => return None,
+            },
+            e => (e, 0),
+        };
+        let call = uncast(call);
+        let def = Definition::find(proto::struct_result(called(call)?.0)?, model)?;
+        let leaf = def.leaf(offset)?;
+        if found.iter().all(|d| d.def.name != def.def.name) {
+            found.push(def);
+        }
+        let field = Expr::Field(Box::new(call.clone()), leaf.field.name);
+        let same = |ty: &&Ty| leaf.field.bits == access_width(ty, model.pointer) && !is_float(ty);
+        Some(match ty {
+            Some(ty) if !same(&ty) => Expr::Cast {
+                ty: Ty::Other(format!("{} *", ty.c(true))),
+                signed: true,
+                e: Box::new(field),
+            },
+            _ => field,
         })
-        .collect();
-    Struct {
-        id: Struct::FIXED,
-        name: def.name.clone(),
-        packed: false,
-        size: None,
-        fields,
+    };
+    for s in &mut f.body {
+        s.each_expr_mut(&mut |e| {
+            e.walk_mut(&mut |x| match x {
+                Expr::Deref { ty, ptr, .. } => {
+                    if let Some(field) = place(ptr, Some(ty)) {
+                        **ptr = field;
+                    }
+                }
+                Expr::Bin(BinOp::Add, ..) | Expr::PtrAdd(..) => {
+                    if let Some(field) = place(x, None) {
+                        *x = field;
+                    }
+                }
+                _ => {}
+            });
+        });
+    }
+    for d in found {
+        if f.structs.iter().all(|s| s.name != d.def.name) {
+            f.structs.push(d.whole(Struct::FIXED));
+        }
     }
 }
 
@@ -1853,7 +2334,7 @@ pub fn recover(f: &mut Function, model: &DataModel) {
         0,
         facts(f, model.pointer),
         &|name| (name == f.name).then_some(0),
-        model.pointer,
+        model,
     );
     table.apply(f, 0, &[], model);
 }
