@@ -69,7 +69,7 @@ UI だけを開発するときは、`task serve -- <file>` を起動したまま
 
 関数一覧と逆アセンブルのシンボル名は、言語プロファイルに従ってデマングルされます。GUI ではデコンパイルと同じ言語設定を使います。CLI の `funcs` と `disasm` は既定で言語を自動判定し、`--lang` で上書きできます。関数の指定には元のシンボル名、デマングル後の名前、アドレスを使えます。同じ表示名の関数が複数ある場合は、元のシンボル名かアドレスで指定してください。
 
-WebAssembly コアモジュールは `bunkai funcs module.wasm`、`bunkai disasm module.wasm`、`bunkai decompile module.wasm <関数名>` で調べられます。命令アドレスにはファイル内オフセットを表示します。CFG と呼び出し・グローバル・データの相互参照に対応します。例外処理（`try_table` と旧形式の `try`）を使うモジュールにも対応します。デコンパイルはオペランドの受け渡しを疑似 C に変換し、スタックの一時変数は、値が途中で変わらない範囲で、ブロックをまたいで式にまとめます。値を選ぶだけの短い分岐は `条件 ? a : b` で書きます。C / C++ / Rust のコンパイラが線形メモリに置くスタックフレームは、ネイティブと同じ `frame.field_c` の形で書きます（[ADR-0074](docs/adr/0074-recover-the-wasm-shadow-stack-as-one-frame.md)）。ローカル変数の `0` での初期化は、その値が読まれうるときだけ書きます。関数の終わりの短い処理（スタックポインタを戻して `return` する）は、`goto` で飛ぶ代わりに、飛び元ごとに書きます。符号付き比較・シフト・拡張・浮動小数点との変換は C の演算子とキャストで書き、線形メモリへのアクセスやトラップしうる除算などは `__wasm_*` の組み込み操作で表します。
+WebAssembly コアモジュールは `bunkai funcs module.wasm`、`bunkai disasm module.wasm`、`bunkai decompile module.wasm <関数名>` で調べられます。命令アドレスにはファイル内オフセットを表示します。CFG と呼び出し・グローバル・データの相互参照に対応します。例外処理（`try_table` と旧形式の `try`）を使うモジュールにも対応します。デコンパイルはオペランドの受け渡しを疑似 C に変換し、スタックの一時変数は、値が途中で変わらない範囲で、ブロックをまたいで式にまとめます。値を選ぶだけの短い分岐は `条件 ? a : b` で書きます。C / C++ / Rust のコンパイラが線形メモリに置くスタックフレームは、ネイティブと同じ `frame.field_c` の形で書きます（[ADR-0074](docs/adr/0074-recover-the-wasm-shadow-stack-as-one-frame.md)）。C++ と Rust の関数名はデマングルします。C++ の関数は、関数一覧では引数の型とテンプレート引数まで、疑似 C では `std::__2::vector::push_back` のように名前だけを書き、同じ名前の関数が複数あるときはアドレスを付けて区別します（[ADR-0075](docs/adr/0075-show-cpp-names-in-webassembly-with-a-cpp-profile.md)）。`--standalone` は C としてコンパイルできるように、元のシンボル名のまま書きます。ローカル変数の `0` での初期化は、その値が読まれうるときだけ書きます。関数の終わりの短い処理（スタックポインタを戻して `return` する）は、`goto` で飛ぶ代わりに、飛び元ごとに書きます。符号付き比較・シフト・拡張・浮動小数点との変換は C の演算子とキャストで書き、線形メモリへのアクセスやトラップしうる除算などは `__wasm_*` の組み込み操作で表します。
 
 例外処理は、どちらの形式も `try { .. } catch (タグ名 ex) { .. }` で表示します。`...` はすべての例外を捕まえる節です。例外が運ぶ値は `__wasm_exception_value(ex, 番号)`、`rethrow` は `throw ex;` になります。旧形式の `delegate` は、外側のハンドラを飛び越すときだけ `catch (...)` の節で表します。`__wasm_delegate(1)` は、その外側の `try` を 1 つ飛ばして渡すこと、`__wasm_delegate_to_caller()` は呼び出し元まで渡すことを示します。`try` の範囲を正しく表せない関数は、誤ったコードを出さずにエラーにします。
 
@@ -219,7 +219,7 @@ bunkai lift samples/hello_x64.elf main --raw-ir   # 変換しただけの IR
 bunkai lift --all /usr/bin/python3                # 全関数を変換し、変換できなかった命令を集計
 ```
 
-`bunkai lift` と `bunkai lift --all` は、既定でバイナリから言語を判定し、そのプロファイルの呼び出し規約（ABI）を使います。`--lang` には `c`、`rust`、`go`、`zig`、`objc`、`swift` を指定できます。言語ごとの復元範囲は [bunkai-lang](crates/bunkai-lang/README.md) を参照してください。
+`bunkai lift` と `bunkai lift --all` は、既定でバイナリから言語を判定し、そのプロファイルの呼び出し規約（ABI）を使います。`--lang` には `c`、`cpp`、`rust`、`go`、`zig`、`objc`、`swift` を指定できます。言語ごとの復元範囲は [bunkai-lang](crates/bunkai-lang/README.md) を参照してください。
 
 ### デコンパイル
 

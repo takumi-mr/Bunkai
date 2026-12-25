@@ -1,6 +1,6 @@
 # bunkai-lang
 
-ネイティブバイナリの言語プロファイル（C / Rust / Go / Zig / Objective-C / Swift）を提供します。
+ネイティブバイナリの言語プロファイル（C / C++ / Rust / Go / Zig / Objective-C / Swift）を提供します。
 解析前のシンボル補完、リフト時の呼び出し規約（ABI）の選択、構造化後の名前と表示の調整に関わります。
 
 [全体の処理フロー](../../docs/architecture.md)
@@ -9,7 +9,7 @@
 
 - [lib.rs](src/lib.rs) の `recover_symbols` は Go・Objective-C・Swift のランタイムメタデータから関数やデータの名前を復元し、既存のシンボルを補います。[bunkai-service](../bunkai-service/README.md) が関数発見の前に呼びます。
 - 同じファイルの `Lang` トレイトは、セクション名・シンボル・文字列による検出、ABI の指定、デマングル、AST の書き換えを定義します。CLI の `--lang` や GUI の設定で検出結果を上書きできます。
-- [c.rs](src/c.rs) は既定のプロファイルです。[rust.rs](src/rust.rs) と [v0.rs](src/v0.rs) は Rust のシンボル名やランタイム呼び出しを整えます。x86-64 の Rust では、DWARF が 16 バイトを超える構造体の戻り値を示す関数について、[bunkai-decomp](../bunkai-decomp/src/sret.rs) が隠れた引数を戻り値に書き換えます。[go.rs](src/go.rs) は `.gopclntab`、Go の ABI、文字列や戻り値などを扱います。
+- [c.rs](src/c.rs) は既定のプロファイルです。[cpp.rs](src/cpp.rs) は C++ のシンボル（Itanium 形式の `_Z…`）を読みやすい名前にします。自動で選ぶのは WebAssembly だけで、ネイティブでは `--lang cpp` で指定します。[rust.rs](src/rust.rs) と [v0.rs](src/v0.rs) は Rust のシンボル名やランタイム呼び出しを整えます。x86-64 の Rust では、DWARF が 16 バイトを超える構造体の戻り値を示す関数について、[bunkai-decomp](../bunkai-decomp/src/sret.rs) が隠れた引数を戻り値に書き換えます。[go.rs](src/go.rs) は `.gopclntab`、Go の ABI、文字列や戻り値などを扱います。
 
 ## Zig・Objective-C・Swift
 

@@ -207,7 +207,9 @@ impl Stage<Request<'_>> for WasmStructure {
         &[AST]
     }
     fn run(&self, cx: &Request, store: &mut Store) -> Result<(), String> {
-        let functions = vec![crate::wasm_decompile::decompile(cx.p, cx.f)?];
+        let mut function = crate::wasm_decompile::decompile(cx.p, cx.f)?;
+        super::show_names(cx.p, cx.lang, &mut function);
+        let functions = vec![function];
         store.put(
             AST,
             Ast {

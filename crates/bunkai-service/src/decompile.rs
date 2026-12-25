@@ -1141,34 +1141,40 @@ pub fn render(
 
 /// What a language adds to the structured output: readable symbol names, then its idioms.
 pub fn finish(p: &Program, lang: &dyn Lang, mut fs: Vec<ast::Function>) -> Vec<ast::Function> {
-    let names = demangled(p, lang);
     for d in &mut fs {
-        if let Some(n) = names.get(&d.name) {
-            d.name = n.clone();
-        }
-        if !names.is_empty() {
-            for st in &mut d.body {
-                st.each_expr_mut(&mut |e| {
-                    e.walk_mut(&mut |x| {
-                        if let ast::Expr::Global(g) = x
-                            && let Some(n) = names.get(g)
-                        {
-                            *g = n.clone();
-                        }
-                        // a global variable of known width (see `bunkai_decomp::ast::Expr::AddrOf`)
-                        if let ast::Expr::AddrOf(v) = x
-                            && let ast::Expr::Name(g) = &mut **v
-                            && let Some(n) = names.get(g)
-                        {
-                            *g = ast::global_name(n);
-                        }
-                    });
-                });
-            }
-        }
+        show_names(p, lang, d);
         lang.rewrite(p, d);
     }
     fs
+}
+
+/// Write the function and the symbols it mentions with the names of the language.
+pub fn show_names(p: &Program, lang: &dyn Lang, d: &mut ast::Function) {
+    let names = demangled(p, lang);
+    if names.is_empty() {
+        return;
+    }
+    if let Some(n) = names.get(&d.name) {
+        d.name = n.clone();
+    }
+    for st in &mut d.body {
+        st.each_expr_mut(&mut |e| {
+            e.walk_mut(&mut |x| {
+                if let ast::Expr::Global(g) = x
+                    && let Some(n) = names.get(g)
+                {
+                    *g = n.clone();
+                }
+                // a global variable of known width (see `bunkai_decomp::ast::Expr::AddrOf`)
+                if let ast::Expr::AddrOf(v) = x
+                    && let ast::Expr::Name(g) = &mut **v
+                    && let Some(n) = names.get(g)
+                {
+                    *g = ast::global_name(n);
+                }
+            });
+        });
+    }
 }
 
 /// C identifier of a symbol as the decompiler first prints it -> the one its language reads as.
@@ -1181,16 +1187,44 @@ pub fn demangled(p: &Program, lang: &dyn Lang) -> Arc<HashMap<String, String>> {
 }
 
 fn demangle_all(p: &Program, lang: &dyn Lang) -> HashMap<String, String> {
-    let mut m = HashMap::new();
-    for l in p.labels.values() {
-        if let Some(d) = lang.demangle(l) {
-            m.insert(c_ident(l), display_ident(lang, &d));
-        }
+    let shown = |l: &str| lang.code_name(l).map(|d| display_ident(lang, &d));
+    if !lang.overloaded_names() {
+        return p
+            .labels
+            .values()
+            .filter_map(|l| Some((c_ident(l), shown(l)?)))
+            .collect();
     }
-    m
+    let names: Vec<_> = p
+        .labels
+        .iter()
+        .map(|(addr, l)| (addr, c_ident(l), shown(l)))
+        .collect();
+    let mut uses: HashMap<&str, usize> = HashMap::new();
+    for (_, raw, shown) in &names {
+        *uses.entry(shown.as_ref().unwrap_or(raw)).or_default() += 1;
+    }
+    names
+        .iter()
+        .filter_map(|(addr, raw, shown)| {
+            let shown = shown.as_ref()?;
+            let name = if uses[shown.as_str()] > 1 {
+                format!("{shown}_{addr:x}")
+            } else {
+                shown.clone()
+            };
+            Some((raw.clone(), name))
+        })
+        .collect()
 }
 
-pub fn display_ident(lang: &dyn Lang, name: &str) -> String {
+/// The identifier that decompiled code has for a symbol.
+pub fn shown_ident(p: &Program, lang: &dyn Lang, symbol: &str) -> String {
+    let raw = c_ident(symbol);
+    demangled(p, lang).get(&raw).cloned().unwrap_or(raw)
+}
+
+fn display_ident(lang: &dyn Lang, name: &str) -> String {
     if lang.qualified_symbols() {
         name.split("::").map(c_ident).collect::<Vec<_>>().join("::")
     } else {
