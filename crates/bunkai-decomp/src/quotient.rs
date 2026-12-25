@@ -992,7 +992,7 @@ pub(crate) fn restore(f: &Func) -> Option<Func> {
 }
 
 /// Take out the values that nothing uses any more, with what was computed only for them.
-fn drop_unused(f: &mut Func) {
+pub(crate) fn drop_unused(f: &mut Func) {
     loop {
         let mut used: HashSet<String> = HashSet::new();
         let mut take = |v: &Value| {

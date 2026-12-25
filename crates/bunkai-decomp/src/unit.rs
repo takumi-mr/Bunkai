@@ -12,6 +12,14 @@ const TYPEDEFS: &[(&str, &str)] = &[
     // without `math.h`, whose functions the program may define or declare otherwise
     ("NAN", "#define NAN __builtin_nanf(\"\")"),
     ("INFINITY", "#define INFINITY __builtin_inff()"),
+    (
+        "int128_u",
+        "typedef __int128 __attribute__((aligned(1))) int128_u;",
+    ),
+    (
+        "uint128_u",
+        "typedef unsigned __int128 __attribute__((aligned(1))) uint128_u;",
+    ),
     ("ssize_t", "typedef intptr_t ssize_t;"),
     ("off_t", "typedef int64_t off_t;"),
     ("time_t", "typedef int64_t time_t;"),

@@ -13,6 +13,16 @@ pub enum Ty {
     Other(String),
 }
 
+/// The type of what is read or written at an address. The machine code moves 16 bytes to and from
+/// any address, but compilers take a pointer to `__int128` for one to a multiple of 16.
+fn unaligned(ty: &Ty, signed: bool) -> String {
+    match ty {
+        Ty::Int(128) if signed => "int128_u".into(),
+        Ty::Int(128) | Ty::UInt(128) => "uint128_u".into(),
+        t => t.c(signed),
+    }
+}
+
 impl Ty {
     pub fn parse(s: &str) -> Ty {
         match s.trim() {
@@ -903,7 +913,7 @@ pub fn expr(e: &Expr, min: u8) -> String {
                 if matches!((ty, read), (Ty::Int(a), Ty::Int(b)) if a == b)
                     && !matches!(**ptr, Expr::Field(..) | Expr::AddrOf(_)) =>
             {
-                format!("*({} *){}", ty.c(*signed), expr(ptr, 14))
+                format!("*({} *){}", unaligned(ty, *signed), expr(ptr, 14))
             }
             Expr::Cast { ty: inner, .. }
                 if inner == ty && matches!(ty, Ty::Other(t) if t.ends_with('*')) =>
@@ -917,9 +927,9 @@ pub fn expr(e: &Expr, min: u8) -> String {
             Expr::AddrOf(x) => expr(x, 14),
             // a field read as another type: `*(int *)&p->field_8`
             Expr::Cast { e, .. } if matches!(**e, Expr::Field(..) | Expr::AddrOf(_)) => {
-                format!("*({} *){}", ty.c(*signed), expr(e, 14))
+                format!("*({} *){}", unaligned(ty, *signed), expr(e, 14))
             }
-            _ => format!("*({} *){}", ty.c(*signed), expr(ptr, 14)),
+            _ => format!("*({} *){}", unaligned(ty, *signed), expr(ptr, 14)),
         },
         // an array is its first element
         Expr::Field(base, name) if let Some(array) = name.strip_suffix("[0]") => {

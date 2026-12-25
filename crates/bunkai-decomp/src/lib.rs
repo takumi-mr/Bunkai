@@ -11,6 +11,7 @@
 
 mod along;
 pub mod ast;
+mod bulk;
 pub mod catalog;
 pub mod cfg;
 mod chars;
@@ -31,6 +32,7 @@ pub mod loops;
 pub mod narrow;
 mod neon;
 mod odd;
+mod parts;
 mod pointee;
 pub mod pointers;
 pub mod proto;
