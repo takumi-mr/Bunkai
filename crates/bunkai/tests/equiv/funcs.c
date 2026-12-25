@@ -517,6 +517,11 @@ struct row { long a; int b; short c, d; int e, f; };
 F long row_sum(struct row *p, int n) { long t = 0; for (int i = 0; i < n; i++) t = t * 3 + (p[i].a ^ p[i].b) - p[i].d; return (long)((unsigned long)t ^ p[n].f); }
 F void row_swap(struct row *p, long i, long j) { struct row t = p[i]; p[i] = p[j]; p[j] = t; p[i].b ^= 5; p[j].c = p[i].d; }
 F struct row *row_find(struct row *p, int n, int b) { for (struct row *q = p + n; q-- > p;) if (q->b == b) return q; return 0; }
+// places in the stack frame whose addresses are given to functions that write them
+F int two_parts(long x, int *low, long *rest) { if (x == 0) return 0; *low = (int)(x & 0xffff); *rest = x >> 16; return 1; }
+F long frame_pieces(long a, long b) { int l1 = 1, l2; long r1 = 2, r2 = 3; int n = two_parts(a, &l1, &r1); n += two_parts(b, &l2, &r2) ? l2 : 7; r1 ^= r2; if (two_parts(r1, &l2, &r2)) n ^= l2; return n + l1 * 3L + (r1 ^ r2); }
+F void count_up(int *v, int n) { while (n-- > 0) *v++ += n; }
+F long frame_array(long a, int n) { int v[6]; for (int i = 0; i < 6; i++) v[i] = i + (short)a; long x = a; int l = 0; count_up(v, 1 + (n & 3)); two_parts(a, &l, &x); return v[0] + v[3] * 5L + v[5] + x + l; }
 // structures of the C library: in the stack frame, and right from its result
 F long day_of(long t) { extern struct tm *gmtime_r(const time_t *, struct tm *); struct tm x; time_t s = t; gmtime_r(&s, &x); return x.tm_year * 1000L + x.tm_yday * 10 + x.tm_wday; }
 F long seconds_of(int y, int m, int d) { extern long timegm(struct tm *); struct tm x; __builtin_memset(&x, 0, sizeof x); x.tm_year = y; x.tm_mon = m; x.tm_mday = d; return timegm(&x); }

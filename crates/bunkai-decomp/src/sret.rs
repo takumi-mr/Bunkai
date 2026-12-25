@@ -686,6 +686,7 @@ mod tests {
             slots: vec![],
             body,
             structs: vec![],
+            reaches: Default::default(),
         }
     }
 

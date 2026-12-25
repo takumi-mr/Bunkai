@@ -301,6 +301,7 @@ fn finish(
             slots,
             body,
             structs: vec![],
+            reaches: Default::default(),
         },
         modifiers: sim.modifiers,
         exceptions: sim.exceptions,

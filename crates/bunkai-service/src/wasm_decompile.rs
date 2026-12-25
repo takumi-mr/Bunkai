@@ -146,6 +146,7 @@ pub(crate) fn decompile(p: &Program, f: &Function) -> Result<ast::Function, Stri
         body: initializers,
         slots: vec![],
         structs: vec![],
+        reaches: Default::default(),
     })
 }
 

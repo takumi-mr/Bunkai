@@ -481,6 +481,7 @@ mod tests {
             slots: vec![],
             body,
             structs: vec![],
+            reaches: Default::default(),
         };
         let mut expected = prefix;
         expected.extend([
@@ -539,6 +540,7 @@ mod tests {
             slots: vec![],
             body: body.clone(),
             structs: vec![],
+            reaches: Default::default(),
         };
         body[1] = Stmt::If {
             cond: Expr::Un(UnOp::LNot, Box::new(Expr::Var("skip".into()))),
@@ -687,6 +689,7 @@ mod tests {
             slots: vec![],
             body,
             structs: vec![],
+            reaches: Default::default(),
         };
         assert_eq!(
             rewrite(&function).body,

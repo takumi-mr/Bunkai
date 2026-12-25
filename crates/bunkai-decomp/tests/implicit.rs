@@ -23,6 +23,7 @@ fn assigned(ty: Ty, e: Expr) -> String {
         slots: vec![],
         body: vec![Stmt::Assign("v".into(), e), Stmt::Return(Some(var("v")))],
         structs: vec![],
+        reaches: Default::default(),
     };
     let env = Env {
         signature: &|name| proto::lookup(name, &model),
@@ -139,6 +140,7 @@ fn chosen(ty: Ty, body: Vec<Stmt>) -> String {
         slots: vec![],
         body: [vec![Stmt::Assign("v".into(), g)], body].concat(),
         structs: vec![],
+        reaches: Default::default(),
     };
     let env = Env {
         signature: &|name| proto::lookup(name, &model),

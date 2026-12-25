@@ -34,6 +34,7 @@ use crate::pointers::elements;
 use crate::proto;
 use crate::stack::each_child;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Offsets beyond this are more likely addresses than field offsets.
@@ -993,6 +994,8 @@ pub struct Table {
     classes: Vec<Class>,
     vars: HashMap<u64, HashMap<String, usize>>,
     returns: HashMap<u64, usize>,
+    /// function -> the structure that each parameter points to
+    params: HashMap<u64, Vec<Option<usize>>>,
 }
 
 /// Decide which pointers of `functions` (address, facts) point to the same structure.
@@ -1225,6 +1228,12 @@ fn solve_inner(
         if let Some(&k) = class_of.get(&root) {
             table.returns.insert(*addr, k);
         }
+        let of = |g: &Option<usize>| {
+            let root = sets.find(base[addr].0 + (*g)?);
+            class_of.get(&root).copied()
+        };
+        let params = f.params.iter().map(of).collect();
+        table.params.insert(*addr, params);
     }
 
     for (root, hint) in hints {
@@ -1532,8 +1541,30 @@ impl Table {
 
     /// Give the structure pointers of `f` (at `function`) their type, and name the
     /// fields they reach. `model` says how wide the user's field types are.
-    pub fn apply(&self, f: &mut Function, function: u64, edits: &[Edit], model: &DataModel) {
-        frame_structs(f, model);
+    /// `resolve` gives the address of the function a call names.
+    pub fn apply(
+        &self,
+        f: &mut Function,
+        function: u64,
+        resolve: &dyn Fn(&str) -> Option<u64>,
+        edits: &[Edit],
+        model: &DataModel,
+    ) {
+        let known: RefCell<HashMap<usize, Option<Definition>>> = RefCell::default();
+        let takes = |name: &str, i: usize| {
+            let k = (*self.params.get(&resolve(name)?)?.get(i)?)?;
+            // which `struct sockaddr` it is, and how many there are, is not known here
+            let single = |d: &Definition| {
+                let tag = d.def.name.as_str();
+                !tag.starts_with("sockaddr") && !ARRAYS.contains(&tag)
+            };
+            let mut known = known.borrow_mut();
+            let known = known.entry(k).or_insert_with(|| self.known(k, model));
+            known
+                .filter(|_| self.classes[k].size.is_none())
+                .filter(single)
+        };
+        frame_structs(f, &takes, model);
         if model.layouts.is_some() {
             read_results(f, model);
         }
@@ -1993,6 +2024,9 @@ impl Region<'_> {
     }
 }
 
+/// Structures that functions take several of.
+const ARRAYS: [&str; 5] = ["pollfd", "iovec", "option", "sembuf", "epoll_event"];
+
 /// How many bytes a library function that fills or copies memory goes over.
 fn filled(callee: &Expr, args: &[Expr]) -> Option<i128> {
     let Expr::Global(name) = callee else {
@@ -2014,7 +2048,6 @@ fn filled(callee: &Expr, args: &[Expr]) -> Option<i128> {
 /// many a function takes that goes over an array (`poll`) is unknown here, and which kind of
 /// address a `struct sockaddr *` is, only its length says.
 fn single<'a>(name: &str, args: &[Expr], i: usize, model: &'a DataModel) -> Option<Definition<'a>> {
-    const ARRAYS: [&str; 5] = ["pollfd", "iovec", "option", "sembuf", "epoll_event"];
     let known = StructHint::param(name, i)?.known(model)?;
     match known.def.name.as_str() {
         "sockaddr" => {
@@ -2036,11 +2069,24 @@ fn single<'a>(name: &str, args: &[Expr], i: usize, model: &'a DataModel) -> Opti
     }
 }
 
+/// The size of the one structure that a library function takes a pointer to as argument `i`.
+pub(crate) fn library_size(name: &str, args: &[Expr], i: usize, model: &DataModel) -> Option<u64> {
+    Some(single(name, args, i, model)?.def.size)
+}
+
 /// Give the catalog structures that sit in the stack frame their own local variable
 /// (`struct stat stat_buf;`) and name the fields that the code reads and writes
 /// (`stat_buf.st_size`). A region stays as it is when anything touches it that is not a
 /// field, or goes over its end.
-pub fn frame_structs(f: &mut Function, model: &DataModel) {
+///
+/// `own` is the structure that a function of the program takes a pointer to.
+fn frame_structs<'a>(
+    f: &mut Function,
+    own: &dyn Fn(&str, usize) -> Option<Definition<'a>>,
+    model: &'a DataModel,
+) {
+    let single =
+        |name: &str, args: &[Expr], i: usize| own(name, i).or_else(|| single(name, args, i, model));
     if model.layouts.is_none() {
         return;
     }
@@ -2093,7 +2139,7 @@ pub fn frame_structs(f: &mut Function, model: &DataModel) {
                     };
                     for (i, a) in args.iter().enumerate() {
                         if let Some((frame, start)) = frame_address(a, &frames)
-                            && let Some(def) = single(name, args, i, model)
+                            && let Some(def) = single(name, args, i)
                         {
                             regions.push(Region { frame, start, def });
                             cover(a, &mut covered);
@@ -2213,7 +2259,7 @@ pub fn frame_structs(f: &mut Function, model: &DataModel) {
         }
         Expr::Call { callee, args } if let Expr::Global(name) = &**callee => {
             let known: Vec<bool> = (0..args.len())
-                .map(|i| single(name, args, i, model).is_some_and(|d| d.def.name != "sockaddr"))
+                .map(|i| single(name, args, i).is_some_and(|d| d.def.name != "sockaddr"))
                 .collect();
             for (a, known) in args.iter_mut().zip(known) {
                 if known && let Some((Expr::Var(of), 0, _)) = hit(a) {
@@ -2336,5 +2382,6 @@ pub fn recover(f: &mut Function, model: &DataModel) {
         &|name| (name == f.name).then_some(0),
         model,
     );
-    table.apply(f, 0, &[], model);
+    let name = f.name.clone();
+    table.apply(f, 0, &|n| (n == name).then_some(0), &[], model);
 }

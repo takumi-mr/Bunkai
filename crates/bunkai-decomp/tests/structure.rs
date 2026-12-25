@@ -554,6 +554,7 @@ fn defer_stmt_prints_and_tracks_reads_and_live_in_reg_renders() {
             Stmt::Return(None),
         ],
         structs: vec![],
+        reaches: Default::default(),
     };
     let text = f.to_c();
     assert!(text.contains("defer cleanup(x, missing);"), "{text}");
@@ -1375,4 +1376,61 @@ b:
 }
 "#);
     in_order(&out, &["fill(p)", "if ("]);
+}
+
+#[test]
+fn what_a_callee_reaches_is_a_variable_of_its_own() {
+    let ir = r#"
+declare void @fill(ptr)
+
+define i64 @f(i64 %a) {
+entry:
+  %frame = alloca [32 x i8]
+  %p8 = getelementptr i8, ptr %frame, i64 8
+  store i64 %a, ptr %p8
+  call void @fill(ptr %p8)
+  %p24 = getelementptr i8, ptr %frame, i64 24
+  store i64 %a, ptr %p24
+  %x = load i64, ptr %p24
+  %y = load i64, ptr %p8
+  %r = add i64 %x, %y
+  ret i64 %r
+}
+"#;
+    let mut f = decompile(ir, &Options::default()).unwrap().remove(0);
+    assert!(f.to_c().contains("struct {"), "{}", f.to_c());
+    f.reaches.insert("fill".into(), vec![Some(8)]);
+    let out = f.to_c();
+    assert!(!out.contains("struct {"), "{out}");
+    assert!(out.contains("&frame_8)"), "{out}");
+    // it goes over the next one
+    f.reaches.insert("fill".into(), vec![Some(17)]);
+    assert!(f.to_c().contains("struct {"), "{}", f.to_c());
+}
+
+#[test]
+fn an_address_that_a_callee_may_replace_is_read_back() {
+    let ir = r#"
+declare void @next(ptr)
+
+define i64 @f(i64 %a) {
+entry:
+  %frame = alloca [64 x i8]
+  %p8 = getelementptr i8, ptr %frame, i64 8
+  %p32 = getelementptr i8, ptr %frame, i64 32
+  %n = ptrtoint ptr %p32 to i64
+  store i64 %n, ptr %p8
+  call void @next(ptr %p8)
+  %y = load i64, ptr %p8
+  ret i64 %y
+}
+"#;
+    let mut f = decompile(ir, &Options::default()).unwrap().remove(0);
+    f.reaches.insert("next".into(), vec![Some(8)]);
+    let out = f.to_c();
+    in_order(&out, &["frame_8 = ", "next(", "&frame_8)", "return"]);
+    assert!(
+        out[out.find("return").unwrap()..].contains("frame_8"),
+        "{out}"
+    );
 }
