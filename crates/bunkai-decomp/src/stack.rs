@@ -18,7 +18,7 @@
 //!
 //! The analyses keep reading the array: this is done on a copy when the C text is printed.
 
-use crate::ast::{BinOp, Expr, Function, Stmt, Ty};
+use crate::ast::{BinOp, Expr, Function, Stmt, Ty, UnOp};
 use crate::extent::Reaches;
 use std::collections::{HashMap, HashSet};
 
@@ -224,6 +224,8 @@ pub(crate) struct Uses {
     bases: HashMap<String, i128>,
     /// the lowest offset that a variable holding an address may start from (`v = frame + i`)
     starts: HashMap<String, i128>,
+    /// variable -> the lowest of the negative numbers it is set to
+    least: HashMap<String, i128>,
 }
 
 /// The type a read gives: `*(unsigned char *)p` reads a `uint8_t`.
@@ -300,34 +302,49 @@ impl Uses {
     }
 
     /// The lowest offset that `frame + 8 * i - 16` may reach: `i` is not negative, but what is
-    /// taken from it may be taken before it is scaled.
+    /// taken from it may be taken before it is scaled. One of two numbers that a condition chooses
+    /// (`frame + 0x80 + (c ? -0x60 : -0x80)`) may be the lower one.
     fn indexed(&self, e: &Expr, array: &str) -> Option<i128> {
-        fn taken(e: &Expr) -> i128 {
-            match e {
+        /// Below any array.
+        const FAR: i128 = -(1 << 40);
+        fn taken(e: &Expr, least: &HashMap<String, i128>) -> i128 {
+            let of = |e: &Expr| taken(e, least);
+            let k = match e {
                 Expr::Int(k) => (*k).min(0),
-                Expr::Bin(BinOp::Add, a, b) | Expr::PtrAdd(a, b) => taken(a) + taken(b),
+                Expr::Var(v) => least.get(v).copied().unwrap_or(0),
+                Expr::Bin(BinOp::Add, a, b) | Expr::PtrAdd(a, b) => of(a) + of(b),
                 Expr::Bin(BinOp::Sub, a, b) => match &**b {
-                    Expr::Int(k) => taken(a) - k,
-                    _ => taken(a),
+                    Expr::Int(k) => of(a) - k,
+                    _ => of(a),
                 },
                 Expr::Bin(BinOp::Shl, a, b) => match &**b {
-                    Expr::Int(k) if (0..32).contains(k) => taken(a) << k,
+                    Expr::Int(k) if (0..32).contains(k) => of(a) << k,
                     _ => 0,
                 },
                 Expr::Bin(BinOp::Mul, a, b) => match &**b {
-                    Expr::Int(k) if (0..1 << 32).contains(k) => taken(a) * k,
+                    Expr::Int(k) if (0..1 << 32).contains(k) => of(a) * k,
+                    Expr::Int(_) => FAR,
                     _ => 0,
                 },
-                Expr::Cast { e, .. } => taken(e),
+                Expr::Bin(BinOp::Or, a, b) => of(a).min(of(b)),
+                Expr::Cond(_, a, b) => of(a).min(of(b)),
+                Expr::Un(UnOp::Neg, _) => FAR,
+                Expr::Cast { e, .. } => of(e),
                 _ => 0,
-            }
+            };
+            k.max(FAR)
         }
+        let taken = |e: &Expr| taken(e, &self.least);
         if let Some(k) = self.offset(e, array) {
             return Some(k);
         }
         match e {
             Expr::Var(v) => self.starts.get(v).copied(),
             Expr::Cast { e, .. } => self.indexed(e, array),
+            Expr::Cond(_, a, b) => {
+                let (a, b) = (self.indexed(a, array), self.indexed(b, array));
+                a.into_iter().chain(b).min()
+            }
             Expr::Bin(BinOp::Add, a, b) | Expr::PtrAdd(a, b) => {
                 match (self.indexed(a, array), self.indexed(b, array)) {
                     (Some(k), None) => Some(k + taken(b)),
@@ -388,6 +405,12 @@ impl Uses {
                 break;
             }
             self.bases.extend(found);
+        }
+        for (v, es) in &set {
+            let numbers = es.iter().flatten().filter_map(lowest_number);
+            if let Some(k) = numbers.min().filter(|k| *k < 0) {
+                self.least.insert(v.clone(), k);
+            }
         }
         // a variable that keeps counting down reaches the start of the array
         for round in 0.. {
@@ -518,6 +541,16 @@ impl Uses {
                 }
             }
         }
+    }
+}
+
+/// The lowest number that `e` may be, if it is one of a few.
+fn lowest_number(e: &Expr) -> Option<i128> {
+    match e {
+        Expr::Int(k) => Some(*k),
+        Expr::Cast { e, .. } => lowest_number(e),
+        Expr::Cond(_, a, b) => Some(lowest_number(a)?.min(lowest_number(b)?)),
+        _ => None,
     }
 }
 
