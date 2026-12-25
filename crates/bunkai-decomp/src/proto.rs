@@ -213,6 +213,11 @@ pub(crate) fn parameter(name: &str, index: usize) -> Option<Held> {
     })
 }
 
+/// Does a library function give back memory that any type fits (`malloc`)?
+pub(crate) fn gives_memory(name: &str) -> bool {
+    declaration(name).is_some_and(|d| pointer_type(d.ret.trim()) == Some(Ty::Ptr))
+}
+
 /// Windows handles: pointers whose spelling does not say so.
 const HANDLES: [&str; 12] = [
     "HANDLE",

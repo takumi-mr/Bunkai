@@ -210,19 +210,6 @@ define i64 @f(i64 %rdi, i64 %rsi) {
   ret i64 %t
 }
 "#);
-    // part of what is read as one is written on its own
-    let widths = c(r#"
-define i64 @g(i64 %rdi) {
-  %a = inttoptr i64 %rdi to ptr
-  %x = load i64, ptr %a
-  store i32 0, ptr %a
-  %b = add i64 %rdi, 8
-  %p = inttoptr i64 %b to ptr
-  %z = load i64, ptr %p
-  %t = add i64 %x, %z
-  ret i64 %t
-}
-"#);
     // characters of a string
     let text = c(r#"
 define i64 @h(i64 %rdi) {
@@ -236,7 +223,7 @@ define i64 @h(i64 %rdi) {
   ret i64 %t
 }
 "#);
-    for out in [indexed, widths, text] {
+    for out in [indexed, text] {
         assert!(!out.contains("struct"), "{out}");
     }
 }
@@ -275,6 +262,64 @@ define i64 @f(i64 %rdi) {
     // `wchar_t` is 32 bits here (no data model given)
     assert!(out.contains("wcslen(rdi + 2)"), "{out}");
     assert!(out.contains("wcslen((char *)rdi + 3)"), "{out}");
+}
+
+#[test]
+fn what_fits_no_field_leaves_the_others() {
+    // a part of a number that is written on its own
+    let low = c(r#"
+define i64 @g(i64 %rdi) {
+  %a = inttoptr i64 %rdi to ptr
+  %x = load i64, ptr %a
+  store i32 0, ptr %a
+  %b = add i64 %rdi, 8
+  %p = inttoptr i64 %b to ptr
+  %z = load i64, ptr %p
+  %t = add i64 %x, %z
+  ret i64 %t
+}
+"#);
+    assert!(low.contains("int64_t field_0;"), "{low}");
+    assert!(low.contains("*(int32_t *)&v1->field_0 = 0;"), "{low}");
+    // two numbers are cleared at once, and one bit of a third is looked at and set
+    let flags = c(r#"
+define i64 @h(i64 %rdi) {
+  %a = inttoptr i64 %rdi to ptr
+  store i64 0, ptr %a
+  %b = add i64 %rdi, 4
+  %p = inttoptr i64 %b to ptr
+  %x = load i32, ptr %p
+  store i32 %x, ptr %a
+  %e = add i64 %rdi, 10
+  %w = inttoptr i64 %e to ptr
+  store i8 3, ptr %w
+  %c = add i64 %rdi, 8
+  %q = inttoptr i64 %c to ptr
+  %y = load i32, ptr %q
+  call void @use(i32 %y)
+  %d = add i64 %rdi, 9
+  %r = inttoptr i64 %d to ptr
+  %z = load i8, ptr %r
+  %s = and i8 %z, 1
+  %g = add i64 %rdi, 11
+  %l = inttoptr i64 %g to ptr
+  %m = load i8, ptr %l
+  %o = or i8 %m, 16
+  store i8 %o, ptr %l
+  %t = zext i8 %s to i64
+  ret i64 %t
+}
+"#);
+    assert!(
+        flags.contains("int32_t field_0;\n    int32_t field_4;\n    int32_t field_8;"),
+        "{flags}"
+    );
+    assert!(flags.contains("rdi->field_8 >> 8"), "{flags}");
+    assert!(flags.contains("->field_8 | 0x10000000;"), "{flags}");
+    assert!(
+        flags.contains("((int8_t *)&rdi->field_8)[2] = 3;"),
+        "{flags}"
+    );
 }
 
 /// The functions of an IR module solved together, with `edits`.

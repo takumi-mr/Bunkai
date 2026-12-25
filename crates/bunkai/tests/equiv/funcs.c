@@ -556,6 +556,11 @@ F long held_sum(struct held *h, long n) { long s = 0; for (; h; h = h->next) { s
 F long held_text(struct held *h, long n) { extern unsigned long strlen(const char *); long s = strlen((char *)h->text) + strlen((char *)h->next->text) * 3; s += h->text[n & 7] * 5 + (h->text[1] > 0x80) + (h->next->text[2] >> 2) + (h->text[3] < h->next->text[3]); return s * 2 + h->id; }
 F void held_set(struct held *h, long n) { h->next->counts[1] = n; h->counts[n & 3] += 5; h->small[3] = h->small[2] - 1; *h->signs = n >> 8; h->marks[n & 3] >>= 3; h->text[n & 7] ^= 0x15; h->longs++; *h->longs = h->id; h->next->text += 1; }
 F long held_walk(struct held *h, long n) { while (h->next && h->id != n) { *h->text += 1; h->counts++; h = h->next; } return *h->counts + h->counts[-1] * 3L + *h->small; }
+// fields that are read and written in part, or several at once
+struct parts { int id, flags; unsigned long when; unsigned state; short low, high; unsigned char kind, level; short pad; int count; };
+F long parts_bits(struct parts *p, long n) { long s = p->id * 3L + p->count; if (p->flags & 0x1000) p->flags |= 0x200000; if ((p->state >> 16 & 0xff) >= 0x80) p->state &= ~0x4000u; p->flags ^= n & 1 ? 0x80000000u : 0x100; if (n & 2) p->state |= 0x81000000u; s += (signed char)(p->state >> 8) + (p->when >> 24 & 0xff) * 5 + (p->flags & 0x400000 ? 7 : 0); return s ^ p->low; }
+F long parts_bytes(struct parts *p, long n) { unsigned char *when = (unsigned char *)&p->when; when[3] = n; when[6] += 3; *(unsigned *)(when + 4) ^= n >> 8; p->count = p->when >> 40; ((unsigned char *)&p->flags)[1] = p->kind; return p->when + p->flags; }
+F long parts_reset(struct parts *p, struct parts *q, int n) { long s = p->id + p->flags * 3L + p->low * 5L + p->high * 7L; p->id = 0; p->flags = 0; p->low = -1; p->high = -1; p->kind = 0; p->level = 0; p->pad = 0; p->count = n; q->id = p->id; q->flags = p->count; q->low = p->low; q->high = q->low + n; return s + q->kind * 11 + q->level; }
 // arrays inside a structure
 struct ring { long total; int slot[6]; short mark; unsigned char name[10]; long seen[3]; };
 F void ring_put(struct ring *r, long i, int v) { r->total += v; r->slot[i % 6] = v; r->mark ^= v; r->name[i % 10] = v; r->seen[i % 3] = i; }

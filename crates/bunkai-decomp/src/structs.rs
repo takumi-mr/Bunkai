@@ -17,11 +17,11 @@
 //! goes on by as much, says the size of a structure: `p` points to an array of them, and the
 //! access is `p[i].field_8`.
 //!
-//! The pass is conservative: anything that looks like an array of numbers (another variable
-//! index, a run of bytes or words) or contradicts a layout (writes of two widths
-//! at one offset, overlapping or misaligned fields) leaves the code as it was.
-//! A narrower read at a field's offset is taken as its low part, which is how
-//! compilers test the flags of a wider field (all lifted targets are little-endian). A type
+//! Anything that looks like an array of numbers (another variable index, a run of bytes or
+//! words) leaves the code as it was. Accesses that overlap are parts of the widest, which is how
+//! compilers test and set the flags of a number (all lifted targets are little-endian), unless
+//! both halves are fields of their own that are moved at once. What fits no field stays a cast at
+//! the same place, so that nothing but the text depends on the layout. A type
 //! only travels through a call whose callee reaches into the pointer, so that
 //! functions which merely pass pointers on do not bring unrelated types together.
 //!
@@ -44,7 +44,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Offsets beyond this are more likely addresses than field offsets.
-const MAX_OFFSET: i128 = 0x1000;
+const MAX_OFFSET: i128 = 0x8000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
@@ -257,6 +257,8 @@ pub struct Facts {
     strides: Vec<(usize, u64)>,
     /// (group, bytes): it goes on by this much, as it does from one element to the next
     steps: Vec<(usize, u64)>,
+    /// groups that go on by one byte, as a pointer into a text does
+    texts: HashSet<usize>,
     /// (group, offset, what is read there): it has an array at the offset
     rows: Vec<(usize, Access)>,
     /// the same, where only a pointer to an element says so
@@ -751,6 +753,12 @@ pub fn facts(f: &Function, pointer: u32) -> Facts {
             Stmt::Assign(v, e) => {
                 if let Some(g) = of(v) {
                     if let Expr::Bin(BinOp::Add | BinOp::Sub, b, k) = e
+                        && let (Expr::Var(b), Expr::Int(1 | -1)) = (&**b, &**k)
+                        && let Some(b) = of(b)
+                    {
+                        out.texts.extend([g, b]);
+                    }
+                    if let Expr::Bin(BinOp::Add | BinOp::Sub, b, k) = e
                         && let (Expr::Var(b), Expr::Int(k)) = (&**b, &**k)
                         && of(b) == Some(g)
                         && (2..=LARGEST).contains(&k.abs())
@@ -808,7 +816,7 @@ struct Seen {
     /// is any access of that width one of a floating-point number
     float: bool,
     /// the narrowest write
-    written: Option<u32>,
+    written: bool,
 }
 
 impl Seen {
@@ -826,22 +834,27 @@ impl Seen {
             self.bits = other.bits;
             self.signed = other.signed;
             self.float = other.float;
+            self.written = other.written;
         } else if other.bits == self.bits {
             self.float |= other.float;
             if let Some(s) = other.signed {
                 self.signed = Some(self.signed.unwrap_or(false) | s);
             }
+            self.written |= other.written;
         }
-        self.written = match (self.written, other.written) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
+    }
+
+    fn end(&self, offset: u64) -> u64 {
+        offset + u64::from(self.bits / 8)
     }
 }
 
 /// What is known about the thing a set of pointers points to.
 #[derive(Debug, Clone, Default)]
 struct Shape {
+    /// (offset, width) -> what is read and written like that
+    all: BTreeMap<(u64, u32), Seen>,
+    /// those of `all` that are fields: the others read and write a part of one, or several
     fields: BTreeMap<u64, Seen>,
     /// the sizes that an index is multiplied by
     strides: BTreeSet<u64>,
@@ -865,11 +878,16 @@ impl Shape {
     }
 
     fn see(&mut self, (offset, bits, Read { signed, float }): Access, row: bool) {
-        let Some(bytes) = matches!(bits, 8 | 16 | 32 | 64).then(|| i128::from(bits / 8)) else {
+        let bytes = i128::from(bits / 8);
+        if !matches!(bits, 8 | 16 | 32 | 64 | 128) || !(0..MAX_OFFSET).contains(&offset) {
             self.broken = true;
             return;
-        };
-        if !(0..MAX_OFFSET).contains(&offset) || offset % bytes != 0 {
+        }
+        // several fields that are moved at once
+        if !row && (bits == 128 || bits == 64 && offset % 8 == 4) {
+            return;
+        }
+        if bits == 128 || offset % bytes != 0 {
             self.broken = true;
             return;
         }
@@ -877,16 +895,48 @@ impl Shape {
             bits,
             signed,
             float,
-            written: signed.is_none().then_some(bits),
+            written: signed.is_none(),
         };
-        let all = if row {
-            &mut self.rows
+        let offset = offset as u64;
+        if row {
+            let row = self.rows.entry(offset).or_insert(seen);
+            row.join(seen);
         } else {
-            &mut self.fields
-        };
-        all.entry(offset as u64)
-            .and_modify(|f| f.join(seen))
-            .or_insert(seen);
+            let one = self.all.entry((offset, bits)).or_insert(seen);
+            one.join(seen);
+        }
+    }
+
+    /// Decide which of the accesses are those of whole fields. The widest are, unless two
+    /// fields were moved at once: then each half is read or written as well.
+    fn settle(&mut self) {
+        self.fields.clear();
+        let mut end = 0;
+        // each is aligned to its width, so that two of them are apart or one is in the other
+        let mut open: Vec<(u64, u32)> = self.all.keys().copied().collect();
+        open.sort_by_key(|&(offset, bits)| (offset, std::cmp::Reverse(bits)));
+        for (offset, bits) in open {
+            if offset < end {
+                continue;
+            }
+            let seen = self.all[&(offset, bits)];
+            let after = seen.end(offset);
+            let half = offset + u64::from(bits / 16);
+            let inside = self.all.range((offset, 0)..(after, 0));
+            let (mut low, mut high, mut set) = (false, false, false);
+            for (&(at, width), part) in inside.filter(|p| p.0.1 < bits) {
+                let counts = width * 2 == bits && (bits == 64 || seen.signed.is_none());
+                low |= counts && at < half;
+                high |= counts && at >= half;
+                set |= counts && part.written;
+            }
+            // what is only cleared is not read as one
+            if low && high || (low || high) && set && seen.signed.is_none() {
+                continue;
+            }
+            self.fields.insert(offset, seen);
+            end = after;
+        }
     }
 
     /// The fields that are no elements of an array, and the arrays: an array goes on to the
@@ -955,13 +1005,19 @@ impl Shape {
             .any(|(_, r)| self.fields.values().all(|f| f.bits == r.bits))
     }
 
-    /// Fields overlap, or part of one is written on its own.
-    fn contradicts(fields: &BTreeMap<u64, Seen>) -> bool {
-        let mut end = 0;
-        fields.iter().any(|(&offset, f)| {
-            let bad = offset < end || f.written.is_some_and(|w| w != f.bits);
-            end = offset + u64::from(f.bits / 8);
-            bad
+    /// Does `other` have a field that this one has none for? A part of a field that is only
+    /// read, as the flags of a number are, does not count.
+    fn contradicts(&self, other: &Shape) -> bool {
+        other.fields.iter().any(|(&offset, f)| {
+            let near = self.fields.range(..f.end(offset)).rev();
+            let mut near = near.take_while(|(o, g)| g.end(**o) > offset);
+            near.any(|(&o, g)| {
+                (o, g.bits) != (offset, f.bits)
+                    && match f.bits < g.bits {
+                        true => f.written || o != offset && f.bits > 8,
+                        false => g.written || o != offset && g.bits > 8,
+                    }
+            })
         })
     }
 
@@ -1009,18 +1065,25 @@ impl Shape {
         }
     }
 
+    /// Are the fields such that no array of numbers is read and written like this?
+    fn distinct(&self) -> bool {
+        // the pages of the stack are touched one after the other
+        let read = self.all.values().any(|f| f.signed.is_some());
+        let widths: BTreeSet<u32> = self.fields.values().map(|f| f.bits).collect();
+        let bytes: u64 = self.fields.values().map(|f| u64::from(f.bits / 8)).sum();
+        read && self.fields.len() >= 2 && (widths.len() > 1 || bytes < self.end())
+    }
+
     /// Both together, if they can describe one thing.
     fn merged(&self, other: &Shape) -> Option<Shape> {
         if self.broken || other.broken {
             return None;
         }
         let mut s = self.clone();
-        for (&offset, &seen) in &other.fields {
-            s.fields
-                .entry(offset)
-                .and_modify(|f| f.join(seen))
-                .or_insert(seen);
+        for (&at, &seen) in &other.all {
+            s.all.entry(at).and_modify(|f| f.join(seen)).or_insert(seen);
         }
+        s.settle();
         s.strides.extend(&other.strides);
         s.steps.extend(&other.steps);
         for (&offset, &seen) in &other.rows {
@@ -1036,7 +1099,7 @@ impl Shape {
             .collect();
         s.inside.extend(&other.inside);
         s.direct |= other.direct;
-        (!Shape::contradicts(&s.fields) && !s.misfits() && s.apart().is_some()).then_some(s)
+        (!self.contradicts(other) && !s.misfits() && s.apart().is_some()).then_some(s)
     }
 
     /// Are most of the fields of the smaller one those of the other?
@@ -1061,7 +1124,6 @@ impl Shape {
             || self.uncertain()
             || (self.fields.len() + self.rows.len() < 2 && size.is_none())
             || (!self.strides.is_empty() && size.is_none())
-            || Shape::contradicts(&self.fields)
         {
             return None;
         }
@@ -1078,7 +1140,7 @@ impl Shape {
     /// The fields as they are, for a pointer that is known to point to a structure.
     fn plain(&self) -> Option<(Layout, Rows)> {
         let sizes = self.strides.is_empty() || self.size().is_some();
-        if self.broken || !sizes || Shape::contradicts(&self.fields) {
+        if self.broken || !sizes {
             return None;
         }
         self.settled()
@@ -1496,13 +1558,20 @@ fn solve_inner(
             sets.shape[b + g].direct = true;
         }
         for &g in &f.other {
-            sets.shape[b + g].broken = true;
+            let shape = &mut sets.shape[b + g];
+            shape.settle();
+            shape.broken |= !shape.distinct();
+        }
+        for &g in &f.texts {
+            let shape = &mut sets.shape[b + g];
+            shape.broken |= shape.all.contains_key(&(0, 8));
         }
     }
     for s in &mut sets.shape {
+        s.settle();
         // an array of numbers is no structure
         let numbers = !s.strides.is_empty() && !s.fields.is_empty() && s.size().is_none();
-        s.broken |= numbers || s.misfits() || Shape::contradicts(&s.fields);
+        s.broken |= numbers || s.misfits();
         s.broken = s.broken || (s.inside.is_empty() && s.apart().is_none());
     }
 
@@ -1514,6 +1583,12 @@ fn solve_inner(
         let (b, k) = *base.get(&resolve(name)?)?;
         Some((b, &functions[k].1))
     };
+    // the library's own `malloc` and `free` look into what is of another type for the others
+    let any_param = |c: &Facts, i: usize| {
+        let own = c.library.as_deref();
+        own.is_some_and(|name| proto::parameter(name, i) == Some(Held::To(Ty::Ptr)))
+    };
+    let any_result = |c: &Facts| c.library.as_deref().is_some_and(proto::gives_memory);
     // (user, definer): the user's pointer has the definer's type
     let mut edges: Vec<(usize, usize)> = vec![];
     let mut field_args: Vec<(usize, u64, usize)> = vec![];
@@ -1522,6 +1597,7 @@ fn solve_inner(
         let ret = b + f.groups;
         for (name, i, from) in &f.args {
             if let Some((cb, c)) = callee(name)
+                && !any_param(c, *i)
                 && let Some(Some(p)) = c.params.get(*i)
             {
                 match *from {
@@ -1531,13 +1607,13 @@ fn solve_inner(
             }
         }
         for (g, name) in &f.results {
-            if let Some((cb, c)) = callee(name) {
+            if let Some((cb, c)) = callee(name).filter(|c| !any_result(c.1)) {
                 edges.push((b + g, cb + c.groups));
             }
         }
         edges.extend(f.returned.iter().map(|g| (ret, b + g)));
         for name in &f.returned_calls {
-            if let Some((cb, c)) = callee(name) {
+            if let Some((cb, c)) = callee(name).filter(|c| !any_result(c.1)) {
                 edges.push((ret, cb + c.groups));
             }
         }
@@ -1897,6 +1973,15 @@ impl Found {
         }
     }
 
+    /// What is there.
+    fn whole(self) -> Expr {
+        Expr::Deref {
+            ty: Ty::Int(self.bits),
+            signed: self.signed == Some(true),
+            ptr: Box::new(self.address()),
+        }
+    }
+
     /// Whether an access as `ty` must read or write the bits as they are, instead of
     /// converting the number: `*(int *)&p->field_8`.
     fn reinterprets(&self, ty: &Ty) -> bool {
@@ -1914,6 +1999,9 @@ impl Found {
         }
     }
 }
+
+/// The field that a number is a part of, and how many bits of it come before.
+type Part = (Found, u32);
 
 fn default_field(offset: u64) -> String {
     format!("field_{offset:x}")
@@ -2486,6 +2574,19 @@ impl Table {
                 pointer,
             })
         };
+        // the field that has the number of `bits` at `ptr` inside, and how many bits come before
+        let part = |ptr: &Expr, bits: u32| -> Option<Part> {
+            let (v, offset) = split(ptr)?;
+            let k = of_var.get(v)?;
+            let offset = u64::try_from(offset).ok()?;
+            let (&start, _) = self.classes[*k].layout.range(..offset).next_back()?;
+            let of = Expr::Var(v.to_string());
+            let found = field(&Expr::bin(BinOp::Add, of.clone(), Expr::Int(start.into())))
+                .or_else(|| field(&of).filter(|_| start == 0))?;
+            let before = u32::try_from(offset - start).ok()?.checked_mul(8)?;
+            let fits = found.signed.is_some() && before + bits <= found.bits;
+            fits.then_some((found, before))
+        };
         let bytes = |e: Expr| Expr::Cast {
             ty: Ty::Other("char *".into()),
             signed: true,
@@ -2527,6 +2628,20 @@ impl Table {
                             e: Box::new(e.clone()),
                         };
                     }
+                } else if matches!(ty, Ty::Int(_) | Ty::UInt(_))
+                    && let Some((found, before)) = part(ptr, ty.bits())
+                {
+                    let (ty, signed) = (ty.clone(), *signed);
+                    let shift = match found.signed {
+                        Some(true) => BinOp::AShr,
+                        _ => BinOp::LShr,
+                    };
+                    let (whole, before) = (found.whole(), Expr::Int(before.into()));
+                    *e = Expr::Cast {
+                        ty: Ty::Int(ty.bits()),
+                        signed: signed && !matches!(ty, Ty::UInt(_)),
+                        e: Box::new(Expr::bin(shift, whole, before)),
+                    };
                 }
             }
             // `p + i * 24` outside an access: the address of an element
@@ -2574,9 +2689,41 @@ impl Table {
             body: &mut [Stmt],
             field: &dyn Fn(&Expr) -> Option<Found>,
             item: &dyn Fn(&Expr) -> Option<(Expr, Numbers)>,
+            part: &dyn Fn(&Expr, u32) -> Option<Part>,
             pointer: u32,
         ) {
             for s in body {
+                // some bits of a field are set, cleared or changed
+                if let Stmt::Store { ptr, val, ty } = s
+                    && let Expr::Bin(op @ (BinOp::Or | BinOp::And | BinOp::Xor), a, b) = val
+                    && let (
+                        Expr::Deref {
+                            ptr: from, ty: of, ..
+                        },
+                        Expr::Int(k),
+                    ) = (&**a, &**b)
+                    && **from == *ptr
+                    && of.bits() == ty.bits()
+                    && let Some((found, before)) = part(ptr, ty.bits())
+                    && found.bits < 64
+                {
+                    let mask = (1i128 << ty.bits()) - 1;
+                    let k = (*k & mask) << before;
+                    let k = match op {
+                        // the others stay
+                        BinOp::And => k | !(mask << before),
+                        _ => k,
+                    };
+                    let op = *op;
+                    *ty = Ty::Int(found.bits);
+                    let whole = found.whole();
+                    let Expr::Deref { ptr: at, .. } = &whole else {
+                        continue;
+                    };
+                    *ptr = (**at).clone();
+                    *val = Expr::bin(op, whole, Expr::Int(k));
+                    continue;
+                }
                 if let Stmt::Store { ptr, ty, .. } = s
                     && let Some((of, row)) = item(ptr)
                 {
@@ -2595,18 +2742,27 @@ impl Table {
                         found.address()
                     };
                 }
+                // `((uint8_t *)&p->field_8)[1]`
+                if let Stmt::Store { ptr, ty, .. } = s
+                    && matches!(ty, Ty::Int(_) | Ty::UInt(_))
+                    && let Some((found, before)) = part(ptr, ty.bits())
+                {
+                    let index = Expr::Int((before / ty.bits()).into());
+                    let of = Expr::Index(Box::new(found.address_as(ty)), Box::new(index));
+                    *ptr = Expr::AddrOf(Box::new(of));
+                }
                 for b in s.blocks_mut() {
-                    stores(b, field, item, pointer);
+                    stores(b, field, item, part, pointer);
                 }
             }
         }
-        stores(&mut f.body, &field, &item, pointer);
+        stores(&mut f.body, &field, &item, &part, pointer);
         for s in &mut f.body {
             s.each_expr_mut(&mut |e| e.walk_mut(&mut |x| rewrite(x)));
         }
 
         // an element that is not read or written as one of its fields
-        let part = |ty: &Ty, ptr: &mut Expr| {
+        let own_type = |ty: &Ty, ptr: &mut Expr| {
             if let Expr::AddrOf(x) = ptr
                 && let Expr::Index(p, _) = &**x
                 && matches!(&**p, Expr::Var(v) if of_var.contains_key(v))
@@ -2619,24 +2775,24 @@ impl Table {
                 };
             }
         };
-        fn parts(body: &mut [Stmt], part: &dyn Fn(&Ty, &mut Expr)) {
+        fn parts(body: &mut [Stmt], own_type: &dyn Fn(&Ty, &mut Expr)) {
             for s in body {
                 if let Stmt::Store { ptr, ty, .. } = s {
-                    part(ty, ptr);
+                    own_type(ty, ptr);
                 }
                 for b in s.blocks_mut() {
-                    parts(b, part);
+                    parts(b, own_type);
                 }
                 s.each_expr_shallow_mut(&mut |e| {
                     e.walk_mut(&mut |x| {
                         if let Expr::Deref { ty, ptr, .. } = x {
-                            part(ty, ptr);
+                            own_type(ty, ptr);
                         }
                     });
                 });
             }
         }
-        parts(&mut f.body, &part);
+        parts(&mut f.body, &own_type);
         // those on the stack frame are no pointers
         let on_frame = |e: &Expr| matches!(e, Expr::Var(v) if placed.iter().any(|p| p.0 == *v));
         fn settle(e: &mut Expr, on_frame: &dyn Fn(&Expr) -> bool) {
