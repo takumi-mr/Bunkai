@@ -4,6 +4,7 @@ pub mod arm;
 pub mod arm64;
 mod arm64_switch;
 mod arm_switch;
+mod back;
 pub mod capstone;
 pub mod dalvik;
 pub mod jvm;
