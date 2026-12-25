@@ -9,12 +9,16 @@ use gimli::{AttributeValue, EndianSlice, RunTimeEndian};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+mod wasm;
 mod zig;
 pub use zig::ZigSignature;
 
 /// The tags that [`DebugType::tag`] is compared with.
 pub use gimli::{
-    DW_TAG_base_type, DW_TAG_enumeration_type, DW_TAG_pointer_type, DW_TAG_structure_type,
+    DW_TAG_array_type, DW_TAG_base_type, DW_TAG_class_type, DW_TAG_const_type,
+    DW_TAG_enumeration_type, DW_TAG_pointer_type, DW_TAG_reference_type, DW_TAG_restrict_type,
+    DW_TAG_rvalue_reference_type, DW_TAG_structure_type, DW_TAG_typedef, DW_TAG_union_type,
+    DW_TAG_volatile_type,
 };
 
 /// How a parameter is passed: in an integer register, or otherwise.
@@ -28,6 +32,8 @@ pub enum ParamClass {
     Other,
 }
 
+pub use wasm::{WasmPlace, WasmVariable};
+
 #[derive(Debug, Clone)]
 pub struct DebugParam {
     pub name: String,
@@ -37,6 +43,8 @@ pub struct DebugParam {
 
 #[derive(Debug, Clone)]
 pub struct DebugFunction {
+    /// the variables of a WebAssembly function (`locals` are those of native code)
+    pub wasm_variables: Vec<WasmVariable>,
     pub name: String,
     /// the mangled name, when it differs from `name`
     pub linkage_name: Option<String>,
@@ -337,7 +345,9 @@ fn walk<'a>(
                 info.zig_signatures.entry(addr).or_insert(signature);
             }
             let linkage_name = linkage_name(dwarf, unit, &entry, 0)?;
+            let wasm_variables = wasm::variables(dwarf, unit, &entry)?;
             info.functions.entry(addr).or_insert(DebugFunction {
+                wasm_variables,
                 name,
                 linkage_name,
                 params,

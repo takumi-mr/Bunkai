@@ -72,6 +72,7 @@ pub(super) fn read_pdb(
                 .entry(start)
                 .or_insert_with(|| DebugFunction {
                     linkage_name: None,
+                    wasm_variables: Vec::new(),
                     name: proc.name.to_string().into_owned(),
                     params: Vec::new(),
                     return_type: None,
@@ -130,6 +131,7 @@ pub(super) fn read_pdb(
                     .entry(base + u64::from(rva.0))
                     .or_insert_with(|| DebugFunction {
                         linkage_name: None,
+                        wasm_variables: Vec::new(),
                         name: public.name.to_string().into_owned(),
                         params: Vec::new(),
                         return_type: None,
