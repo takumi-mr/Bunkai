@@ -522,6 +522,11 @@ F int two_parts(long x, int *low, long *rest) { if (x == 0) return 0; *low = (in
 F long frame_pieces(long a, long b) { int l1 = 1, l2; long r1 = 2, r2 = 3; int n = two_parts(a, &l1, &r1); n += two_parts(b, &l2, &r2) ? l2 : 7; r1 ^= r2; if (two_parts(r1, &l2, &r2)) n ^= l2; return n + l1 * 3L + (r1 ^ r2); }
 F void count_up(int *v, int n) { while (n-- > 0) *v++ += n; }
 F long frame_array(long a, int n) { int v[6]; for (int i = 0; i < 6; i++) v[i] = i + (short)a; long x = a; int l = 0; count_up(v, 1 + (n & 3)); two_parts(a, &l, &x); return v[0] + v[3] * 5L + v[5] + x + l; }
+// a structure of the program in the stack frame, that its functions fill and read
+struct tally { long sum; int count, last; short low, high; long seen[2]; };
+F void tally_init(struct tally *t, int last) { t->sum = 0; t->count = 0; t->last = last; t->low = t->high = 0; t->seen[0] = last; }
+F int tally_add(struct tally *t, int v) { t->sum += v; t->count++; t->last ^= v; if ((short)v > t->high) t->high = v; else t->low = v; t->seen[1] = v; return t->count; }
+F long tally_up(long a, int n) { long before = (a ^ n) & 0xffffff; struct tally t, u; tally_init(&t, n); tally_init(&u, 5); for (int i = 0; i < (n & 7); i++) if (tally_add(&t, (short)a + i) & 1) tally_add(&u, t.last & 0xff); t.sum -= u.sum; tally_add(&t, u.high); return t.sum * 3 + t.count + t.low + u.last + before; }
 // structures of the C library: in the stack frame, and right from its result
 F long day_of(long t) { extern struct tm *gmtime_r(const time_t *, struct tm *); struct tm x; time_t s = t; gmtime_r(&s, &x); return x.tm_year * 1000L + x.tm_yday * 10 + x.tm_wday; }
 F long seconds_of(int y, int m, int d) { extern long timegm(struct tm *); struct tm x; __builtin_memset(&x, 0, sizeof x); x.tm_year = y; x.tm_mon = m; x.tm_mday = d; return timegm(&x); }

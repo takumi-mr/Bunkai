@@ -228,6 +228,18 @@ const REQUIRED_CASES: &[(&str, &str)] = &[
         r#"long a = it % 5 ? rnd() : 0, b = it % 3 ? rnd() : 0; CHECK(name, frame_pieces(a, b), D(frame_pieces)(a, b));"#,
     ),
     (
+        "tally_init",
+        r#"long v[5], w[5]; memset(v, 7, sizeof v); memset(w, 7, sizeof w); long n = (short)rnd(); tally_init((void *)v, n); D(tally_init)(w, n); CHECK(name, memcmp(v, w, sizeof v), 0);"#,
+    ),
+    (
+        "tally_add",
+        r#"long v[5], w[5]; for (int k = 0; k < 5; k++) v[k] = w[k] = rnd() & 0xffffffffffff; long n = (short)rnd(); CHECK(name, tally_add((void *)v, n), D(tally_add)(w, n)); CHECK(name, memcmp(v, w, sizeof v), 0);"#,
+    ),
+    (
+        "tally_up",
+        r#"long a = rnd(); long n = (short)rnd(); CHECK(name, tally_up(a, n), D(tally_up)(a, n));"#,
+    ),
+    (
         "count_up",
         r#"int v[8], w[8]; for (int k = 0; k < 8; k++) v[k] = w[k] = (short)rnd(); int n = rnd() & 7; count_up(v, n); D(count_up)(w, n); CHECK(name, memcmp(v, w, sizeof v), 0);"#,
     ),

@@ -1,4 +1,4 @@
-use bunkai_decomp::{DataModel, Layouts, Options, decompile, structs};
+use bunkai_decomp::{DataModel, Layouts, Options, decompile, extent, structs};
 
 /// The decompiled functions of an IR module, structures recovered.
 fn c(ir: &str) -> String {
@@ -832,4 +832,63 @@ define i64 @get(i64 %rdi, i64 %rsi) {
 }
 "#);
     assert!(!out.contains("struct"), "{out}");
+}
+
+#[test]
+fn a_structure_on_the_stack_frame_is_a_variable() {
+    let ir = r#"
+define void @set(i64 %arg_rdi, i64 %arg_rsi) {
+entry:
+  %p = inttoptr i64 %arg_rdi to ptr
+  store i64 %arg_rsi, ptr %p
+  %a = add i64 %arg_rdi, 8
+  %q = inttoptr i64 %a to ptr
+  store i32 1, ptr %q
+  ret void
+}
+
+define i64 @f(i64 %arg_rdi) {
+entry:
+  %frame = alloca [48 x i8]
+  %p = getelementptr i8, ptr %frame, i64 16
+  %a = ptrtoint ptr %p to i64
+  %q = getelementptr i8, ptr %frame, i64 28
+  store i32 3, ptr %q
+  call void @set(i64 %a, i64 %arg_rdi)
+  %x = load i64, ptr %p
+  %y = load i32, ptr %q
+  %z = sext i32 %y to i64
+  %r = add i64 %x, %z
+  ret i64 %r
+}
+"#;
+    let model = DataModel::LP64;
+    let mut fs = decompile(ir, &Options::default()).unwrap();
+    let names: Vec<String> = fs.iter().map(|f| f.name.clone()).collect();
+    let resolve = |n: &str| names.iter().position(|x| x == n).map(|i| i as u64);
+    let numbered = || fs.iter().enumerate();
+    let facts: Vec<_> = numbered()
+        .map(|(i, f)| (i as u64, structs::facts(f, 64)))
+        .collect();
+    let ends = numbered().map(|(i, f)| (i as u64, extent::facts(f, &model)));
+    let mut ends = extent::solve(&ends.collect(), &resolve, &|_| false);
+    // the callee reaches the field that only the caller reads
+    ends.insert(0, vec![Some(16), Some(0)]);
+    let mut table = structs::solve(&facts, &resolve, &model);
+    table.enlarge(&facts, &ends, &resolve, &model);
+    let own = |n: &str| resolve(n).map(|i| ends[&i].clone());
+    let f = &mut fs[1];
+    f.reaches = extent::of_calls(f, &own, &|_| false, &model);
+    table.apply(f, 1, &resolve, &[], &model);
+    let out = f.to_c();
+    assert!(out.contains("struct s1 s1_buf;"), "{out}");
+    assert!(out.contains("s1_buf.field_c = 3;"), "{out}");
+    assert!(out.contains("set(&s1_buf, rdi)"), "{out}");
+    assert!(out.contains("s1_buf.field_0 + "), "{out}");
+    assert!(!out.contains("frame"), "{out}");
+
+    // how far the callee goes is not known
+    let mut f = decompile(ir, &Options::default()).unwrap().remove(1);
+    table.apply(&mut f, 1, &resolve, &[], &model);
+    assert!(f.to_c().contains("frame"), "{}", f.to_c());
 }
