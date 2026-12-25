@@ -38,6 +38,8 @@ pub struct DebugParam {
 #[derive(Debug, Clone)]
 pub struct DebugFunction {
     pub name: String,
+    /// the mangled name, when it differs from `name`
+    pub linkage_name: Option<String>,
     pub params: Vec<DebugParam>,
     pub return_type: Option<usize>,
     pub locals: Vec<DebugLocal>,
@@ -334,8 +336,10 @@ fn walk<'a>(
             {
                 info.zig_signatures.entry(addr).or_insert(signature);
             }
+            let linkage_name = linkage_name(dwarf, unit, &entry, 0)?;
             info.functions.entry(addr).or_insert(DebugFunction {
                 name,
+                linkage_name,
                 params,
                 return_type: type_id(unit, &entry),
                 locals,
@@ -450,6 +454,24 @@ fn name_of<'a>(
         && let Some(origin) = origin(unit, entry)?
     {
         return name_of(dwarf, unit, &origin, depth + 1);
+    }
+    Ok(None)
+}
+
+fn linkage_name<'a>(
+    dwarf: &Dwarf<'a>,
+    unit: &Unit<'a>,
+    entry: &Entry<'a>,
+    depth: u32,
+) -> gimli::Result<Option<String>> {
+    if let Some(v) = entry.attr_value(gimli::DW_AT_linkage_name) {
+        let s = dwarf.attr_string(unit, v)?;
+        return Ok(Some(s.to_string_lossy().into_owned()));
+    }
+    if depth < 4
+        && let Some(origin) = origin(unit, entry)?
+    {
+        return linkage_name(dwarf, unit, &origin, depth + 1);
     }
     Ok(None)
 }
