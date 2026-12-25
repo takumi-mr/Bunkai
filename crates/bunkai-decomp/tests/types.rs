@@ -1087,3 +1087,26 @@ define i64 @g() {
     assert_eq!(held("text").as_deref(), Some("char *"));
     assert_eq!(held("total"), None);
 }
+
+#[test]
+fn an_address_that_is_kept_for_a_field_is_the_field() {
+    // the address is computed once for two uses, from a variable that is a pointer itself
+    let out = c(r#"
+declare i64 @malloc(i64)
+declare i64 @use(i64)
+define i64 @f(i64 %n) {
+  %p = call i64 @malloc(i64 32)
+  %first = inttoptr i64 %p to ptr
+  store i64 %n, ptr %first
+  %a = add i64 %p, 16
+  %q = inttoptr i64 %a to ptr
+  store i64 7, ptr %q
+  %r = call i64 @use(i64 %p)
+  %x = load i64, ptr %q
+  ret i64 %x
+}
+"#);
+    assert!(out.contains("->field_10 = 7;"), "{out}");
+    assert!(out.contains("return v1->field_10;"), "{out}");
+    assert!(!out.contains("+ 0x10"), "{out}");
+}
