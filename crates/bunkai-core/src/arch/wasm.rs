@@ -5,7 +5,7 @@ use crate::loader::{Arch, Binary, Handler};
 use crate::plugin::{ArchPlugin, CodeDecoder, PluginInfo, PluginKind};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use wasmparser::{
     Catch, FuncToValidate, FuncType, FuncValidator, FuncValidatorAllocations, GlobalType,
     MemoryType, Operator, OperatorsReader, TableType, ValidatorResources,
@@ -29,6 +29,7 @@ pub struct WasmImage {
     insns: BTreeMap<u64, Insn>,
     /// By the address of the `try` or `try_table`.
     tries: BTreeMap<u64, WasmTry>,
+    stack_pointer: OnceLock<Option<u32>>,
     /// The known contents of memory 0, sorted by `start`.
     initialized: Vec<InitializedMemory>,
 }
@@ -271,6 +272,36 @@ impl WasmImage {
         let defined = &self.functions[self.first_defined..];
         let index = defined.binary_search_by_key(&addr, |f| f.addr).ok()?;
         Some(&defined[index])
+    }
+
+    /// The global variable that holds the top of the stack in memory, as compilers for C, C++
+    /// and Rust use one. Most functions with such a stack start by taking a part of it
+    /// (`global.get`, `i32.const`, `i32.sub`), so it is the variable used most in this way.
+    pub fn stack_pointer(&self) -> Option<u32> {
+        *self.stack_pointer.get_or_init(|| {
+            let mut uses = BTreeMap::<u32, usize>::new();
+            let mut last: [Option<&Insn>; 2] = [None, None];
+            for insn in self.insns.values() {
+                if insn.mnemonic == "i32.sub"
+                    && let [Some(global), Some(size)] = last
+                    && global.mnemonic == "global.get"
+                    && size.mnemonic == "i32.const"
+                    && global.addr + u64::from(global.size) == size.addr
+                    && size.op_str.parse().is_ok_and(|n: i32| n > 0 && n % 16 == 0)
+                    && let Ok(global) = global.op_str.parse()
+                {
+                    *uses.entry(global).or_default() += 1;
+                }
+                last = [last[1], Some(insn)];
+            }
+            // code that is not optimized copies the variable first; linkers put it in front
+            let (global, _) = uses
+                .into_iter()
+                .max_by_key(|&(global, count)| (count, std::cmp::Reverse(global)))
+                .unwrap_or((0, 0));
+            let ty = self.globals.get(global as usize)?.ty;
+            (ty.mutable && ty.content_type == wasmparser::ValType::I32).then_some(global)
+        })
     }
 
     /// The validator has already checked the frame nesting and all index spaces.

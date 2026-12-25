@@ -29,6 +29,7 @@ pub mod vuln_eval;
 pub mod vuln_route;
 mod wasm_decompile;
 mod wasm_flow;
+mod wasm_frame;
 mod wasm_simplify;
 pub use naming::Suggestion;
 

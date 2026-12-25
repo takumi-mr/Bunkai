@@ -93,3 +93,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0071](0071-lift-packed-x86-operations-to-pure-calls.md) | Lift packed x86 operations to pure calls named after the intrinsics | Accepted |
 | [0072](0072-accept-both-forms-of-webassembly-exception-handling.md) | Accept both forms of WebAssembly exception handling | Accepted |
 | [0073](0073-choose-pointer-types-by-the-casts-they-leave.md) | Choose the pointer types of variables by the casts they leave | Accepted |
+| [0074](0074-recover-the-wasm-shadow-stack-as-one-frame.md) | Recover the WebAssembly shadow stack as one frame object | Accepted |

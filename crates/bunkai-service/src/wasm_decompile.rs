@@ -1,6 +1,7 @@
 //! Recover Wasm operands directly into the shared pseudo-C AST.
 
 use crate::wasm_flow::{Graph, Protected};
+use crate::wasm_frame::FRAME;
 use bunkai_core::arch::wasm::WasmImage;
 use bunkai_core::{Flow, Function, Insn, Program};
 use bunkai_decomp::ast::{self, BinOp, Expr, Stmt, Ty};
@@ -119,10 +120,17 @@ pub(crate) fn decompile(p: &Program, f: &Function) -> Result<ast::Function, Stri
         .collect::<Result<_, _>>()?;
     source.connect_tries(f, &mut edges);
     // a local starts as zero, which only matters where that zero can be read
-    let read = source.simplify(&mut edges);
+    let pointer = image.stack_pointer().map(global);
+    let (read, frame) = source.simplify(&mut edges, pointer.as_deref());
     initializers.retain(|s| s.defines().any(|v| read.contains(v)));
     let used = source.mentioned();
     locals.retain(|name, _| used.contains(name));
+    if let Some(size) = frame
+        && used.contains(FRAME)
+    {
+        // (the form that the native decompiler gives its frames, and the printer reads)
+        locals.insert(FRAME.into(), Ty::Other(format!("uint8_t [{size}]")));
+    }
     initializers.extend(structured(source, edges)?);
     let ret = match signature.results() {
         [] => Ty::Void,
@@ -652,8 +660,12 @@ impl Blocks {
     }
 
     /// Fold the stack temporaries into expressions, and drop the ones nothing uses. Returns the
-    /// variables that some path reads before it sets them.
-    fn simplify(&mut self, edges: &mut [Vec<usize>]) -> HashSet<String> {
+    /// variables that some path reads before it sets them, and the size of the stack frame.
+    fn simplify(
+        &mut self,
+        edges: &mut [Vec<usize>],
+        pointer: Option<&str>,
+    ) -> (HashSet<String>, Option<i128>) {
         let protected = self.tries.iter().map(|t| Protected {
             covered: (0..self.body.len())
                 .filter(|&b| t.body.contains(&self.sites[b]))
@@ -670,7 +682,7 @@ impl Blocks {
             throwing: &mut self.throwing,
             protected,
         }
-        .simplify()
+        .simplify(pointer)
     }
 
     /// Every variable the blocks and the edges between them mention.
@@ -992,9 +1004,9 @@ impl Building<'_> {
         Ok(())
     }
 
-    /// The right operand of an addition, when it is a small negative constant that was just
-    /// pushed: compilers subtract by adding one. The push goes, and the constant comes back
-    /// without its sign.
+    /// The right operand of an addition or a subtraction, when it is a small negative constant
+    /// that was just pushed: compilers subtract by adding one, and subtract one where that is
+    /// shorter. The push goes, and the constant comes back without its sign.
     fn take_negative(&mut self, arg: &Expr, wide: bool) -> Option<i128> {
         const MOST: i128 = 1 << 20;
         let body = &mut self.source.body[self.block];
@@ -1036,6 +1048,9 @@ impl Building<'_> {
             I32Add | I64Add if let Some(k) = self.take_negative(&args[1], matches!(op, I64Add)) => {
                 Some(Expr::bin(BinOp::Sub, args.remove(0), Expr::Int(k)))
             }
+            I32Sub | I64Sub if let Some(k) = self.take_negative(&args[1], matches!(op, I64Sub)) => {
+                Some(Expr::bin(BinOp::Add, args.remove(0), Expr::Int(k)))
+            }
             Drop => None,
             I32Const { value } => Some(Expr::Int(i128::from(*value as u32))),
             I64Const { value } => Some(Expr::Int(i128::from(*value as u64))),
@@ -1054,11 +1069,11 @@ impl Building<'_> {
                 // tee preserves the value that was already in the operand slot.
                 None
             }
-            GlobalGet { global_index } => Some(Expr::Name(format!("global_{global_index}"))),
+            GlobalGet { global_index } => Some(Expr::Name(global(*global_index))),
             GlobalSet { global_index } => {
                 stmts.push(Stmt::Store {
                     ty: c_type(self.image.globals[*global_index as usize].ty.content_type),
-                    ptr: Expr::AddrOf(Box::new(Expr::Name(format!("global_{global_index}")))),
+                    ptr: Expr::AddrOf(Box::new(Expr::Name(global(*global_index)))),
                     val: args.remove(0),
                 });
                 None
@@ -1293,6 +1308,10 @@ fn call(name: String, args: Vec<Expr>) -> Expr {
         callee: Box::new(Expr::Global(name)),
         args,
     }
+}
+
+fn global(index: u32) -> String {
+    format!("global_{index}")
 }
 
 fn local(index: u32) -> String {
