@@ -355,12 +355,12 @@ fn repeats_the_end_of_the_function_instead_of_jumping_to_it() {
     let result = decompile(
         r#"
         (module
-          (global $sp (mut i32) (i32.const 1024))
+          (global $count (mut i64) (i64.const 1024))
           (memory 1)
           (func $a (param i32) (result i32) local.get 0)
           (func $tail (param i32))
           (func $test (param i32)
-            global.get $sp i32.const -16 i32.add global.set $sp
+            global.get $count i64.const -16 i64.add global.set $count
             (block $done
               (block $shared
                 (block $two
@@ -375,7 +375,7 @@ fn repeats_the_end_of_the_function_instead_of_jumping_to_it() {
                 i32.const 6 call $tail
                 br $done)
               i32.const 7 call $tail)
-            global.get $sp i32.const 16 i32.add global.set $sp))
+            global.get $count i64.const 16 i64.add global.set $count))
     "#,
         "test",
     );
@@ -768,4 +768,133 @@ fn keeps_what_the_clause_of_a_try_can_see() {
     has(&text, "work(); local_0 = s0_i32; use(local_0);");
     let text = across("repeats");
     has(&text, "local_0 = s0_i32; work();");
+}
+
+const FRAMES: &str = r#"
+    (module
+      (memory 1)
+      (tag $error)
+      (global $sp (mut i32) (i32.const 1024))
+      (func $init (param i32))
+      (func $use (param i32))
+      (func $get (result i32) i32.const 1)
+      (func $passes (param i32) (result i32) (local i32)
+        global.get $sp i32.const 32 i32.sub local.tee 1 global.set $sp
+        local.get 1 local.get 0 i32.store
+        local.get 1 i32.const 12 i32.add call $init
+        local.get 1 i64.load8_s offset=16 i32.wrap_i64 call $use
+        local.get 1 i32.load offset=12 local.set 0
+        local.get 1 i32.load call $use
+        local.get 1 i32.const 32 i32.add global.set $sp
+        local.get 0)
+      ;; two ways out, and the pointer goes back by subtracting a negative number
+      (func $twice (param i32) (local i32)
+        global.get $sp i32.const 64 i32.sub local.tee 1 global.set $sp
+        local.get 1 call $init
+        (if (local.get 0) (then
+          local.get 1 i32.const -64 i32.sub global.set $sp
+          return))
+        local.get 1 i32.load offset=8 call $use
+        local.get 1 i32.const -64 i32.sub global.set $sp)
+      ;; calls nothing, so the pointer stays where it is
+      (func $leaf (param i32) (result i32) (local i32)
+        global.get $sp i32.const 16 i32.sub local.tee 1
+        local.get 0 i32.store offset=12
+        local.get 1 i32.load offset=12)
+      (func $index (param i32) (result i32) (local i32)
+        global.get $sp i32.const 32 i32.sub local.tee 1 global.set $sp
+        local.get 1 i32.const 16 i32.add call $init
+        local.get 1 local.get 0 i32.add i32.load8_u offset=16
+        local.get 1 i32.const 32 i32.add global.set $sp)
+      ;; takes as much as the parameter says
+      (func $dynamic (param i32) (local i32)
+        global.get $sp i32.const 16 i32.sub local.tee 1 global.set $sp
+        local.get 1 local.get 0 i32.sub global.set $sp
+        local.get 1 i32.load call $use
+        local.get 1 i32.const 16 i32.add global.set $sp)
+      ;; gives back more on one way
+      (func $uneven (param i32) (local i32)
+        global.get $sp i32.const 16 i32.sub local.tee 1 global.set $sp
+        local.get 1 call $init
+        (if (local.get 0) (then return))
+        local.get 1 i32.const 16 i32.add global.set $sp)
+      ;; reads above its own part
+      (func $above (result i32) (local i32)
+        global.get $sp i32.const 16 i32.sub local.tee 0 global.set $sp
+        local.get 0 call $init
+        local.get 0 i32.load offset=16
+        local.get 0 i32.const 16 i32.add global.set $sp)
+      (func $count (result i32)
+        global.get $sp i32.const 16 i32.sub)
+      (func $catches (local i32)
+        global.get $sp i32.const 16 i32.sub local.tee 0 global.set $sp
+        try
+          local.get 0 call $init
+        catch_all
+          local.get 0 global.set $sp
+          local.get 0 i32.load offset=4 call $use
+        end
+        local.get 0 i32.const 16 i32.add global.set $sp)
+      ;; the clause goes on with the pointer that the callee left
+      (func $lost (local i32)
+        global.get $sp i32.const 16 i32.sub local.tee 0 global.set $sp
+        try
+          local.get 0 call $init
+        catch_all
+          local.get 0 call $use
+        end
+        local.get 0 i32.const 16 i32.add global.set $sp)
+      ;; the base can be another address in the clause
+      (func $moves (local i32)
+        global.get $sp i32.const 16 i32.sub local.tee 0 global.set $sp
+        try
+          local.get 0 call $init
+          call $get local.set 0
+          call $get drop
+          i32.const 0 local.set 0
+        catch_all
+          global.get $sp local.get 0 i32.store
+        end))
+"#;
+
+fn frames(name: &str) -> String {
+    let text = decompile(FRAMES, name).text;
+    let lines: Vec<_> = text.lines().map(str::trim).collect();
+    lines.join(" ")
+}
+
+#[test]
+fn names_the_parts_of_the_stack_frame() {
+    let text = frames("passes");
+    // nothing that is given away can reach the part below it
+    has(&text, "frame_0 = local_0;");
+    has(&text, "init(&frame.field_c);");
+    has(
+        &text,
+        "use((uint32_t)(uint64_t)(int64_t)frame.field_10); local_0 = frame.field_c; use(frame_0);",
+    );
+    has(&text, "return local_0;");
+    assert!(!text.contains("global_0"), "{text}");
+    let text = frames("twice");
+    has(&text, "if (local_0) { return; } use(frame.field_8);");
+    assert!(!text.contains("global_0"), "{text}");
+    let text = frames("leaf");
+    has(&text, "frame_c = local_0;");
+    has(&text, "return frame_c;");
+    let text = frames("index");
+    has(
+        &text,
+        "__wasm_i32_load8_u((uint32_t)(frame.field_10 + local_0), 0)",
+    );
+}
+
+#[test]
+fn leaves_a_stack_pointer_that_it_does_not_understand() {
+    for name in ["dynamic", "uneven", "above", "count", "lost", "moves"] {
+        let text = frames(name);
+        assert!(text.contains("global_0"), "{name}\n{text}");
+        assert!(!text.contains("frame"), "{name}\n{text}");
+    }
+    let text = frames("catches");
+    has(&text, "catch (...) { use(frame.field_4); } return;");
 }

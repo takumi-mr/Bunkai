@@ -7,6 +7,7 @@
 //! A `try` adds ways that the graph does not show: every call in its body can lead to a clause,
 //! with the variables as they are at that call.
 
+use crate::wasm_frame;
 use crate::wasm_simplify::{self, Eff, expr_eff, is_temporary};
 use bunkai_decomp::ast::{Expr, Stmt};
 use bunkai_decomp::structurize::Exit;
@@ -255,8 +256,9 @@ fn merge(into: &mut Values, other: &Values) {
 }
 
 impl Graph<'_> {
-    /// Folds what can be folded. Returns the variables that some path reads before it sets them.
-    pub(crate) fn simplify(&mut self) -> Names {
+    /// Folds what can be folded, and recovers the stack frame if the module has a stack pointer.
+    /// Returns the variables that some path reads before it sets them, and the size of the frame.
+    pub(crate) fn simplify(&mut self, pointer: Option<&str>) -> (Names, Option<i128>) {
         self.join();
         // what happens on the only way out of a block is part of the block
         for b in 0..self.body.len() {
@@ -266,6 +268,55 @@ impl Graph<'_> {
                 self.body[b].extend(copies);
             }
         }
+        self.fold();
+        let frame = pointer.and_then(|pointer| wasm_frame::recover(self, pointer));
+        if frame.is_some() {
+            // without the stack pointer, more can move
+            self.fold();
+        }
+        let live = self.live();
+        let read = live
+            .ids
+            .iter()
+            .filter(|(_, id)| live.before[0].contains(**id));
+        (read.map(|(name, _)| name.clone()).collect(), frame)
+    }
+
+    /// Drops the addresses in the frame that nothing reads.
+    pub(crate) fn drop_addresses(&mut self, bases: &Names) {
+        // (one can be made from another)
+        loop {
+            let live = self.live();
+            let mut changed = false;
+            for b in 0..self.body.len() {
+                self.with_tail(b, |stmts, _| {
+                    let mut read: HashMap<String, bool> = HashMap::new();
+                    for i in (0..stmts.len()).rev() {
+                        let s = &stmts[i];
+                        if let Stmt::Assign(v, _) = s
+                            && bases.contains(v)
+                            && wasm_frame::sets_address(s)
+                            && !read.get(v).copied().unwrap_or_else(|| live.after(b, v))
+                            && !live.caught(b, v)
+                        {
+                            stmts.remove(i);
+                            changed = true;
+                            continue;
+                        }
+                        read.extend(s.defines().map(|v| (v.clone(), false)));
+                        let mut names = Names::new();
+                        reads(s, &mut names);
+                        read.extend(names.into_iter().map(|v| (v, true)));
+                    }
+                });
+            }
+            if !changed {
+                return;
+            }
+        }
+    }
+
+    fn fold(&mut self) {
         // each round can make a value simple enough to go further in the next one
         const ROUNDS: usize = 8;
         for _ in 0..ROUNDS {
@@ -290,12 +341,6 @@ impl Graph<'_> {
                 break;
             }
         }
-        let live = self.live();
-        let read = live
-            .ids
-            .iter()
-            .filter(|(_, id)| live.before[0].contains(**id));
-        read.map(|(name, _)| name.clone()).collect()
     }
 
     /// Makes one block of two if the first only leads to the second and nothing else does.
