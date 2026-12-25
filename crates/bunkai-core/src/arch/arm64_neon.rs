@@ -265,12 +265,51 @@ fn half(out: &mut Vec<Effect>, r: Reg, high: bool, k: u8) -> Reg {
     dst
 }
 
+/// AES, SHA-1 and SHA-256: (mnemonic, intrinsic, is the destination the first operand too?).
+const CRYPTO: &[(&str, &str, bool)] = &[
+    ("aese", "vaeseq_u8", true),
+    ("aesd", "vaesdq_u8", true),
+    ("aesmc", "vaesmcq_u8", false),
+    ("aesimc", "vaesimcq_u8", false),
+    ("sha256h", "vsha256hq_u32", true),
+    ("sha256h2", "vsha256h2q_u32", true),
+    ("sha256su0", "vsha256su0q_u32", true),
+    ("sha256su1", "vsha256su1q_u32", true),
+    ("sha1c", "vsha1cq_u32", true),
+    ("sha1m", "vsha1mq_u32", true),
+    ("sha1p", "vsha1pq_u32", true),
+    ("sha1h", "vsha1h_u32", false),
+    ("sha1su0", "vsha1su0q_u32", true),
+    ("sha1su1", "vsha1su1q_u32", true),
+];
+
+fn crypto(m: &str, ops: &[&str]) -> Option<Vec<Effect>> {
+    let &(_, name, first) = CRYPTO.iter().find(|c| c.0 == m)?;
+    let regs: Vec<Reg> = ops
+        .iter()
+        .map(|s| vec_reg(s).map(|r| r.0).or_else(|| super::reg(s)))
+        .collect::<Option<_>>()?;
+    let mut args = [None; 3];
+    for (arg, r) in args.iter_mut().zip(&regs[usize::from(!first)..]) {
+        *arg = Some(Value::Reg(*r));
+    }
+    Some(vec![Effect::Call {
+        dst: Some(*regs.first()?),
+        name: Name::new(name)?,
+        args,
+        touches: Touches::Nothing,
+    }])
+}
+
 pub(super) fn lower(m: &str, op_str: &str) -> Option<Vec<Effect>> {
     let mut out = Vec::new();
     if op_str.starts_with('{') || op_str.contains("{") {
         return structure(m, op_str);
     }
     let ops: Vec<&str> = op_str.split(',').map(str::trim).collect();
+    if let Some(effects) = crypto(m, &ops) {
+        return Some(effects);
+    }
     let first = ops.first()?;
     let num = |k: usize| hex_or_dec(ops.get(k)?);
     let Some((dst, lane_bits, lanes)) = vec_reg(first) else {
@@ -351,6 +390,16 @@ pub(super) fn lower(m: &str, op_str: &str) -> Option<Vec<Effect>> {
                 args: [reg(a), None, None],
                 touches: Touches::Nothing,
             });
+            return Some(out);
+        }
+        "sdot" | "udot" => {
+            let a = vec_reg(ops.get(1)?)?.0;
+            // `v2.4b[1]`: four bytes, the same for every lane
+            let b = ops.get(2)?.replace(".4b[", ".s[");
+            let b = operand(&mut out, &b, same, 1)?;
+            let t = (m.chars().next()?, lane_bits);
+            let args = [reg(dst), reg(a), reg(b)];
+            out.push(call(dst, "dot", wide, t, args));
             return Some(out);
         }
         "ext" => {
@@ -614,6 +663,30 @@ fn structure(m: &str, op_str: &str) -> Option<Vec<Effect>> {
             .iter()
             .map(|n| vec_reg(n).map(|r| r.0))
             .collect::<Option<_>>()?;
+        // three or four registers: two look-ups, the second with the index less 32. What is out of
+        // the range of one is 0
+        if let ("tbl", [a, b, rest @ ..]) = (m, regs.as_slice())
+            && !rest.is_empty()
+        {
+            let wide = dst.bits == 128;
+            let [low, by, above] = [tmp(0, dst.bits), tmp(1, dst.bits), tmp(2, dst.bits)];
+            let v = |r: Reg| Some(Value::Reg(r));
+            let two = |out: &mut Vec<Effect>, dst, a: Reg, b: Option<&Reg>, index| {
+                out.push(match b {
+                    Some(b) => call(dst, "qtbl2", wide, ('u', 8), [v(a), v(*b), v(index)]),
+                    None => call(dst, "qtbl1", wide, ('u', 8), [v(a), v(index), None]),
+                });
+            };
+            two(&mut out, low, *a, Some(b), index);
+            repeat(&mut out, by, (8, dst.bits / 8), Value::Imm(32));
+            let args = [v(index), v(by), None];
+            out.push(call(by, "sub", wide, ('u', 8), args));
+            two(&mut out, above, *rest.first()?, rest.get(1), by);
+            let bits = dst.bits;
+            let (low, above) = (Value::Reg(low), Value::Reg(above));
+            out.push(bin(Some(dst), Binary::Or, bits, low, above, false));
+            return Some(out);
+        }
         let index = Some(Value::Reg(index));
         let (op, args) = match (m, regs.as_slice()) {
             ("tbl", [t]) => ("qtbl1", [Some(Value::Reg(*t)), index, None]),
@@ -717,6 +790,24 @@ fn structure(m: &str, op_str: &str) -> Option<Vec<Effect>> {
             mix(&mut out, "zip2", t(1), a, b);
             for k in 0..2 {
                 out.push(Effect::Store(Value::Reg(t(k)), slot(k.into()), total));
+            }
+        }
+        (_, 3, &[a, b, c]) => {
+            let kinds = if load {
+                ["ld3a", "ld3b", "ld3c"]
+            } else {
+                ["st3a", "st3b", "st3c"]
+            };
+            let args = [a, b, c].map(|r| Some(Value::Reg(r)));
+            for (k, op) in (0..).zip(kinds) {
+                out.push(call(t(k), op, total == 128, ('u', lane_bits), args));
+            }
+            for (k, r) in (0..).zip([a, b, c]) {
+                out.push(if load {
+                    Effect::Move(r, Value::Reg(t(k)))
+                } else {
+                    Effect::Store(Value::Reg(t(k)), slot(k.into()), total)
+                });
             }
         }
         (true, 4, &[a, b, c, d]) => {

@@ -680,6 +680,7 @@ pub fn parse_module(src: &str) -> Result<Vec<Func>, String> {
         }
     }
     for f in &mut funcs {
+        lower_disjoint(f);
         lower_overflow(f);
         split_pairs(f)?;
         lower_cmpxchg(f);
@@ -781,6 +782,49 @@ fn lower_overflow(f: &mut Func) {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+/// `or disjoint`, until [`lower_disjoint`] has seen the whole function.
+const DISJOINT: &str = "or disjoint";
+
+/// LLVM turns an addition to an address into `or disjoint` where the alignment of the frame or of
+/// the variable leaves the low bits clear. The variable that C declares need not be aligned like
+/// that, so it is an addition again.
+fn lower_disjoint(f: &mut Func) {
+    let mut addresses = std::collections::HashSet::new();
+    let mut left = true;
+    while std::mem::take(&mut left) {
+        for i in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+            let address = |v: &Value| match v {
+                Value::Local(n) => addresses.contains(n),
+                Value::Global(_) | Value::GlobalOff(..) => true,
+                _ => false,
+            };
+            let is = match &mut i.op {
+                Op::Cast { op, .. } => op == "ptrtoint",
+                Op::Bin { op, a, b } if matches!(op.as_str(), "add" | "sub" | DISJOINT) => {
+                    let is = address(a) || op != "sub" && address(b);
+                    if is && op == DISJOINT {
+                        *op = "add".into();
+                    }
+                    is
+                }
+                Op::Phi { incoming } => incoming.iter().any(|(v, _)| address(v)),
+                Op::Select { a, b, .. } => address(a) || address(b),
+                _ => false,
+            };
+            if is && let Some(d) = &i.dest {
+                left |= addresses.insert(d.clone());
+            }
+        }
+    }
+    for i in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+        if let Op::Bin { op, .. } = &mut i.op
+            && op == DISJOINT
+        {
+            *op = "or".into();
         }
     }
 }
@@ -1036,6 +1080,7 @@ fn parse_line(line: &str) -> Result<Item, String> {
     } else {
         opc
     };
+    let disjoint = opc == "or" && split_word(rest).0 == "disjoint";
     let rest = strip_flags(rest);
     match opc {
         "add" | "sub" | "mul" | "and" | "or" | "xor" | "shl" | "lshr" | "ashr" | "sdiv"
@@ -1051,7 +1096,7 @@ fn parse_line(line: &str) -> Result<Item, String> {
                 ty.clone(),
                 ty,
                 Op::Bin {
-                    op: opc.into(),
+                    op: if disjoint { DISJOINT } else { opc }.into(),
                     a: parse_value(a),
                     b: parse_value(b),
                 },
@@ -1461,6 +1506,31 @@ entry:
         ));
         assert_eq!(entry.insts[1].loc, Some(5));
         assert_eq!(entry.term_loc, None);
+    }
+
+    #[test]
+    fn a_disjoint_or_with_an_address_is_an_addition() {
+        let ir = r#"
+define i64 @f(i64 %x) {
+entry:
+  %frame = alloca [64 x i8], align 16
+  %a = ptrtoint ptr %frame to i64
+  %b = or disjoint i64 %a, 8
+  %c = or disjoint i64 %x, 8
+  %d = or i64 %b, %c
+  ret i64 %d
+}
+"#;
+        let module = parse_module(ir).unwrap();
+        let ops: Vec<&str> = module[0].blocks[0]
+            .insts
+            .iter()
+            .filter_map(|i| match &i.op {
+                Op::Bin { op, .. } => Some(op.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ops, ["add", "or", "or"]);
     }
 
     #[test]

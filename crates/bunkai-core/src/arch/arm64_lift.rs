@@ -741,6 +741,18 @@ pub(super) fn lower(i: &Insn) -> Option<Semantics> {
             lo: v(2)?,
             lsb: num(3)?.try_into().ok()?,
         },
+        "crc32b" | "crc32h" | "crc32w" | "crc32x" | "crc32cb" | "crc32ch" | "crc32cw"
+        | "crc32cx" => {
+            let name = m
+                .strip_suffix('x')
+                .map_or(m.to_string(), |m| format!("{m}d"));
+            Effect::Call {
+                dst: Some(r(0)?),
+                name: Name::new(&format!("__{name}"))?,
+                args: [Some(v(1)?), Some(v(2)?), None],
+                touches: Touches::Nothing,
+            }
+        }
         "clz" | "cls" | "rbit" | "rev" | "rev64" | "rev16" | "rev32" => {
             let dst = r(0)?;
             let op = match m {

@@ -1,7 +1,7 @@
 //! Decompiled functions as one C file that compiles on its own: the types, the
 //! structures, and a declaration of everything the code names but does not define.
 
-use crate::ast::{Expr, Field, Function, Stmt, Struct, Ty};
+use crate::ast::{BinOp, Expr, Field, Function, Stmt, Struct, Ty, UnOp};
 use crate::datamodel::{DataModel, TypeStyle, with_style};
 use crate::proto::{self, Proto};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -181,6 +181,97 @@ fn mentions(text: &str, word: &str) -> bool {
         .any(|(i, _)| !text[..i].ends_with(part) && !text[i + word.len()..].starts_with(part))
 }
 
+/// Characters read through a `char *`, with the sign they have in the binary: the `char` of
+/// another compiler may have the other one.
+struct PlainChar {
+    /// the variables that are a `char *`
+    texts: HashSet<String>,
+    signed: bool,
+}
+
+impl PlainChar {
+    fn is_read(&self, e: &Expr) -> bool {
+        matches!(e, Expr::Pointee(p) | Expr::Index(p, _)
+            if matches!(&**p, Expr::Var(v) if self.texts.contains(v)))
+    }
+
+    fn expr(&self, e: &mut Expr) {
+        // whether it is zero or ASCII, and its low bits, do not depend on the sign
+        match e {
+            Expr::AddrOf(x) => return self.place(x),
+            Expr::Un(UnOp::LNot, x) => return self.either(x),
+            Expr::Cast { ty, e: x, .. } if ty.bits() == 8 => return self.either(x),
+            Expr::Bin(BinOp::Eq | BinOp::Ne, a, b)
+                if matches!(**b, Expr::Int(0..=0x7f)) || self.is_read(a) && self.is_read(b) =>
+            {
+                self.either(a);
+                return self.either(b);
+            }
+            _ => {}
+        }
+        e.children_mut(&mut |x| self.expr(x));
+        if self.is_read(e) {
+            let read = std::mem::replace(e, Expr::Undef);
+            *e = Expr::Cast {
+                ty: match self.signed {
+                    true => Ty::Int(8),
+                    false => Ty::UInt(8),
+                },
+                signed: self.signed,
+                e: Box::new(read),
+            };
+        }
+    }
+
+    /// `e`, whose sign does not matter if it is a character that is read.
+    fn either(&self, e: &mut Expr) {
+        match self.is_read(e) {
+            true => self.place(e),
+            false => self.expr(e),
+        }
+    }
+
+    /// `e` as something whose address is taken or that is written.
+    fn place(&self, e: &mut Expr) {
+        match e {
+            Expr::Index(p, i) => {
+                self.place(p);
+                self.expr(i);
+            }
+            Expr::Member(p, _) => self.place(p),
+            e => e.children_mut(&mut |x| self.expr(x)),
+        }
+    }
+
+    fn stmts(&self, body: &mut [Stmt]) {
+        for s in body {
+            for b in s.blocks_mut() {
+                self.stmts(b);
+            }
+            let condition = matches!(
+                s,
+                Stmt::If { .. } | Stmt::While { .. } | Stmt::DoWhile { .. }
+            );
+            s.each_expr_shallow_mut(&mut |e| match condition {
+                true => self.either(e),
+                false => self.expr(e),
+            });
+        }
+    }
+
+    fn write(f: &mut Function, signed: bool) {
+        let text =
+            |t: &Ty| matches!(t, Ty::Other(s) if matches!(s.as_str(), "char *" | "const char *"));
+        let texts: HashSet<String> = (f.params.iter().chain(&f.locals))
+            .filter(|v| text(&v.1))
+            .map(|v| v.0.clone())
+            .collect();
+        if !texts.is_empty() {
+            PlainChar { texts, signed }.stmts(&mut f.body);
+        }
+    }
+}
+
 /// The C file of `functions`, with the structures they use. `signature` gives the
 /// types of functions that are named but not among them, and `global` those of the global
 /// variables that are only named.
@@ -207,6 +298,9 @@ pub fn emit(
         if count[&f.name] > 1 {
             f.name = format!("{}_{i}", f.name);
         }
+    }
+    for f in &mut functions {
+        PlainChar::write(f, model.char_signed);
     }
     let defined: HashSet<String> = functions.iter().map(|f| f.name.clone()).collect();
     // Each function has the fields it uses; the file has them all, one definition for

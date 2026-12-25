@@ -69,7 +69,7 @@ C 出力時に [loops.rs](src/loops.rs) が、直前に初期化され、条件�
   - `legalize.rs` は、C が受け付けない型の混在（ポインタと整数の代入・引数・演算など）にキャストを入れます。C の言語プロファイルの出力すべてに適用します（Rust / Go の出力は疑似コードのままです）。
   - ポインタ演算は、`retype` と `pointers.rs` が要素単位に直した形（大きさの分かる型を指す変数の加減）以外をバイト単位とみなします。
   - `unit.rs` が、型定義・構造体・プロトタイプ・グローバル変数の宣言と、`smin_i32` のような LLVM の演算の定義を加えて、1つの C ファイルにします。
-  - パックした演算（`_mm_add_epi8`）・アトミック操作（`atomic_fetch_add_i32`）・オーバーフローの検査（`__overflow_smul_i32`）・C で書けない x87 の演算（`__x87_*`）は関数の呼び出しとして表示し、[vector.rs](src/vector.rs) がプロトタイプと C の定義を持ちます（NEON の `vceqq_u8` などは [neon.rs](src/neon.rs)）。`_mm_*` は `unsigned __int128` の上の普通の C で定義するので、x86 以外でもコンパイルできます。
+  - パックした演算（`_mm_add_epi8`）・アトミック操作（`atomic_fetch_add_i32`）・オーバーフローの検査（`__overflow_smul_i32`）・C で書けない x87 の演算（`__x87_*`）は関数の呼び出しとして表示し、[vector.rs](src/vector.rs) がプロトタイプと C の定義を持ちます（NEON の `vceqq_u8` などは [neon.rs](src/neon.rs)、AES・SHA・キャリーなし乗算は [crypto.rs](src/crypto.rs)）。`_mm_*` は `unsigned __int128` の上の普通の C で定義するので、x86 以外でもコンパイルできます。
   - 機械語は同じメモリを都合のよい型で読み書きするので、最適化して再コンパイルするときは `-fno-strict-aliasing` を付けます。
   - 呼び出し元が戻り値を使う `void` の関数は、全関数を見た段階で値を返す関数に改めます。
   - 意味が変わっていないかは `crates/bunkai/tests/equiv.rs` で確認します。x86-64 Linux 上で、x86-64 / AArch64 / RISC-V 向けに GCC でビルドした入力をデコンパイルし、Clang でホスト向けに再ビルドして参照実装と比較します。整数・浮動小数点・128 ビット演算・構造体の値渡しを検証します。`task docker:equiv` で 3 種を実行でき、CI も 3 種を実行します。

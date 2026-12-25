@@ -274,3 +274,38 @@ define ptr @g(ptr %a) {
     let out = of_modules(&[version, version, caller]);
     assert!(out.contains("char *realpath();"), "{out}");
 }
+
+#[test]
+fn a_character_has_the_sign_it_has_in_the_code() {
+    use bunkai_decomp::ast::{BinOp, Expr, Stmt, Ty};
+    let model = DataModel::LP64;
+    let mut fs = decompile(
+        "define i64 @f(i64 %s) {\n  ret i64 0\n}\n",
+        &Options::default(),
+    )
+    .unwrap();
+    fs[0].params = vec![("s".into(), Ty::Other("char *".into()))];
+    let read = || Expr::Pointee(Box::new(Expr::Var("s".into())));
+    fs[0].body = vec![
+        Stmt::Expr(Expr::bin(BinOp::Mul, read(), Expr::Int(3))),
+        Stmt::Expr(Expr::bin(BinOp::Eq, read(), Expr::Int(0x2f))),
+        Stmt::If {
+            cond: read(),
+            then: vec![Stmt::Return(Some(read()))],
+            els: vec![],
+        },
+    ];
+    let out = unit::emit(
+        fs,
+        &|_| None,
+        &|_| false,
+        &|_| None,
+        &|_| false,
+        &model,
+        TypeStyle::Native(model),
+    );
+    assert!(out.contains("(signed char)*s * 3;"), "{out}");
+    assert!(out.contains("*s == '/';"), "{out}");
+    assert!(out.contains("if (*s) {"), "{out}");
+    assert!(out.contains("return (signed char)*s;"), "{out}");
+}

@@ -369,6 +369,11 @@ const X86_CASES: &[(&str, &str)] = &[
         r#"if (__builtin_cpu_supports("avx2")) { VEC_INPUT; CHECK(name, vec_avx(v1, in), D(vec_avx)(v2, in)); CHECK(name, memcmp(v1, v2, sizeof v1), 0); }"#,
     ),
     (
+        "vec_aes",
+        r#"if (__builtin_cpu_supports("aes")) { VEC_INPUT; VEC_CALL }"#,
+    ),
+    ("vec_sha", r#"if (HAS_SHA) { VEC_INPUT; VEC_CALL }"#),
+    (
         "vec_avx2_loop",
         r#"if (__builtin_cpu_supports("avx2")) { int p[64], n = it % 65; for (int k = 0; k < 64; k++) p[k] = (int)rnd(); CHECK(name, vec_avx2_loop(p, n), D(vec_avx2_loop)(p, n)); }"#,
     ),
@@ -395,9 +400,19 @@ const NEON_CASES: &[(&str, &str)] = &[
     ("neon_wide", "NEON_INPUT(0); NEON_CALL"),
     ("neon_float", "NEON_INPUT(1); NEON_CALL"),
     ("neon_memory", "NEON_INPUT(0); NEON_CALL"),
+    ("neon_three", "NEON_INPUT(0); NEON_CALL"),
+    ("sha_steps", "NEON_INPUT(0); NEON_CALL"),
+    ("crc_steps", "NEON_INPUT(0); NEON_CALL"),
+    ("clmul_steps", "NEON_INPUT(0); NEON_CALL"),
 ];
 
 const VEC: &str = r#"VEC_INPUT; VEC_CALL"#;
+
+/// Instructions for AES of x86-64 and AArch64.
+const AES_CASES: &[(&str, &str)] = &[(
+    "aes_steps",
+    r#"if (__builtin_cpu_supports("aes")) { NEON_INPUT(0); NEON_CALL }"#,
+)];
 
 /// Functions with `double` / `float` parameters and results. The recompiled function takes the
 /// integer parameters first.
@@ -566,12 +581,14 @@ fn recompiled_functions_behave_like_the_originals() {
         let mut skipped = vec![];
         let floats = FLOAT_CASES;
         let x86 = if native { X86_CASES } else { &[] };
+        let aes = if cpu == "riscv64" { &[] } else { AES_CASES };
         let cases: Vec<&(&str, &str)> = CASES
             .iter()
             .chain(REQUIRED_CASES)
             .chain(floats)
             .chain(x86)
             .chain(NEON_CASES)
+            .chain(aes)
             .collect();
         // decompile and rebuild one function; something in it is not lifted
         // (`None`), or the type of its result, as a caller declares it
@@ -587,6 +604,7 @@ fn recompiled_functions_behave_like_the_originals() {
                         .chain(floats)
                         .chain(x86)
                         .chain(NEON_CASES)
+                        .chain(aes)
                         .any(|(case, _)| *case == name),
                     "{cpu} {flags:?}: {name} must be fully lifted\n{c}"
                 );
