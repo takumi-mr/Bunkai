@@ -4,8 +4,8 @@ use crate::profile::{self, Stage};
 use bunkai_core::strings::StringEntry;
 use bunkai_core::{Arch, Format, Function, Program};
 use bunkai_decomp::{
-    DataModel, Layouts, Options, TypeStyle, ast, globals, implicit, ir, legalize, pointers, proto,
-    sret, structs, structure, texts, unit,
+    DataModel, Layouts, Options, TypeStyle, ast, extent, globals, implicit, ir, legalize, pointers,
+    proto, sret, structs, structure, texts, unit,
 };
 use bunkai_lang::Lang;
 use rayon::prelude::*;
@@ -66,6 +66,8 @@ type Signature = (ast::Ty, Vec<(String, ast::Ty)>, bool);
 /// What is learnt by decompiling every function of a program.
 struct Whole {
     structs: Arc<structs::Table>,
+    /// how far each function goes from the addresses it is given
+    extents: HashMap<u64, extent::Ends>,
     /// result and parameters of each function, before structures
     signatures: HashMap<u64, Signature>,
     /// the pointers among them, see [`pointers::signature`]
@@ -389,32 +391,35 @@ fn structure(
         }
     };
     let model = model_for(p);
+    let analysis = analysis(p, lang);
+    let targets = analysis.targets.get_or_init(|| call_targets(p, lang));
     let table = match &whole {
         Some(w) => Arc::clone(&w.structs),
-        None => {
-            let analysis = analysis(p, lang);
-            let targets = analysis.targets.get_or_init(|| call_targets(p, lang));
-            Arc::new(fs.first().map_or_else(structs::Table::default, |d| {
-                structs::solve_one(
-                    f.addr,
-                    struct_facts(p, d, &model),
-                    &|name| targets.get(name).copied().flatten(),
-                    &model,
-                )
-            }))
-        }
+        None => Arc::new(fs.first().map_or_else(structs::Table::default, |d| {
+            structs::solve_one(
+                f.addr,
+                struct_facts(p, d, &model),
+                &|name| targets.get(name).copied().flatten(),
+                &model,
+            )
+        })),
     };
     for d in fs.iter_mut().take(1) {
         if whole.as_ref().is_some_and(|w| w.valued.contains(&f.addr)) {
             d.ret = ast::Ty::Int(64);
         }
         restore_results(p, f.addr, lang, d);
-        table.apply(d, f.addr, edits, &model);
+        let extents = |name: &str| {
+            let own = own_target(targets, name)?;
+            let ends = whole.as_ref().and_then(|w| w.extents.get(&own));
+            Some(ends.cloned().unwrap_or_default())
+        };
+        d.reaches = extent::of_calls(d, &extents, &exported_names(p), &model);
+        let resolve = |name: &str| targets.get(name).copied().flatten();
+        table.apply(d, f.addr, &resolve, edits, &model);
     }
     // the output of the other profiles is only like their language, not C
     if lang.id() == "c" {
-        let analysis = analysis(p, lang);
-        let targets = analysis.targets.get_or_init(|| call_targets(p, lang));
         // the same names are asked for with every type that is tried for a variable
         let of_call = remembered(|name| signature(whole.as_deref(), targets, edits, &model, name));
         let of_global = remembered(|name| global_type(&analysis, whole.as_deref(), p, lang, name));
@@ -714,6 +719,7 @@ struct Build {
     texts: HashMap<u64, texts::Facts>,
     globals: Vec<globals::Facts>,
     facts: Vec<(u64, structs::Facts)>,
+    extents: HashMap<u64, extent::Facts>,
     used: HashSet<String>,
     plain: HashMap<u64, Vec<ast::Function>>,
 }
@@ -955,6 +961,7 @@ impl Analysis {
                 texts: HashMap::new(),
                 globals: vec![],
                 facts: vec![],
+                extents: HashMap::new(),
                 used: HashSet::new(),
                 plain: HashMap::new(),
             }));
@@ -1035,6 +1042,7 @@ impl Analysis {
                 b.signatures
                     .insert(f.addr, (d.ret.clone(), d.params.clone(), d.variadic));
                 b.facts.push((f.addr, struct_facts(p, d, &model)));
+                b.extents.insert(f.addr, extent::facts(d, &model));
                 // only C is written with these types
                 if lang.id() == "c" {
                     b.globals.push(globals::facts(d));
@@ -1067,6 +1075,7 @@ impl Analysis {
             texts,
             globals,
             facts,
+            extents,
             used,
             plain,
             ..
@@ -1102,6 +1111,11 @@ impl Analysis {
             }
         }
         let whole = Arc::new(Whole {
+            extents: extent::solve(
+                &extents,
+                &|name| own_target(targets, name),
+                &exported_names(p),
+            ),
             structs: Arc::new(profile::time(Stage::Structs, || {
                 structs::solve(
                     &facts,
@@ -1142,6 +1156,16 @@ fn used_results(d: &ast::Function, used: &mut HashSet<String>) {
             });
         });
     }
+}
+
+/// Is a function one that the program gives to others?
+fn exported_names(p: &Program) -> impl Fn(&str) -> bool {
+    remembered(|name| p.bin.exports.iter().any(|e| e.name == name))
+}
+
+/// The function of the program that a call names, `u64::MAX` for one of several.
+fn own_target(targets: &HashMap<String, Option<u64>>, name: &str) -> Option<u64> {
+    targets.get(name).map(|t| t.unwrap_or(u64::MAX))
 }
 
 /// The name a call is printed with -> the function it reaches (`None`: more than one).
@@ -1609,6 +1633,7 @@ mod tests {
                 Stmt::Return(None),
             ],
             structs: vec![],
+            reaches: Default::default(),
         }];
         let (original, original_addrs) = line_addrs(f, &functions, TypeStyle::Fixed);
         let original_rows: Vec<_> = original
@@ -1675,6 +1700,7 @@ mod tests {
                 Stmt::Return(None),
             ],
             structs: vec![],
+            reaches: Default::default(),
         }];
         let (original, original_addrs) = line_addrs(f, &functions, TypeStyle::Fixed);
         assert!(
@@ -1737,6 +1763,7 @@ mod tests {
                 Stmt::Return(None),
             ],
             structs: vec![],
+            reaches: Default::default(),
         }];
         let (original, original_addrs) = line_addrs(f, &functions, TypeStyle::Fixed);
         let expected: Vec<_> = original
@@ -1790,6 +1817,7 @@ mod tests {
                 Stmt::Return(None),
             ],
             structs: vec![],
+            reaches: Default::default(),
         }];
         let (original, original_addrs) = line_addrs(f, &functions, TypeStyle::Fixed);
         let (text, addrs) = native_line_addrs(f, &functions, TypeStyle::Fixed);

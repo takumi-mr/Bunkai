@@ -289,7 +289,7 @@ fn shared(ir: &str, edits: &[structs::Edit]) -> Vec<String> {
     let resolve = |n: &str| names.iter().position(|x| x == n).map(|i| i as u64);
     let table = structs::solve(&facts, &resolve, &DataModel::LP64);
     for (i, f) in fs.iter_mut().enumerate() {
-        table.apply(f, i as u64, edits, &model);
+        table.apply(f, i as u64, &resolve, edits, &model);
     }
     fs.iter().map(|f| f.to_c()).collect()
 }

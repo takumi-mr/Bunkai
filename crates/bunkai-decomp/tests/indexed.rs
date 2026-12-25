@@ -13,6 +13,7 @@ fn example(ptr: Expr) -> Function {
         locals: vec![("p".into(), Ty::Int(64))],
         slots: vec![],
         structs: vec![],
+        reaches: Default::default(),
         body: vec![
             Stmt::Assign("p".into(), Expr::Var("addr".into())),
             Stmt::Store {

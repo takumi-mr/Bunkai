@@ -335,6 +335,7 @@ mod tests {
             locals: vec![("i".into(), Ty::Int(64))],
             slots: vec![],
             structs: vec![],
+            reaches: Default::default(),
             body: vec![
                 Stmt::Assign("i".into(), first),
                 Stmt::DoWhile {

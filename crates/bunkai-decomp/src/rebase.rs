@@ -286,6 +286,7 @@ mod tests {
             locals: vec![("q".into(), Ty::Int(64))],
             slots: vec![],
             structs: vec![],
+            reaches: Default::default(),
             body: vec![
                 Stmt::Assign("q".into(), first),
                 Stmt::DoWhile {

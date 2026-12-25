@@ -512,6 +512,7 @@ mod tests {
                 locals: vec![],
                 slots: vec![],
                 structs: vec![],
+                reaches: Default::default(),
                 body,
             };
             let mut store = Store::new();

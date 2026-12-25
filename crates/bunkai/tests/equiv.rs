@@ -220,6 +220,22 @@ const REQUIRED_CASES: &[(&str, &str)] = &[
            CHECK(name, x, D(tl_step)(a, n)); CHECK(name, tl_count, c + (short)a);"#,
     ),
     (
+        "two_parts",
+        r#"long a = rnd(), r1 = 1, r2 = 1; int l1 = 2, l2 = 2; CHECK(name, two_parts(a, &l1, &r1), D(two_parts)(a, &l2, &r2)); CHECK(name, r1, r2); CHECK(name, l1, l2);"#,
+    ),
+    (
+        "frame_pieces",
+        r#"long a = it % 5 ? rnd() : 0, b = it % 3 ? rnd() : 0; CHECK(name, frame_pieces(a, b), D(frame_pieces)(a, b));"#,
+    ),
+    (
+        "count_up",
+        r#"int v[8], w[8]; for (int k = 0; k < 8; k++) v[k] = w[k] = (short)rnd(); int n = rnd() & 7; count_up(v, n); D(count_up)(w, n); CHECK(name, memcmp(v, w, sizeof v), 0);"#,
+    ),
+    (
+        "frame_array",
+        r#"long a = it % 5 ? rnd() : 0; int n = (int)rnd(); CHECK(name, frame_array(a, n), D(frame_array)(a, n));"#,
+    ),
+    (
         "day_of",
         r#"long t = rnd() & 0xffffffffff; CHECK(name, day_of(t), D(day_of)(t));"#,
     ),

@@ -442,6 +442,7 @@ mod tests {
                 .chain([Stmt::Loc(5), Stmt::Return(Some(dst.clone()))])
                 .collect(),
             structs: vec![],
+            reaches: Default::default(),
         };
         assert_eq!(result_slot(&f, "rdi", 16), Some(24));
         assert_eq!(result_slot(&f, "rcx", 8), None);

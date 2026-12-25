@@ -11,6 +11,7 @@ fn function(body: Vec<Stmt>) -> Function {
         locals: vec![("i".into(), Ty::Int(32))],
         slots: vec![],
         structs: vec![],
+        reaches: Default::default(),
         body,
     }
 }

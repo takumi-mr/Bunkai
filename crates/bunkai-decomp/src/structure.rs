@@ -758,6 +758,7 @@ fn structure_once(f: &ir::Func, o: &Options) -> (Function, HashSet<String>) {
         body,
         variadic: f.variadic,
         structs: vec![],
+        reaches: Default::default(),
     };
     retype(&mut func, &s.model);
     drop_known_casts(&mut func);

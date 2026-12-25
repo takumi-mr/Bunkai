@@ -12,11 +12,14 @@
 //! A piece of the array becomes a variable when it is only ever read and written whole,
 //! at its offset, as one type, directly or through a variable that only holds its
 //! address. A callee that is given an address of the array may write anything after
-//! it, so only the pieces below every address that leaves this way are taken.
+//! it, so only the pieces below every address that leaves this way are taken. Where it
+//! is known how far the callee goes ([`crate::extent`]), the pieces after that are free too,
+//! and the one it is given can be a variable: `number(text, &frame_30)`.
 //!
 //! The analyses keep reading the array: this is done on a copy when the C text is printed.
 
 use crate::ast::{BinOp, Expr, Function, Stmt, Ty};
+use crate::extent::Reaches;
 use std::collections::{HashMap, HashSet};
 
 /// Give the pieces of each byte array of `f` that are read and written as one type a
@@ -204,6 +207,9 @@ struct Uses {
     at: HashMap<i128, Vec<Access>>,
     /// offsets whose address goes somewhere else
     escapes: Vec<i128>,
+    /// (offset, bytes, type) of an address that a callee is given, and how far it goes
+    given: Vec<(i128, i128, Option<Ty>)>,
+    reaches: Reaches,
     /// variable -> the offsets it is set to (`v = frame + k`)
     set_to: HashMap<String, Vec<i128>>,
     /// variable -> the accesses through it (`*(long *)v`)
@@ -308,6 +314,20 @@ impl Uses {
         for (v, _) in &f.params {
             set.remove(v);
         }
+        // a callee that has its address may set it too
+        for s in &f.body {
+            s.walk(&mut |x| {
+                x.each_expr_shallow(&mut |e| {
+                    e.walk(&mut |y| {
+                        if let Expr::AddrOf(v) = y
+                            && let Expr::Var(v) = &**v
+                        {
+                            set.remove(v);
+                        }
+                    });
+                });
+            });
+        }
         loop {
             let found: Vec<(String, i128)> = set
                 .iter()
@@ -380,6 +400,17 @@ impl Uses {
             },
             e if self.offset(e, array).is_some() => {
                 self.escapes.push(self.offset(e, array).unwrap_or(0));
+            }
+            Expr::Call { callee, args } if let Expr::Global(name) = &**callee => {
+                let known = self.reaches.get(name).cloned().unwrap_or_default();
+                for (i, a) in args.iter().enumerate() {
+                    match (self.offset(a, array), known.get(i).copied().flatten()) {
+                        (Some(k), Some(n)) => {
+                            self.given.push((k, i128::from(n), pointed(a)));
+                        }
+                        _ => self.expr(a, array),
+                    }
+                }
             }
             Expr::Var(v) => {
                 if v == array {
@@ -475,9 +506,13 @@ pub(crate) fn each_child(e: &Expr, f: &mut dyn FnMut(&Expr)) {
 }
 
 fn split_one(f: &mut Function, array: &str, size: u64) {
-    let mut uses = Uses::default();
+    let mut uses = Uses {
+        reaches: std::mem::take(&mut f.reaches),
+        ..Uses::default()
+    };
     uses.find_bases(f, array);
     uses.stmts(&f.body, array);
+    f.reaches = std::mem::take(&mut uses.reaches);
     let params: HashSet<&String> = f.params.iter().map(|(n, _)| n).collect();
     // variables that only hold the address of one piece
     let mut aliases: HashMap<String, i128> = HashMap::new();
@@ -494,6 +529,18 @@ fn split_one(f: &mut Function, array: &str, size: u64) {
         at.entry(*k)
             .or_default()
             .extend(uses.through.get(v).cloned().unwrap_or_default());
+    }
+    // what only the callee writes or reads
+    for (k, n, ty) in &uses.given {
+        if let Some(ty) = ty
+            && *n == i128::from(ty.bits() / 8)
+            && !at.contains_key(k)
+        {
+            at.entry(*k).or_default().push(Access {
+                ty: ty.clone(),
+                read: false,
+            });
+        }
     }
     let lowest = uses.escapes.iter().copied().min().unwrap_or(i128::MAX);
     let width = |acc: &[Access]| {
@@ -522,7 +569,12 @@ fn split_one(f: &mut Function, array: &str, size: u64) {
         let alone = at
             .iter()
             .all(|(&o, other)| o == k || o + width(other) <= k || o >= k + w);
-        if fits && one && alone {
+        // no callee goes over it or a part of it only
+        let kept = uses
+            .given
+            .iter()
+            .all(|&(a, n, _)| a + n <= k || k + w <= a || (a == k && n <= w));
+        if fits && one && alone && kept {
             pieces.insert(k, first.ty.clone());
         }
     }
@@ -559,7 +611,8 @@ fn split_one(f: &mut Function, array: &str, size: u64) {
             ))),
         }
     };
-    rewrite(&mut f.body, &place_at);
+    let vars: HashMap<String, Ty> = f.params.iter().chain(&f.locals).cloned().collect();
+    rewrite(&mut f.body, &place_at, &vars);
     // the new variables, and none for an address that no longer is read
     loop {
         let mut read: HashSet<String> = HashSet::new();
@@ -592,32 +645,44 @@ fn split_one(f: &mut Function, array: &str, size: u64) {
     }
 }
 
+/// The type of what the argument `e` points to.
+fn pointed(e: &Expr) -> Option<Ty> {
+    match e {
+        Expr::Cast { ty, .. } => crate::frame::target(ty).filter(|t| t.bits() > 8),
+        _ => None,
+    }
+}
+
 enum Place {
     Variable(String),
     Address(Expr),
 }
 
-fn rewrite(body: &mut Vec<Stmt>, place_at: &dyn Fn(&Expr) -> Option<Place>) {
+fn rewrite(
+    body: &mut Vec<Stmt>,
+    place_at: &dyn Fn(&Expr) -> Option<Place>,
+    vars: &HashMap<String, Ty>,
+) {
     let mut out = Vec::with_capacity(body.len());
     for mut s in body.drain(..) {
         for b in s.blocks_mut() {
-            rewrite(b, place_at);
+            rewrite(b, place_at, vars);
         }
         match s {
             Stmt::Store { ptr, mut val, ty } => {
-                fix(&mut val, place_at);
+                fix(&mut val, place_at, vars);
                 match place_at(&ptr) {
                     Some(Place::Variable(n)) => out.push(Stmt::Assign(n, val)),
                     Some(Place::Address(ptr)) => out.push(Stmt::Store { ty, ptr, val }),
                     None => {
                         let mut ptr = ptr;
-                        fix(&mut ptr, place_at);
+                        fix(&mut ptr, place_at, vars);
                         out.push(Stmt::Store { ty, ptr, val });
                     }
                 }
             }
             mut s => {
-                s.each_expr_mut(&mut |e| fix(e, place_at));
+                s.each_expr_mut(&mut |e| fix(e, place_at, vars));
                 out.push(s);
             }
         }
@@ -626,8 +691,30 @@ fn rewrite(body: &mut Vec<Stmt>, place_at: &dyn Fn(&Expr) -> Option<Place>) {
 }
 
 /// Reads of the pieces in `e`, as their variables.
-fn fix(e: &mut Expr, place_at: &dyn Fn(&Expr) -> Option<Place>) {
+fn fix(e: &mut Expr, place_at: &dyn Fn(&Expr) -> Option<Place>, vars: &HashMap<String, Ty>) {
+    /// The type of an address, where it is not that of the array itself.
+    fn of_address(e: &Expr, vars: &HashMap<String, Ty>) -> Option<Ty> {
+        match e {
+            Expr::Cast { ty, .. } => Some(ty.clone()),
+            Expr::Var(v) => vars.get(v).filter(|t| byte_array(t).is_none()).cloned(),
+            Expr::Bin(_, p, _) | Expr::PtrAdd(p, _) => of_address(p, vars),
+            _ => None,
+        }
+    }
     e.walk_mut(&mut |x| match x {
+        // the address of a piece only goes to a callee
+        Expr::Call { args, .. } => {
+            for a in args {
+                if let Some(Place::Variable(n)) = place_at(a) {
+                    let of = Expr::AddrOf(Box::new(Expr::Var(n)));
+                    *a = Expr::Cast {
+                        ty: of_address(a, vars).unwrap_or(Ty::Ptr),
+                        signed: true,
+                        e: Box::new(of),
+                    };
+                }
+            }
+        }
         Expr::Deref { ptr, .. } => match place_at(ptr) {
             Some(Place::Variable(n)) => *x = Expr::Var(n),
             Some(Place::Address(a)) => **ptr = a,

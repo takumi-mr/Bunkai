@@ -3148,6 +3148,7 @@ mod tests {
                 ),
             ],
             structs: vec![],
+            reaches: Default::default(),
         };
 
         Go.rewrite(&p, &mut f);
@@ -3259,6 +3260,7 @@ mod tests {
             slots: vec![],
             body: vec![S::Return(Some(E::Int(0x20c0)))],
             structs: vec![],
+            reaches: Default::default(),
         };
         Go.rewrite(&p, &mut f);
         assert_eq!(f.body[0], S::Return(Some(E::Str("hello".into()))));
@@ -3765,6 +3767,7 @@ done:
                 S::Return(Some(E::Var("rbx".into()))),
             ],
             structs: vec![],
+            reaches: Default::default(),
         };
         Go.rewrite(&p, &mut f);
         let c = f.to_c();
@@ -3882,6 +3885,7 @@ done:
                 },
             ],
             structs: vec![],
+            reaches: Default::default(),
         };
         Go.rewrite(&p, &mut f2);
         let c2 = f2.to_c();
@@ -3987,6 +3991,7 @@ done:
                 S::Return(None),
             ],
             structs: vec![],
+            reaches: Default::default(),
         };
 
         Go.rewrite(&p, &mut f);

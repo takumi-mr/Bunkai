@@ -19,6 +19,7 @@ mod crypto;
 pub mod datamodel;
 mod early;
 mod exits;
+pub mod extent;
 mod frame;
 pub mod globals;
 mod halves;

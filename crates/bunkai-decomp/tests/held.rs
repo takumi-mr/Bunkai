@@ -57,6 +57,7 @@ fn printed(body: Vec<Stmt>) -> String {
         slots: vec![],
         body,
         structs: vec![],
+        reaches: Default::default(),
     }
     .to_c()
 }

@@ -614,6 +614,8 @@ pub struct Function {
     pub body: Vec<Stmt>,
     /// the structures recovered for its pointers (see `structs`)
     pub structs: Vec<Struct>,
+    /// how far the functions it calls reach from what they are given (see `extent`)
+    pub reaches: crate::extent::Reaches,
 }
 
 /// A structure as far as the code shows it: what is accessed, at which offsets.
