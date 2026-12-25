@@ -501,7 +501,6 @@ impl Stmt {
             _ => {}
         }
     }
-    /// The statement lists nested directly in this one.
     /// Visit every expression (mutably) of this statement, but not those of the nested ones.
     pub fn each_expr_shallow_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
         match self {
@@ -521,6 +520,24 @@ impl Stmt {
                 f(val);
             }
             _ => {}
+        }
+    }
+    /// The statement lists nested directly in this one.
+    pub fn blocks(&self) -> Vec<&Vec<Stmt>> {
+        match self {
+            Stmt::If { then, els, .. } => vec![then, els],
+            Stmt::While { body, .. } | Stmt::DoWhile { body, .. } | Stmt::Loop(body) => vec![body],
+            Stmt::Switch { cases, .. } => cases.iter().map(|c| &c.body).collect(),
+            Stmt::Try {
+                body,
+                catches,
+                finally,
+            } => std::iter::once(body)
+                .chain(catches.iter().map(|c| &c.body))
+                .chain([finally])
+                .collect(),
+            Stmt::Synchronized { body, .. } => vec![body],
+            _ => vec![],
         }
     }
     pub fn blocks_mut(&mut self) -> Vec<&mut Vec<Stmt>> {

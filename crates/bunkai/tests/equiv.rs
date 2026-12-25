@@ -501,6 +501,13 @@ const REQUIRED_CASES: &[(&str, &str)] = &[
        CHECK(name, lhs[0], rhs[0]); CHECK(name, lhs[1], rhs[1]);"#,
     ),
     (
+        "list_relabel",
+        r#"struct node x[6], y[6]; int n = it % 6;
+       for (int k = 0; k < 6; k++) { x[k] = (struct node){ (int)(rnd() % 99), 0, (long)(rnd() % 1000), k < n ? &x[k + 1] : 0, 0, 0 }; y[k] = x[k]; y[k].next = k < n ? &y[k + 1] : 0; }
+       CHECK(name, list_relabel(x, 300), D(list_relabel)(y, 300L));
+       for (int k = 0; k < 6; k++) CHECK(name, x[k].weight, y[k].weight);"#,
+    ),
+    (
         "by_pointer",
         r#"struct shape s = { it & 1 ? shape_box : shape_disc, shape_mix, shape_none, shape_put, (double)(rnd() % 100) / 4, (double)(rnd() % 100) / 8 };
        double k = (double)(rnd() % 1000) / 16 - 20;

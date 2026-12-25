@@ -31,10 +31,74 @@ fn field<'a>(e: &'a Expr, in_bytes: &HashSet<String>) -> Option<(&'a str, i128)>
     }
 }
 
+/// The variables among `address` that are read only after they are set, in the same list of
+/// statements, before what they are computed from is set again and where no jump leads into.
+fn lasting(body: &[Stmt], address: &HashMap<String, (String, i128)>) -> HashSet<String> {
+    fn reads(s: &Stmt, f: &mut dyn FnMut(&String)) {
+        s.each_expr(&mut |e| {
+            e.walk(&mut |x| {
+                if let Expr::Var(v) = x {
+                    f(v);
+                }
+            });
+        });
+    }
+    fn block(
+        body: &[Stmt],
+        address: &HashMap<String, (String, i128)>,
+        total: &HashMap<String, usize>,
+        found: &mut HashSet<String>,
+    ) {
+        for (i, s) in body.iter().enumerate() {
+            if let Stmt::Assign(v, _) = s
+                && let Some((p, _)) = address.get(v)
+            {
+                let mut left = total.get(v).copied().unwrap_or(0);
+                for s in &body[i + 1..] {
+                    if left == 0 {
+                        break;
+                    }
+                    let (mut entered, mut set) = (false, false);
+                    s.walk(&mut |x| {
+                        entered |= matches!(x, Stmt::Label(_));
+                        set |= x.defines().any(|d| d == p);
+                    });
+                    // `p = *v` reads before it sets
+                    if entered || set && !matches!(s, Stmt::Assign(..)) {
+                        break;
+                    }
+                    reads(s, &mut |x| left -= usize::from(x == v));
+                    if set {
+                        break;
+                    }
+                }
+                if left == 0 {
+                    found.insert(v.clone());
+                }
+            }
+            for b in s.blocks() {
+                block(b, address, total, found);
+            }
+        }
+    }
+    let mut total: HashMap<String, usize> = HashMap::new();
+    for s in body {
+        reads(s, &mut |v| {
+            if address.contains_key(v) {
+                *total.entry(v.clone()).or_default() += 1;
+            }
+        });
+    }
+    let mut found = HashSet::new();
+    block(body, address, &total, &mut found);
+    found
+}
+
 /// `v = p + 8; *(int *)v = 1; x = *(int *)v` as `*(int *)(p + 8) = 1; x = *(int *)(p + 8)`: LLVM
 /// computes an address that is used twice only once, which hides that it is a field of what `p`
 /// points to. Both variables must have one definition; each has one value then wherever `v` is
-/// read. `v` stays where something else reads it.
+/// read. Where `p` has more (the pointer of a loop over a list), it must keep its value up to the
+/// last use of `v` (see [`lasting`]). `v` stays where something else reads it.
 pub fn inline_addresses(f: &mut Function) {
     // what is added to a number or to a `void *` is counted in bytes
     let in_bytes: HashSet<String> = f
@@ -69,10 +133,28 @@ pub fn inline_addresses(f: &mut Function) {
         .filter(|(_, t)| matches!(t, Ty::Other(t) if t.ends_with(']')))
         .map(|(n, _)| n)
         .collect();
+    address.retain(|v, (p, k)| *k > 0 && !arrays.contains(p) && once(v).is_some());
     // a variable that a loop sets for its next round comes after what is computed from it
-    address.retain(|v, (p, k)| {
-        *k > 0 && !arrays.contains(p) && matches!((once(p), once(v)), (Some(p), Some(v)) if p < v)
-    });
+    let fixed = |v: &String, p: &String| matches!((once(p), once(v)), (Some(p), Some(v)) if p < v);
+    let mut open = address.clone();
+    open.retain(|v, (p, _)| !fixed(v, p));
+    let last = lasting(&f.body, &open);
+    // what is computed from one that lasts for some statements may be read after them
+    let whole = |p: &String| {
+        let mut p = p.as_str();
+        while let Some((q, _)) = address.get(p) {
+            if open.contains_key(p) {
+                return false;
+            }
+            p = q;
+        }
+        true
+    };
+    let kept: HashSet<String> = (address.iter())
+        .filter(|(v, (p, _))| (last.contains(*v) || !open.contains_key(*v)) && whole(p))
+        .map(|(v, _)| v.clone())
+        .collect();
+    address.retain(|v, _| kept.contains(v));
     if address.is_empty() {
         return;
     }
@@ -260,5 +342,68 @@ mod tests {
                 els: vec![],
             }]
         );
+    }
+
+    fn read(ptr: Expr) -> Expr {
+        Expr::Deref {
+            ty: Ty::Int(64),
+            signed: true,
+            ptr: Box::new(ptr),
+        }
+    }
+
+    fn set(v: &str, e: Expr) -> Stmt {
+        Stmt::Assign(v.into(), e)
+    }
+
+    /// `v = p + 8`, then `rest`, in a loop that goes on to another `p`.
+    fn looped(rest: Vec<Stmt>) -> String {
+        let mut body = vec![set("v", Expr::bin(BinOp::Add, var("p"), Expr::Int(8)))];
+        body.extend(rest);
+        let mut f = Function {
+            name: "f".into(),
+            ret: Ty::Void,
+            params: vec![("a".into(), Ty::Int(64))],
+            variadic: false,
+            locals: (["p", "v", "x"].map(|v| (v.to_string(), Ty::Int(64)))).to_vec(),
+            slots: vec![],
+            structs: vec![],
+            reaches: Default::default(),
+            body: vec![set("p", var("a")), Stmt::Loop(body)],
+        };
+        inline_addresses(&mut f);
+        f.to_c()
+    }
+
+    #[test]
+    fn an_address_from_the_pointer_of_a_loop_is_computed_where_it_is_used() {
+        let next = || set("p", read(var("p")));
+        let out = looped(vec![set("x", read(var("v"))), next()]);
+        assert!(!out.contains("v = "), "{out}");
+        // read by the statement that goes on
+        let out = looped(vec![set("p", read(var("v")))]);
+        assert!(!out.contains("v = "), "{out}");
+    }
+
+    #[test]
+    fn it_is_kept_where_the_pointer_has_gone_on() {
+        let next = || set("p", read(var("p")));
+        let late = looped(vec![next(), set("x", read(var("v")))]);
+        assert!(late.contains("v = "), "{late}");
+        // a jump may come from where `p` was another one
+        let label = looped(vec![
+            Stmt::Label("l".into()),
+            set("x", read(var("v"))),
+            next(),
+        ]);
+        assert!(label.contains("v = "), "{label}");
+        // the pointer goes on in one branch, before the use after it
+        let branch = Stmt::If {
+            cond: var("x"),
+            then: vec![next()],
+            els: vec![],
+        };
+        let some = looped(vec![branch, set("x", read(var("v")))]);
+        assert!(some.contains("v = "), "{some}");
     }
 }
