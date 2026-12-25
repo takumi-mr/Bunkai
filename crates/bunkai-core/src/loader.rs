@@ -302,6 +302,9 @@ pub struct GotImport {
     pub name: String,
     /// a function, and not a variable
     pub function: bool,
+    /// a variable that each thread has its own of: the slot holds how far it is from the thread
+    /// pointer
+    pub thread: bool,
 }
 
 #[derive(Debug, Clone)]

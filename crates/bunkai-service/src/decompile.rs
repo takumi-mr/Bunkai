@@ -471,7 +471,7 @@ fn own_pointers(
     let is_function =
         remembered(|name| targets.contains_key(name) || proto::lookup(name, model).is_some());
     let of_global = remembered(|name| analysis.global(p, lang, name));
-    pointers::signature(
+    let mut own = pointers::signature(
         d,
         &legalize::Env {
             signature: &of_call,
@@ -479,7 +479,20 @@ fn own_pointers(
             global: &of_global,
             model: *model,
         },
-    )
+    );
+    // a library is what the catalog says its functions are
+    if p.bin.exports.iter().any(|e| e.name == d.name)
+        && let Some(known) = proto::lookup(&d.name, model)
+        && known.params.len() == d.params.len()
+        && !known.variadic
+    {
+        let pointer = |t: &ast::Ty| proto::is_pointer(t).then(|| t.clone());
+        for (own, t) in own.1.iter_mut().zip(&known.params) {
+            *own = pointer(t).or(own.take());
+        }
+        own.0 = pointer(&known.ret).or(own.0);
+    }
+    own
 }
 
 /// The aggregates that `d` and the functions it calls return through a hidden argument.
@@ -574,11 +587,19 @@ pub fn standalone(
     // the names are asked for once for each place they are in
     let of_call = remembered(|name| signature(whole.as_deref(), targets, edits, &model, name));
     let of_global = remembered(|name| global_type(&analysis, whole.as_deref(), p, lang, name));
+    let threads: HashSet<String> = p
+        .bin
+        .got_imports
+        .values()
+        .filter(|i| i.thread)
+        .map(|i| ast::global_name(&bunkai_llvm::ident(&i.name)))
+        .collect();
     Ok(unit::emit(
         functions,
         &of_call,
         &|name| targets.contains_key(name) || proto::lookup(name, &model).is_some(),
         &of_global,
+        &|name| threads.contains(name),
         &model,
         style,
     ))

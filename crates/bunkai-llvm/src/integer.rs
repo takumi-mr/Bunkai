@@ -1483,9 +1483,8 @@ impl Lifter<'_> {
                 }
                 if bits == 64
                     && let Some(a) = known_address(addr, known)
-                    && let Some(p) = self.got_entry(a)
+                    && let Some(v) = self.got_value(a)
                 {
-                    let v = self.calc(format!("ptrtoint ptr {p} to i64"));
                     self.int_write(dst, v, bits, signed, regs);
                     return;
                 }
@@ -1975,6 +1974,32 @@ impl Lifter<'_> {
                 if !matches!(place(stack, Value::Reg(r)), Some(Place::Sum | Place::Entry)))
     }
 
+    /// Is the register that `address` jumps to a copy of the return address? The tail that sets
+    /// `errno` in the C library for RISC-V keeps it in `t0` (`mv t0, ra; ..; jr t0`).
+    fn returns_through(&self, address: Address, regs: Registers) -> bool {
+        let Address::Base(r, _) = address else {
+            return false;
+        };
+        let Some(ra) = regs.names.iter().position(|n| *n == "ra") else {
+            return false;
+        };
+        let name = regs.names[usize::from(r.id)];
+        let mut copied = false;
+        usize::from(r.id) != ra
+            && self.f.insns().all(|i| {
+                let first = i.op_str.split(',').next().unwrap_or("").trim();
+                let copy = first == name
+                    && i.op_str.contains(',')
+                    && matches!(i.mnemonic.as_str(), "mv" | "c.mv")
+                    && i.op_str.ends_with(", ra");
+                copied |= copy;
+                // the names of what is only read are here too (`sd t0, 8(sp)`)
+                copy || !matches!(i.flow, Flow::Call | Flow::IndirectCall)
+                    && (first != "ra" && first != name || i.flow != Flow::Seq)
+            })
+            && copied
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn instruction(
         &mut self,
@@ -2111,6 +2136,13 @@ impl Lifter<'_> {
                     "switch i64 {index}, label {dead} [ {} ]",
                     cases.join(" ")
                 ));
+                true
+            }
+            Flow::IndirectJump
+                if let Some(address) = sem.indirect
+                    && self.returns_through(address, regs) =>
+            {
+                self.ret();
                 true
             }
             Flow::IndirectJump
@@ -2299,7 +2331,13 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
             let _ = writeln!(head, "  store {st} 0, ptr %{rname}");
         } else if let (Some(Some(a)), "gp") = (gp, *rname) {
             let _ = writeln!(head, "  store {st} {a}, ptr %{rname}");
-        } else if eff_abi.live_in.contains(&r) || gp.is_some() && *rname == "gp" {
+        } else if *rname == "tp" && regs.bits == 64 {
+            lf.decls
+                .entry("__builtin_thread_pointer".into())
+                .or_insert_with(|| crate::lift::got::THREAD_POINTER.into());
+            let _ = writeln!(head, "  %init_tp = call i64 @__builtin_thread_pointer()");
+            let _ = writeln!(head, "  store {st} %init_tp, ptr %tp");
+        } else if eff_abi.live_in.contains(&r) || gp.is_some() && *rname == "gp" || *rname == "tp" {
             // without `__global_pointer$`, what `gp` holds is still something: a load relative to
             // it must not read from `undef`
             let rt = ty(regs.bits);

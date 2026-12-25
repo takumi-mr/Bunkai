@@ -193,6 +193,7 @@ pub fn emit(
     signature: &dyn Fn(&str) -> Option<Proto>,
     is_function: &dyn Fn(&str) -> bool,
     global: &dyn Fn(&str) -> Option<Ty>,
+    thread: &dyn Fn(&str) -> bool,
     model: &DataModel,
     style: TypeStyle,
 ) -> String {
@@ -295,6 +296,10 @@ pub fn emit(
         }
         body.push('\n');
         // and of the rest
+        let storage = |name: &str| match thread(name) {
+            true => "extern _Thread_local",
+            false => "extern",
+        };
         let functions_named = named.iter().filter(|n| is_function(n)).cloned();
         let external: BTreeSet<String> = called
             .iter()
@@ -328,16 +333,16 @@ pub fn emit(
             .filter(|n| !typed.contains_key(*n))
         {
             let ty = global(name).unwrap_or_else(|| Ty::Other("char".into()));
-            let _ = writeln!(body, "extern {};", variable(&ty, name));
+            let _ = writeln!(body, "{} {};", storage(name), variable(&ty, name));
         }
         // as `Stmt::Store` writes them: signed, a byte unsigned
         for (name, ty) in &typed {
             if let Some(ty) = global(name) {
-                let _ = writeln!(body, "extern {};", variable(&ty, name));
+                let _ = writeln!(body, "{} {};", storage(name), variable(&ty, name));
                 continue;
             }
             let signed = ty.bits() > 8;
-            let _ = writeln!(body, "extern {} {name};", ty.c(signed));
+            let _ = writeln!(body, "{} {} {name};", storage(name), ty.c(signed));
         }
         body.push('\n');
         for f in &functions {

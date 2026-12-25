@@ -132,6 +132,46 @@ fn slot_relocations(arch: Arch) -> Option<(u32, [u32; 2])> {
     })
 }
 
+/// The relocation type that puts the distance of a thread-local variable from the thread
+/// pointer in a slot.
+fn thread_relocation(arch: Arch) -> Option<u32> {
+    use elf::reloc::*;
+    Some(match arch {
+        Arch::X86_64 => R_X86_64_TPOFF64,
+        Arch::Arm64 => R_AARCH64_TLS_TPREL,
+        Arch::RiscV64 => R_RISCV_TLS_TPREL64,
+        _ => return None,
+    })
+}
+
+/// The name of the thread-local variable at `symbol + addend`. The variables of the binary itself
+/// need no symbol: they are found from the start of its thread-local data.
+fn thread_variable(e: &elf::Elf, symbol: usize, addend: i64) -> String {
+    let mut at = addend;
+    if symbol != 0
+        && let Some(s) = e.dynsyms.get(symbol)
+    {
+        if s.st_shndx == 0 || addend == 0 {
+            let name = e.dynstrtab.get_at(s.st_name).unwrap_or("");
+            if !name.is_empty() {
+                return name.to_string();
+            }
+        }
+        at += s.st_value as i64;
+    }
+    let names = |syms: &elf::Symtab, strtab: &goblin::strtab::Strtab| {
+        syms.iter()
+            .filter(|s| s.st_type() == elf::sym::STT_TLS && s.st_shndx != 0)
+            .filter(|s| s.st_value as i64 == at)
+            .filter_map(|s| strtab.get_at(s.st_name))
+            .find(|n| !n.is_empty() && !n.starts_with('$'))
+            .map(str::to_string)
+    };
+    names(&e.dynsyms, &e.dynstrtab)
+        .or_else(|| names(&e.syms, &e.strtab))
+        .unwrap_or_else(|| format!("tls_{at:x}"))
+}
+
 /// What the slots of the GOT hold once the program runs. Only `.got`: a pointer in `.data` can
 /// change while it does.
 fn load_got(b: &mut Binary, e: &elf::Elf, data: &[u8]) {
@@ -143,7 +183,14 @@ fn load_got(b: &mut Binary, e: &elf::Elf, data: &[u8]) {
     };
     for r in e.dynrelas.iter().filter(|r| got.contains(r.r_offset)) {
         let addend = r.r_addend.unwrap_or(0);
-        if r.r_type == relative {
+        if Some(r.r_type) == thread_relocation(b.info.arch) {
+            let import = GotImport {
+                name: thread_variable(e, r.r_sym, addend),
+                function: false,
+                thread: true,
+            };
+            b.got_imports.insert(r.r_offset, import);
+        } else if r.r_type == relative {
             b.got.insert(r.r_offset, addend as u64);
         } else if symbolic.contains(&r.r_type)
             && r.r_sym != 0
@@ -165,6 +212,7 @@ fn load_got(b: &mut Binary, e: &elf::Elf, data: &[u8]) {
                 let import = GotImport {
                     name: name.to_string(),
                     function: kind == elf::sym::STT_FUNC,
+                    thread: false,
                 };
                 b.got_imports.insert(r.r_offset, import);
             }
@@ -417,8 +465,9 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
             }
             let kind = match s.st_type() {
                 elf::sym::STT_FUNC | elf::sym::STT_GNU_IFUNC => SymbolKind::Function,
-                elf::sym::STT_OBJECT | elf::sym::STT_TLS => SymbolKind::Object,
-                elf::sym::STT_SECTION | elf::sym::STT_FILE => continue,
+                elf::sym::STT_OBJECT => SymbolKind::Object,
+                // the value of a thread-local one is no address
+                elf::sym::STT_SECTION | elf::sym::STT_FILE | elf::sym::STT_TLS => continue,
                 _ => SymbolKind::Other,
             };
             let Some(base) = shndx_addr(s.st_shndx) else {

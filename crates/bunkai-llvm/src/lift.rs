@@ -47,7 +47,7 @@ const XMMS: [&str; 8] = [
 pub use crate::abi::Abi;
 pub(crate) mod canary;
 mod go_stack;
-mod got;
+pub(crate) mod got;
 #[path = "integer.rs"]
 mod integer;
 mod packed;
@@ -1937,11 +1937,16 @@ impl Lifter<'_> {
         let idx = off - self.frame_low;
         self.calc(format!("getelementptr inbounds i8, ptr %frame, i64 {idx}"))
     }
+    /// Does `fs` point to the data of the thread? Not on Windows and macOS.
+    fn fs_is_thread(&self) -> bool {
+        use bunkai_core::loader::Format;
+        matches!(self.prog.bin.info.format, Format::Elf | Format::Raw)
+    }
     /// Pointer for a memory operand. `None` when it cannot be lifted.
     fn address(&mut self, m: &Mem, i: &Insn) -> Option<String> {
         if m.seg.is_some() {
-            // fs:[0x28], fs:[rax] etc: thread-local data, modelled as an opaque pure address of
-            // its offset (initial-exec TLS reads the offset from the GOT into a register)
+            // fs:[rax] etc: thread-local data (initial-exec TLS reads the offset from the GOT into
+            // a register). `gs`, and `fs` elsewhere, is an opaque pure address of the offset
             if m.base.is_some_and(|b| b.id == RIP || b.id == RSP) {
                 return None;
             }
@@ -1950,6 +1955,11 @@ impl Lifter<'_> {
             } else {
                 self.sum(m)?
             };
+            if m.seg.as_deref() == Some("fs") && self.fs_is_thread() {
+                let thread = self.thread_pointer();
+                let a = self.calc(format!("add i64 {thread}, {off}"));
+                return Some(self.calc(format!("inttoptr i64 {a} to ptr")));
+            }
             self.decls.entry("__bunkai_tls".into()).or_insert_with(|| {
                 "declare ptr @__bunkai_tls(i64) memory(none) nounwind willreturn".into()
             });
@@ -2072,10 +2082,18 @@ impl Lifter<'_> {
                 seg: None,
                 ..
             }) if bits == 64
-                && let Some(p) = i.mem_ref.and_then(|a| self.got_entry(a)) =>
+                && let Some(v) = i.mem_ref.and_then(|a| self.got_value(a)) =>
             {
-                self.calc(format!("ptrtoint ptr {p} to i64"))
+                v
             }
+            // the first word of what `fs` points to is its own address
+            Operand::Mem(Mem {
+                base: None,
+                index: None,
+                seg: Some(s),
+                disp: 0,
+                ..
+            }) if bits == 64 && s == "fs" && self.fs_is_thread() => self.thread_pointer(),
             Operand::Mem(m) => {
                 let p = self.address(m, i)?;
                 self.calc(format!("load {}, ptr {p}, align 1", ty(bits)))

@@ -21,6 +21,7 @@ fn standalone(ir: &str) -> String {
         &signature,
         &is_function,
         &|_| None,
+        &|_| false,
         &model,
         TypeStyle::Fixed,
     )
@@ -172,6 +173,7 @@ define i64 @g() {
         &signature,
         &is_function,
         &|_| None,
+        &|_| false,
         &model,
         TypeStyle::Fixed,
     );
@@ -219,4 +221,29 @@ declare x86_fp80 @llvm.trunc.f80(x86_fp80)
     // `__builtin_popcount` counts 32 bits, `trunc` rounds to a `double`
     assert!(out.contains("ctpop_i64(a)"), "{out}");
     assert!(out.contains("truncl(x)"), "{out}");
+}
+
+#[test]
+fn a_thread_local_variable_is_declared_as_one() {
+    let ir = r#"
+@errno = external global i32, align 4
+@count = external global i32, align 4
+define void @f(i32 %rdi) {
+  store i32 %rdi, ptr @errno, align 4
+  store i32 %rdi, ptr @count, align 4
+  ret void
+}
+"#;
+    let model = DataModel::LP64;
+    let out = unit::emit(
+        bunkai_decomp::decompile(ir, &Options::default()).unwrap(),
+        &|_| None,
+        &|_| false,
+        &|_| None,
+        &|name| name == "errno",
+        &model,
+        TypeStyle::Fixed,
+    );
+    assert!(out.contains("extern _Thread_local int32_t errno;"), "{out}");
+    assert!(out.contains("extern int32_t count;"), "{out}");
 }

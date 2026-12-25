@@ -208,6 +208,8 @@ const HANDLES: [&str; 12] = [
 /// The type of a variable of the C library that holds an address.
 pub fn variable(name: &str) -> Option<Ty> {
     let t = match name {
+        // the thread's own variable, which only the C library itself names
+        "errno" | "__h_errno" => return Some(Ty::Int(32)),
         "stdin" | "stdout" | "stderr" => "FILE *",
         "environ" | "__environ" => "char **",
         "optarg"
