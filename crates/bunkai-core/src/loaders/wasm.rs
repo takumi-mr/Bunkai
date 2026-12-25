@@ -2,16 +2,17 @@
 
 use super::empty;
 use crate::arch::wasm::{WasmData, WasmFunction, WasmGlobal, WasmImage, WasmTag};
+use crate::debuginfo::DebugInfo;
 use crate::loader::{
     Arch, Binary, Endian, Export, Format, Import, LoadError, Section, Symbol, SymbolKind,
 };
 use crate::plugin::{LoaderPlugin, PluginInfo, PluginKind};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 use wasmparser::{
-    Encoding, ExternalKind, Name, Operator, Parser, Payload, TypeRef, ValidPayload, Validator,
-    WasmFeatures,
+    Encoding, ExternalKind, FunctionBody, Name, Operator, Parser, Payload, TypeRef, ValidPayload,
+    Validator, WasmFeatures,
 };
 
 pub struct WasmLoader;
@@ -54,6 +55,10 @@ fn load(path: &str, data: &[u8]) -> wasmparser::Result<Binary> {
     let mut definitions = Vec::new();
     let mut bodies = Vec::new();
     let mut start = None;
+    let mut code = 0..0;
+    let mut debug_sections = HashMap::new();
+    // the addresses of an object file are unknown until it is linked
+    let mut relocatable = false;
     for payload in Parser::new(0).parse_all(data) {
         let payload = payload?;
         if let ValidPayload::Func(validation, body) = validator.payload(&payload)? {
@@ -177,7 +182,14 @@ fn load(path: &str, data: &[u8]) -> wasmparser::Result<Binary> {
                     });
                 }
             }
+            Payload::CodeSectionStart {
+                unchecked_range, ..
+            } => code = unchecked_range,
             Payload::CustomSection(section) => {
+                relocatable |= section.name() == "linking";
+                if section.name().starts_with(".debug_") {
+                    debug_sections.insert(section.name(), section.data());
+                }
                 if let wasmparser::KnownCustom::Name(reader) = section.as_known() {
                     for subsection in reader {
                         let (map, names) = match subsection {
@@ -218,6 +230,12 @@ fn load(path: &str, data: &[u8]) -> wasmparser::Result<Binary> {
             .symbols
             .push(symbol(tag.name.clone(), tag.addr, 0, SymbolKind::Object));
     }
+    let debug = if relocatable || !debug_sections.contains_key(".debug_info") {
+        Default::default()
+    } else {
+        let dwarf = crate::debuginfo::read_dwarf(|name| debug_sections.get(name).copied(), true);
+        place_debug_info(dwarf, code, bodies.iter().map(|(body, _)| body))
+    };
     let mut readers = Vec::with_capacity(bodies.len());
     let mut allocations = Default::default();
     image.first_defined = image.functions.len();
@@ -226,8 +244,16 @@ fn load(path: &str, data: &[u8]) -> wasmparser::Result<Binary> {
         let reader = body.get_operators_reader()?;
         let range = reader.original_position()..body.range().end;
         let addr = range.start;
-        let name = names.get(&index).or_else(|| export_names.get(&index));
-        let name = name.map_or_else(|| format!("func_{index}"), |name| (*name).to_owned());
+        let name = names
+            .get(&index)
+            .or_else(|| export_names.get(&index))
+            .copied()
+            .or_else(|| {
+                // the mangled name tells overloads and namespaces apart
+                let function = debug.functions.get(&addr)?;
+                Some(function.linkage_name.as_ref().unwrap_or(&function.name))
+            });
+        let name = name.map_or_else(|| format!("func_{index}"), str::to_owned);
         binary
             .symbols
             .push(symbol(name, addr, range.end - addr, SymbolKind::Function));
@@ -282,7 +308,49 @@ fn load(path: &str, data: &[u8]) -> wasmparser::Result<Binary> {
         .collect();
     binary.sections.sort_unstable_by_key(|section| section.addr);
     binary.wasm = Some(Arc::new(image));
+    binary.apply_debug_info(debug);
     Ok(binary)
+}
+
+/// DWARF gives addresses from the start of the code section, and a function by the start of its
+/// body (its local declarations). Put both at the file offsets of this loader, keyed by the first
+/// instruction of the function. What the linker removed stays in the debug sections, at addresses
+/// where no body starts, and is dropped.
+fn place_debug_info<'a>(
+    mut debug: DebugInfo,
+    code: Range<u64>,
+    bodies: impl Iterator<Item = &'a FunctionBody<'a>>,
+) -> DebugInfo {
+    // start of a body -> (end, first instruction)
+    let bodies: BTreeMap<u64, (u64, u64)> = bodies
+        .filter_map(|body| {
+            let first = body.get_operators_reader().ok()?.original_position();
+            Some((body.range().start, (body.range().end, first)))
+        })
+        .collect();
+    let first = |addr: u64| Some(bodies.get(&code.start.checked_add(addr)?)?.1);
+    debug.functions = std::mem::take(&mut debug.functions)
+        .into_iter()
+        .filter_map(|(addr, function)| Some((first(addr)?, function)))
+        .collect();
+    debug.zig_signatures = std::mem::take(&mut debug.zig_signatures)
+        .into_iter()
+        .filter_map(|(addr, signature)| Some((first(addr)?, signature)))
+        .collect();
+    debug.lines.retain_mut(|line| {
+        let (Some(start), Some(end)) = (
+            code.start.checked_add(line.start),
+            code.start.checked_add(line.end),
+        ) else {
+            return false;
+        };
+        (line.start, line.end) = (start, end);
+        bodies
+            .range(..=start)
+            .next_back()
+            .is_some_and(|(_, &(body_end, _))| end <= body_end)
+    });
+    debug
 }
 
 fn record_import(image: &mut WasmImage, ty: TypeRef) -> u64 {
