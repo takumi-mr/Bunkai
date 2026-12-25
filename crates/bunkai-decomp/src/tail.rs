@@ -83,7 +83,7 @@ fn take(list: &mut Vec<Stmt>, gotos: &HashMap<String, usize>) -> Option<(String,
 }
 
 /// A `break` or `continue` in `list` that belongs to a statement around it.
-fn escapes(list: &[Stmt], in_switch: bool) -> bool {
+pub(crate) fn escapes(list: &[Stmt], in_switch: bool) -> bool {
     list.iter().any(|s| match s {
         Stmt::Break => !in_switch,
         Stmt::Continue => true,

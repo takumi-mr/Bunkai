@@ -452,6 +452,7 @@ impl Structurizer {
                         body.extend(self.seq(src, t, false));
                         cases.push(Case {
                             values,
+                            chars: false,
                             default,
                             body,
                         });
