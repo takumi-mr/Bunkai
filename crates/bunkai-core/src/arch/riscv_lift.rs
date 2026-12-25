@@ -208,6 +208,12 @@ pub(super) fn lower(i: &Insn, regs: Registers) -> Option<Semantics> {
                 signed: m.ends_with('w'),
             }
         }
+        "clmul" | "clmulh" | "clmulr" if word == 64 => Effect::Call {
+            dst: Some(r(0)?),
+            name: Name::new(&format!("__riscv_{m}"))?,
+            args: [Some(v(1)?), Some(v(2)?), None],
+            touches: Touches::Nothing,
+        },
         "seqz" | "snez" | "sltz" | "sgtz" | "slt" | "slti" | "sltu" | "sltiu" => {
             let (pred, rhs) = match m {
                 "seqz" => (Compare::Eq, Value::Imm(0)),

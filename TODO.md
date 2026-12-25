@@ -84,10 +84,10 @@
 - [ ] 🟢 x86-64 の未対応命令の残り：AVX-512（zmm、xmm16〜31、マスクレジスタ。glibc の EVEX 版の文字列関数に約 4,900 命令）、`vpgather*`・`vpmaskmov*`・`vtestps`・変数で並べ替える `vpermilps`、`pcmpistri`、`rdrand` / `rdseed`、浮動小数点の例外フラグ（`fnstsw` は比較の結果だけを返す）
   - 申し送り：ymm は xmm と上位の半分の 2 つの `i128` に分けて持つ（[ADR-0076](docs/adr/0076-lift-256-bit-avx-as-two-halves.md)）。`__m256` の引数と戻り値は復元しない
   - 申し送り：`and rsp, -32` のような桁揃えは、フレームの位置を変えないとみなしている
-- [ ] 🟢 AArch64 の NEON の残り：`ld3` / `st3`、暗号・多項式の乗算・内積（`aese`・`pmull`・`sdot` など）。SVE / SME は対象外（libc に 18 命令）
+- [ ] 🟢 AArch64 の NEON の残り：SHA-512・SHA-3・SM3 / SM4、行列と bfloat16 の演算（`smmla`・`bfdot` など）、3〜4 本の `tbx`。SVE / SME は対象外（libc に 18 命令）
 - [ ] 🟢 x86-64 の `long double _Complex`（st(0) と st(1) で返す。libm の `csqrtl` など）と、スタックの引数を整数でしか読まない関数（`__signbitl`）の `long double` の引数
 - [ ] 🟢 AArch64 / RISC-V の 128 ビットの `long double`（libgcc の `__divtf3` などとの間で q / 整数レジスタの組で受け渡す値を渡さない）。差分テストの `ld_trunc` が既知の差分になっている
-- [ ] 🟢 RISC-V の V 拡張と、キャリーなし乗算（`clmul`）
+- [ ] 🟢 RISC-V の V 拡張、暗号の拡張（Zkn / Zks）
 - [ ] 🟡 グローバル変数の型を広げる：全関数の読み書きから、スカラー・配列・構造体に分ける（[globals.rs](crates/bunkai-decomp/src/globals.rs)）。全関数を見る前は、x86-64 で 1 つの整数の幅でだけ読み書きされるものに限る（[bunkai-llvm の globals.rs](crates/bunkai-llvm/src/globals.rs)）
   - 変数のアドレスを渡した先の関数が読み書きする形
   - 構造体の配列は、要素の大きさが添字から分かるグローバル変数だけ。ポインタの先の配列（`p[i].name`）は残る

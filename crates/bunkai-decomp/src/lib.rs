@@ -15,6 +15,7 @@ pub mod catalog;
 pub mod cfg;
 mod chars;
 mod coalesce;
+mod crypto;
 pub mod datamodel;
 mod early;
 mod exits;

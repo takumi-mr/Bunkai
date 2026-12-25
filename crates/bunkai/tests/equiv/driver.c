@@ -21,6 +21,8 @@ static double fp_input(int it) {
 }
 
 #ifdef __x86_64__
+#include <cpuid.h>
+#define HAS_SHA ({ unsigned a_, b_ = 0, c_, d_; __get_cpuid_count(7, 0, &a_, &b_, &c_, &d_) && b_ >> 29 & 1; })
 static __m128i v1[40], v2[40], in[7];
 #define VEC_INPUT do { \
     long *l_ = (long *)in; float *f_ = (float *)(in + 2); double *d_ = (double *)(in + 4); \

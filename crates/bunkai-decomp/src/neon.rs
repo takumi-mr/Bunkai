@@ -20,6 +20,8 @@ enum Shape {
     PairLong,
     /// the same, with a first operand like the result
     PairWide,
+    /// the operands but the first have lanes a quarter as wide
+    Dot,
     /// a table of 16 bytes for each operand but the last
     Table,
 }
@@ -74,6 +76,19 @@ const OPS: &[(&str, Shape, &str)] = &[
     ("uzp2", Same, "i < N / 2 ? x[2 * i + 1] : y[2 * i - N + 1]"),
     ("trn1", Same, "i & 1 ? y[i - 1] : x[i]"),
     ("trn2", Same, "i & 1 ? y[i] : x[i + 1]"),
+    // lane `i` of one of three vectors that interleave in memory, and lane `i` of one of the
+    // three that they are stored as: `vld3a`, `vld3b`, `vld3c`
+    ("ld3a", Same, "PICK(3 * i)"),
+    ("ld3b", Same, "PICK(3 * i + 1)"),
+    ("ld3c", Same, "PICK(3 * i + 2)"),
+    ("st3a", Same, "TURN(i)"),
+    ("st3b", Same, "TURN(N + i)"),
+    ("st3c", Same, "TURN(2 * N + i)"),
+    (
+        "dot",
+        Dot,
+        "x[i] + y[4 * i] * z[4 * i] + y[4 * i + 1] * z[4 * i + 1] + y[4 * i + 2] * z[4 * i + 2] + y[4 * i + 3] * z[4 * i + 3]",
+    ),
     ("ext", Same, "i + n < N ? x[i + n] : y[i + n - N]"),
     ("mla", Same, "x[i] + (W)y[i] * z[i]"),
     ("mls", Same, "x[i] - (W)y[i] * z[i]"),
@@ -310,6 +325,21 @@ pub fn definition(name: &str) -> Option<String> {
         ));
     }
     let &(_, shape, expr) = OPS.iter().find(|o| o.0 == n.op)?;
+    // one lane of the three operands behind each other, or by turns
+    let picked = |of: &str| {
+        if let Some(j) = wrapped(of, "PICK") {
+            Some(format!(
+                "{j} < N ? x[{j}] : {j} < 2 * N ? y[{j} - N] : z[{j} - 2 * N]"
+            ))
+        } else {
+            let j = wrapped(of, "TURN")?;
+            Some(format!(
+                "({j}) % 3 == 0 ? x[({j}) / 3] : ({j}) % 3 == 1 ? y[({j}) / 3] : z[({j}) / 3]"
+            ))
+        }
+    };
+    let picked = picked(expr);
+    let expr = picked.as_deref().unwrap_or(expr);
     // the polynomial product
     if n.kind == 'p' {
         return polynomial(name, bits);
@@ -321,7 +351,7 @@ pub fn definition(name: &str) -> Option<String> {
     };
     // widths of the operands and the result, and the types of their lanes
     let (args, result, out) = match shape {
-        Same => ([total; 3], total, t.clone()),
+        Same | Dot => ([total; 3], total, t.clone()),
         Mask => ([total; 3], total, ty('u', bits)),
         Long => ([64; 3], 128, double.clone()),
         Wide => ([128, 64, 64], 128, double.clone()),
@@ -340,6 +370,7 @@ pub fn definition(name: &str) -> Option<String> {
             (a, total, t.clone())
         }
     };
+    let quarter = ty(n.kind, bits / 4);
     let first_wide = matches!(shape, Wide | PairWide);
     let out_bits = match shape {
         Long | Wide | PairLong | PairWide => 2 * bits,
@@ -409,6 +440,8 @@ pub fn definition(name: &str) -> Option<String> {
         }
         let (each, b) = if k == 0 && first_wide {
             (&double, 2 * bits)
+        } else if k > 0 && shape == Dot {
+            (&quarter, bits / 4)
         } else {
             (&t, bits)
         };
@@ -527,6 +560,7 @@ mod tests {
         for (op, shape, expr) in OPS {
             let types: &[&str] = match *shape {
                 Table => &["u8"],
+                Dot => &["u32", "s32"],
                 _ if expr.contains("F(") || expr.contains("FMA(") => &["f32", "f64"],
                 Narrow => &["u16", "s32"],
                 Long | Wide | PairLong | PairWide => &["u8", "s32"],

@@ -11,7 +11,7 @@ pub fn is_pure(name: &str) -> bool {
     if let Some(op) = name.strip_prefix("_mm_") {
         return !matches!(op, "getcsr" | "setcsr");
     }
-    if crate::neon::is_neon(name) {
+    if crate::neon::is_neon(name) || crate::crypto::is_crypto(name) {
         return true;
     }
     const MATH: &[&str] = &[
@@ -469,11 +469,16 @@ pub fn prototype(name: &str) -> Option<Proto> {
         "_mm_", "atomic_", "__x87_", "__read_", "__write_", "__dc_", "__ic_", "__arm_", "__riscv_",
         "__x86_",
     ];
-    if !prefixes.iter().any(|p| name.starts_with(p)) && !crate::neon::is_neon(name) {
+    if !prefixes.iter().any(|p| name.starts_with(p))
+        && !crate::neon::is_neon(name)
+        && !crate::crypto::is_crypto(name)
+    {
         return None;
     }
     let text = definition(name)?;
-    let (head, rest) = text.strip_prefix("static inline ")?.split_once('(')?;
+    // (what it uses comes before)
+    let (_, text) = text.rsplit_once("static inline ")?;
+    let (head, rest) = text.split_once('(')?;
     let ty = |t: &str| {
         Some(match t.trim() {
             "void" => Ty::Void,
@@ -512,6 +517,9 @@ pub fn prototype(name: &str) -> Option<Proto> {
 
 /// The definition of a function the lifter made up, if it is one that has a definition.
 pub fn definition(name: &str) -> Option<String> {
+    if let Some(d) = crate::crypto::definition(name) {
+        return Some(d);
+    }
     if let Some(op) = name.strip_prefix("_mm_") {
         return packed(name, op);
     }

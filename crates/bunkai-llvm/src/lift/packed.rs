@@ -79,6 +79,11 @@ const BINARY: &[(&str, &str)] = &[
     ("psrlvd", "srlv_epi32"),
     ("psrlvq", "srlv_epi64"),
     ("psravd", "srav_epi32"),
+    ("sha256msg1", "sha256msg1_epu32"),
+    ("sha256msg2", "sha256msg2_epu32"),
+    ("sha1nexte", "sha1nexte_epu32"),
+    ("sha1msg1", "sha1msg1_epu32"),
+    ("sha1msg2", "sha1msg2_epu32"),
 ];
 
 /// One operand and a result, and perhaps an immediate.
@@ -103,6 +108,7 @@ const TERNARY: &[(&str, &str)] = &[
     ("palignr", "alignr_epi8"),
     ("pblendw", "blend_epi16"),
     ("pclmulqdq", "clmulepi64_si128"),
+    ("sha1rnds4", "sha1rnds4_epu32"),
 ];
 
 /// The predicates of `cmpps` and the like by their names, in the order of the immediate, with
@@ -642,6 +648,15 @@ impl Lifter<'_> {
                 let b = self.read(one()?, 128, i)?;
                 self.bit_test(&[a], &[b]);
                 Some(())
+            }),
+            "sha256rnds2" => run!({
+                // the words are in xmm0, which may be printed
+                let a = self.read(dst, 128, i)?;
+                let b = self.read(sources.first()?, 128, i)?;
+                let words = self.read(&parse("xmm0")?, 128, i)?;
+                let args = [("i128", a), ("i128", b), ("i128", words)];
+                let v = self.intrinsic("sha256rnds2_epu32", "i128", &args);
+                self.write(dst, &v, 128, i)
             }),
             "pblendvb" | "blendvps" | "blendvpd" => run!({
                 // the mask of the SSE form is xmm0, which may be printed

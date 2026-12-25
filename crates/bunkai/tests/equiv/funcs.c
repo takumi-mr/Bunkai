@@ -398,6 +398,128 @@ F void neon_memory(uint8_t *r, const uint8_t *a) {
 #endif
 }
 
+// structure loads and stores of three registers, long tables and dot products
+#ifdef __aarch64__
+__attribute__((target("+dotprod")))
+#endif
+F void neon_three(uint8_t *r, const uint8_t *a) {
+#ifdef __aarch64__
+    uint8x8x3_t p = vld3_u8(a); uint16x4x3_t q = vld3_u16((const uint16_t *)(a + 8));
+    for (int k = 0; k < 3; k++) { vst1_u8(r + 8 * k, p.val[k]); vst1_u16((uint16_t *)(r + 24 + 8 * k), q.val[k]); }
+    uint8x16_t x = vld1q_u8(a), y = vld1q_u8(a + 16); uint8x16x3_t s = { { x, y, veorq_u8(x, y) } };
+    vst3q_u8(r + 48, s); s = vld3q_u8(r + 49); vst1q_u8(r + 112, s.val[0]); vst1q_u8(r + 128, s.val[1]); vst1q_u8(r + 144, s.val[2]);
+    uint32x4x3_t w = { { vreinterpretq_u32_u8(y), vreinterpretq_u32_u8(x), vreinterpretq_u32_u8(s.val[0]) } }; vst3q_u32((uint32_t *)(r + 160), w);
+    uint8x16x3_t t = { { x, y, s.val[1] } }; uint8x16x4_t u = { { y, x, s.val[2], s.val[0] } }; uint8x16_t i = vandq_u8(x, vdupq_n_u8(0x4f));
+    vst1q_u8(r + 208, vqtbl3q_u8(t, i)); vst1q_u8(r + 224, vqtbl4q_u8(u, i));
+    vst1q_u32((uint32_t *)(r + 240), vdotq_u32(w.val[0], x, y)); vst1q_s32((int32_t *)(r + 256), vdotq_s32(vreinterpretq_s32_u8(x), vreinterpretq_s8_u8(x), vreinterpretq_s8_u8(y)));
+    vst1q_u32((uint32_t *)(r + 272), vdotq_laneq_u32(w.val[0], x, y, 3));
+#else
+    uint8_t s[3][16], v[48], t[64]; const uint8_t *x = a, *y = a + 16;
+    for (int k = 0; k < 3; k++) for (int i = 0; i < 8; i++) { r[8 * k + i] = a[3 * i + k]; r[24 + 8 * k + i] = a[8 + 6 * (i / 2) + 2 * k + i % 2]; }
+    for (int i = 0; i < 16; i++) { v[3 * i] = x[i]; v[3 * i + 1] = y[i]; v[3 * i + 2] = x[i] ^ y[i]; }
+    __builtin_memcpy(r + 48, v, 48);
+    for (int k = 0; k < 3; k++) for (int i = 0; i < 16; i++) r[112 + 16 * k + i] = s[k][i] = r[49 + 3 * i + k];
+    for (int i = 0; i < 4; i++) { __builtin_memcpy(r + 160 + 12 * i, y + 4 * i, 4); __builtin_memcpy(r + 164 + 12 * i, x + 4 * i, 4); __builtin_memcpy(r + 168 + 12 * i, s[0] + 4 * i, 4); }
+    __builtin_memcpy(t, x, 16); __builtin_memcpy(t + 16, y, 16); __builtin_memcpy(t + 32, s[1], 16);
+    for (int i = 0; i < 16; i++) r[208 + i] = (x[i] & 0x4f) < 48 ? t[x[i] & 0x4f] : 0;
+    __builtin_memcpy(t, y, 16); __builtin_memcpy(t + 16, x, 16); __builtin_memcpy(t + 32, s[2], 16); __builtin_memcpy(t + 48, s[0], 16);
+    for (int i = 0; i < 16; i++) r[224 + i] = (x[i] & 0x4f) < 64 ? t[x[i] & 0x4f] : 0;
+    for (int i = 0; i < 4; i++) {
+        uint32_t d, e, f; __builtin_memcpy(&d, y + 4 * i, 4); __builtin_memcpy(&e, x + 4 * i, 4); f = d;
+        for (int k = 0; k < 4; k++) { d += x[4 * i + k] * y[4 * i + k]; e += (int8_t)x[4 * i + k] * (int8_t)y[4 * i + k]; f += x[4 * i + k] * y[12 + k]; }
+        __builtin_memcpy(r + 240 + 4 * i, &d, 4); __builtin_memcpy(r + 256 + 4 * i, &e, 4); __builtin_memcpy(r + 272 + 4 * i, &f, 4);
+    }
+#endif
+}
+// one round of AES each way, by the instructions of the CPU
+#if defined(__x86_64__) || defined(__aarch64__)
+#if defined(__x86_64__)
+#include <immintrin.h>
+__attribute__((target("aes")))
+#elif defined(__aarch64__)
+__attribute__((target("+crypto")))
+#endif
+F void aes_steps(uint8_t *r, const uint8_t *a) {
+#if defined(__x86_64__)
+    __m128i x = _mm_loadu_si128((const __m128i *)a), k = _mm_loadu_si128((const __m128i *)(a + 16)), z = _mm_setzero_si128(), v[6];
+    __m128i y = _mm_xor_si128(x, k);
+    v[0] = _mm_aesenclast_si128(y, z); v[1] = _mm_aesdeclast_si128(y, z); v[2] = _mm_aesenc_si128(y, z); v[3] = _mm_aesdec_si128(y, z);
+    v[4] = _mm_aesenc_si128(_mm_aesdeclast_si128(x, z), z); v[5] = _mm_aesimc_si128(x);
+    for (int i = 0; i < 6; i++) _mm_storeu_si128((__m128i *)r + i, v[i]);
+#elif defined(__aarch64__)
+    uint8x16_t x = vld1q_u8(a), k = vld1q_u8(a + 16);
+    vst1q_u8(r, vaeseq_u8(x, k)); vst1q_u8(r + 16, vaesdq_u8(x, k)); vst1q_u8(r + 32, vaesmcq_u8(vaeseq_u8(x, k))); vst1q_u8(r + 48, vaesimcq_u8(vaesdq_u8(x, k)));
+    vst1q_u8(r + 64, vaesmcq_u8(x)); vst1q_u8(r + 80, vaesimcq_u8(x));
+#endif
+}
+#endif
+// a block of SHA-256 and one of SHA-1, whose schedules only take the 32 bytes that there are
+#ifdef __aarch64__
+__attribute__((target("+crypto")))
+#endif
+F void sha_steps(uint8_t *r, const uint8_t *a) {
+#ifdef __aarch64__
+    uint32x4_t x = vld1q_u32((const uint32_t *)a), y = vld1q_u32((const uint32_t *)(a + 16)), k = veorq_u32(x, y), m = vsha256su1q_u32(vsha256su0q_u32(x, y), k, y);
+    vst1q_u32((uint32_t *)r, m); vst1q_u32((uint32_t *)(r + 16), vsha256hq_u32(x, y, k)); vst1q_u32((uint32_t *)(r + 32), vsha256h2q_u32(y, x, k));
+    vst1q_u32((uint32_t *)(r + 48), vsha1su1q_u32(vsha1su0q_u32(x, y, k), y));
+    uint32_t e = vgetq_lane_u32(y, 0);
+    vst1q_u32((uint32_t *)(r + 64), vsha1cq_u32(x, e, k)); vst1q_u32((uint32_t *)(r + 80), vsha1pq_u32(x, e, k)); vst1q_u32((uint32_t *)(r + 96), vsha1mq_u32(x, vsha1h_u32(e), k));
+#else
+#define ROR(v, n) ((v) >> (n) | (v) << (32 - (n)))
+    uint32_t w[8], h[8], o[4], sha_k[4];
+    __builtin_memcpy(h, a, 32); __builtin_memcpy(w, a, 32); for (int i = 0; i < 4; i++) sha_k[i] = w[i] ^ w[4 + i];
+    for (int i = 0; i < 4; i++) {
+        uint32_t p = w[i + 1], q = i < 2 ? w[6 + i] : o[i - 2], t = i < 3 ? sha_k[i + 1] : w[4];
+        o[i] = w[i] + (ROR(p, 7) ^ ROR(p, 18) ^ p >> 3) + t + (ROR(q, 17) ^ ROR(q, 19) ^ q >> 10);
+    }
+    __builtin_memcpy(r, o, 16);
+    for (int i = 0; i < 4; i++) {
+        uint32_t t = h[7] + (ROR(h[4], 6) ^ ROR(h[4], 11) ^ ROR(h[4], 25)) + ((h[4] & h[5]) ^ (~h[4] & h[6])) + sha_k[i], u = (ROR(h[0], 2) ^ ROR(h[0], 13) ^ ROR(h[0], 22)) + ((h[0] & h[1]) ^ (h[0] & h[2]) ^ (h[1] & h[2]));
+        h[7] = h[6]; h[6] = h[5]; h[5] = h[4]; h[4] = h[3] + t; h[3] = h[2]; h[2] = h[1]; h[1] = h[0]; h[0] = t + u;
+    }
+    __builtin_memcpy(r + 16, h, 32); __builtin_memcpy(h, a, 32);
+    for (int i = 0; i < 4; i++) { uint32_t t = w[i] ^ w[i + 2] ^ sha_k[i] ^ (i < 3 ? h[5 + i] : o[0]); o[i] = ROR(t, 31); }
+    __builtin_memcpy(r + 48, o, 16);
+    for (int f = 0; f < 3; f++) {
+        uint32_t s[5]; __builtin_memcpy(s, a, 20); if (f == 2) s[4] = ROR(s[4], 2);
+        for (int i = 0; i < 4; i++) {
+            uint32_t g = f == 0 ? (s[1] & s[2]) | (~s[1] & s[3]) : f == 1 ? s[1] ^ s[2] ^ s[3] : (s[1] & s[2]) | (s[1] & s[3]) | (s[2] & s[3]), t = ROR(s[0], 27) + g + s[4] + sha_k[i];
+            s[4] = s[3]; s[3] = s[2]; s[2] = ROR(s[1], 2); s[1] = s[0]; s[0] = t;
+        }
+        __builtin_memcpy(r + 64 + 16 * f, s, 16);
+    }
+#undef ROR
+#endif
+}
+// CRC-32 with both polynomials
+#ifdef __aarch64__
+#include <arm_acle.h>
+__attribute__((target("+crc")))
+#endif
+F void crc_steps(uint8_t *r, const uint8_t *a) {
+    uint64_t x; uint32_t c[2]; __builtin_memcpy(&x, a, 8); __builtin_memcpy(&c[0], a + 8, 4); c[1] = c[0];
+#ifdef __aarch64__
+    c[0] = __crc32d(__crc32w(__crc32h(__crc32b(c[0], (uint8_t)x), (uint16_t)(x >> 8)), (uint32_t)(x >> 16)), x);
+    c[1] = __crc32cd(__crc32cw(__crc32ch(__crc32cb(c[1], (uint8_t)x), (uint16_t)(x >> 8)), (uint32_t)(x >> 16)), x);
+#else
+    for (int p = 0; p < 2; p++) for (int s = 0; s < 4; s++) for (int i = 0; i < 1 << s; i++) {
+        c[p] ^= (uint8_t)(x >> 8 * (s % 3 + i)); for (int k = 0; k < 8; k++) c[p] = c[p] >> 1 ^ (c[p] & 1 ? (p ? 0x82f63b78u : 0xedb88320u) : 0);
+    }
+#endif
+    __builtin_memcpy(r, c, 8);
+}
+// products without carries
+F void clmul_steps(uint8_t *r, const uint8_t *a) {
+    uint64_t x, y, l, h, m; __builtin_memcpy(&x, a, 8); __builtin_memcpy(&y, a + 16, 8);
+#ifdef __riscv
+    __asm__(".option push; .option arch, +zbc; clmul %0, %3, %4; clmulh %1, %3, %4; clmulr %2, %3, %4; .option pop" : "=&r"(l), "=&r"(h), "=&r"(m) : "r"(x), "r"(y));
+#else
+    unsigned __int128 p = 0; for (int i = 0; i < 64; i++) p ^= y >> i & 1 ? (unsigned __int128)x << i : 0;
+    l = (uint64_t)p; h = (uint64_t)(p >> 64); m = (uint64_t)(p >> 63);
+#endif
+    __builtin_memcpy(r, &l, 8); __builtin_memcpy(r + 8, &h, 8); __builtin_memcpy(r + 16, &m, 8);
+}
+
 #ifdef __x86_64__
 #include <immintrin.h>
 #define V(k) _mm_loadu_si128(a + (k))
@@ -481,6 +603,15 @@ __attribute__((target("avx"))) F long vec_avx(__m128i *r, const __m128i *a) {
     QD(_mm256_add_pd(WD(4), WD(4))); QS(_mm256_mul_ps(WS(2), WS(2))); QD(_mm256_shuffle_pd(WD(0), WD(2), 6)); QD(_mm256_blend_pd(WD(0), WD(2), 9)); QS(_mm256_blend_ps(WS(0), WS(2), 0x5c)); QD(_mm256_permute_pd(WD(0), 6));
     QD(_mm256_cvtps_pd(VS(2))); QD(_mm256_cvtepi32_pd(V(0))); RS(_mm256_cvtpd_ps(WD(4))); R(_mm256_cvttpd_epi32(WD(4))); QS(_mm256_cvtepi32_ps(W(0))); QS(_mm256_cmp_ps(WS(2), WS(2), _CMP_LE_OQ)); QS(_mm256_broadcast_ss((const float *)a + 3));
     return _mm256_movemask_pd(WD(0)) * 16 + _mm256_movemask_ps(WS(1));
+}
+__attribute__((target("sha,sse4.1"))) F void vec_sha(__m128i *r, const __m128i *a) {
+    __m128i k = _mm_xor_si128(V(0), V(1));
+    R(_mm_sha256rnds2_epu32(V(0), V(1), k)); R(_mm_sha256msg1_epu32(V(0), V(1))); R(_mm_sha256msg2_epu32(V(0), V(1)));
+    R(_mm_sha1rnds4_epu32(V(0), V(1), 0)); R(_mm_sha1rnds4_epu32(V(0), V(1), 1)); R(_mm_sha1rnds4_epu32(V(0), V(1), 2)); R(_mm_sha1rnds4_epu32(V(0), V(1), 3));
+    R(_mm_sha1nexte_epu32(V(0), V(1))); R(_mm_sha1msg1_epu32(V(0), V(1))); R(_mm_sha1msg2_epu32(V(0), V(1)));
+}
+__attribute__((target("aes"))) F void vec_aes(__m128i *r, const __m128i *a) {
+    R(_mm_aesenc_si128(V(0), V(1))); R(_mm_aesenclast_si128(V(0), V(1))); R(_mm_aesdec_si128(V(0), V(1))); R(_mm_aesdeclast_si128(V(0), V(1))); R(_mm_aesimc_si128(V(0))); R(_mm_aeskeygenassist_si128(V(1), 0x36));
 }
 // a loop the compiler turns into one on ymm registers at -O2
 __attribute__((target("avx2"), optimize("O2", "tree-vectorize"))) F long vec_avx2_loop(const int *p, int n) {
