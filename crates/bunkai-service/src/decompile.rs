@@ -441,7 +441,7 @@ fn structure(
                 let own = match &whole {
                     // as the callers see it
                     Some(w) if i == 0 => w.pointers.get(&f.addr).cloned().unwrap_or_default(),
-                    _ => own_pointers(p, d, lang, &analysis, &model),
+                    _ => own_pointers(p, d, lang, &analysis, &model, &|_| None),
                 };
                 pointers::declare(d, &own, &env);
                 texts::write(d, &env, &|name| short_text(p, name));
@@ -502,21 +502,22 @@ fn struct_facts(p: &Program, d: &ast::Function, model: &DataModel) -> structs::F
     }
 }
 
-/// The pointers in the signature of `d` as its own code tells them.
+/// The pointers in the signature of `d` as its own code tells them. `decided` is what is known
+/// so far of another function of the program.
 fn own_pointers(
     p: &Program,
     d: &ast::Function,
     lang: &dyn Lang,
     analysis: &Analysis,
     model: &DataModel,
+    decided: &dyn Fn(u64) -> Option<proto::Proto>,
 ) -> Pointers {
     let targets = analysis.targets.get_or_init(|| call_targets(p, lang));
-    // what the other functions of the program take is not decided yet
     let of_call = remembered(|name| {
         let own = targets.get(name).copied().flatten();
         let own = own.and_then(|a| p.functions.get(&a));
         match own.is_some_and(|f| f.thunk_of.is_none()) {
-            true => None,
+            true => decided(own?.addr),
             false => proto::lookup(name, model),
         }
     });
@@ -696,6 +697,9 @@ fn decompile_module(
 /// be decompiled to share them. In the background there is no limit, but only programs of
 /// at most this many keep what was decompiled.
 const SHARE_LIMIT: usize = 4000;
+
+/// How many calls away a function hears of a pointer in the signature of another.
+const HANDED_ON: usize = 4;
 
 /// How many functions have their options decided before the next are decompiled
 /// together: enough work for all cores, and few enough options to hold at once.
@@ -937,6 +941,86 @@ impl Analysis {
         bunkai_decomp::narrow::solve(&functions, &unique, &world)
     }
 
+    /// Tell the pointers in the signatures to the functions that call them, whose own then
+    /// may be pointers too: `f(p)` gives `p` to `g(char *)`.
+    fn hand_on(
+        &self,
+        p: &Program,
+        lang: &dyn Lang,
+        plain: &HashMap<u64, Vec<ast::Function>>,
+        signatures: &HashMap<u64, Signature>,
+        pointers: &mut HashMap<u64, Pointers>,
+    ) {
+        if lang.id() != "c" {
+            return;
+        }
+        let model = model_for(p);
+        let targets = self.targets.get_or_init(|| call_targets(p, lang));
+        // what each function calls, of those whose signature may still say more
+        let address = |t: &ast::Ty| *t == ast::Ty::Ptr || t.bits() == model.pointer;
+        let callees: Vec<(u64, &ast::Function, HashSet<u64>)> = plain
+            .iter()
+            .filter_map(|(addr, fs)| {
+                let d = fs.first()?;
+                let some = address(&d.ret) || d.params.iter().any(|(_, t)| address(t));
+                let mut called = HashSet::new();
+                let mut call = |e: &ast::Expr| {
+                    if let ast::Expr::Call { callee, .. } = e
+                        && let ast::Expr::Global(name) = &**callee
+                    {
+                        called.extend(targets.get(name).copied().flatten());
+                    }
+                };
+                for s in d.body.iter().filter(|_| some) {
+                    s.walk(&mut |s| s.each_expr_shallow(&mut |e| e.walk(&mut call)));
+                }
+                (!called.is_empty()).then_some((*addr, d, called))
+            })
+            .collect();
+        let mut news: HashSet<u64> = pointers.keys().copied().collect();
+        for _ in 0..HANDED_ON {
+            let decided = |addr: u64| {
+                let (ret, params) = pointers.get(&addr)?;
+                let (plain, own, variadic) = signatures.get(&addr)?;
+                let params = own.iter().enumerate().map(|(i, (_, t))| {
+                    let known = params.get(i).cloned().flatten();
+                    known.unwrap_or_else(|| t.clone())
+                });
+                Some(proto::Proto {
+                    ret: ret.clone().unwrap_or_else(|| plain.clone()),
+                    params: params.collect(),
+                    variadic: *variadic,
+                })
+            };
+            let found: Vec<(u64, Pointers)> = in_work_pool(|| {
+                callees
+                    .par_iter()
+                    .filter(|(.., called)| called.iter().any(|c| news.contains(c)))
+                    .filter_map(|(addr, d, _)| {
+                        let of = || own_pointers(p, d, lang, self, &model, &decided);
+                        Some((*addr, catch_unwind(AssertUnwindSafe(of)).ok()?))
+                    })
+                    .collect()
+            });
+            news.clear();
+            for (addr, (ret, params)) in found {
+                let own = pointers.entry(addr).or_default();
+                own.1.resize(params.len().max(own.1.len()), None);
+                let new = std::iter::once(ret).chain(params);
+                for (old, new) in std::iter::once(&mut own.0).chain(&mut own.1).zip(new) {
+                    // what its own code says stays
+                    if new.is_some() && matches!(old, None | Some(ast::Ty::Ptr)) && *old != new {
+                        *old = new;
+                        news.insert(addr);
+                    }
+                }
+            }
+            if news.is_empty() {
+                break;
+            }
+        }
+    }
+
     /// One step of the work: the first sets it up, and each next decompiles a chunk of
     /// functions on all cores.
     fn advance(&self, p: &Program, lang: &dyn Lang, background: bool) -> Advance {
@@ -1031,7 +1115,7 @@ impl Analysis {
                             let own = fs
                                 .first()
                                 .filter(|_| lang.id() == "c")
-                                .map(|d| own_pointers(p, d, lang, self, &model));
+                                .map(|d| own_pointers(p, d, lang, self, &model, &|_| None));
                             (fs, own.unwrap_or_default())
                         }))
                         .ok()
@@ -1103,6 +1187,7 @@ impl Analysis {
                 }
             }
         }
+        self.hand_on(p, lang, &plain, &signatures, &mut pointers);
         let mut valued = HashSet::new();
         for addr in used
             .iter()
