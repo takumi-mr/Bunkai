@@ -176,7 +176,17 @@ pub fn long_doubles(name: &str) -> Option<(usize, bool)> {
 /// The structure a library function takes a pointer to at `index` (`stat` takes a
 /// `struct stat *` as its second argument), as the tag `stat`.
 pub fn struct_param(name: &str, index: usize) -> Option<&'static str> {
-    let p = declaration(name)?.params.get(index)?.trim();
+    struct_tag(declaration(name)?.params.get(index)?)
+}
+
+/// The structure a library function returns a pointer to (`localtime`: `tm`).
+pub fn struct_result(name: &str) -> Option<&'static str> {
+    struct_tag(declaration(name)?.ret)
+}
+
+/// `tm` of `const struct tm *`.
+fn struct_tag(p: &'static str) -> Option<&'static str> {
+    let p = p.trim();
     let tag = p.strip_suffix('*')?.trim_end();
     let tag = tag.strip_prefix("const ").unwrap_or(tag).trim_end();
     tag.strip_prefix("struct ")

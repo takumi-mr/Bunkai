@@ -397,9 +397,9 @@ fn structure(
             Arc::new(fs.first().map_or_else(structs::Table::default, |d| {
                 structs::solve_one(
                     f.addr,
-                    structs::facts(d, model.pointer),
+                    struct_facts(p, d, &model),
                     &|name| targets.get(name).copied().flatten(),
-                    model.pointer,
+                    &model,
                 )
             }))
         }
@@ -478,6 +478,18 @@ fn global_type(
         // one of each thread, or a variable of another file
         None => (p.bin.thread_data.width(name).map(ast::Ty::Int)).or_else(|| proto::variable(name)),
         t => t,
+    }
+}
+
+/// What `d` does with its pointers, and which function of the C library it is.
+fn struct_facts(p: &Program, d: &ast::Function, model: &DataModel) -> structs::Facts {
+    let facts = structs::facts(d, model.pointer);
+    let library = model.layouts.is_some()
+        && p.bin.exports.iter().any(|e| e.name == d.name)
+        && proto::lookup(&d.name, model).is_some_and(|k| k.params.len() == d.params.len());
+    match library {
+        true => facts.of_library(&d.name),
+        false => facts,
     }
 }
 
@@ -1022,7 +1034,7 @@ impl Analysis {
                 }
                 b.signatures
                     .insert(f.addr, (d.ret.clone(), d.params.clone(), d.variadic));
-                b.facts.push((f.addr, structs::facts(d, b.pointer)));
+                b.facts.push((f.addr, struct_facts(p, d, &model)));
                 // only C is written with these types
                 if lang.id() == "c" {
                     b.globals.push(globals::facts(d));
@@ -1094,7 +1106,7 @@ impl Analysis {
                 structs::solve(
                     &facts,
                     &|name| targets.get(name).copied().flatten(),
-                    pointer,
+                    &model_for(p),
                 )
             })),
             signatures,
@@ -1336,6 +1348,7 @@ pub fn layouts_for(
     let arch = match arch {
         Arch::X86_64 => "x86_64",
         Arch::Arm64 => "arm64",
+        Arch::RiscV64 => "riscv64",
         _ => return None,
     };
     if format == Format::MachO {
@@ -1352,7 +1365,9 @@ pub fn layouts_for(
     if format != Format::Elf {
         return None;
     }
-    if libraries.iter().any(|l| l == "libc.so.6") {
+    // glibc itself needs its loader only
+    let glibc = |l: &String| l == "libc.so.6" || l.starts_with("ld-linux");
+    if libraries.iter().any(glibc) {
         Some(Layouts::new("glibc", arch).with_version(glibc_version(symbol_versions)))
     } else if libraries.iter().any(|l| l.starts_with("libc.musl-")) {
         Some(Layouts::new("musl", arch))

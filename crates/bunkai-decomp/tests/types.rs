@@ -287,7 +287,7 @@ fn shared(ir: &str, edits: &[structs::Edit]) -> Vec<String> {
         .collect();
     let names: Vec<String> = fs.iter().map(|f| f.name.clone()).collect();
     let resolve = |n: &str| names.iter().position(|x| x == n).map(|i| i as u64);
-    let table = structs::solve(&facts, &resolve, 64);
+    let table = structs::solve(&facts, &resolve, &DataModel::LP64);
     for (i, f) in fs.iter_mut().enumerate() {
         table.apply(f, i as u64, edits, &model);
     }
@@ -581,7 +581,7 @@ fn the_catalog_layout_is_used_only_for_its_target() {
     // another architecture has other offsets; without a target nothing is known
     for model in [
         DataModel {
-            layouts: Some(Layouts::new("glibc", "riscv64")),
+            layouts: Some(Layouts::new("glibc", "s390x")),
             ..DataModel::LP64
         },
         DataModel::LP64,
@@ -660,9 +660,9 @@ fn a_stat_buffer_in_the_frame_becomes_a_local_structure() {
 }
 
 #[test]
-fn a_frame_buffer_that_is_written_or_shared_stays_as_it_was() {
-    // a store into the buffer, and a field read at the wrong width
-    let stored = FRAME_PROBE.replace("  %wide = zext", "  store i32 1, ptr %mp\n  %wide = zext");
+fn a_frame_buffer_that_is_used_as_something_else_stays_as_it_was() {
+    // a store that is not one of a field, and a field read at the wrong width
+    let stored = FRAME_PROBE.replace("  %wide = zext", "  store i8 1, ptr %mp\n  %wide = zext");
     let narrow = FRAME_PROBE
         .replace("load i64, ptr %zp", "load i32, ptr %zp")
         .replace(
@@ -714,9 +714,11 @@ fn another_address_in_the_frame_does_not_spoil_a_structure_that_lies_below() {
     };
     let out = recovered(&ir, &model);
     assert!(out.contains("stat_buf.st_size"), "{out}");
-    // a store inside the structure still keeps it as it was
+    // a store inside the structure is one of a field, or keeps it as it was
     let inside = ir.replace("store i64 7, ptr %cp", "store i64 7, ptr %zp");
-    assert!(!recovered(&inside, &model).contains("stat_buf"));
+    assert!(recovered(&inside, &model).contains("stat_buf.st_size"));
+    let across = ir.replace("add i64 %f4, 120", "add i64 %f4, 116");
+    assert!(!recovered(&across, &model).contains("stat_buf"));
 }
 
 #[test]
@@ -724,9 +726,72 @@ fn a_stat_buffer_in_the_frame_has_the_whole_structure() {
     // every byte, so that `stat` has as much room as it writes
     let out = recovered(FRAME_PROBE, &glibc());
     assert!(out.contains("struct stat {"), "{out}");
-    assert!(out.contains("int32_t st_mode;"), "{out}");
-    assert!(out.contains("uint8_t st_atim[16];"), "{out}");
-    assert!(out.contains("int64_t __glibc_reserved2;"), "{out}");
+    assert!(out.contains("uint32_t st_mode;"), "{out}");
+    assert!(
+        out.contains("        int64_t tv_nsec;\n    } st_atim;"),
+        "{out}"
+    );
+    assert!(out.contains("int64_t __glibc_reserved[3];"), "{out}");
+}
+
+#[test]
+fn a_structure_that_a_library_function_gives_has_its_names() {
+    let ir = r#"
+define i64 @year(i64 %rdi) {
+  %t = call i64 @localtime(i64 %rdi)
+  %a = add i64 %t, 20
+  %p = inttoptr i64 %a to ptr
+  %y = load i32, ptr %p
+  %w = sext i32 %y to i64
+  ret i64 %w
+}
+define i64 @hidden(i64 %rdi) {
+  %d = call i64 @readdir(i64 %rdi)
+  %a = add i64 %d, 19
+  %p = inttoptr i64 %a to ptr
+  %c = load i8, ptr %p
+  %w = zext i8 %c to i64
+  %n = call i64 @puts(i64 %a)
+  %r = add i64 %n, %w
+  ret i64 %r
+}
+"#;
+    let out = recovered(ir, &glibc());
+    assert!(out.contains("->tm_year"), "{out}");
+    let out = recovered(&ir.replace("@year", "@z"), &glibc());
+    assert!(out.contains("localtime(rdi)->tm_year"), "{out}");
+    let hidden = ir.split_once("define i64 @hidden").unwrap().1;
+    let out = recovered(&format!("define i64 @hidden{hidden}"), &glibc());
+    assert!(out.contains("char d_name[256];"), "{out}");
+    assert!(out.contains("= readdir(rdi)->d_name;"), "{out}");
+    // nothing is known of another system
+    assert!(!recovered(ir, &DataModel::LP64).contains("tm_year"));
+}
+
+#[test]
+fn an_address_of_the_network_is_the_kind_its_length_says() {
+    let ir = r#"
+define i64 @dial(i64 %rdi) {
+  %frame = alloca [64 x i8]
+  %f1 = ptrtoint ptr %frame to i64
+  %s = add i64 %f1, 16
+  %sp = inttoptr i64 %s to ptr
+  store i16 2, ptr %sp
+  %o = add i64 %f1, 18
+  %op = inttoptr i64 %o to ptr
+  store i16 20480, ptr %op
+  %h = add i64 %f1, 20
+  %hp = inttoptr i64 %h to ptr
+  store i32 16777343, ptr %hp
+  %r = call i64 @connect(i64 %rdi, i64 %s, i64 16)
+  ret i64 %r
+}
+"#;
+    let out = recovered(ir, &glibc());
+    assert!(out.contains("sockaddr_in_buf.sin_family = 2"), "{out}");
+    assert!(out.contains("sockaddr_in_buf.sin_addr.s_addr = "), "{out}");
+    let unknown = ir.replace("i64 16)", "i64 %rdi)");
+    assert!(!recovered(&unknown, &glibc()).contains("sockaddr_in"));
 }
 
 #[test]

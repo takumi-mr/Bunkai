@@ -5,23 +5,387 @@
 @os linux
 @arch arm64
 
-// filled in by stat, fstat and lstat; the same offsets and size (128) on glibc 2.27, 2.31,
-// 2.36 and 2.39, measured with offsetof (cross compiler, run under qemu-user)
+// Clang record layouts of the headers, with the types behind the typedefs.
+// The offsets and sizes are the same in the headers of glibc 2.31, 2.35 and 2.39.
+// `struct stat` was also measured with offsetof on 2.27 and 2.36.
 struct stat 128
-0 st_dev : dev_t
-8 st_ino : ino_t
-16 st_mode : mode_t
-20 st_nlink : nlink_t
-24 st_uid : uid_t
-28 st_gid : gid_t
-32 st_rdev : dev_t
-40 __pad1 : unsigned long
-48 st_size : off_t
-56 st_blksize : blksize_t
-60 __pad2 : int
-64 st_blocks : blkcnt_t
+0 st_dev : uint64_t
+8 st_ino : uint64_t
+16 st_mode : uint32_t
+20 st_nlink : uint32_t
+24 st_uid : uint32_t
+28 st_gid : uint32_t
+32 st_rdev : uint64_t
+40 __pad1 : uint64_t
+48 st_size : int64_t
+56 st_blksize : int32_t
+60 __pad2 : int32_t
+64 st_blocks : int64_t
 72 st_atim : struct timespec
 88 st_mtim : struct timespec
 104 st_ctim : struct timespec
-120 __glibc_reserved0 : int
-124 __glibc_reserved1 : int
+120 __glibc_reserved : int32_t[2]
+
+struct timespec 16
+0 tv_sec : int64_t
+8 tv_nsec : int64_t
+
+struct timeval 16
+0 tv_sec : int64_t
+8 tv_usec : int64_t
+
+struct timezone 8
+0 tz_minuteswest : int32_t
+4 tz_dsttime : int32_t
+
+struct tm 56
+0 tm_sec : int32_t
+4 tm_min : int32_t
+8 tm_hour : int32_t
+12 tm_mday : int32_t
+16 tm_mon : int32_t
+20 tm_year : int32_t
+24 tm_wday : int32_t
+28 tm_yday : int32_t
+32 tm_isdst : int32_t
+40 tm_gmtoff : int64_t
+48 tm_zone : const char *
+
+struct itimerval 32
+0 it_interval : struct timeval
+16 it_value : struct timeval
+
+struct itimerspec 32
+0 it_interval : struct timespec
+16 it_value : struct timespec
+
+struct utimbuf 16
+0 actime : int64_t
+8 modtime : int64_t
+
+struct tms 32
+0 tms_utime : int64_t
+8 tms_stime : int64_t
+16 tms_cutime : int64_t
+24 tms_cstime : int64_t
+
+struct passwd 48
+0 pw_name : char *
+8 pw_passwd : char *
+16 pw_uid : uint32_t
+20 pw_gid : uint32_t
+24 pw_gecos : char *
+32 pw_dir : char *
+40 pw_shell : char *
+
+struct group 32
+0 gr_name : char *
+8 gr_passwd : char *
+16 gr_gid : uint32_t
+24 gr_mem : char **
+
+struct spwd 72
+0 sp_namp : char *
+8 sp_pwdp : char *
+16 sp_lstchg : int64_t
+24 sp_min : int64_t
+32 sp_max : int64_t
+40 sp_warn : int64_t
+48 sp_inact : int64_t
+56 sp_expire : int64_t
+64 sp_flag : uint64_t
+
+struct hostent 32
+0 h_name : char *
+8 h_aliases : char **
+16 h_addrtype : int32_t
+20 h_length : int32_t
+24 h_addr_list : char **
+
+struct servent 32
+0 s_name : char *
+8 s_aliases : char **
+16 s_port : int32_t
+24 s_proto : char *
+
+struct protoent 24
+0 p_name : char *
+8 p_aliases : char **
+16 p_proto : int32_t
+
+struct netent 24
+0 n_name : char *
+8 n_aliases : char **
+16 n_addrtype : int32_t
+20 n_net : uint32_t
+
+struct addrinfo 48
+0 ai_flags : int32_t
+4 ai_family : int32_t
+8 ai_socktype : int32_t
+12 ai_protocol : int32_t
+16 ai_addrlen : uint32_t
+24 ai_addr : struct sockaddr *
+32 ai_canonname : char *
+40 ai_next : struct addrinfo *
+
+struct dirent 280
+0 d_ino : uint64_t
+8 d_off : int64_t
+16 d_reclen : uint16_t
+18 d_type : uint8_t
+19 d_name : char[256]
+
+struct pollfd 8
+0 fd : int32_t
+4 events : int16_t
+6 revents : int16_t
+
+struct termios 60
+0 c_iflag : uint32_t
+4 c_oflag : uint32_t
+8 c_cflag : uint32_t
+12 c_lflag : uint32_t
+16 c_line : uint8_t
+17 c_cc : uint8_t[32]
+52 c_ispeed : uint32_t
+56 c_ospeed : uint32_t
+
+struct sigaction 152
+0 sa_handler : void *
+8 sa_mask : uint64_t[16]
+136 sa_flags : int32_t
+144 sa_restorer : void *
+
+struct flock 32
+0 l_type : int16_t
+2 l_whence : int16_t
+8 l_start : int64_t
+16 l_len : int64_t
+24 l_pid : int32_t
+
+struct lconv 96
+0 decimal_point : char *
+8 thousands_sep : char *
+16 grouping : char *
+24 int_curr_symbol : char *
+32 currency_symbol : char *
+40 mon_decimal_point : char *
+48 mon_thousands_sep : char *
+56 mon_grouping : char *
+64 positive_sign : char *
+72 negative_sign : char *
+80 int_frac_digits : char
+81 frac_digits : char
+82 p_cs_precedes : char
+83 p_sep_by_space : char
+84 n_cs_precedes : char
+85 n_sep_by_space : char
+86 p_sign_posn : char
+87 n_sign_posn : char
+88 int_p_cs_precedes : char
+89 int_p_sep_by_space : char
+90 int_n_cs_precedes : char
+91 int_n_sep_by_space : char
+92 int_p_sign_posn : char
+93 int_n_sign_posn : char
+
+struct link_map 40
+0 l_addr : uint64_t
+8 l_name : char *
+16 l_ld : void *
+24 l_next : struct link_map *
+32 l_prev : struct link_map *
+
+struct option 32
+0 name : const char *
+8 has_arg : int32_t
+16 flag : int *
+24 val : int32_t
+
+struct mntent 40
+0 mnt_fsname : char *
+8 mnt_dir : char *
+16 mnt_type : char *
+24 mnt_opts : char *
+32 mnt_freq : int32_t
+36 mnt_passno : int32_t
+
+struct sched_param 4
+0 sched_priority : int32_t
+
+struct rusage 144
+0 ru_utime : struct timeval
+16 ru_stime : struct timeval
+32 ru_maxrss : int64_t
+40 ru_ixrss : int64_t
+48 ru_idrss : int64_t
+56 ru_isrss : int64_t
+64 ru_minflt : int64_t
+72 ru_majflt : int64_t
+80 ru_nswap : int64_t
+88 ru_inblock : int64_t
+96 ru_oublock : int64_t
+104 ru_msgsnd : int64_t
+112 ru_msgrcv : int64_t
+120 ru_nsignals : int64_t
+128 ru_nvcsw : int64_t
+136 ru_nivcsw : int64_t
+
+struct rlimit 16
+0 rlim_cur : uint64_t
+8 rlim_max : uint64_t
+
+struct utsname 390
+0 sysname : char[65]
+65 nodename : char[65]
+130 release : char[65]
+195 version : char[65]
+260 machine : char[65]
+325 domainname : char[65]
+
+struct statfs 120
+0 f_type : int64_t
+8 f_bsize : int64_t
+16 f_blocks : uint64_t
+24 f_bfree : uint64_t
+32 f_bavail : uint64_t
+40 f_files : uint64_t
+48 f_ffree : uint64_t
+56 f_fsid : int32_t[2]
+64 f_namelen : int64_t
+72 f_frsize : int64_t
+80 f_flags : int64_t
+88 f_spare : int64_t[4]
+
+struct statvfs 112
+0 f_bsize : uint64_t
+8 f_frsize : uint64_t
+16 f_blocks : uint64_t
+24 f_bfree : uint64_t
+32 f_bavail : uint64_t
+40 f_files : uint64_t
+48 f_ffree : uint64_t
+56 f_favail : uint64_t
+64 f_fsid : uint64_t
+72 f_flag : uint64_t
+80 f_namemax : uint64_t
+88 __f_spare : int32_t[6]
+
+struct sockaddr 16
+0 sa_family : uint16_t
+2 sa_data : char[14]
+
+struct sockaddr_in 16
+0 sin_family : uint16_t
+2 sin_port : uint16_t
+4 sin_addr : struct in_addr
+8 sin_zero : uint8_t[8]
+
+struct sockaddr_in6 28
+0 sin6_family : uint16_t
+2 sin6_port : uint16_t
+4 sin6_flowinfo : uint32_t
+8 sin6_addr : uint8_t[16]
+24 sin6_scope_id : uint32_t
+
+struct sockaddr_un 110
+0 sun_family : uint16_t
+2 sun_path : char[108]
+
+struct in_addr 4
+0 s_addr : uint32_t
+
+struct iovec 16
+0 iov_base : void *
+8 iov_len : size_t
+
+struct msghdr 56
+0 msg_name : void *
+8 msg_namelen : uint32_t
+16 msg_iov : struct iovec *
+24 msg_iovlen : size_t
+32 msg_control : void *
+40 msg_controllen : size_t
+48 msg_flags : int32_t
+
+struct cmsghdr 16
+0 cmsg_len : size_t
+8 cmsg_level : int32_t
+12 cmsg_type : int32_t
+
+struct epoll_event 16
+0 events : uint32_t
+8 data : uint64_t
+
+struct winsize 8
+0 ws_row : uint16_t
+2 ws_col : uint16_t
+4 ws_xpixel : uint16_t
+6 ws_ypixel : uint16_t
+
+struct sysinfo 112
+0 uptime : int64_t
+8 loads : uint64_t[3]
+32 totalram : uint64_t
+40 freeram : uint64_t
+48 sharedram : uint64_t
+56 bufferram : uint64_t
+64 totalswap : uint64_t
+72 freeswap : uint64_t
+80 procs : uint16_t
+82 pad : uint16_t
+88 totalhigh : uint64_t
+96 freehigh : uint64_t
+104 mem_unit : uint32_t
+
+struct linger 8
+0 l_onoff : int32_t
+4 l_linger : int32_t
+
+struct ifaddrs 56
+0 ifa_next : struct ifaddrs *
+8 ifa_name : char *
+16 ifa_flags : uint32_t
+24 ifa_addr : struct sockaddr *
+32 ifa_netmask : struct sockaddr *
+40 ifu_broadaddr : struct sockaddr *
+48 ifa_data : void *
+
+struct ipc_perm 48
+0 __key : int32_t
+4 uid : uint32_t
+8 gid : uint32_t
+12 cuid : uint32_t
+16 cgid : uint32_t
+20 mode : uint32_t
+24 __seq : uint16_t
+26 __pad2 : uint16_t
+32 __glibc_reserved1 : uint64_t
+40 __glibc_reserved2 : uint64_t
+
+struct shmid_ds 112
+0 shm_perm : struct ipc_perm
+48 shm_segsz : size_t
+56 shm_atime : int64_t
+64 shm_dtime : int64_t
+72 shm_ctime : int64_t
+80 shm_cpid : int32_t
+84 shm_lpid : int32_t
+88 shm_nattch : uint64_t
+96 __glibc_reserved5 : uint64_t
+104 __glibc_reserved6 : uint64_t
+
+struct sembuf 6
+0 sem_num : uint16_t
+2 sem_op : int16_t
+4 sem_flg : int16_t
+
+struct ucred 12
+0 pid : int32_t
+4 uid : uint32_t
+8 gid : uint32_t
+
+struct FTW 8
+0 base : int32_t
+4 level : int32_t

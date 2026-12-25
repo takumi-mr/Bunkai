@@ -438,19 +438,20 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
         }
     }
     b.toolchain.compilers = comment_compilers(e, data);
-    if let Some(needs) = &e.verneed {
-        let mut versions = vec![];
-        for need in needs {
-            for aux in (&need).into_iter() {
-                if let Some(name) = e.dynstrtab.get_at(aux.vna_name) {
-                    versions.push(name.to_string());
-                }
-            }
-        }
-        versions.sort();
-        versions.dedup();
-        b.symbol_versions = versions;
+    let mut versions = vec![];
+    for need in e.verneed.iter().flat_map(|needs| needs.iter()) {
+        versions.extend(need.iter().map(|aux| aux.vna_name));
     }
+    // a library is of the release that its newest version is from
+    for def in e.verdef.iter().flat_map(|defs| defs.iter()) {
+        versions.extend(def.iter().take(1).map(|aux| aux.vda_name));
+    }
+    b.symbol_versions = versions
+        .into_iter()
+        .filter_map(|name| Some(e.dynstrtab.get_at(name)?.to_string()))
+        .collect();
+    b.symbol_versions.sort();
+    b.symbol_versions.dedup();
     // ET_REL objects have all sections at address 0; lay them out sequentially.
     let relocatable = e.header.e_type == ET_REL;
     let mut next_rel_addr: u64 = 0x10000;
