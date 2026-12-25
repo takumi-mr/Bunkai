@@ -283,49 +283,80 @@ fn through_fields(f: &mut Function, env: &Env) {
     let mut body = std::mem::take(&mut f.body);
     {
         let pass = Pass::new(f, env);
-        let known = |e: &Expr| match e {
-            Expr::Deref { ptr, .. } if let Expr::Field(base, name) = &**ptr => {
-                let t = pass.field(base, name)?;
-                crate::proto::is_pointer(&t).then(|| Element::of(&t, &env.model))
+        let known = |e: &Expr| {
+            let t = pass.pointer_type(e)?;
+            crate::proto::is_pointer(&t).then(|| match e {
+                Expr::Var(_) => None,
+                _ => Element::of(&t, &env.model),
+            })
+        };
+        // a field of the structure that an element of an array of pointers points to
+        let field = |ptr: &Expr| {
+            let mut all = vec![];
+            terms(ptr, &mut all);
+            let (at, base) = match all[..] {
+                [base] => (0, base),
+                [base, Expr::Int(k)] => (u64::try_from(*k).ok()?, base),
+                _ => return None,
+            };
+            if !matches!(base, Expr::Pointee(_) | Expr::Index(..)) {
+                return None;
             }
-            Expr::Deref { ptr, .. } if let Expr::AddrOf(x) = &**ptr => {
-                let t = pass.global_place(x)?;
-                crate::proto::is_pointer(&t).then(|| Element::of(&t, &env.model))
-            }
-            Expr::Var(v) => crate::proto::is_pointer(pass.vars.get(v)?).then_some(None),
-            Expr::Call { callee, .. } if let Expr::Global(name) = &**callee => {
-                let t = (env.signature)(name)?.ret;
-                crate::proto::is_pointer(&t).then(|| Element::of(&t, &env.model))
-            }
-            _ => None,
+            let name = pass.field_of(&pass.pointer_type(base)?, |st| {
+                let f = st.fields.iter().find(|f| f.offset == at)?;
+                Some((f.name.clone(), f.bits))
+            });
+            let (name, bits) = name?;
+            Some((Expr::Field(Box::new(base.clone()), name), bits))
         };
         for s in &mut body {
-            through(s, &known);
+            through(s, &known, &field);
         }
     }
     f.body = body;
 }
 
-fn through(s: &mut Stmt, known: &dyn Fn(&Expr) -> Option<Option<Element>>) {
+/// Visit `e` after what it is made of.
+fn inner_first(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+    e.children_mut(&mut |x| inner_first(x, f));
+    f(e);
+}
+
+fn through(
+    s: &mut Stmt,
+    known: &dyn Fn(&Expr) -> Option<Option<Element>>,
+    field: &dyn Fn(&Expr) -> Option<(Expr, u32)>,
+) {
+    s.each_expr_shallow_mut(&mut |e| {
+        inner_first(e, &mut |x| {
+            let Expr::Deref { ty, signed, ptr } = x else {
+                return;
+            };
+            if let Some((p, element, index)) = element_in(ptr, known)
+                && element.read_as(ty, *signed)
+            {
+                *x = element_of(p, index);
+            } else if let Some((place, bits)) = field(ptr)
+                && ty.bits() == bits
+            {
+                **ptr = place;
+            }
+        });
+    });
     if let Stmt::Store { ty, ptr, .. } = s
         && let Some((p, element, index)) = element_in(ptr, known)
         && element.written_as(ty)
     {
         *ptr = Expr::AddrOf(Box::new(element_of(p, index)));
         *ty = element.ty;
+    } else if let Stmt::Store { ty, ptr, .. } = s
+        && let Some((place, bits)) = field(ptr)
+        && ty.bits() == bits
+    {
+        *ptr = place;
     }
-    s.each_expr_shallow_mut(&mut |e| {
-        e.walk_mut(&mut |x| {
-            if let Expr::Deref { ty, signed, ptr } = x
-                && let Some((p, element, index)) = element_in(ptr, known)
-                && element.read_as(ty, *signed)
-            {
-                *x = element_of(p, index);
-            }
-        });
-    });
     for b in s.blocks_mut() {
-        b.iter_mut().for_each(|s| through(s, known));
+        b.iter_mut().for_each(|s| through(s, known, field));
     }
 }
 

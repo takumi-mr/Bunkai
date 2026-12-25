@@ -194,15 +194,36 @@ impl<'a> Pass<'a> {
             Expr::Call { callee, .. } if let Expr::Global(name) = &**callee => {
                 proto::struct_result(name)?
             }
+            Expr::Pointee(_) | Expr::Index(..) => {
+                return self.field_of(&self.pointer_type(base)?, |st| st.field_type(name));
+            }
             _ => return None,
         };
         let st = self.structs.iter().find(|s| s.name == tag)?;
         st.field_type(name)
     }
 
+    /// What `find` finds in the structure that a pointer of type `t` points to.
+    pub(crate) fn field_of<T>(&self, t: &Ty, find: impl Fn(&Struct) -> Option<T>) -> Option<T> {
+        let Ty::Other(t) = t else { return None };
+        let tag = t.strip_prefix("struct ")?.strip_suffix('*')?.trim_end();
+        find(self.structs.iter().find(|s| s.name == tag)?)
+    }
+
     /// What the pointer that is read from a field or returned by a function points to.
     pub(crate) fn pointed_to(&self, p: &Expr) -> Option<Ty> {
-        let held = match p {
+        match p {
+            Expr::Var(_) => None,
+            p => points_to(&self.pointer_type(p)?),
+        }
+    }
+
+    /// The type an expression has as a pointer, where a declaration says it.
+    pub(crate) fn pointer_type(&self, p: &Expr) -> Option<Ty> {
+        match p {
+            Expr::Var(v) => self.vars.get(v).cloned(),
+            // what the elements of an array of pointers point to
+            Expr::Pointee(q) | Expr::Index(q, _) => points_to(&self.pointer_type(q)?),
             Expr::Deref { ptr, .. } => match &**ptr {
                 Expr::Field(base, name) => self.field(base, name),
                 Expr::AddrOf(x) => self.global_place(x),
@@ -213,8 +234,7 @@ impl<'a> Pass<'a> {
                 _ => None,
             },
             _ => None,
-        };
-        points_to(&held?)
+        }
     }
 
     /// The type of a global variable, or of a field or an element of one.

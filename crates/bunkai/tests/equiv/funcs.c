@@ -764,6 +764,17 @@ F long other_case(unsigned char *out, const unsigned char *s, long n) {
     }
     return k;
 }
+// the address of a field is computed once for two uses, from the pointer of a loop
+F long list_relabel(struct node *n, long k) {
+    long changed = 0;
+    while (n) {
+        long *w = &n->weight;
+        if (*w > k) { *w -= k; changed += *w; }
+        else *w = *w * 2 + n->id;
+        n = n->next;
+    }
+    return changed;
+}
 // what a function called through a pointer takes and returns
 struct shape { double (*area)(const struct shape *, double); float (*mix)(float, float, long); double (*none)(void); void (*put)(double *, double, double); double w, h; };
 static double shape_box(const struct shape *s, double k) { return s->w * s->h * k; }
