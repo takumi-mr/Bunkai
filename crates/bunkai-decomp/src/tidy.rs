@@ -4,7 +4,7 @@ use crate::ast::{BinOp, Expr, Function, Stmt, Ty};
 use std::collections::{HashMap, HashSet};
 
 /// A variable and the bytes added to it, for an address that is made of that.
-fn field<'a>(e: &'a Expr, integers: &HashSet<String>) -> Option<(&'a str, i128)> {
+fn field<'a>(e: &'a Expr, in_bytes: &HashSet<String>) -> Option<(&'a str, i128)> {
     fn var(e: &Expr) -> Option<&str> {
         match e {
             Expr::Var(v) => Some(v),
@@ -16,7 +16,7 @@ fn field<'a>(e: &'a Expr, integers: &HashSet<String>) -> Option<(&'a str, i128)>
         Expr::Cast { e, ty, .. }
             if *ty == Ty::Ptr || matches!(ty, Ty::Other(t) if t.ends_with('*')) =>
         {
-            field(e, integers)
+            field(e, in_bytes)
         }
         Expr::PtrAdd(p, k) => match &**k {
             Expr::Int(k) => Some((var(p)?, *k)),
@@ -24,7 +24,7 @@ fn field<'a>(e: &'a Expr, integers: &HashSet<String>) -> Option<(&'a str, i128)>
         },
         // a pointer to a type of known size counts elements
         Expr::Bin(BinOp::Add, p, k) => match (&**p, &**k) {
-            (Expr::Var(p), Expr::Int(k)) if integers.contains(p) => Some((p, *k)),
+            (Expr::Var(p), Expr::Int(k)) if in_bytes.contains(p) => Some((p, *k)),
             _ => None,
         },
         _ => None,
@@ -36,11 +36,12 @@ fn field<'a>(e: &'a Expr, integers: &HashSet<String>) -> Option<(&'a str, i128)>
 /// points to. Both variables must have one definition; each has one value then wherever `v` is
 /// read. `v` stays where something else reads it.
 pub fn inline_addresses(f: &mut Function) {
-    let integers: HashSet<String> = f
+    // what is added to a number or to a `void *` is counted in bytes
+    let in_bytes: HashSet<String> = f
         .params
         .iter()
         .chain(&f.locals)
-        .filter(|(_, t)| matches!(t, Ty::Int(_) | Ty::UInt(_)))
+        .filter(|(_, t)| matches!(t, Ty::Int(_) | Ty::UInt(_) | Ty::Ptr))
         .map(|(n, _)| n.clone())
         .collect();
     // variable -> how often it is defined, and where first (in the order of the text)
@@ -55,7 +56,7 @@ pub fn inline_addresses(f: &mut Function) {
                 defined.entry(v.clone()).or_insert((0, place)).0 += 1;
             }
             if let Stmt::Assign(v, e) = x
-                && let Some((p, k)) = field(e, &integers)
+                && let Some((p, k)) = field(e, &in_bytes)
             {
                 address.insert(v.clone(), (p.to_string(), k));
             }
@@ -78,7 +79,7 @@ pub fn inline_addresses(f: &mut Function) {
     let inline = |ptr: &mut Expr| {
         let mut at = match &*ptr {
             Expr::Var(v) => (v.as_str(), 0),
-            e => match field(e, &integers) {
+            e => match field(e, &in_bytes) {
                 Some(at) => at,
                 None => return,
             },
@@ -90,7 +91,7 @@ pub fn inline_addresses(f: &mut Function) {
         }
         if moved {
             let (p, k) = (Expr::Var(at.0.to_string()), Expr::Int(at.1));
-            *ptr = if integers.contains(at.0) {
+            *ptr = if in_bytes.contains(at.0) {
                 Expr::bin(BinOp::Add, p, k)
             } else {
                 Expr::PtrAdd(Box::new(p), Box::new(k))
