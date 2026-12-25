@@ -84,6 +84,8 @@
 - [ ] 🟢 x86-64 の未対応命令の残り：ymm / zmm（上位の半分をモデル化していない。[ADR-0071](docs/adr/0071-lift-packed-x86-operations-to-pure-calls.md)）、`fnstenv` / `fldenv`、浮動小数点の例外フラグ（`fnstsw` は比較の結果だけを返す）
   - 申し送り：libm の AVX2 / FMA 版の関数に ymm が残る。ymm を 2 つの `i128` に分けて持てば、128 ビットの表をそのまま使える
 - [ ] 🟢 AArch64 の NEON の残り：`ld3` / `st3`、暗号・多項式の乗算・内積（`aese`・`pmull`・`sdot` など）。SVE / SME は対象外（libc に 18 命令）
+- [ ] 🟢 x86-64 の `long double _Complex`（st(0) と st(1) で返す。libm の `csqrtl` など）と、スタックの引数を整数でしか読まない関数（`__signbitl`）の `long double` の引数
+- [ ] 🟡 共有ライブラリの中から、自分が公開する関数を PLT 経由で呼ぶとき（`-fPIC` の既定）、呼び先をインポートとして扱うので、引数の数や戻り値の型が伝わらない
 - [ ] 🟢 AArch64 / RISC-V の 128 ビットの `long double`（libgcc の `__divtf3` などとの間で q / 整数レジスタの組で受け渡す値を渡さない）。差分テストの `ld_trunc` が既知の差分になっている
 - [ ] 🟢 RISC-V の V 拡張と、キャリーなし乗算（`clmul`）
 - [ ] 🟡 グローバル変数の型を広げる：全関数の読み書きから、スカラー・配列・構造体に分ける（[globals.rs](crates/bunkai-decomp/src/globals.rs)）。全関数を見る前は、x86-64 で 1 つの整数の幅でだけ読み書きされるものに限る（[bunkai-llvm の globals.rs](crates/bunkai-llvm/src/globals.rs)）

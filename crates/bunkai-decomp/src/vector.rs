@@ -533,6 +533,18 @@ pub fn definition(name: &str) -> Option<String> {
         _ if name.starts_with("__write_") => {
             format!("static inline void {name}(uint64_t v) {{ (void)v; }}")
         }
+        // see `x87_call` of the lifter
+        "__x87_tanl" | "__x87_logbl" | "__x87_significandl" => {
+            let f = &name["__x87_".len()..];
+            format!("static inline long double {name}(long double x) {{ return __builtin_{f}(x); }}")
+        }
+        "__x87_atan2l" | "__x87_remainderl" => {
+            let f = &name["__x87_".len()..];
+            format!("static inline long double {name}(long double x, long double y) {{ return __builtin_{f}(x, y); }}")
+        }
+        // the ten bytes of a `long double` as a number, and back
+        "__x87_bits" => "static inline __int128 __x87_bits(long double x) { __int128 v = 0; __builtin_memcpy(&v, &x, 10); return v; }".into(),
+        "__x87_from_bits" => "static inline long double __x87_from_bits(__int128 v) { long double x = 0; __builtin_memcpy(&x, &v, 10); return x; }".into(),
         // the exceptions raised so far are not followed
         "__x87_status" => "static inline uint16_t __x87_status(void) { return 0; }".into(),
         _ => {

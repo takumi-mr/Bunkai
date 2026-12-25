@@ -107,12 +107,14 @@ fn effective_abi(arch: Arch, abi: &Abi) -> Abi {
             never_returns: abi.never_returns,
             custom_clobbers: abi.custom_clobbers,
             import_floats: abi.import_floats,
+            import_longs: abi.import_longs,
             ..Abi::aapcs64()
         },
         (Arch::RiscV32 | Arch::RiscV64, "sysv" | "win64") => Abi {
             never_returns: abi.never_returns,
             custom_clobbers: abi.custom_clobbers,
             import_floats: abi.import_floats,
+            import_longs: abi.import_longs,
             ..Abi::riscv()
         },
         _ => abi.clone(),
@@ -2230,6 +2232,7 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
         read_slots,
         outgoing: Default::default(),
         stack_params: Default::default(),
+        long_params: Default::default(),
         go_stack: None,
     };
     lf.kept = clobber::kept(prog, f, &lf.abi, usize::from(regs.args[0]));

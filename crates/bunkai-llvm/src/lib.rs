@@ -14,6 +14,7 @@ pub mod lift;
 pub mod operand;
 pub mod opt;
 mod syscall;
+mod x87;
 
 use bunkai_core::disasm::{Flow, Insn};
 use bunkai_core::{AnalysisPass, Function, PluginInfo, PluginKind, PluginRegistry, Program};

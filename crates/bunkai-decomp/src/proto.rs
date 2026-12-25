@@ -58,6 +58,8 @@ fn resolve(t: &str, m: &DataModel) -> Ty {
         "unsigned" | "unsigned int" => Ty::UInt(m.int),
         "unsigned long" => Ty::UInt(m.long),
         "unsigned long long" => Ty::UInt(m.long_long),
+        // as the IR spells it
+        "long double" => Ty::Other("x86_fp80".into()),
         // Windows type names (`DWORD`, `HANDLE`) say more than their widths, and are kept
         other => Ty::Other(other.to_string()),
     }
@@ -160,6 +162,15 @@ pub fn float_types(name: &str) -> Option<FloatTypes> {
         void: d.ret.trim() == "void",
         variadic: d.variadic,
     })
+}
+
+/// How many `long double` parameters a library function has, and whether it returns one; `None`
+/// for one that has neither.
+pub fn long_doubles(name: &str) -> Option<(usize, bool)> {
+    let d = declaration(name)?;
+    let long = |t: &str| t.trim() == "long double";
+    let params = d.params.iter().filter(|p| long(p)).count();
+    (params > 0 || long(d.ret)).then(|| (params, long(d.ret)))
 }
 
 /// The structure a library function takes a pointer to at `index` (`stat` takes a
