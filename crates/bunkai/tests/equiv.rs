@@ -214,6 +214,12 @@ const CASES: &[(&str, &str)] = &[
 /// Floating-point results go through memory to check fractions and signed zero.
 const REQUIRED_CASES: &[(&str, &str)] = &[
     (
+        "tl_step",
+        r#"long a = rnd(); int n = (int)rnd(), c = tl_count; char t[16]; long p = tl_pair[1]; memcpy(t, tl_text, 16);
+           long x = tl_step(a, n); tl_count = c; memcpy(tl_text, t, 16); tl_pair[1] = p;
+           CHECK(name, x, D(tl_step)(a, n)); CHECK(name, tl_count, c + (short)a);"#,
+    ),
+    (
         "table_sum",
         r#"long a = rnd(), b = rnd(); int n = (int)rnd(); fill_tables(b); long x = table_sum(a, n);
            fill_tables(b); CHECK(name, x, D(table_sum)(a, n));"#,

@@ -159,17 +159,115 @@ fn thread_variable(e: &elf::Elf, symbol: usize, addend: i64) -> String {
         }
         at += s.st_value as i64;
     }
-    let names = |syms: &elf::Symtab, strtab: &goblin::strtab::Strtab| {
+    (thread_variables(e)
+        .into_iter()
+        .find(|v| v.start as i64 == at))
+    .map_or_else(|| format!("tls_{at:x}"), |v| v.name)
+}
+
+/// The thread-local variables that the symbol tables name, sorted by where they start.
+fn thread_variables(e: &elf::Elf) -> Vec<ThreadVariable> {
+    let of = |syms: &elf::Symtab, strtab: &goblin::strtab::Strtab| {
         syms.iter()
             .filter(|s| s.st_type() == elf::sym::STT_TLS && s.st_shndx != 0)
-            .filter(|s| s.st_value as i64 == at)
-            .filter_map(|s| strtab.get_at(s.st_name))
-            .find(|n| !n.is_empty() && !n.starts_with('$'))
-            .map(str::to_string)
+            .filter_map(|s| {
+                let name = strtab.get_at(s.st_name)?;
+                let known = !name.is_empty() && !name.starts_with('$');
+                (known && name != "_TLS_MODULE_BASE_").then(|| ThreadVariable {
+                    name: name.to_string(),
+                    start: s.st_value,
+                    size: s.st_size,
+                })
+            })
+            .collect::<Vec<_>>()
     };
-    names(&e.dynsyms, &e.dynstrtab)
-        .or_else(|| names(&e.syms, &e.strtab))
-        .unwrap_or_else(|| format!("tls_{at:x}"))
+    let mut all = of(&e.dynsyms, &e.dynstrtab);
+    all.extend(of(&e.syms, &e.strtab));
+    all.sort_by_key(|v| v.start);
+    all.dedup_by_key(|v| v.start);
+    all
+}
+
+/// The relocation types for the slots of `__tls_get_addr`: one says which file, the next how far
+/// into its data. Then that of a TLS descriptor.
+fn asked_relocations(arch: Arch) -> Option<[u32; 3]> {
+    use elf::reloc::*;
+    const R_RISCV_TLSDESC: u32 = 12;
+    Some(match arch {
+        Arch::X86_64 => [R_X86_64_DTPMOD64, R_X86_64_DTPOFF64, R_X86_64_TLSDESC],
+        Arch::Arm64 => [
+            R_AARCH64_TLS_DTPMOD,
+            R_AARCH64_TLS_DTPREL,
+            R_AARCH64_TLSDESC,
+        ],
+        Arch::RiscV64 => [R_RISCV_TLS_DTPMOD64, R_RISCV_TLS_DTPREL64, R_RISCV_TLSDESC],
+        _ => return None,
+    })
+}
+
+/// Where the thread-local variables of the binary are, and which its slots ask for.
+fn load_threads(b: &mut Binary, e: &elf::Elf, data: &[u8]) {
+    let arch = b.info.arch;
+    let Some([file, distance, descriptor]) = asked_relocations(arch) else {
+        return;
+    };
+    let relocations = || e.dynrelas.iter().chain(e.pltrelocs.iter());
+    for r in relocations() {
+        let (symbol, addend) = (r.r_sym, r.r_addend.unwrap_or(0));
+        let asked = if r.r_type == descriptor {
+            (symbol != 0 || addend != 0).then(|| thread_variable(e, symbol, addend))
+        } else if r.r_type != file {
+            continue;
+        } else if symbol != 0 {
+            Some(thread_variable(e, symbol, 0))
+        } else {
+            // one of the binary's own, which is in the next slot
+            let slot = r.r_offset + 8;
+            let off = match relocations().find(|r| r.r_offset == slot && r.r_type == distance) {
+                Some(r) => r.r_addend.unwrap_or(0),
+                None => words(b, data, slot, 8).map_or(0, |w| w[0] as i64),
+            };
+            // the distances of RISC-V are from the middle of what 12 bits reach
+            let off = off
+                + if arch == Arch::RiscV64 && off != 0 {
+                    0x800
+                } else {
+                    0
+                };
+            (off != 0).then(|| thread_variable(e, 0, off))
+        };
+        b.thread_data.slots.insert(r.r_offset, asked);
+    }
+    b.thread_data.variables = thread_variables(e);
+    let segment = e
+        .program_headers
+        .iter()
+        .find(|p| p.p_type == elf::program_header::PT_TLS);
+    let Some(segment) = segment else { return };
+    b.thread_data.size = segment.p_memsz;
+    let has = |tag: u64| {
+        let of = |d: &elf::Dynamic| d.dyns.iter().any(|d| d.d_tag == tag);
+        e.dynamic.as_ref().is_some_and(of)
+    };
+    // a library has a name for others to ask for, even one that can be started
+    let program = e.header.e_type == elf::header::ET_EXEC
+        || e.header.e_type == elf::header::ET_DYN
+            && !has(elf::dynamic::DT_SONAME)
+            && (e.interpreter.is_some()
+                || e.dynamic
+                    .as_ref()
+                    .is_some_and(|d| d.info.flags_1 & elf::dynamic::DF_1_PIE != 0));
+    if program {
+        let align = segment.p_align.max(1);
+        let up = |n: u64| n.next_multiple_of(align) as i64;
+        b.thread_data.from_pointer = Some(match arch {
+            // the data ends at the thread pointer
+            Arch::X86_64 => -up(segment.p_memsz),
+            // it starts after two words of the C library
+            Arch::Arm64 => up(16),
+            _ => 0,
+        });
+    }
 }
 
 /// What the slots of the GOT hold once the program runs. Only `.got`: a pointer in `.data` can
@@ -559,7 +657,9 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
             continue;
         };
         let name = e.dynstrtab.get_at(sym.st_name).unwrap_or("").to_string();
-        if name.is_empty() {
+        // the function of a TLS descriptor has no stub
+        let descriptor = asked_relocations(arch).is_some_and(|t| t[2] == r.r_type);
+        if name.is_empty() || descriptor {
             continue;
         }
         b.imports.push(Import {
@@ -589,6 +689,7 @@ fn load_elf(path: &str, e: &elf::Elf, data: &[u8]) -> Binary {
         });
     }
     load_got(&mut b, e, data);
+    load_threads(&mut b, e, data);
     // Relocatable objects: call targets are resolved through relocations
     if relocatable {
         for (shidx, rs) in &e.shdr_relocs {
