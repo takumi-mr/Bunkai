@@ -153,7 +153,11 @@ fn invalid_and_unsupported_modules_report_load_errors() {
         b"\0asm".to_vec(),
         wat::parse_str("(module (func br 9))").unwrap(),
         wat::parse_str("(module (func (result i32)))").unwrap(),
-        wat::parse_str("(module (func v128.const i32x4 0 0 0 0 drop))").unwrap(),
+        // relaxed SIMD
+        wat::parse_str(
+            "(module (func (param v128) local.get 0 local.get 0 i8x16.relaxed_swizzle drop))",
+        )
+        .unwrap(),
         b"\0asm\x0d\x00\x01\x00".to_vec(), // Empty component.
     ] {
         let error = Binary::load("invalid.wasm", wasm, &LoadOptions::default()).unwrap_err();

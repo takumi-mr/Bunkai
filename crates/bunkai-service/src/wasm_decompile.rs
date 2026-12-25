@@ -53,10 +53,10 @@ pub(crate) fn decompile(p: &Program, f: &Function) -> Result<ast::Function, Stri
             .ok_or("missing local type")?;
         let name = local(index);
         locals.insert(name.clone(), c_type(ty));
-        let init = if matches!(ty, ValType::Ref(_)) {
-            Expr::Name("NULL".into())
-        } else {
-            Expr::Int(0)
+        let init = match ty {
+            ValType::Ref(_) => Expr::Name("NULL".into()),
+            ValType::V128 => intrinsic("v128_const", vec![Expr::Int(0), Expr::Int(0)]),
+            _ => Expr::Int(0),
         };
         initializers.push(Stmt::Assign(name, init));
     }
@@ -1171,6 +1171,13 @@ impl Building<'_> {
     }
 }
 
+fn push_memarg(args: &mut Vec<Expr>, memarg: &wasmparser::MemArg) {
+    args.push(Expr::Int(i128::from(memarg.offset)));
+    if memarg.align != memarg.max_align {
+        args.push(Expr::Int(1_i128 << memarg.align));
+    }
+}
+
 fn operation(op: &Operator<'_>, insn: &Insn, mut args: Vec<Expr>) -> Expr {
     if let Some(op) = integer_operator(&insn.mnemonic) {
         let right = args.pop().unwrap();
@@ -1205,11 +1212,53 @@ fn operation(op: &Operator<'_>, insn: &Insn, mut args: Vec<Expr>) -> Expr {
         | I32Store16 { memarg }
         | I64Store8 { memarg }
         | I64Store16 { memarg }
-        | I64Store32 { memarg } => {
-            args.push(Expr::Int(i128::from(memarg.offset)));
-            if memarg.align != memarg.max_align {
-                args.push(Expr::Int(1_i128 << memarg.align));
-            }
+        | I64Store32 { memarg }
+        | V128Load { memarg }
+        | V128Load8x8S { memarg }
+        | V128Load8x8U { memarg }
+        | V128Load16x4S { memarg }
+        | V128Load16x4U { memarg }
+        | V128Load32x2S { memarg }
+        | V128Load32x2U { memarg }
+        | V128Load8Splat { memarg }
+        | V128Load16Splat { memarg }
+        | V128Load32Splat { memarg }
+        | V128Load64Splat { memarg }
+        | V128Load32Zero { memarg }
+        | V128Load64Zero { memarg }
+        | V128Store { memarg } => push_memarg(&mut args, memarg),
+        V128Load8Lane { memarg, lane }
+        | V128Load16Lane { memarg, lane }
+        | V128Load32Lane { memarg, lane }
+        | V128Load64Lane { memarg, lane }
+        | V128Store8Lane { memarg, lane }
+        | V128Store16Lane { memarg, lane }
+        | V128Store32Lane { memarg, lane }
+        | V128Store64Lane { memarg, lane } => {
+            push_memarg(&mut args, memarg);
+            args.push(Expr::Int(i128::from(*lane)));
+        }
+        I8x16ExtractLaneS { lane }
+        | I8x16ExtractLaneU { lane }
+        | I8x16ReplaceLane { lane }
+        | I16x8ExtractLaneS { lane }
+        | I16x8ExtractLaneU { lane }
+        | I16x8ReplaceLane { lane }
+        | I32x4ExtractLane { lane }
+        | I32x4ReplaceLane { lane }
+        | I64x2ExtractLane { lane }
+        | I64x2ReplaceLane { lane }
+        | F32x4ExtractLane { lane }
+        | F32x4ReplaceLane { lane }
+        | F64x2ExtractLane { lane }
+        | F64x2ReplaceLane { lane } => args.push(Expr::Int(i128::from(*lane))),
+        I8x16Shuffle { lanes } => {
+            args.extend(lanes.iter().map(|&lane| Expr::Int(i128::from(lane))));
+        }
+        // the low and the high half
+        V128Const { value } => {
+            let value = u128::from_le_bytes(*value.bytes());
+            args.extend([value as u64, (value >> 64) as u64].map(|half| Expr::Int(half.into())));
         }
         // the first memory goes without saying
         MemorySize { mem: 0 }

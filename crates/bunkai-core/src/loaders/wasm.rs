@@ -43,7 +43,7 @@ const TAG: u64 = 5 << 40;
 
 fn load(path: &str, data: &[u8]) -> wasmparser::Result<Binary> {
     // Toolchains emit either form of exception handling, and the opcodes do not overlap.
-    let features = (WasmFeatures::WASM2 - WasmFeatures::SIMD)
+    let features = WasmFeatures::WASM2
         | WasmFeatures::EXCEPTIONS
         | WasmFeatures::LEGACY_EXCEPTIONS
         | WasmFeatures::TAIL_CALL;

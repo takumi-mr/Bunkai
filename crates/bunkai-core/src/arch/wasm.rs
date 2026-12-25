@@ -661,6 +661,7 @@ fn operator_text(op: &Operator<'_>) -> (String, String) {
             }));
             parts.join(" ")
         }
+        Operator::V128Const { value } => format!("0x{:032x}", u128::from_le_bytes(*value.bytes())),
         Operator::F32Const { value } => format!("{:?}", f32::from_bits(value.bits())),
         Operator::F64Const { value } => format!("{:?}", f64::from_bits(value.bits())),
         _ => args,
@@ -688,7 +689,8 @@ fn mnemonic(name: &str) -> String {
     match name.split_once('_') {
         Some((
             prefix @ ("i32" | "i64" | "f32" | "f64" | "local" | "global" | "memory" | "table"
-            | "ref" | "data" | "elem"),
+            | "ref" | "data" | "elem" | "v128" | "i8x16" | "i16x8" | "i32x4" | "i64x2"
+            | "f32x4" | "f64x2"),
             suffix,
         )) => format!("{prefix}.{suffix}"),
         _ => name.into(),
