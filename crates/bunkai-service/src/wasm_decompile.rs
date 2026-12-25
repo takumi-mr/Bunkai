@@ -503,6 +503,11 @@ impl Blocks {
         Ok(())
     }
 
+    /// Whether some `try` protects the instruction at `addr`.
+    fn is_protected(&self, addr: u64) -> bool {
+        self.tries.iter().any(|t| t.body.contains(&addr))
+    }
+
     fn try_at(&self, addr: u64) -> Option<&Try> {
         self.tries.iter().find(|t| t.addr == addr)
     }
@@ -876,6 +881,7 @@ impl Building<'_> {
                 self.return_value(height - self.results.len() as u32),
             )),
             Unreachable => Some(Exit::End(Stmt::Expr(intrinsic("unreachable", vec![])))),
+            ReturnCall { .. } | ReturnCallIndirect { .. } => Some(self.tail_call(op, height)?),
             _ => None,
         };
         if exit.is_some()
@@ -945,6 +951,50 @@ impl Building<'_> {
             }
         }
         Ok(())
+    }
+
+    /// `return f(x);`
+    fn tail_call(&mut self, op: &Operator<'_>, height: u32) -> Result<Exit, String> {
+        // the handlers around a tail call do not catch what the callee throws
+        if self.source.is_protected(self.insn.addr) {
+            return Err("a tail call inside a `try` cannot be written".into());
+        }
+        let (pops, _) = op
+            .operator_arity(self.validator)
+            .ok_or("unknown operand arity")?;
+        let base = height.checked_sub(pops).ok_or("missing operands")?;
+        let args = (base..height)
+            .map(|i| self.operand(i))
+            .collect::<Result<Vec<_>, _>>()?;
+        let value = match *op {
+            Operator::ReturnCallIndirect {
+                type_index,
+                table_index,
+            } => {
+                // written as the call that it makes
+                let mut insn = self.insn.clone();
+                insn.mnemonic = "call_indirect".into();
+                let call = Operator::CallIndirect {
+                    type_index,
+                    table_index,
+                };
+                operation(&call, &insn, args)
+            }
+            _ => {
+                let name = self
+                    .insn
+                    .target
+                    .and_then(|target| self.p.labels.get(&target))
+                    .ok_or("missing callee")?;
+                call(bunkai_llvm::ident(name), args)
+            }
+        };
+        Ok(Exit::End(if self.results.is_empty() {
+            self.source.body[self.block].extend([Stmt::Loc(self.loc), Stmt::Expr(value)]);
+            Stmt::Return(None)
+        } else {
+            Stmt::Return(Some(value))
+        }))
     }
 
     fn target(&self) -> Result<usize, String> {

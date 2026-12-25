@@ -460,6 +460,18 @@ impl WasmImage {
                     insn.flow = Flow::IndirectCall;
                     self.indirect_calls.insert(addr, (table_index, type_index));
                 }
+                // A tail call leaves the function, like `return`; it keeps its callee.
+                Operator::ReturnCall { function_index } => {
+                    insn.flow = Flow::Ret;
+                    insn.target = Some(self.functions[function_index as usize].addr);
+                }
+                Operator::ReturnCallIndirect {
+                    type_index,
+                    table_index,
+                } => {
+                    insn.flow = Flow::Ret;
+                    self.indirect_calls.insert(addr, (table_index, type_index));
+                }
                 Operator::GlobalGet { global_index } | Operator::GlobalSet { global_index } => {
                     insn.mem_ref = Some(self.globals[global_index as usize].addr);
                 }

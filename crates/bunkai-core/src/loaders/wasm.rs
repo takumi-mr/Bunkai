@@ -45,7 +45,8 @@ fn load(path: &str, data: &[u8]) -> wasmparser::Result<Binary> {
     // Toolchains emit either form of exception handling, and the opcodes do not overlap.
     let features = (WasmFeatures::WASM2 - WasmFeatures::SIMD)
         | WasmFeatures::EXCEPTIONS
-        | WasmFeatures::LEGACY_EXCEPTIONS;
+        | WasmFeatures::LEGACY_EXCEPTIONS
+        | WasmFeatures::TAIL_CALL;
     let mut validator = Validator::new_with_features(features);
     let mut binary = empty(path, Format::Wasm, Arch::Wasm, Endian::Little, 32, 0);
     let mut image = WasmImage::default();
