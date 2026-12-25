@@ -543,6 +543,13 @@ F long digits(unsigned char *p, unsigned long x, int y) { int n = 0; do p[n++] =
 F long small_divs(long x) { unsigned char a = x; short b = x >> 8; unsigned short c = x >> 24; signed char d = x >> 40; return a / 10 + a % 10 * 3L + b / 7 * 5L + b % 100 * 7L + c / 1000 * 11L + c % 60 * 13L + d / 3 * 17L + d % 5 * 19L + b % 16 * 23L + d / 4 * 29L; }
 F long small_signs(long x, long y) { signed char a = x, b = y; short c = x >> 8, d = y >> 8; signed char s = a + b, t = a - b * 3; short u = c - d; return (s < 0) + (t > 5) * 2 + (u >= -7) * 4 + (s >> 2) * 5 + (t >> 3) * 7L + (u >> 4) * 11L + ((signed char)(x >> 32) < b) * 13 + ((unsigned char)s == (unsigned char)(x >> 24)) * 17 + ((short)(y >> 32) >> 5) * 19L + ((signed char)(y >> 40) <= -3) * 23 + s % 7 * 29; }
 F unsigned hashes(unsigned x, long n) { unsigned h = 0x811c9dc5u; unsigned long g = 0xcbf29ce484222325ul; for (int i = 0; i < 4; i++) { h = (h ^ (x >> i * 8 & 0xff)) * 0x01000193u; g = (g ^ (n >> i * 8 & 0xff)) * 0x100000001b3ul; } return h ^ g ^ g >> 32 ^ x * 0x9e3779b1u; }
+// structures that are copied, cleared and written in one move
+struct record { long id; int kind, flags; long links[6]; char *name; int low, high; long tail[5]; };
+F void record_copy(struct record *to, const struct record *from, int n) { *to = *from; to->kind += n; }
+F void record_clear(struct record *r, long id) { __builtin_memset(r, 0, sizeof *r); r->id = id; r->flags = 3; }
+F void record_pairs(struct record *r, struct record *q, long a, long b, int c, int d) { r->links[0] = a; r->links[1] = b; r->low = c; r->high = d; r->links[4] = q->links[5]; r->links[5] = q->links[4]; q->links[0] = 0; q->links[1] = 0; r->tail[0] = c; r->tail[1] = b; q->kind = d; q->flags = c; }
+F long record_swap(struct record *r, long n) { struct record t = r[0]; t.links[n & 3] += n; r[0] = r[1]; r[1] = t; return t.links[2] + r[0].links[2]; }
+F void words_down(long *p) { long a = p[1], b = p[2], c = p[3], d = p[4], e = p[5], f = p[6]; p[0] = a; p[1] = b; p[2] = c; p[3] = d; p[4] = e; p[5] = f; }
 // arrays inside a structure
 struct ring { long total; int slot[6]; short mark; unsigned char name[10]; long seen[3]; };
 F void ring_put(struct ring *r, long i, int v) { r->total += v; r->slot[i % 6] = v; r->mark ^= v; r->name[i % 10] = v; r->seen[i % 3] = i; }

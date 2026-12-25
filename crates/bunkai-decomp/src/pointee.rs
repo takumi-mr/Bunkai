@@ -90,6 +90,8 @@ impl Uses {
 /// The C type of a pointer to `t`, if it is one a variable can be declared with.
 fn pointer_to(t: &Ty) -> Option<String> {
     let c = match t {
+        // (the type of an aligned one: see `ast::unaligned`)
+        Ty::Int(128) | Ty::UInt(128) => return None,
         Ty::Int(_) | Ty::UInt(_) | Ty::Bool | Ty::Ptr => t.c(true),
         Ty::Other(s)
             if s.chars()

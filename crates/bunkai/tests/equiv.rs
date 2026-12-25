@@ -268,6 +268,26 @@ const REQUIRED_CASES: &[(&str, &str)] = &[
         r#"long a = rnd(); CHECK(name, smod_long(a), D(smod_long)(a));"#,
     ),
     (
+        "record_copy",
+        r#"struct record a[2], b[2]; for (int k = 0; k < sizeof a / 8; k++) ((long *)a)[k] = ((long *)b)[k] = rnd(); long n = (int)rnd(); record_copy(a, a + 1, n); D(record_copy)(b, b + 1, n); CHECK(name, memcmp(a, b, sizeof a), 0);"#,
+    ),
+    (
+        "record_clear",
+        r#"struct record a[2], b[2]; for (int k = 0; k < sizeof a / 8; k++) ((long *)a)[k] = ((long *)b)[k] = rnd(); record_clear(a, a[1].id); D(record_clear)(b, a[1].id); CHECK(name, memcmp(a, b, sizeof a), 0);"#,
+    ),
+    (
+        "record_pairs",
+        r#"struct record a[2], b[2]; for (int k = 0; k < sizeof a / 8; k++) ((long *)a)[k] = ((long *)b)[k] = rnd(); record_pairs(a, a + 1, a[0].tail[3], a[0].tail[4], (long)(int)a[1].tail[3], (long)(int)a[1].tail[4]); D(record_pairs)(b, b + 1, a[0].tail[3], a[0].tail[4], (long)(int)a[1].tail[3], (long)(int)a[1].tail[4]); CHECK(name, memcmp(a, b, sizeof a), 0);"#,
+    ),
+    (
+        "record_swap",
+        r#"struct record a[2], b[2]; for (int k = 0; k < sizeof a / 8; k++) ((long *)a)[k] = ((long *)b)[k] = rnd(); long n = rnd(); CHECK(name, record_swap(a, n), D(record_swap)(b, n)); CHECK(name, memcmp(a, b, sizeof a), 0);"#,
+    ),
+    (
+        "words_down",
+        r#"struct record a[2], b[2]; for (int k = 0; k < sizeof a / 8; k++) ((long *)a)[k] = ((long *)b)[k] = rnd(); words_down((long *)a); D(words_down)((long *)b); CHECK(name, memcmp(a, b, sizeof a), 0);"#,
+    ),
+    (
         "small_divs",
         r#"long a = rnd(); CHECK(name, small_divs(a), D(small_divs)(a));"#,
     ),

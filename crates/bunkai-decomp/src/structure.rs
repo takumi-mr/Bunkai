@@ -340,6 +340,10 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
     let model = o.model.unwrap_or(DataModel::LP64);
     let divided = crate::quotient::restore(f);
     let f = divided.as_ref().unwrap_or(f);
+    let parts = crate::parts::separate(f);
+    let f = parts.as_ref().unwrap_or(f);
+    let gathered = crate::bulk::gather(f);
+    let f = gathered.as_ref().unwrap_or(f);
     let widened = crate::odd::widen(f);
     let f = widened.as_ref().unwrap_or(f);
     let halves = crate::halves::lower(f);
