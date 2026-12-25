@@ -61,6 +61,8 @@ struct Step {
     target: Option<u64>,
     /// the argument registers a callee of unknown arity may take here (see [`arguments_set`])
     upto: Set,
+    /// checks the stack canary (`sub rax, fs:[0x28]`): only the flags of the result matter
+    guard: bool,
 }
 
 impl Step {
@@ -73,6 +75,7 @@ impl Step {
             transfer: Transfer::None,
             target: None,
             upto: 0,
+            guard: false,
         }
     }
 }
@@ -160,6 +163,9 @@ struct Summaries {
     of: HashMap<u64, Summary>,
     /// functions that return a floating-point value
     float_results: HashSet<u64>,
+    /// the exported functions that the catalog of library prototypes knows to return one, and
+    /// its type: a library that is itself analysed says by name what its functions return
+    named_floats: HashMap<u64, &'static str>,
     /// functions that take a variable number of arguments, and how many they name
     variadic: HashMap<u64, usize>,
 }
@@ -223,6 +229,9 @@ fn x86_step(i: &Insn, got: Option<u64>, blocks: &BTreeSet<u64>) -> Step {
         _ => 0,
     };
     let all = |s: &mut Step| s.reads = ops.iter().fold(s.reads, |a, op| a | mentioned(op));
+    s.guard = matches!(m, "sub" | "xor")
+        && matches!(ops.get(1), Some(Some(Operand::Mem(m)))
+            if m.seg.as_deref() == Some("fs") && m.disp == 0x28 && m.base.is_none() && m.index.is_none());
     let leaves = i.target.filter(|t| !blocks.contains(t));
     match i.flow {
         Flow::Ret => {
@@ -888,6 +897,12 @@ fn summarize(prog: &Program, abi: &Abi, c: Convention) -> Summaries {
     let mut summaries = Summaries {
         of: HashMap::new(),
         float_results: HashSet::new(),
+        named_floats: prog
+            .bin
+            .exports
+            .iter()
+            .filter_map(|e| Some((e.addr, (c.imports)(&e.name)?.result?)))
+            .collect(),
         variadic: HashMap::new(),
     };
     for (a, summary, returns) in import_summaries(prog, c) {
@@ -1035,6 +1050,7 @@ fn float_results(
     let imported = summaries.float_results.clone();
     loop {
         let mut read = imported.clone();
+        let mut left = HashSet::new();
         for (&addr, blocks) in code {
             let exit = summaries.exit(addr, c);
             let entry = liveness(blocks, exit, summaries, c);
@@ -1059,11 +1075,20 @@ fn float_results(
             }
         }
         for (&addr, blocks) in code {
-            if leaves_float(blocks, summaries, c) {
-                read.insert(addr);
+            if summaries.named_floats.contains_key(&addr)
+                || leaves_float(blocks, addr, summaries, c)
+            {
+                left.insert(addr);
             }
         }
-        read.retain(|t| summaries.of.get(t).is_some_and(|s| s.must & result != 0));
+        // one that a caller reads must have written it; what a function leaves there itself may
+        // also be the argument that came in it
+        let has = |t: &u64, or_input: bool| {
+            let s = summaries.of.get(t);
+            s.is_some_and(|s| (s.must | if or_input { s.inputs } else { 0 }) & result != 0)
+        };
+        read.retain(|t| has(t, false));
+        read.extend(left.into_iter().filter(|t| has(t, true)));
         if read == summaries.float_results {
             return;
         }
@@ -1074,8 +1099,9 @@ fn float_results(
 /// Whether every return of `blocks` comes right after a write of the floating-point result
 /// register that nothing reads, with no such write of the integer one: `addsd xmm0, xmm1; ret`,
 /// but not `mulsd xmm0, xmm0; movsd [rdi], xmm0; ret` (a `void` function storing what it computed)
-/// nor `cvttsd2si eax, xmm0; ret` (an integer result).
-fn leaves_float(blocks: &[Block], summaries: &Summaries, c: Convention) -> bool {
+/// nor `cvttsd2si eax, xmm0; ret` (an integer result). Some of the returns may leave the argument
+/// that came in the register as it is (`fmax`).
+fn leaves_float(blocks: &[Block], entry: u64, summaries: &Summaries, c: Convention) -> bool {
     let index: HashMap<u64, usize> = blocks
         .iter()
         .enumerate()
@@ -1108,65 +1134,94 @@ fn leaves_float(blocks: &[Block], summaries: &Summaries, c: Convention) -> bool 
     if rets.peek().is_none() {
         return tail_returns;
     }
+    let entry = index.get(&entry).copied();
     let mut seen = HashSet::new();
-    rets.all(|(k, b)| {
-        leaves_float_from(
+    let mut written = false;
+    for (k, b) in rets {
+        let end = b.steps.len() - 1;
+        let from = From {
             blocks,
-            &preds,
-            k,
-            b.steps.len() - 1,
-            false,
-            &mut seen,
+            preds: &preds,
+            entry,
             summaries,
             c,
-        )
-    })
+        };
+        match from.leaves(k, end, Read::default(), &mut seen) {
+            Some(w) => written |= w,
+            None => return false,
+        }
+    }
+    written
 }
 
-/// [`leaves_float`] backwards from step `end` of block `k`; `int_read`: the integer result
-/// register is read on the way to the return.
-#[allow(clippy::too_many_arguments)]
-fn leaves_float_from(
-    blocks: &[Block],
-    preds: &[Vec<usize>],
-    k: usize,
-    end: usize,
-    mut int_read: bool,
-    seen: &mut HashSet<(usize, bool)>,
-    summaries: &Summaries,
+/// What is read on the way to the return.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct Read {
+    /// the integer result register
+    int: bool,
+    /// the floating-point result register
+    float: bool,
+}
+
+/// [`leaves_float`] backwards from a return.
+struct From<'a> {
+    blocks: &'a [Block],
+    preds: &'a [Vec<usize>],
+    entry: Option<usize>,
+    summaries: &'a Summaries,
     c: Convention,
-) -> bool {
-    let result = c.float_result();
-    for s in blocks[k].steps[..end].iter().rev() {
-        match s.transfer {
-            Transfer::Call => {
-                return s
-                    .target
-                    .is_some_and(|t| summaries.float_results.contains(&t));
+}
+
+impl From<'_> {
+    /// Whether what is in the register at step `end` of block `k` is written for the caller
+    /// (`Some(true)`), or is what the function got there (`Some(false)`), whichever way it gets
+    /// there; `None` where it is something else.
+    fn leaves(
+        &self,
+        k: usize,
+        end: usize,
+        mut read: Read,
+        seen: &mut HashSet<(usize, Read)>,
+    ) -> Option<bool> {
+        let result = self.c.float_result();
+        for s in self.blocks[k].steps[..end].iter().rev() {
+            match s.transfer {
+                Transfer::Call => {
+                    let returns = s
+                        .target
+                        .is_some_and(|t| self.summaries.float_results.contains(&t));
+                    return (returns && !read.float).then_some(true);
+                }
+                Transfer::Tail | Transfer::Ret => return None,
+                Transfer::Branch | Transfer::None => {}
             }
-            Transfer::Tail | Transfer::Ret => return false,
-            Transfer::Branch | Transfer::None => {}
+            if s.guard {
+                // what it is computed from is read here, and is no result either
+                read.int = true;
+                continue;
+            }
+            if s.writes & self.c.result != 0 && !read.int {
+                return None;
+            }
+            if s.writes & result != 0 {
+                return (!read.float).then_some(true);
+            }
+            read.float |= s.reads & result != 0;
+            read.int |= s.reads & self.c.result != 0;
         }
-        if s.writes & c.result != 0 && !int_read {
-            return false;
+        // a loop back to where this already looked finds nothing new
+        if !seen.insert((k, read)) {
+            return Some(false);
         }
-        if s.writes & result != 0 {
-            return true;
+        if self.preds[k].is_empty() && self.entry != Some(k) {
+            return None;
         }
-        if s.reads & result != 0 {
-            return false;
+        let mut written = false;
+        for &p in &self.preds[k] {
+            written |= self.leaves(p, self.blocks[p].steps.len(), read, seen)?;
         }
-        int_read |= s.reads & c.result != 0;
+        Some(written)
     }
-    // a loop back to where this already looked finds nothing new
-    if !seen.insert((k, int_read)) {
-        return true;
-    }
-    !preds[k].is_empty()
-        && preds[k].iter().all(|&p| {
-            let end = blocks[p].steps.len();
-            leaves_float_from(blocks, preds, p, end, int_read, seen, summaries, c)
-        })
 }
 
 /// The registers `blocks` certainly write before they return (or jump to another function),
@@ -1290,6 +1345,8 @@ fn float_sig_within(prog: &Program, f: &Function, abi: &Abi, depth: u32) -> Floa
     } else {
         effect_float_types(prog, f, abi, &regs, returns, depth)
     };
+    let named = summaries.named_floats.get(&f.addr).copied();
+    let result = result.and(named).or(result);
     let mut types = types.into_iter();
     let params = taken
         .iter()
