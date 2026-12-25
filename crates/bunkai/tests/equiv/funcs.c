@@ -508,6 +508,9 @@ F void crc_steps(uint8_t *r, const uint8_t *a) {
 #endif
     __builtin_memcpy(r, c, 8);
 }
+// variables of each thread
+__thread int tl_count = 3; __thread signed char tl_text[16]; __thread long tl_pair[2] = { 5, 7 };
+F long tl_step(long a, int i) { tl_count += (short)a; tl_text[i & 15] = (signed char)a; tl_pair[1] ^= a; return tl_pair[1] * 31 + tl_count + tl_text[(i + 1) & 15]; }
 // products without carries
 F void clmul_steps(uint8_t *r, const uint8_t *a) {
     uint64_t x, y, l, h, m; __builtin_memcpy(&x, a, 8); __builtin_memcpy(&y, a + 16, 8);

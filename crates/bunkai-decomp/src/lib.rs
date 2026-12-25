@@ -46,6 +46,7 @@ pub mod structurize;
 pub mod syscall;
 pub mod tail;
 pub mod texts;
+pub mod thread;
 mod tidy;
 pub mod unit;
 pub mod varargs;

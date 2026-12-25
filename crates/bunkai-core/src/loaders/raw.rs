@@ -35,6 +35,7 @@ pub fn load_raw(path: &str, data: &[u8], arch: Arch, bits: u32, base: u64, big: 
         imports: vec![],
         got: Default::default(),
         got_imports: Default::default(),
+        thread_data: Default::default(),
         resolvers: Default::default(),
         rebases: Default::default(),
         exports: vec![],

@@ -128,6 +128,7 @@ impl Analysis {
             profile::time(Stage::Parse, || {
                 let module = ir::parse_module(&text)?;
                 let module = module.into_iter().map(|mut f| {
+                    name_threads(p, &mut f);
                     if let Some(t) = syscalls {
                         bunkai_decomp::syscall::trim(&mut f, t, &model);
                     }
@@ -152,6 +153,36 @@ impl Analysis {
         let module = parse()?;
         *cached = Some(Arc::clone(&module));
         Ok(module)
+    }
+}
+
+/// Name the variables that each thread has its own of (see [`bunkai_decomp::thread`]).
+fn name_threads(p: &Program, f: &mut ir::Func) {
+    use bunkai_decomp::thread::{Asked, Threads, name};
+    let data = &p.bin.thread_data;
+    let place = |(name, by): (String, u64)| (bunkai_llvm::ident(&name), by as i64);
+    let slot = |a: &u64| match p.labels.get(a) {
+        Some(l) => bunkai_llvm::ident(l),
+        None => format!("g_{a:x}"),
+    };
+    let named = name(
+        f,
+        &Threads {
+            from_pointer: &|off| data.from_pointer(off).map(place),
+            from_start: &|off| data.at(u64::try_from(off).ok()?).map(place),
+            asked: &|name| {
+                let (_, asked) = data.slots.iter().find(|(a, _)| slot(a) == name)?;
+                Some(match asked {
+                    Some(v) => Asked::Variable(bunkai_llvm::ident(v)),
+                    None => Asked::Start,
+                })
+            },
+        },
+    );
+    for v in named {
+        if let Some(bits) = data.width(&v) {
+            f.globals.insert(v, bits);
+        }
     }
 }
 
@@ -444,8 +475,8 @@ fn global_type(
         Some(t) if matches!(t, ast::Ty::Int(64)) || proto::is_pointer(&t) => {
             Some(proto::variable(name).unwrap_or(t))
         }
-        // a variable of another file
-        None => proto::variable(name),
+        // one of each thread, or a variable of another file
+        None => (p.bin.thread_data.width(name).map(ast::Ty::Int)).or_else(|| proto::variable(name)),
         t => t,
     }
 }
@@ -587,19 +618,18 @@ pub fn standalone(
     // the names are asked for once for each place they are in
     let of_call = remembered(|name| signature(whole.as_deref(), targets, edits, &model, name));
     let of_global = remembered(|name| global_type(&analysis, whole.as_deref(), p, lang, name));
-    let threads: HashSet<String> = p
-        .bin
-        .got_imports
-        .values()
-        .filter(|i| i.thread)
-        .map(|i| ast::global_name(&bunkai_llvm::ident(&i.name)))
+    let threads: HashSet<String> = (p.bin.got_imports.values().filter(|i| i.thread))
+        .map(|i| &i.name)
+        .chain(p.bin.thread_data.variables.iter().map(|v| &v.name))
+        .chain(p.bin.thread_data.slots.values().flatten())
+        .map(|name| ast::global_name(&bunkai_llvm::ident(name)))
         .collect();
     Ok(unit::emit(
         functions,
         &of_call,
         &|name| targets.contains_key(name) || proto::lookup(name, &model).is_some(),
         &of_global,
-        &|name| threads.contains(name),
+        &|name| threads.contains(name) || name.starts_with("tls_"),
         &model,
         style,
     ))
@@ -763,6 +793,9 @@ impl Analysis {
             places
         });
         if let Some(&n) = places.get(name) {
+            return Some(n);
+        }
+        if let Some(n) = p.bin.thread_data.extent(name) {
             return Some(n);
         }
         // a place without a label (see `global` of the lifter)

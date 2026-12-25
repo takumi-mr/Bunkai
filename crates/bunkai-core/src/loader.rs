@@ -307,6 +307,67 @@ pub struct GotImport {
     pub thread: bool,
 }
 
+/// The variables of the binary that each thread has its own of.
+#[derive(Debug, Clone, Default)]
+pub struct ThreadData {
+    /// how far they start from the thread pointer. Only an executable knows that: the data of a
+    /// library goes where there is room
+    pub from_pointer: Option<i64>,
+    /// in bytes
+    pub size: u64,
+    /// sorted by where they start
+    pub variables: Vec<ThreadVariable>,
+    /// what the slots given to `__tls_get_addr`, or to the function of a TLS descriptor, ask for:
+    /// a name, or `None` for the start of the data of the binary
+    pub slots: std::collections::BTreeMap<u64, Option<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadVariable {
+    pub name: String,
+    pub start: u64,
+    /// 0 if the binary does not say
+    pub size: u64,
+}
+
+impl ThreadData {
+    /// The variable at `at` bytes from the start, and how far into it that is.
+    pub fn at(&self, at: u64) -> Option<(String, u64)> {
+        let i = self.variables.partition_point(|v| v.start <= at);
+        if let Some(v) = i.checked_sub(1).map(|i| &self.variables[i])
+            && at < v.start + v.size.max(1)
+        {
+            return Some((v.name.clone(), at - v.start));
+        }
+        (at < self.size).then(|| (format!("tls_{at:x}"), 0))
+    }
+
+    /// The same for a distance from the thread pointer.
+    pub fn from_pointer(&self, off: i64) -> Option<(String, u64)> {
+        let at = off.checked_sub(self.from_pointer?)?;
+        self.at(u64::try_from(at).ok()?)
+    }
+
+    /// How many bytes the variable `name` has at most.
+    pub fn extent(&self, name: &str) -> Option<u64> {
+        let after = |at: u64| {
+            let next = self.variables.iter().map(|v| v.start).find(|&s| s > at);
+            next.unwrap_or(self.size).checked_sub(at).filter(|&n| n > 0)
+        };
+        match self.variables.iter().find(|v| v.name == name) {
+            Some(v) if v.size > 0 => Some(v.size),
+            Some(v) => after(v.start),
+            None => after(u64::from_str_radix(name.strip_prefix("tls_")?, 16).ok()?),
+        }
+    }
+
+    /// The width of the variable `name`, in bits, if it can be a number.
+    pub fn width(&self, name: &str) -> Option<u32> {
+        let v = self.variables.iter().find(|v| v.name == name)?;
+        matches!(v.size, 1 | 2 | 4 | 8).then_some(v.size as u32 * 8)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Binary {
     pub info: BinaryInfo,
@@ -325,6 +386,7 @@ pub struct Binary {
     pub got: std::collections::BTreeMap<u64, u64>,
     /// GOT slots that the dynamic loader fills with an address in another file
     pub got_imports: std::collections::BTreeMap<u64, GotImport>,
+    pub thread_data: ThreadData,
     /// Functions of a symbol that stands for what they return (ELF `STT_GNU_IFUNC`): the dynamic
     /// loader calls them, and a call of the symbol reaches the implementation they chose
     pub resolvers: std::collections::BTreeSet<u64>,
@@ -494,5 +556,37 @@ impl Binary {
             .iter()
             .find(|s| s.file_size > 0 && off >= s.file_offset && off < s.file_offset + s.file_size)
             .map(|s| s.addr + (off - s.file_offset))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thread_local_variable_is_found_by_its_distance() {
+        let of = |name: &str, start, size| ThreadVariable {
+            name: name.into(),
+            start,
+            size,
+        };
+        let mut data = ThreadData {
+            from_pointer: Some(-0x20),
+            size: 0x20,
+            variables: vec![of("count", 0, 4), of("text", 8, 16)],
+            ..Default::default()
+        };
+        assert_eq!(data.from_pointer(-0x20), Some(("count".into(), 0)));
+        assert_eq!(data.from_pointer(-0x10), Some(("text".into(), 8)));
+        assert_eq!(data.from_pointer(-8), Some(("tls_18".into(), 0)));
+        assert_eq!(data.from_pointer(0x28), None);
+        assert_eq!((data.width("count"), data.width("text")), (Some(32), None));
+        assert_eq!(
+            (data.extent("text"), data.extent("tls_18")),
+            (Some(16), Some(8))
+        );
+        // a library does not know
+        data.from_pointer = None;
+        assert_eq!(data.from_pointer(-8), None);
     }
 }
