@@ -1013,7 +1013,7 @@ done:
     println!("{out}");
     println!("{out}");
     assert!(!out.contains("goto"), "{out}");
-    assert!(out.contains("a != 4 || b != x"), "{out}");
+    assert!(out.contains("if (a == 4 && b == x) {"), "{out}");
 }
 
 #[test]

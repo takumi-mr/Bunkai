@@ -364,7 +364,7 @@ fn each_list(
 }
 
 /// How many lines `list` takes, more or less.
-fn lines(list: &[Stmt]) -> usize {
+pub(crate) fn lines(list: &[Stmt]) -> usize {
     let mut n = 0;
     for s in list {
         s.walk(&mut |x| {
