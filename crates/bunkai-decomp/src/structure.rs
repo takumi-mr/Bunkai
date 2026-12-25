@@ -338,6 +338,8 @@ pub fn decompile_func(f: &ir::Func, o: &Options) -> Function {
         passed_along: o.passed_along,
     };
     let model = o.model.unwrap_or(DataModel::LP64);
+    let divided = crate::quotient::restore(f);
+    let f = divided.as_ref().unwrap_or(f);
     let widened = crate::odd::widen(f);
     let f = widened.as_ref().unwrap_or(f);
     let halves = crate::halves::lower(f);
@@ -1397,6 +1399,75 @@ fn as_unsigned(e: Expr, bits: u32) -> Expr {
     }
 }
 
+/// The operand of a signed operation on 8 or 16 bits. C does it on an `int`, which has to get the
+/// sign of the value: that of `(unsigned char)x`, or of a sum, is another one.
+fn as_signed(e: Expr, bits: u32) -> Expr {
+    let e = match e {
+        e if !matches!(bits, 8 | 16) || matches!(e, Expr::Int(_)) => return e,
+        Expr::Cast { ty, e, .. } if ty == Ty::Int(bits) => e,
+        e => Box::new(e),
+    };
+    Expr::Cast {
+        ty: Ty::Int(bits),
+        signed: true,
+        e,
+    }
+}
+
+/// An operand of `==` on 8 or 16 bits: C does arithmetic on an `int`, which keeps the carry.
+fn cut_to(e: Expr, bits: u32) -> Expr {
+    let more = match &e {
+        Expr::Bin(op, ..) => matches!(
+            op,
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl | BinOp::Xor | BinOp::Or
+        ),
+        Expr::Un(op, _) => matches!(op, UnOp::Neg | UnOp::Not),
+        _ => false,
+    };
+    if more && matches!(bits, 8 | 16) {
+        as_unsigned(e, bits)
+    } else {
+        e
+    }
+}
+
+/// `a == b` where both are of 8 or 16 bits compares the `int`s that C makes of them, so both have
+/// to be signed or unsigned.
+fn same_signs(e: &mut Expr, vars: &HashMap<String, Ty>) {
+    let Expr::Bin(BinOp::Eq | BinOp::Ne, a, b) = e else {
+        return;
+    };
+    let small = |e: &Expr| c_type(e, vars).filter(|(n, _)| matches!(n, 8 | 16));
+    let read = |e: &mut Expr, bits: u32, signed: bool| match e {
+        Expr::Cast { ty, signed: s, .. } if *ty == Ty::Int(bits) => *s = signed,
+        e => {
+            *e = Expr::Cast {
+                ty: Ty::Int(bits),
+                signed,
+                e: Box::new(std::mem::replace(e, Expr::Undef)),
+            }
+        }
+    };
+    match (small(a), small(b), &mut **a, &mut **b) {
+        (Some((n, signed)), _, _, Expr::Int(v)) | (_, Some((n, signed)), Expr::Int(v), _) => {
+            let own = *v & ((1 << n) - 1);
+            *v = if signed && own >> (n - 1) != 0 {
+                own - (1 << n)
+            } else {
+                own
+            };
+        }
+        (Some((n, s)), Some((m, t)), a, b) if n == m && s != t => {
+            if matches!(b, Expr::Cast { .. }) {
+                read(b, n, s);
+            } else {
+                read(a, n, t);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The value shifted, as wide as the shift: in C a constant is an `int`, and so is
 /// `1 << n` (wrong from `n` = 31 on, where the code shifts 64 bits).
 fn shifted(a: Expr, bits: u32, signed: bool) -> Expr {
@@ -1447,6 +1518,18 @@ fn widened(e: Expr, bits: u32) -> Expr {
     }
 }
 
+/// A multiplication by `k` that may go past what a signed number holds, which C leaves undefined
+/// for one: the constants of hashes and of divisions.
+fn wraps(k: i128, bits: u32, extended: bool) -> bool {
+    let least = bits / 2 - u32::from(!extended);
+    matches!(bits, 32 | 64) && k.unsigned_abs() >= 1 << least
+}
+
+/// A signed number of half the bits or less.
+fn is_extended(e: &Expr) -> bool {
+    matches!(e, Expr::Cast { signed: true, e, .. } if matches!(**e, Expr::Cast { signed: true, .. }))
+}
+
 fn bin(op: &str, ty: &Ty, a: Expr, b: Expr) -> Expr {
     use BinOp as B;
     let bits = ty.bits();
@@ -1477,9 +1560,15 @@ fn bin(op: &str, ty: &Ty, a: Expr, b: Expr) -> Expr {
         },
         "sub" if a == Expr::Int(0) => Expr::Un(UnOp::Neg, Box::new(b)),
         "sub" => Expr::bin(B::Sub, a, b),
-        "mul" => Expr::bin(B::Mul, a, b),
-        "sdiv" | "fdiv" => Expr::bin(B::SDiv, a, b),
-        "srem" => Expr::bin(B::SRem, a, b),
+        "mul" => match b {
+            Expr::Int(k) if wraps(k, bits, is_extended(&a)) => {
+                Expr::bin(B::Mul, as_unsigned(a, bits), b)
+            }
+            b => Expr::bin(B::Mul, a, b),
+        },
+        "sdiv" => Expr::bin(B::SDiv, as_signed(a, bits), as_signed(b, bits)),
+        "fdiv" => Expr::bin(B::SDiv, a, b),
+        "srem" => Expr::bin(B::SRem, as_signed(a, bits), as_signed(b, bits)),
         "frem" => Expr::Call {
             callee: Box::new(Expr::Global(
                 match ty {
@@ -1512,7 +1601,7 @@ fn bin(op: &str, ty: &Ty, a: Expr, b: Expr) -> Expr {
                     e: x,
                 }
             }
-            (a, _) => Expr::bin(B::AShr, shifted(a, bits, true), b),
+            (a, _) => Expr::bin(B::AShr, shifted(as_signed(a, bits), bits, true), b),
         },
         "lshr" => Expr::bin(B::LShr, shifted(as_unsigned(a, bits), bits, false), b),
         "and" if boolean => Expr::bin(B::LAnd, a, b),
@@ -1571,7 +1660,10 @@ fn icmp(pred: &str, ty: &Ty, a: Expr, b: Expr) -> Expr {
     if matches!(op, B::ULt | B::ULe | B::UGt | B::UGe) {
         return Expr::bin(op, as_unsigned(a, bits), as_unsigned(b, bits));
     }
-    Expr::bin(op, a, b)
+    if matches!(op, B::SLt | B::SLe | B::SGt | B::SGe) {
+        return Expr::bin(op, as_signed(a, bits), as_signed(b, bits));
+    }
+    Expr::bin(op, cut_to(a, bits), cut_to(b, bits))
 }
 
 fn fcmp(pred: &str, a: Expr, b: Expr) -> Expr {
@@ -1742,6 +1834,7 @@ fn c_type(e: &Expr, vars: &HashMap<String, Ty>) -> Option<(u32, bool)> {
 fn drop_known_casts(f: &mut Function) {
     let vars: HashMap<String, Ty> = f.params.iter().chain(&f.locals).cloned().collect();
     let mut rewrite = |e: &mut Expr| {
+        same_signs(e, &vars);
         let Expr::Cast { e: outer, .. } = e else {
             return;
         };

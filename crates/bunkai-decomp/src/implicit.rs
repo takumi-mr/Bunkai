@@ -67,10 +67,14 @@ impl Pass<'_> {
         };
         Some(match e {
             Expr::Var(v) => self.integer(self.vars.get(v)?)?,
-            Expr::Int(v) => {
-                i32::try_from(*v).ok().filter(|_| int.1 == 32)?;
-                int
-            }
+            Expr::Int(v) if int.1 == 32 => match *v {
+                v if i32::try_from(v).is_ok() => int,
+                // they are written in hexadecimal
+                v if u32::try_from(v).is_ok() => (true, 32),
+                v if (0..1 << 63).contains(&v) => (false, 64),
+                v if u64::try_from(v).is_ok() => (true, 64),
+                _ => return None,
+            },
             Expr::Cast { ty, signed, .. } => with(ty, *signed)?,
             Expr::Deref { ty, signed, ptr } => match &**ptr {
                 Expr::Field(base, name) => self.integer(&self.field(base, name)?)?,

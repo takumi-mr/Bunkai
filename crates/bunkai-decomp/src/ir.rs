@@ -3,7 +3,7 @@
 //! aggregates, no exceptions).
 
 use crate::ast::Ty;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -115,6 +115,8 @@ pub struct Func {
     pub globals: HashMap<String, u32>,
     /// takes more arguments than `params` (see [`crate::varargs`])
     pub variadic: bool,
+    /// the `sext`s of values that are known not to be negative (`zext nneg`)
+    pub positive: HashSet<String>,
 }
 
 impl Func {
@@ -489,6 +491,7 @@ fn parse_define(l: &str) -> Result<Func, String> {
         blocks: vec![],
         globals: HashMap::new(),
         variadic: false,
+        positive: HashSet::new(),
     })
 }
 
@@ -666,6 +669,11 @@ pub fn parse_module(src: &str) -> Result<Vec<Func>, String> {
         match parse_line(&line).map_err(|e| format!("{e}: `{line}`"))? {
             Item::Inst(mut i) => {
                 i.loc = loc;
+                if line.contains(" = zext nneg ")
+                    && let Some(d) = &i.dest
+                {
+                    f.positive.insert(d.clone());
+                }
                 blk.1.push(i);
             }
             Item::Term(t) => {
