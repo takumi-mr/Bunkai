@@ -1,6 +1,6 @@
 //! Recover Wasm operands directly into the shared pseudo-C AST.
 
-use crate::wasm_simplify;
+use crate::wasm_flow::{Graph, Protected};
 use bunkai_core::arch::wasm::WasmImage;
 use bunkai_core::{Flow, Function, Insn, Program};
 use bunkai_decomp::ast::{self, BinOp, Expr, Stmt, Ty};
@@ -118,9 +118,8 @@ pub(crate) fn decompile(p: &Program, f: &Function) -> Result<ast::Function, Stri
         })
         .collect::<Result<_, _>>()?;
     source.connect_tries(f, &mut edges);
-    source.simplify();
     // a local starts as zero, which only matters where that zero can be read
-    let read = source.read_at_entry(&edges);
+    let read = source.simplify(&mut edges);
     initializers.retain(|s| s.defines().any(|v| read.contains(v)));
     let used = source.mentioned();
     locals.retain(|name, _| used.contains(name));
@@ -370,15 +369,6 @@ fn tidy(mut body: Vec<Stmt>) -> Vec<Stmt> {
     structure::opt(body)
 }
 
-/// The variables that `e` reads.
-fn reads(e: &Expr, names: &mut HashSet<String>) {
-    e.walk(&mut |x| {
-        if let Expr::Var(v) = x {
-            names.insert(v.clone());
-        }
-    });
-}
-
 /// A `try` or `try_table` that becomes a statement. The block that ends with the instruction
 /// leads to its body and to the clauses.
 struct Try {
@@ -409,8 +399,6 @@ struct Blocks {
     addrs: Vec<u64>,
     body: Vec<Vec<Stmt>>,
     exits: Vec<(Option<u32>, Exit)>,
-    /// the operand stack height at the end of each block that carries values into the next
-    live: Vec<u32>,
     transfers: HashMap<(usize, usize), Vec<Stmt>>,
     tries: Vec<Try>,
     /// Where each block is, to tell the `try`s around it: its address, or for the entry of a
@@ -427,7 +415,6 @@ impl Blocks {
             indices: addrs.iter().enumerate().map(|(i, &a)| (a, i)).collect(),
             body: vec![vec![]; addrs.len()],
             exits: vec![(None, Exit::Leave); addrs.len()],
-            live: vec![u32::MAX; addrs.len()],
             sites: addrs.clone(),
             throwing: f
                 .blocks
@@ -476,7 +463,6 @@ impl Blocks {
                 self.body.push(vec![]);
                 let target = self.index(catch.target)?;
                 self.exits.push((None, Exit::Jump(target)));
-                self.live.push(u32::MAX);
                 self.addrs.push(catch.target);
                 self.sites.push(addr);
                 self.throwing.push(false);
@@ -635,7 +621,6 @@ impl Blocks {
                     self.body.push(self.body[ending].clone());
                     self.exits.push(self.exits[ending].clone());
                     self.addrs.push(self.addrs[ending]);
-                    self.live.push(self.live[ending]);
                     self.sites.push(self.sites[ending]);
                     self.throwing.push(self.throwing[ending]);
                     edges.push(vec![]);
@@ -666,99 +651,26 @@ impl Blocks {
         repeated
     }
 
-    /// Fold the stack temporaries into expressions, then drop the ones nothing uses.
-    fn simplify(&mut self) {
-        for b in 0..self.body.len() {
-            let mut edge_reads = HashSet::new();
-            for ((from, _), copies) in &self.transfers {
-                if *from == b {
-                    for s in copies {
-                        s.each_expr_shallow(&mut |e| {
-                            e.walk(&mut |x| {
-                                if let Expr::Var(v) = x {
-                                    edge_reads.insert(v.clone());
-                                }
-                            });
-                        });
-                    }
-                }
-            }
-            let (loc, exit) = std::mem::replace(&mut self.exits[b], (None, Exit::Leave));
-            let (tail, exit) = match exit {
-                Exit::Branch { cond, then, els } => (
-                    Some(Stmt::Expr(cond)),
-                    Exit::Branch {
-                        cond: Expr::Undef,
-                        then,
-                        els,
-                    },
-                ),
-                Exit::Switch { value, groups } => (
-                    Some(Stmt::Expr(value)),
-                    Exit::Switch {
-                        value: Expr::Undef,
-                        groups,
-                    },
-                ),
-                Exit::End(s) => (Some(s), Exit::Leave),
-                other => (None, other),
-            };
-            let had_tail = tail.is_some();
-            let tail = wasm_simplify::block(&mut self.body[b], tail, self.live[b], &edge_reads);
-            let exit = match (exit, tail) {
-                (Exit::Branch { then, els, .. }, Some(Stmt::Expr(cond))) => {
-                    Exit::Branch { cond, then, els }
-                }
-                (Exit::Switch { groups, .. }, Some(Stmt::Expr(value))) => {
-                    Exit::Switch { value, groups }
-                }
-                (Exit::Leave, Some(s)) if had_tail => Exit::End(s),
-                (other, _) => other,
-            };
-            self.exits[b] = (loc, exit);
+    /// Fold the stack temporaries into expressions, and drop the ones nothing uses. Returns the
+    /// variables that some path reads before it sets them.
+    fn simplify(&mut self, edges: &mut [Vec<usize>]) -> HashSet<String> {
+        let protected = self.tries.iter().map(|t| Protected {
+            covered: (0..self.body.len())
+                .filter(|&b| t.body.contains(&self.sites[b]))
+                .collect(),
+            node: t.node,
+            entries: t.clauses.iter().map(|c| c.entry).collect(),
+        });
+        let protected = protected.collect();
+        Graph {
+            body: &mut self.body,
+            exits: &mut self.exits,
+            transfers: &mut self.transfers,
+            edges,
+            throwing: &mut self.throwing,
+            protected,
         }
-    }
-
-    /// The variables that some path reads before it sets them.
-    fn read_at_entry(&self, edges: &[Vec<usize>]) -> HashSet<String> {
-        // going back over a statement: what it sets is not needed before it, what it reads is
-        fn back<'s>(stmts: impl DoubleEndedIterator<Item = &'s Stmt>, live: &mut HashSet<String>) {
-            for s in stmts.rev() {
-                for v in s.defines() {
-                    live.remove(v);
-                }
-                s.each_expr_shallow(&mut |e| reads(e, live));
-            }
-        }
-        let mut before = vec![HashSet::new(); self.body.len()];
-        loop {
-            let mut changed = false;
-            for b in (0..self.body.len()).rev() {
-                let mut live = HashSet::new();
-                for &to in &edges[b] {
-                    let mut along: HashSet<String> = before[to].clone();
-                    if let Some(copies) = self.transfers.get(&(b, to)) {
-                        back(copies.iter(), &mut along);
-                    }
-                    live.extend(along);
-                }
-                match &self.exits[b].1 {
-                    Exit::Branch { cond: e, .. } | Exit::Switch { value: e, .. } => {
-                        reads(e, &mut live);
-                    }
-                    Exit::End(s) => back(std::iter::once(s), &mut live),
-                    _ => {}
-                }
-                back(self.body[b].iter(), &mut live);
-                if live != before[b] {
-                    before[b] = live;
-                    changed = true;
-                }
-            }
-            if !changed {
-                return before.swap_remove(0);
-            }
-        }
+        .simplify()
     }
 
     /// Every variable the blocks and the edges between them mention.
@@ -972,12 +884,6 @@ impl Building<'_> {
             self.expression(op, height)?;
         }
         if block_end {
-            self.source.live[self.block] = match &exit {
-                Some(Exit::Branch { .. } | Exit::Switch { .. }) => height - 1,
-                Some(Exit::End(_)) => 0,
-                Some(_) => height,
-                None => self.validator.operand_stack_height(),
-            };
             let exit = match exit {
                 Some(exit) => exit,
                 None => Exit::Jump(self.source.index(self.insn.end())?),
@@ -1238,6 +1144,26 @@ fn operation(op: &Operator<'_>, insn: &Insn, mut args: Vec<Expr>) -> Expr {
             args.push(Expr::Int(i128::from(memarg.offset)));
             if memarg.align != memarg.max_align {
                 args.push(Expr::Int(1_i128 << memarg.align));
+            }
+        }
+        // the first memory goes without saying
+        MemorySize { mem: 0 }
+        | MemoryGrow { mem: 0 }
+        | MemoryFill { mem: 0 }
+        | MemoryCopy {
+            dst_mem: 0,
+            src_mem: 0,
+        } => {}
+        MemorySize { mem } | MemoryGrow { mem } | MemoryFill { mem } => {
+            args.push(Expr::Int(i128::from(*mem)));
+        }
+        MemoryCopy { dst_mem, src_mem } => {
+            args.extend([dst_mem, src_mem].map(|mem| Expr::Int(i128::from(*mem))));
+        }
+        MemoryInit { data_index, mem } => {
+            args.push(Expr::Int(i128::from(*data_index)));
+            if *mem != 0 {
+                args.push(Expr::Int(i128::from(*mem)));
             }
         }
         _ if !insn.op_str.is_empty() => args.push(Expr::Str(insn.op_str.clone())),
