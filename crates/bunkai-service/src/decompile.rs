@@ -659,7 +659,7 @@ struct Build {
 fn work_pool() -> &'static rayon::ThreadPool {
     static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
     POOL.get_or_init(|| {
-        rayon::ThreadPoolBuilder::new()
+        crate::deep::pool()
             .thread_name(|i| format!("bunkai-whole-{i}"))
             .build()
             .expect("a thread pool")
@@ -1127,7 +1127,7 @@ pub fn render(
     f: &Function,
     lang: &dyn Lang,
     style: TypeStyle,
-    renamed: &dyn Fn(u64) -> Option<String>,
+    renamed: &(dyn Fn(u64) -> Option<String> + Sync),
     edits: &[structs::Edit],
 ) -> Result<Rendered, String> {
     let r = route::source(p, f, lang, style, renamed, edits)?;

@@ -49,7 +49,7 @@ struct Request<'a> {
     style: TypeStyle,
     edits: &'a [structs::Edit],
     /// the user's names, which the Java output needs
-    renamed: &'a dyn Fn(u64) -> Option<String>,
+    renamed: &'a (dyn Fn(u64) -> Option<String> + Sync),
 }
 
 /// machine code to the IR that the structurer reads
@@ -343,7 +343,7 @@ pub(super) fn ast(
         renamed: &|_| None,
     };
     let mut store = Store::new();
-    let ast = route(p).run::<Ast>(&cx, &mut store, AST)?;
+    let ast = crate::deep::run(|| route(p).run::<Ast>(&cx, &mut store, AST))?;
     // the store held the other reference
     drop(store);
     Ok(ast)
@@ -355,7 +355,7 @@ pub(super) fn source(
     f: &Function,
     lang: &dyn Lang,
     style: TypeStyle,
-    renamed: &dyn Fn(u64) -> Option<String>,
+    renamed: &(dyn Fn(u64) -> Option<String> + Sync),
     edits: &[structs::Edit],
 ) -> Result<Arc<Rendered>, String> {
     let cx = Request {
@@ -367,7 +367,7 @@ pub(super) fn source(
         renamed,
     };
     let mut store = Store::new();
-    let source = route(p).run::<Rendered>(&cx, &mut store, SOURCE)?;
+    let source = crate::deep::run(|| route(p).run::<Rendered>(&cx, &mut store, SOURCE))?;
     drop(store);
     Ok(source)
 }
