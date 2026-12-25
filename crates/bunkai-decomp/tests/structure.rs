@@ -1302,7 +1302,59 @@ define i64 @f(i64 %a) {
     assert!(out.contains("frame.field_38 = 7;"), "{out}");
     assert!(out.contains("frame.field_0[a]"), "{out}");
     // half of a field
-    assert!(out.contains("*(int16_t *)&frame.field_38"), "{out}");
+    assert!(out.contains("(int16_t)frame.field_38"), "{out}");
+}
+
+#[test]
+fn a_place_of_the_frame_that_holds_two_widths_is_a_union() {
+    let out = &decompile(
+        r#"
+declare i64 @fill(i64, i64)
+define i64 @f(i64 %a, i64 %b) {
+entry:
+  %frame = alloca [64 x i8]
+  %p0 = getelementptr i8, ptr %frame, i64 0
+  %buf = ptrtoint ptr %p0 to i64
+  %p48 = getelementptr i8, ptr %frame, i64 48
+  %p56 = getelementptr i8, ptr %frame, i64 56
+  store i32 3, ptr %p56
+  %r = call i64 @fill(i64 %buf, i64 48)
+  %z = icmp eq i64 %a, 0
+  br i1 %z, label %one, label %two
+one:
+  store i64 %b, ptr %p48
+  %r1 = call i64 @fill(i64 %buf, i64 48)
+  %v = load i64, ptr %p48
+  %w = load i32, ptr %p56
+  %e = sext i32 %w to i64
+  %s = add i64 %v, %e
+  ret i64 %s
+two:
+  store i32 7, ptr %p48
+  %r2 = call i64 @fill(i64 %buf, i64 48)
+  %x = load i32, ptr %p48
+  %y = zext i32 %x to i64
+  ret i64 %y
+}
+"#,
+        &Options::default(),
+    )
+    .unwrap()[0]
+        .to_c();
+    in_order(
+        out,
+        &[
+            "        union {\n",
+            "            int64_t field_30;\n",
+            "            int32_t field_30_int;\n",
+            "        };\n",
+            "        int32_t field_38;\n",
+            "} frame;",
+        ],
+    );
+    assert!(out.contains("frame.field_30 = b;"), "{out}");
+    assert!(out.contains("frame.field_30_int = 7;"), "{out}");
+    assert!(out.contains("(uint32_t)frame.field_30_int"), "{out}");
 }
 
 /// The place of each of `parts` in `out`, which must be in this order.
