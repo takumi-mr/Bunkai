@@ -5,13 +5,14 @@
 //! instruction, so most of those variables can be written as one nested expression. A value is
 //! only moved when nothing between its definition and its use can change the result: no write to
 //! a variable it reads, no store or call past a memory read, and no side effect past another.
+//! [`crate::wasm_flow`] does the same for the values that cross blocks.
 
 use bunkai_decomp::ast::{BinOp, Expr, Stmt, Ty};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// How much an expression depends on or changes the world beyond its operands.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-enum Eff {
+pub(crate) enum Eff {
     /// computes from variables only and cannot trap
     Pure,
     /// reads memory or a global, or may trap
@@ -56,7 +57,7 @@ fn call_eff(callee: &Expr) -> Eff {
     }
 }
 
-fn expr_eff(e: &Expr) -> Eff {
+pub(crate) fn expr_eff(e: &Expr) -> Eff {
     let mut eff = Eff::Pure;
     e.walk(&mut |x| {
         let own = match x {
@@ -91,7 +92,8 @@ fn is_flat(s: &Stmt) -> bool {
     )
 }
 
-fn reads_of(s: &Stmt, var: &str) -> usize {
+/// How often `s` reads `var`.
+pub(crate) fn reads_of(s: &Stmt, var: &str) -> usize {
     let mut n = 0;
     s.each_expr_shallow(&mut |e| {
         e.walk(&mut |x| {
@@ -103,16 +105,21 @@ fn reads_of(s: &Stmt, var: &str) -> usize {
     n
 }
 
-/// Whether `s` assigns the stack slot `k` (under any type: a slot is reused for other types).
-fn defines_slot(s: &Stmt, k: u32) -> bool {
-    s.defines().any(|v| slot(v) == Some(k))
+pub(crate) fn reads_var(e: &Expr, var: &str) -> bool {
+    let mut found = false;
+    e.walk(&mut |x| found |= matches!(x, Expr::Var(v) if v == var));
+    found
 }
 
-/// The slot of a stack temporary (`s3_i32` is slot 3).
-fn slot(name: &str) -> Option<u32> {
-    let rest = name.strip_prefix('s')?;
-    let (digits, _) = rest.split_once('_')?;
-    digits.parse().ok()
+pub(crate) fn defines(s: &Stmt, var: &str) -> bool {
+    s.defines().any(|v| v == var)
+}
+
+/// Whether a variable stands for a slot of the operand stack (`s3_i32`), not for a local.
+pub(crate) fn is_temporary(name: &str) -> bool {
+    name.strip_prefix('s')
+        .and_then(|rest| rest.split_once('_'))
+        .is_some_and(|(slot, _)| slot.parse::<u32>().is_ok())
 }
 
 /// Visit `e` in evaluation order, counting the reads of `var` and noting whether anything that
@@ -126,9 +133,11 @@ fn order(e: &Expr, var: &str, moved: Eff, before: &mut Eff, count: &mut usize, o
             }
         }
         Expr::Cond(a, b, c) => {
-            // a `select` evaluates all three operands; a moved effect must not end up in one
+            // the condition always runs, and before the rest
+            order(a, var, moved, before, count, ok);
+            // only one of the others does; a moved effect must not end up there
             let mut inner = 0;
-            for x in [a, b, c] {
+            for x in [b, c] {
                 x.walk(&mut |y| {
                     if matches!(y, Expr::Var(v) if v == var) {
                         inner += 1;
@@ -139,7 +148,7 @@ fn order(e: &Expr, var: &str, moved: Eff, before: &mut Eff, count: &mut usize, o
                 *ok = false;
             }
             *count += inner;
-            *before = (*before).max(expr_eff(e));
+            *before = (*before).max(expr_eff(b)).max(expr_eff(c));
         }
         Expr::Call { callee, args } => {
             for a in args {
@@ -161,15 +170,18 @@ fn order(e: &Expr, var: &str, moved: Eff, before: &mut Eff, count: &mut usize, o
     }
 }
 
+/// Tells whether a variable belongs to a set.
+type Vars<'a> = &'a dyn Fn(&str) -> bool;
+
 /// Move the value `stmts[i]` assigns to a temporary into the statement that reads it, if that
 /// is safe. The caller removes `stmts[i]` when this returns true.
-fn inline(stmts: &mut [Stmt], i: usize, live: u32, edge_reads: &HashSet<String>) -> bool {
+fn inline(stmts: &mut [Stmt], i: usize, live: Vars<'_>) -> bool {
     let Stmt::Assign(t, e) = &stmts[i] else {
         return false;
     };
-    let Some(k) = slot(t) else {
+    if !is_temporary(t) {
         return false;
-    };
+    }
     let (t, e) = (t.clone(), e.clone());
     let moved = expr_eff(&e);
     let mut vars = HashSet::new();
@@ -191,10 +203,7 @@ fn inline(stmts: &mut [Stmt], i: usize, live: u32, edge_reads: &HashSet<String>)
         if reads_of(s, &t) > 0 {
             break;
         }
-        if defines_slot(s, k)
-            || s.defines().any(|d| vars.contains(d))
-            || conflict(moved, stmt_eff(s))
-        {
+        if defines(s, &t) || s.defines().any(|d| vars.contains(d)) || conflict(moved, stmt_eff(s)) {
             return false;
         }
         j += 1;
@@ -207,7 +216,7 @@ fn inline(stmts: &mut [Stmt], i: usize, live: u32, edge_reads: &HashSet<String>)
     }
 
     // nothing may read this value again
-    let mut killed = defines_slot(&stmts[j], k);
+    let mut killed = defines(&stmts[j], &t);
     for s in &stmts[j + 1..] {
         if killed {
             break;
@@ -215,9 +224,9 @@ fn inline(stmts: &mut [Stmt], i: usize, live: u32, edge_reads: &HashSet<String>)
         if reads_of(s, &t) > 0 {
             return false;
         }
-        killed = defines_slot(s, k);
+        killed = defines(s, &t);
     }
-    if !killed && (k < live || edge_reads.contains(&t)) {
+    if !killed && live(&t) {
         return false;
     }
 
@@ -292,10 +301,7 @@ fn read_tee_locals(stmts: &mut [Stmt]) {
             continue;
         };
         let (local, temp) = (local.clone(), temp.clone());
-        let Some(k) = slot(&temp) else {
-            continue;
-        };
-        if slot(&local).is_some() {
+        if !is_temporary(&temp) || is_temporary(&local) {
             continue;
         }
         for s in &mut stmts[i + 1..] {
@@ -309,35 +315,103 @@ fn read_tee_locals(stmts: &mut [Stmt]) {
                     }
                 });
             });
-            if defines_slot(s, k) || s.defines().any(|d| *d == local) {
+            if defines(s, &temp) || defines(s, &local) {
                 break;
             }
         }
     }
 }
 
-/// Fold the temporaries of one block. `tail` is what the block ends with (a branch condition,
-/// a switch value, a return, as a statement) and reads temporaries too. `live` is the stack height at the end:
-/// the slots below it carry values into the next block. `edge_reads` are the variables the
-/// edges out of the block copy.
-pub(crate) fn block(
-    stmts: &mut Vec<Stmt>,
-    tail: Option<Stmt>,
-    live: u32,
-    edge_reads: &HashSet<String>,
-) -> Option<Stmt> {
-    let has_tail = tail.is_some();
-    if let Some(t) = tail {
-        stmts.push(t);
+/// `local = temp; local = f(local);` with a later read of the temporary: the local only repeats
+/// it until it is overwritten, so read the temporary and drop the copy.
+fn drop_short_copies(stmts: &mut Vec<Stmt>, live: Vars<'_>, caught: Vars<'_>) {
+    let mut i = 0;
+    while i < stmts.len() {
+        i += 1;
+        let at = i - 1;
+        let Stmt::Assign(local, Expr::Var(temp)) = &stmts[at] else {
+            continue;
+        };
+        if !is_temporary(temp) || is_temporary(local) || caught(local) {
+            continue;
+        }
+        let (local, temp) = (local.clone(), temp.clone());
+        let Some(end) = stmts[i..].iter().position(|s| defines(s, &local)) else {
+            continue;
+        };
+        let end = i + end;
+        if !stmts[i..=end].iter().all(is_flat) || stmts[i..end].iter().any(|s| defines(s, &temp)) {
+            continue;
+        }
+        let mut needed = live(&temp);
+        for s in stmts[end..].iter().rev() {
+            needed = needed && !defines(s, &temp) || reads_of(s, &temp) > 0;
+        }
+        if !needed {
+            continue;
+        }
+        for s in &mut stmts[i..=end] {
+            s.each_expr_mut(&mut |e| {
+                e.walk_mut(&mut |x| {
+                    if matches!(x, Expr::Var(v) if *v == local) {
+                        *x = Expr::Var(temp.clone());
+                    }
+                });
+            });
+        }
+        stmts.remove(at);
+        i = at;
     }
+}
+
+/// Drop the values that nothing reads. What may trap or has an effect stays, without a name.
+fn drop_unused(stmts: &mut Vec<Stmt>, has_tail: bool, live: Vars<'_>, caught: Vars<'_>) {
+    // whether a temporary is read later; `live` tells it for the ones that are not here yet
+    let mut read: HashMap<String, bool> = HashMap::new();
+    let end = stmts.len() - usize::from(has_tail);
+    for i in (0..stmts.len()).rev() {
+        if i < end
+            && let Stmt::Assign(t, e) = &stmts[i]
+            && is_temporary(t)
+            && !read.get(t).copied().unwrap_or_else(|| live(t))
+            && !caught(t)
+        {
+            if expr_eff(e) == Eff::Pure {
+                stmts.remove(i);
+                continue;
+            }
+            stmts[i] = Stmt::Expr(e.clone());
+        }
+        let s = &stmts[i];
+        for v in s.defines().filter(|v| is_temporary(v)) {
+            read.insert(v.clone(), false);
+        }
+        s.each_expr_shallow(&mut |e| {
+            e.walk(&mut |x| {
+                if let Expr::Var(v) = x
+                    && is_temporary(v)
+                {
+                    read.insert(v.clone(), true);
+                }
+            });
+        });
+    }
+}
+
+/// Fold the temporaries of one block. With `has_tail`, the last statement is what the block ends
+/// with (a branch condition, a switch value, a return): it reads temporaries too, and stays.
+/// `live` are the variables read after the block, `caught` those of them that the clauses of a
+/// `try` around the block read: a call anywhere in the block can lead there.
+pub(crate) fn block(stmts: &mut Vec<Stmt>, has_tail: bool, live: Vars<'_>, caught: Vars<'_>) {
     read_tee_locals(stmts);
+    drop_short_copies(stmts, live, caught);
     let mut i = stmts.len() - usize::from(has_tail);
     while i > 0 {
         i -= 1;
-        if inline(stmts, i, live, edge_reads) {
+        if inline(stmts, i, live) {
             stmts.remove(i);
         }
     }
+    drop_unused(stmts, has_tail, live, caught);
     stmts.iter_mut().for_each(fold_constants);
-    if has_tail { stmts.pop() } else { None }
 }
