@@ -714,12 +714,8 @@ pub fn advance(p: &Program, lang: &dyn Lang) -> Advance {
 }
 
 impl Analysis {
-    /// How many bytes the global variable `name` has at most. `None`: it has a known width
-    /// ([`Analysis::global`]), or there is no such variable.
-    fn extent(&self, p: &Program, lang: &dyn Lang, name: &str) -> Option<u64> {
-        if self.global(p, lang, name).is_some() {
-            return None;
-        }
+    /// How many bytes the global variable `name` has at most. `None`: there is no such variable.
+    fn extent(&self, p: &Program, name: &str) -> Option<u64> {
         let places = self.places.get_or_init(|| {
             let mut starts: Vec<u64> = p.labels.keys().chain(p.functions.keys()).copied().collect();
             starts.extend(p.bin.sections.iter().map(|s| s.addr + s.size));
@@ -1049,7 +1045,9 @@ impl Analysis {
             })),
             signatures,
             pointers,
-            globals: globals::solve(globals, &|name| self.extent(p, lang, name)),
+            globals: globals::solve(globals, &|name| {
+                Some((self.extent(p, name)?, self.global(p, lang, name)))
+            }),
             valued,
             plain,
         });

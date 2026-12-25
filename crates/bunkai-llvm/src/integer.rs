@@ -315,6 +315,7 @@ fn stack_entries(
     lowered: &[Vec<Option<Semantics>>],
     abi: &Abi,
     regs: Registers,
+    gp: Option<u64>,
 ) -> HashMap<u64, StackOffsets> {
     let blocks: HashMap<_, _> = f
         .blocks
@@ -324,6 +325,12 @@ fn stack_entries(
         .collect();
     let mut initial = [None; 32];
     initial[usize::from(regs.sp)] = Some(Place::Stack(0));
+    // the linker reaches the variables around `__global_pointer$` through `gp`
+    if let (Some(a), Some(r)) = (gp, regs.names.iter().position(|n| *n == "gp"))
+        && let Some(slot) = initial.get_mut(r)
+    {
+        *slot = i64::try_from(a).ok().map(Place::Page);
+    }
     let mut entries = HashMap::from([(first, initial)]);
     let mut pending = VecDeque::from([first]);
     while let Some(addr) = pending.pop_front() {
@@ -448,7 +455,7 @@ pub(super) fn callee_stack_params(
     {
         return 0;
     }
-    let entries = stack_entries(f, first, &lowered, &eff, regs);
+    let entries = stack_entries(f, first, &lowered, &eff, regs, global_pointer(prog));
     infer_stack_params(f, &lowered, &entries, &eff, regs)
 }
 
@@ -763,8 +770,12 @@ impl Lifter<'_> {
             return None;
         }
         let from = place(stack, Value::Reg(a))?;
+        let n = n.try_into().ok()?;
         let to = match from {
-            Place::Page(p) | Place::Address(p) => p.checked_add(n.try_into().ok()?)?,
+            Place::Page(p) | Place::Address(p) => p.checked_add(n)?,
+            Place::Constant(p) if self.upper_part(p) => {
+                p.checked_add(n).filter(|&a| self.is_fixed(a))?
+            }
             _ => return None,
         };
         // `x1 = x0 + 8` where `x0` is a variable: a part of it
@@ -772,6 +783,12 @@ impl Lifter<'_> {
             return None;
         }
         self.named(to).then(|| (dst, self.name_address(to, regs)))
+    }
+
+    /// Whether `lui` can have set a register to `p`, the upper part of an address in a program
+    /// that is always loaded at one address.
+    fn upper_part(&self, p: i64) -> bool {
+        matches!(self.prog.bin.info.arch, Arch::RiscV32 | Arch::RiscV64) && p != 0 && p & 0xfff == 0
     }
 
     fn name_address(&mut self, a: i64, regs: Registers) -> String {
@@ -817,6 +834,13 @@ impl Lifter<'_> {
                 || matches!(at, Place::Page(_))
                 || self.prog.labels.contains_key(&(a as u64)))
             && self.named(a)
+        {
+            return (self.global(a as u64), None);
+        }
+        if let Address::Base(r, off) = addr
+            && let Some(Place::Constant(p)) = place(stack, Value::Reg(r))
+            && self.upper_part(p)
+            && let Some(a) = p.checked_add(off).filter(|&a| self.is_fixed(a))
         {
             return (self.global(a as u64), None);
         }
@@ -2158,7 +2182,7 @@ pub(super) fn lift(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Resul
     {
         return Err("architecture plugin returned a truncated lift block".into());
     }
-    let entries = stack_entries(f, first, &lowered, &eff_abi, regs);
+    let entries = stack_entries(f, first, &lowered, &eff_abi, regs, global_pointer(prog));
     let variadic = clobber::named_parameters(prog, f, &eff_abi).is_some();
     let n_stack_params = match variadic {
         true => 0,

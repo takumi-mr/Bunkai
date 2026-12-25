@@ -937,7 +937,16 @@ impl Lifter<'_> {
         }
         let n = match self.prog.labels.get(&a) {
             Some(l) => ident(l),
-            None => format!("g_{a:x}"),
+            None => match crate::globals::object_at(self.prog, a) {
+                Some(start) if start != a && self.prog.labels.contains_key(&start) => {
+                    let object = self.global(start);
+                    return format!(
+                        "getelementptr inbounds (i8, ptr {object}, i64 {})",
+                        a - start
+                    );
+                }
+                _ => format!("g_{a:x}"),
+            },
         };
         // see [`crate::globals`]
         let ty = match crate::globals::widths(self.prog).get(&a) {
@@ -1894,6 +1903,29 @@ impl Lifter<'_> {
         Some(self.calc(format!("inttoptr i64 {a} to ptr")))
     }
 
+    /// The address `v` as that of the function or the variable that is there, in a program that
+    /// is always loaded at one address: its code has the addresses as plain numbers. A number
+    /// that only looks like one keeps its value.
+    fn fixed(&mut self, v: i64) -> Option<String> {
+        self.is_fixed(v)
+            .then(|| format!("ptrtoint (ptr {} to i64)", self.global(v as u64)))
+    }
+
+    /// See [`Self::fixed`].
+    pub(crate) fn is_fixed(&self, v: i64) -> bool {
+        /// below it are the addresses of files that can be loaded anywhere, and small numbers
+        const LOWEST: u64 = 0x10000;
+        let Ok(a) = u64::try_from(v) else {
+            return false;
+        };
+        let info = &self.prog.bin.info;
+        a >= LOWEST
+            && info.base >= LOWEST
+            && info.format != Format::Raw
+            && (self.prog.functions.contains_key(&a)
+                || self.prog.bin.section_at(a).is_some_and(|s| !s.exec))
+    }
+
     /// The base, the scaled index and the displacement of a memory operand, added up.
     fn sum(&mut self, m: &Mem) -> Option<String> {
         let mut sum: Option<String> = None;
@@ -1913,7 +1945,11 @@ impl Lifter<'_> {
             });
         }
         let mut a = sum?;
-        if m.disp != 0 {
+        if m.disp != 0
+            && let Some(g) = self.fixed(m.disp)
+        {
+            a = self.calc(format!("add i64 {a}, {g}"));
+        } else if m.disp != 0 {
             a = self.calc(format!("add i64 {a}, {}", m.disp));
         }
         Some(a)
@@ -1922,6 +1958,12 @@ impl Lifter<'_> {
     fn read(&mut self, op: &Operand, bits: u32, i: &Insn) -> Option<String> {
         Some(match op {
             Operand::Reg(r) => self.read_reg(*r),
+            Operand::Imm(v)
+                if bits == 64
+                    && let Some(g) = self.fixed(*v) =>
+            {
+                g
+            }
             Operand::Imm(v) => {
                 let v = if bits < 64 {
                     (*v as i128 & ((1i128 << bits) - 1)) as i64
@@ -2657,8 +2699,16 @@ impl Lifter<'_> {
                 } else {
                     w
                 };
-                let v = self.read(&ops[1], w, i)?;
-                self.write(&ops[0], &v, w, i)?;
+                // `mov edi, offset table` clears the upper half
+                if let (Operand::Reg(r), Operand::Imm(v)) = (&ops[0], &ops[1])
+                    && r.bits == 32
+                    && let Some(g) = self.fixed(*v)
+                {
+                    self.write_reg(Reg { bits: 64, ..*r }, &g);
+                } else {
+                    let v = self.read(&ops[1], w, i)?;
+                    self.write(&ops[0], &v, w, i)?;
+                }
             }
             "movzx" | "movsx" | "movsxd" => {
                 let ws = width_of(&ops[1]);

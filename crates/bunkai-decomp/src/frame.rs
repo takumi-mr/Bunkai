@@ -69,6 +69,7 @@ fn show_addresses(f: &mut Function, array: &str) {
 }
 
 /// What is done with a place.
+#[derive(Clone)]
 pub(crate) enum Use {
     Read(Ty, bool),
     Write(Ty),
@@ -348,7 +349,7 @@ impl At {
     }
 
     /// The type most of the uses agree on; a write does not say whether it has a sign.
-    fn ty(&self) -> Option<(Ty, usize)> {
+    pub(crate) fn ty(&self) -> Option<(Ty, usize)> {
         let count = |ty: &Ty| {
             let same = |t: &Ty| {
                 scalar(t) == scalar(ty) && matches!(t, Ty::Other(_)) == matches!(ty, Ty::Other(_))

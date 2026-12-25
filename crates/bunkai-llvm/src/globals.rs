@@ -49,6 +49,26 @@ pub fn widths(prog: &Program) -> Arc<Widths> {
         .get_or_init_shared("llvm.global-widths", || analyse(prog))
 }
 
+/// The data objects of the symbol table: where each starts, and where it ends.
+fn objects(prog: &Program) -> Arc<BTreeMap<u64, u64>> {
+    prog.artifacts
+        .get_or_init_shared("llvm.global-objects", || {
+            prog.bin
+                .symbols
+                .iter()
+                .filter(|s| s.kind == SymbolKind::Object && s.size > 0)
+                .map(|s| (s.addr, s.addr + s.size))
+                .collect()
+        })
+}
+
+/// The start of the variable that the symbol table says is at `a`.
+pub(crate) fn object_at(prog: &Program, a: u64) -> Option<u64> {
+    let objects = objects(prog);
+    let (&start, &end) = objects.range(..=a).next_back()?;
+    (a < end).then_some(start)
+}
+
 fn analyse(prog: &Program) -> Widths {
     let mut found = Found::default();
     if prog.bin.info.arch == Arch::X86_64 {
@@ -56,19 +76,7 @@ fn analyse(prog: &Program) -> Widths {
     }
     // what the symbol table says is one data object: such a global keeps the width of its
     // symbol, and is judged by the accesses that name it alone
-    let objects: BTreeMap<u64, u64> = prog
-        .bin
-        .symbols
-        .iter()
-        .filter(|s| s.kind == SymbolKind::Object && s.size > 0)
-        .map(|s| (s.addr, s.addr + s.size))
-        .collect();
-    let in_object = |a: u64| {
-        objects
-            .range(..=a)
-            .next_back()
-            .is_some_and(|(_, &end)| a < end)
-    };
+    let in_object = |a: u64| object_at(prog, a).is_some();
     let Found {
         mut uses,
         mut addressed,

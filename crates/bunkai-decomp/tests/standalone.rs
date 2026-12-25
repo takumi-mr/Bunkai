@@ -110,7 +110,7 @@ define i64 @raw() {
     assert!(out.contains("extern uint8_t flag;"), "{out}");
     assert!(out.contains("flag = 1;"), "{out}");
     // read as unsigned where the declaration is signed: through a cast, as before
-    assert!(out.contains("*(uint32_t *)&count"), "{out}");
+    assert!(out.contains("(uint32_t)count"), "{out}");
     // a global of unknown type stays a byte read through a cast
     assert!(out.contains("extern char bytes;"), "{out}");
     assert!(out.contains("*(int32_t *)&bytes"), "{out}");

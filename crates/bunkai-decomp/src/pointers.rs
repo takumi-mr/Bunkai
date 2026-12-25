@@ -175,16 +175,40 @@ pub(crate) fn elements(bytes: &Expr, size: i128) -> Option<Expr> {
     };
     match bytes {
         Expr::Int(k) => (k % size == 0).then(|| Expr::Int(k / size)),
-        Expr::Bin(BinOp::Shl, x, s) => match **s {
-            Expr::Int(s @ 0..32) => times(x, 1 << s),
-            _ => None,
+        Expr::Bin(BinOp::And, x, m) => {
+            let Expr::Int(m) = **m else { return None };
+            masked(x, m, size)
+        }
+        Expr::Cast { .. } if let Some(e) = crate::scale::extended_mask(bytes) => elements(e, size),
+        e => match (crate::scale::linear(e), e) {
+            ((_, 1), Expr::Bin(op @ (BinOp::Add | BinOp::Sub), a, b)) => {
+                Some(Expr::bin(*op, elements(a, size)?, elements(b, size)?))
+            }
+            ((_, 1), _) => None,
+            ((x, k), _) => times(&x, k),
         },
-        Expr::Bin(BinOp::Mul, x, k) => match **k {
-            Expr::Int(k) => times(x, k),
-            _ => None,
-        },
-        _ => None,
     }
+}
+
+/// `x & m` counted in elements of `size` bytes: `i << 2 & 0x3c` is `i & 0xf` of 4.
+fn masked(x: &Expr, m: i128, size: i128) -> Option<Expr> {
+    if m <= 0 || m % size != 0 || size.count_ones() != 1 {
+        return None;
+    }
+    let by = i128::from(size.trailing_zeros());
+    let Expr::Bin(op, y, s) = x else { return None };
+    let Expr::Int(s @ 0..32) = **s else {
+        return None;
+    };
+    let index = match op {
+        BinOp::Shl if s == by => (**y).clone(),
+        BinOp::Shl if s > by => Expr::bin(BinOp::Shl, (**y).clone(), Expr::Int(s - by)),
+        BinOp::LShr | BinOp::AShr if s + by < 32 => {
+            Expr::bin(*op, (**y).clone(), Expr::Int(s + by))
+        }
+        _ => return None,
+    };
+    Some(Expr::bin(BinOp::And, index, Expr::Int(m >> by)))
 }
 
 /// `e` as an element of a variable of `typed`: the variable, what it points to and the index.
