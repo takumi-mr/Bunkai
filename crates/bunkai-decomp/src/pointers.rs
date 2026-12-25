@@ -98,7 +98,7 @@ impl Element {
     fn of(t: &Ty, model: &DataModel) -> Option<Element> {
         let bytes = i128::from(pointee_size(t, model)?);
         let Ty::Other(s) = t else { return None };
-        let to = s.strip_suffix('*')?.trim_end();
+        let to = s.strip_suffix('*')?.trim_end().trim_start_matches("const ");
         let bits = bytes as u32 * 8;
         let ty = if to == "void *" {
             Ty::Ptr
@@ -276,8 +276,9 @@ fn element_of(pointer: Expr, index: Expr) -> Expr {
     }
 }
 
-/// Write what is read and written through the pointers that fields and global variables hold as what they are
-/// declared to point to: `*(int *)(v->field_8 + 4)` as `v->field_8[1]`.
+/// Write what is read and written through the pointers that fields and global variables hold and
+/// functions return as what they are declared to point to: `*(int *)(v->field_8 + 4)` as
+/// `v->field_8[1]`, `*(int *)__errno_location()` as `*__errno_location()`.
 fn through_fields(f: &mut Function, env: &Env) {
     let mut body = std::mem::take(&mut f.body);
     {
@@ -292,6 +293,10 @@ fn through_fields(f: &mut Function, env: &Env) {
                 crate::proto::is_pointer(&t).then(|| Element::of(&t, &env.model))
             }
             Expr::Var(v) => crate::proto::is_pointer(pass.vars.get(v)?).then_some(None),
+            Expr::Call { callee, .. } if let Expr::Global(name) = &**callee => {
+                let t = (env.signature)(name)?.ret;
+                crate::proto::is_pointer(&t).then(|| Element::of(&t, &env.model))
+            }
             _ => None,
         };
         for s in &mut body {

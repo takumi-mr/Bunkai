@@ -220,7 +220,25 @@ impl Uses {
 }
 
 /// Make the variables of `f` that count bytes count elements.
+/// `x << 32 >> 30`, how a register that holds an `int` is made an offset: `(long)(int)x << 2`.
+fn shifted_twice(e: &mut Expr) {
+    if let Expr::Bin(op @ (BinOp::AShr | BinOp::LShr), y, down) = e
+        && let Expr::Int(down @ 1..32) = **down
+        && let Expr::Bin(BinOp::Shl, x, up) = &mut **y
+        && **up == Expr::Int(32)
+    {
+        let signed = *op == BinOp::AShr;
+        let as_int = |ty, e| Expr::Cast { ty, signed, e };
+        let x = std::mem::replace(&mut **x, Expr::Undef);
+        let x = as_int(Ty::Int(64), Box::new(as_int(Ty::Int(32), Box::new(x))));
+        *e = Expr::bin(BinOp::Shl, x, Expr::Int(32 - down));
+    }
+}
+
 pub fn apply(f: &mut Function) {
+    for s in &mut f.body {
+        s.each_expr_mut(&mut |e| e.walk_mut(&mut shifted_twice));
+    }
     let mut uses = Uses::default();
     for s in &f.body {
         s.walk(&mut |x| uses.stmt(x));

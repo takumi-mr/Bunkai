@@ -110,3 +110,39 @@ define i64 @f(i64 %rdi) {
     assert!(out.contains("rdi[1]"), "{out}");
     assert!(out.contains("*(uint8_t *)((char *)rdi + 0x13)"), "{out}");
 }
+
+#[test]
+fn what_a_function_returns_is_read_as_what_it_points_to() {
+    let out = c(r#"
+declare i64 @__errno_location()
+declare i64 @use(i64)
+define i64 @f(i64 %n) {
+  %a = call i64 @__errno_location()
+  %p = inttoptr i64 %a to ptr
+  store i32 22, ptr %p
+  %r = call i64 @use(i64 %n)
+  %b = call i64 @__errno_location()
+  %q = inttoptr i64 %b to ptr
+  %x = load i32, ptr %q
+  %e = sext i32 %x to i64
+  ret i64 %e
+}
+"#);
+    assert!(out.contains("*__errno_location() = "), "{out}");
+    assert!(!out.contains("(int32_t *)"), "{out}");
+}
+
+#[test]
+fn an_int_that_is_shifted_up_and_down_is_an_index() {
+    let out = c(r#"
+define i64 @f(i64 %p, i64 %i) {
+  %up = shl i64 %i, 32
+  %down = ashr exact i64 %up, 29
+  %at = add i64 %p, %down
+  %q = inttoptr i64 %at to ptr
+  %x = load i64, ptr %q
+  ret i64 %x
+}
+"#);
+    assert!(out.contains("return p[i];"), "{out}");
+}

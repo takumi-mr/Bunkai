@@ -200,14 +200,18 @@ impl<'a> Pass<'a> {
         st.field_type(name)
     }
 
-    /// What the pointer that is read from a field points to.
+    /// What the pointer that is read from a field or returned by a function points to.
     pub(crate) fn pointed_to(&self, p: &Expr) -> Option<Ty> {
-        let Expr::Deref { ptr, .. } = p else {
-            return None;
-        };
-        let held = match &**ptr {
-            Expr::Field(base, name) => self.field(base, name),
-            Expr::AddrOf(x) => self.global_place(x),
+        let held = match p {
+            Expr::Deref { ptr, .. } => match &**ptr {
+                Expr::Field(base, name) => self.field(base, name),
+                Expr::AddrOf(x) => self.global_place(x),
+                _ => None,
+            },
+            Expr::Call { callee, .. } => match &**callee {
+                Expr::Global(name) => Some((self.env.signature)(name)?.ret),
+                _ => None,
+            },
             _ => None,
         };
         points_to(&held?)
