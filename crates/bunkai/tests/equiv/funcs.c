@@ -1,4 +1,5 @@
 // Functions for tests/equiv.rs: compiled, decompiled and compiled again.
+#include <ctype.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stddef.h>
@@ -735,6 +736,33 @@ F long va_calls(char *out, long a, double x) {
     long n = va_text(part, "%ld/%g", a, x * 2);
     n += va_text(out, "%s %d %ld %c %g %d %d", part, 1, a >> 3, 'x', x, 4, 5);
     return n + va_twice(part, n > 9, "%ld", a);
+}
+// the classes of characters: each is a look into the table of glibc
+F unsigned long char_classes(const unsigned char *s, long n) {
+    unsigned long r = 0;
+    for (long i = 0; i < n; i++) {
+        int c = s[i];
+        if (isalpha(c)) r += 3;
+        else if (!isdigit(c)) r ^= 0x55;
+        r = r * 7 + (isspace(c) != 0) + (ispunct(c) ? 2 : 0) + (isgraph(c) ? 4 : 0);
+        if (isalnum(c) || c == '_') r += 11;
+        if (isupper(c) && !isxdigit(c)) r ^= 0x100;
+    }
+    return r;
+}
+F long word_length(const unsigned char *s) {
+    const unsigned char *p = s;
+    while (*p && !isspace(*p)) p++;
+    while (isblank(*p) || iscntrl(p[1])) p++;
+    return p - s;
+}
+F long other_case(unsigned char *out, const unsigned char *s, long n) {
+    long k = 0;
+    for (long i = 0; i < n; i++) {
+        out[i] = (unsigned char)(i & 1 ? tolower(s[i]) : toupper(s[i]));
+        k += tolower(s[i]) == toupper(s[n - 1 - i]);
+    }
+    return k;
 }
 F long va_total(int n, ...) {
     va_list ap;

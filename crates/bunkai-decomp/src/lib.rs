@@ -17,6 +17,7 @@ pub mod cfg;
 mod chars;
 mod coalesce;
 mod crypto;
+mod ctype;
 pub mod datamodel;
 mod early;
 pub mod exits;

@@ -232,3 +232,73 @@ fn what_callers_pass_strings_for_is_text() {
     let found = texts::solve(&facts, &|n| target(n).map(|a| a as u64));
     assert_eq!(found, [(2, 0), (3, 1)].into());
 }
+
+#[test]
+fn a_look_into_the_table_of_character_classes_is_the_function() {
+    let out = c_of(
+        r#"
+declare i64 @__ctype_b_loc()
+declare i64 @__ctype_tolower_loc()
+define i64 @f(i64 %c) {
+  %a = call i64 @__ctype_b_loc()
+  %p = inttoptr i64 %a to ptr
+  %t = load i64, ptr %p
+  %i = shl i64 %c, 1
+  %odd = add i64 %i, 1
+  %high = add i64 %t, %odd
+  %h = inttoptr i64 %high to ptr
+  %b = load i8, ptr %h
+  %m = and i8 %b, 4
+  %z = icmp eq i8 %m, 0
+  br i1 %z, label %other, label %letter
+letter:
+  %la = call i64 @__ctype_tolower_loc()
+  %lp = inttoptr i64 %la to ptr
+  %lt = load i64, ptr %lp
+  %li = shl i64 %c, 2
+  %lat = add i64 %lt, %li
+  %lq = inttoptr i64 %lat to ptr
+  %l = load i32, ptr %lq
+  %e = sext i32 %l to i64
+  ret i64 %e
+other:
+  %again = shl i64 %c, 1
+  %low = add i64 %t, %again
+  %q = inttoptr i64 %low to ptr
+  %w = load i16, ptr %q
+  %s = lshr i16 %w, 13
+  %o = and i16 %s, 1
+  %r = zext i16 %o to i64
+  ret i64 %r
+}
+"#,
+    );
+    assert!(out.contains("isalpha("), "{out}");
+    assert!(out.contains("tolower("), "{out}");
+    assert!(out.contains("isspace("), "{out}");
+    assert!(!out.contains("__ctype_b_loc()"), "{out}");
+    assert!(!out.contains('*'), "{out}");
+}
+
+#[test]
+fn several_classes_at_once_stay_a_look_into_the_table() {
+    let out = c_of(
+        r#"
+declare i64 @__ctype_b_loc()
+define i1 @f(i64 %c) {
+  %a = call i64 @__ctype_b_loc()
+  %p = inttoptr i64 %a to ptr
+  %t = load i64, ptr %p
+  %i = shl i64 %c, 1
+  %at = add i64 %t, %i
+  %q = inttoptr i64 %at to ptr
+  %w = load i16, ptr %q
+  %m = and i16 %w, 3072
+  %z = icmp eq i16 %m, 0
+  ret i1 %z
+}
+"#,
+    );
+    assert!(out.contains("& 0xc00"), "{out}");
+    assert!(out.contains("__ctype_b_loc()"), "{out}");
+}
