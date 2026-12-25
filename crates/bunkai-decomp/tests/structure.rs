@@ -108,7 +108,7 @@ done:
 "#);
     println!("{out}");
     assert!(
-        out.contains("for (v1 = 0; *(uint8_t *)(rdi + v1) != 0; v1 = v1 + 1)"),
+        out.contains("for (v1 = 0; *(uint8_t *)(rdi + v1) != 0; v1 += 1)"),
         "{out}"
     );
     assert!(!out.contains("goto"), "{out}");
@@ -244,7 +244,7 @@ done:
         f.to_c()
     );
     let i = name("rbp-0x4").expect("loop counter has a slot");
-    assert!(f.to_c().contains(&format!("{i} = {i} + 1")), "{}", f.to_c());
+    assert!(f.to_c().contains(&format!("{i} += 1")), "{}", f.to_c());
     // debug values print nothing
     assert!(!f.to_c().contains("dbg"), "{}", f.to_c());
 }

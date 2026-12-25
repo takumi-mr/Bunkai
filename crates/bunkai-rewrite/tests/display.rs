@@ -140,7 +140,7 @@ fn for_header_keeps_all_three_locations_and_respects_continue() {
         vec![
             ("for (i = 0;".into(), 1),
             ("i != n;".into(), 2),
-            ("i = i + 1) {".into(), 4),
+            ("i += 1) {".into(), 4),
             ("switch (n) {".into(), 3),
         ]
     );

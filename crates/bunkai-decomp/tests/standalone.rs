@@ -115,7 +115,7 @@ define i64 @raw() {
     );
     // read and written as its declaration says
     assert!(out.contains("extern int32_t count;"), "{out}");
-    assert!(out.contains("count = count + 1;"), "{out}");
+    assert!(out.contains("count += 1;"), "{out}");
     assert!(out.contains("extern uint8_t flag;"), "{out}");
     assert!(out.contains("flag = 1;"), "{out}");
     // read as unsigned where the declaration is signed: through a cast, as before

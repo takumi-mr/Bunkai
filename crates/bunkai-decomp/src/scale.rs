@@ -376,7 +376,7 @@ mod tests {
         let mut f = function(Expr::Int(0), 8, 0x40);
         apply(&mut f);
         let c = f.to_c();
-        assert!(c.contains("i = i + 1;"), "{c}");
+        assert!(c.contains("i += 1;"), "{c}");
         assert!(c.contains("while (i != 8);"), "{c}");
         assert!(c.contains("p + (i << 3)"), "{c}");
     }
