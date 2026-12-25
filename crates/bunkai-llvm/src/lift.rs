@@ -30,7 +30,9 @@
 //! never reads back, and those it pushed and frees right after the call.
 
 use crate::clobber;
-use crate::operand::{GPRS, Mem, Operand, RBP, RIP, RSP, Reg, XMM, parse, split};
+use crate::operand::{
+    GPRS, Mem, Operand, RBP, RIP, RSP, Reg, VECTOR_TEMP, XMM, YMM_HIGH, parse, split,
+};
 
 /// r11, the register MSVC frees a large frame through (see [`Stack::r11`])
 const R11: usize = 11;
@@ -45,6 +47,7 @@ const XMMS: [&str; 8] = [
 ];
 
 pub use crate::abi::Abi;
+mod avx;
 pub(crate) mod canary;
 mod go_stack;
 pub(crate) mod got;
@@ -459,6 +462,8 @@ struct Lifter<'a> {
     uses_parity: bool,
     unlifted: usize,
     unlifted_mn: Vec<String>,
+    /// does the function use 256-bit registers? Their upper halves have slots then
+    uses_ymm: bool,
     /// blocks synthesized for conditional tail calls
     extra: String,
     /// attach `!dbg` locations carrying the machine address (as offset from `base`)
@@ -1501,6 +1506,26 @@ impl Lifter<'_> {
                 let v = self.read(mem.as_ref()?, 16, i)?;
                 self.emit(format!("store i16 {v}, ptr %fpcw"));
             }
+            // the whole state but the registers: the control word, the status word, the tags (all
+            // empty) and the place of the last instruction, which is not modelled
+            "fnstenv" | "fstenv" => {
+                let cw = self.calc("load i16, ptr %fpcw");
+                let sw = self.calc("load i16, ptr %fpsw");
+                let words = [&cw, &sw].map(|v| self.calc(format!("zext i16 {v} to i32")));
+                let words = [&words[0], &words[1], "65535", "0", "0", "0", "0"];
+                for (k, v) in words.iter().enumerate() {
+                    self.write(&self.environment(mem.as_ref()?, k)?, v, 32, i)?;
+                }
+                // every exception is masked from here
+                let cw = self.calc(format!("or i16 {cw}, 63"));
+                self.emit(format!("store i16 {cw}, ptr %fpcw"));
+            }
+            "fldenv" => {
+                for (k, slot) in ["fpcw", "fpsw"].iter().enumerate() {
+                    let v = self.read(&self.environment(mem.as_ref()?, k)?, 16, i)?;
+                    self.emit(format!("store i16 {v}, ptr %{slot}"));
+                }
+            }
             "fist" | "fistp" | "fisttp" => {
                 let op = mem.as_ref()?;
                 let w = width_of(op);
@@ -1539,6 +1564,18 @@ impl Lifter<'_> {
             self.pop_st();
         }
         Some(())
+    }
+
+    /// The `k`th word of what `fnstenv` stores at `op` (one relative to `rip` is left alone).
+    fn environment(&self, op: &Operand, k: usize) -> Option<Operand> {
+        match op {
+            Operand::Mem(m) if m.base.is_none_or(|b| b.id != RIP) => Some(Operand::Mem(Mem {
+                size: 4,
+                disp: m.disp + 4 * k as i64,
+                ..m.clone()
+            })),
+            _ => None,
+        }
     }
 
     /// Scalar SSE arithmetic, conversions and comparisons, and a few shuffles.
@@ -1833,7 +1870,7 @@ impl Lifter<'_> {
             return "0".into(); // replaced by the caller (rip-relative operands use mem_ref)
         }
         if r.id >= XMM {
-            return self.calc(format!("load i128, ptr %xmm{}", r.id - XMM));
+            return self.calc(format!("load i128, ptr %{}", vector_slot(r.id)));
         }
         if r.id == RSP && self.st.rsp.is_none() && self.dynamic_rsp {
             let v = self.calc("load i64, ptr %rsp");
@@ -1872,7 +1909,7 @@ impl Lifter<'_> {
             return;
         }
         if r.id >= XMM {
-            self.emit(format!("store i128 {v}, ptr %xmm{}", r.id - XMM));
+            self.emit(format!("store i128 {v}, ptr %{}", vector_slot(r.id)));
             return;
         }
         let name = GPRS[r.id];
@@ -2629,6 +2666,9 @@ impl Lifter<'_> {
             }
             if self.registers.is_none() && reg >= XMM {
                 self.emit(format!("store i128 undef, ptr %xmm{}", reg - XMM));
+                if self.uses_ymm {
+                    self.emit(format!("store i128 undef, ptr %ymm{}_high", reg - XMM));
+                }
             } else {
                 let rt = self.reg_slot_ty(reg);
                 self.emit(format!("store {rt} undef, ptr %{}", self.names()[reg]));
@@ -2773,7 +2813,11 @@ impl Lifter<'_> {
         } else {
             parsed.and_then(|ops| {
                 let w0 = ops.first().map(width).unwrap_or(64);
-                self.semantic(i, m, &ops, w0, fall, last && noreturn)
+                let done = self.semantic(i, m, &ops, w0, fall, last && noreturn);
+                if done.is_some() {
+                    self.clear_upper(m, ops.first());
+                }
+                done
             })
         };
         let ended = match ok {
@@ -2821,13 +2865,92 @@ impl Lifter<'_> {
             self.string_op(rep, base);
             return Some(false);
         }
-        if let Some(done) = self.sse(m, ops, i).or_else(|| self.packed(m, ops, i)) {
+        if let Some(done) = self
+            .wide(m, ops, i)
+            .or_else(|| self.sse(m, ops, i))
+            .or_else(|| self.packed(m, ops, i))
+        {
             done?;
             return Some(false);
         }
         match m {
             "nop" | "endbr64" | "endbr32" | "pause" | "prefetcht0" | "prefetcht1"
-            | "prefetcht2" | "prefetchnta" | "prefetchw" | "wait" | "emms" | "vzeroupper" => {}
+            | "prefetcht2" | "prefetchnta" | "prefetchw" | "wait" | "emms" => {}
+            // the state of the processor, read through functions that `bunkai-decomp` defines
+            "cpuid" => {
+                let args = [0, 1].map(|id| {
+                    self.read_reg(Reg {
+                        id,
+                        bits: 32,
+                        shift: 0,
+                    })
+                });
+                for (id, name) in ["eax", "ecx", "edx", "ebx"].iter().enumerate() {
+                    let f = format!("__x86_cpuid_{name}");
+                    self.decls.entry(f.clone()).or_insert_with(|| {
+                        format!("declare i32 @{f}(i32, i32) memory(none) nounwind willreturn")
+                    });
+                    let v = self.calc(format!("call i32 @{f}(i32 {}, i32 {})", args[0], args[1]));
+                    self.write_reg(
+                        Reg {
+                            id,
+                            bits: 32,
+                            shift: 0,
+                        },
+                        &v,
+                    );
+                }
+            }
+            "rdtsc" | "rdtscp" | "xgetbv" => {
+                let v = if m == "xgetbv" {
+                    let n = self.read_reg(Reg {
+                        id: 1,
+                        bits: 32,
+                        shift: 0,
+                    });
+                    self.decls
+                        .entry("__x86_xgetbv".into())
+                        .or_insert_with(|| "declare i64 @__x86_xgetbv(i32)".into());
+                    self.calc(format!("call i64 @__x86_xgetbv(i32 {n})"))
+                } else {
+                    self.decls
+                        .entry("__x86_rdtsc".into())
+                        .or_insert_with(|| "declare i64 @__x86_rdtsc()".into());
+                    self.calc("call i64 @__x86_rdtsc()")
+                };
+                let low = self.calc(format!("and i64 {v}, 4294967295"));
+                let high = self.calc(format!("lshr i64 {v}, 32"));
+                self.write_reg(
+                    Reg {
+                        id: 0,
+                        bits: 64,
+                        shift: 0,
+                    },
+                    &low,
+                );
+                self.write_reg(
+                    Reg {
+                        id: 2,
+                        bits: 64,
+                        shift: 0,
+                    },
+                    &high,
+                );
+                if m == "rdtscp" {
+                    self.decls
+                        .entry("__x86_processor_id".into())
+                        .or_insert_with(|| "declare i32 @__x86_processor_id()".into());
+                    let id = self.calc("call i32 @__x86_processor_id()");
+                    self.write_reg(
+                        Reg {
+                            id: 1,
+                            bits: 32,
+                            shift: 0,
+                        },
+                        &id,
+                    );
+                }
+            }
             "hlt" | "ud2" | "int3" => {
                 self.emit("unreachable");
                 return Some(true);
@@ -3229,7 +3352,7 @@ impl Lifter<'_> {
                     }
                 }
             }
-            // 128-bit moves and logic (struct copies, zeroing); y/zmm are not modelled
+            // 128-bit moves and logic (struct copies, zeroing); zmm are not modelled
             "movups" | "movaps" | "movdqa" | "movdqu" | "movupd" | "movapd" | "lddqu"
             | "vmovups" | "vmovaps" | "vmovdqa" | "vmovdqu" | "vmovdqa64" | "vmovdqu64"
             | "vmovdqu8" | "vmovdqa32" | "vmovdqu32"
@@ -3682,6 +3805,15 @@ impl Lifter<'_> {
     }
 }
 
+/// The slot of a vector register: `xmm3`, the upper half of ymm3, or a value of the lifter's.
+fn vector_slot(id: usize) -> String {
+    match id - XMM {
+        k @ 0..16 => format!("xmm{k}"),
+        k @ 16..32 => format!("ymm{}_high", k - 16),
+        k => format!("vector_{}", k - 32),
+    }
+}
+
 fn width_of(o: &Operand) -> u32 {
     match o {
         Operand::Reg(r) => r.bits,
@@ -3772,6 +3904,11 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
     // offset from the entry rsp of the first stack parameter
     let first_param = abi.stack_args.map_or(0, |o| o + 8);
     let size = -low + above.max(first_param + 8 * nstack as i64);
+    let uses_ymm = f
+        .blocks
+        .iter()
+        .flat_map(|b| &b.insns)
+        .any(|i| i.op_str.contains("ymm"));
     let mut lf = Lifter {
         prog,
         f,
@@ -3796,6 +3933,7 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         }),
         unlifted: 0,
         unlifted_mn: vec![],
+        uses_ymm,
         extra: String::new(),
         locs,
         abi: abi.clone(),
@@ -3909,6 +4047,10 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         let _ = writeln!(head, "  %fpsw = alloca i16");
         let _ = writeln!(head, "  store i16 0, ptr %fpsw");
     }
+    if uses_ymm {
+        let _ = writeln!(head, "  %vector_0 = alloca i128");
+        let _ = writeln!(head, "  %vector_1 = alloca i128");
+    }
     for k in 0..16 {
         let _ = writeln!(head, "  %xmm{k} = alloca i128");
         if let Some(t) = float.params.get(k).copied().flatten() {
@@ -3926,6 +4068,23 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
                 });
             let _ = writeln!(head, "  %init_xmm{k} = call i128 @__bunkai_reg_xmm{k}()");
             let _ = writeln!(head, "  store i128 %init_xmm{k}, ptr %xmm{k}");
+        }
+        if uses_ymm {
+            let _ = writeln!(head, "  %ymm{k}_high = alloca i128");
+            if lf.abi.live_in.contains(&(XMM + k)) {
+                lf.decls
+                    .entry(format!("__bunkai_reg_ymm{k}_high"))
+                    .or_insert_with(|| {
+                        format!(
+                            "declare i128 @__bunkai_reg_ymm{k}_high() memory(none) nounwind willreturn"
+                        )
+                    });
+                let _ = writeln!(
+                    head,
+                    "  %init_ymm{k}_high = call i128 @__bunkai_reg_ymm{k}_high()"
+                );
+                let _ = writeln!(head, "  store i128 %init_ymm{k}_high, ptr %ymm{k}_high");
+            }
         }
     }
     for fl in ["zf", "sf", "cf", "of", "pf"] {

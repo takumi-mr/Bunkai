@@ -37,6 +37,11 @@ pub const RBP: usize = 5;
 pub const RIP: usize = 16;
 /// xmm0 is `XMM`, xmm15 is `XMM + 15`
 pub const XMM: usize = 32;
+/// The upper halves of ymm0..ymm15: a ymm operand is `XMM + k` with 256 bits, and the lifter
+/// takes it apart.
+pub const YMM_HIGH: usize = XMM + 16;
+/// Two values of the lifter's own, for an operation that is done in two steps.
+pub const VECTOR_TEMP: usize = YMM_HIGH + 16;
 
 pub fn reg(name: &str) -> Option<Reg> {
     let r = |id, bits| Some(Reg { id, bits, shift: 0 });
@@ -73,6 +78,12 @@ pub fn reg(name: &str) -> Option<Reg> {
         && k < 16
     {
         return r(XMM + k, 128);
+    }
+    if let Some(n) = name.strip_prefix("ymm")
+        && let Ok(k) = n.parse::<usize>()
+        && k < 16
+    {
+        return r(XMM + k, 256);
     }
     if let Some(i) = GPRS.iter().position(|x| *x == name) {
         return r(i, 64);

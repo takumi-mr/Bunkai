@@ -2523,3 +2523,40 @@ fn bit_tests_scans_and_counts_are_lifted() {
         l.ir
     );
 }
+
+/// A ymm register is two halves of 128 bits, which the operations work on alone.
+#[test]
+fn avx_on_256_bits_is_done_in_two_halves() {
+    let ir = |code: &[&[u8]]| {
+        let p = raw(&code.concat());
+        let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+        assert_eq!(l.unlifted, 0, "{}", l.unlifted_mnemonics.join(","));
+        l.ir
+    };
+    let two = ir(&[
+        &[0xc5, 0xfe, 0x6f, 0x06],             // vmovdqu ymm0, [rsi]
+        &[0xc5, 0xfd, 0xfc, 0x46, 0x20],       // vpaddb ymm0, ymm0, [rsi + 0x20]
+        &[0xc4, 0xe3, 0xfd, 0x00, 0xc0, 0x4e], // vpermq ymm0, ymm0, 0x4e
+        &[0xc5, 0xfe, 0x7f, 0x07],             // vmovdqu [rdi], ymm0
+        &[0xc5, 0xfd, 0xd7, 0xc0],             // vpmovmskb eax, ymm0
+        &[0xc5, 0xf8, 0x77],                   // vzeroupper
+        &[0xc3],
+    ]);
+    assert_eq!(two.matches("call i128 @_mm_add_epi8(").count(), 2, "{two}");
+    assert_eq!(two.matches("@_mm_movemask_epi8(i128 %").count(), 2, "{two}");
+    // without a ymm operand there are no upper halves
+    let one = ir(&[&[0xc5, 0xf9, 0xfc, 0xc1], &[0xc3]]); // vpaddb xmm0, xmm0, xmm1
+    assert!(!one.contains("_high"), "{one}");
+}
+
+/// `fnstenv` stores the control word, and masks the exceptions; `fldenv` reads it back.
+#[test]
+fn the_x87_environment_is_stored_and_loaded() {
+    // sub rsp, 0x28; fnstenv [rsp]; fldenv [rsp]; add rsp, 0x28; ret
+    let p = raw(&[
+        0x48, 0x83, 0xec, 0x28, 0xd9, 0x34, 0x24, 0xd9, 0x24, 0x24, 0x48, 0x83, 0xc4, 0x28, 0xc3,
+    ]);
+    let l = bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap();
+    assert_eq!(l.unlifted, 0, "{}", l.unlifted_mnemonics.join(","));
+    assert!(l.ir.contains("store i32 65535"), "{}", l.ir);
+}

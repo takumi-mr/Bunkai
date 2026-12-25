@@ -862,7 +862,9 @@ pub fn expr(e: &Expr, min: u8) -> String {
             let a: Vec<String> = args.iter().map(|a| expr(a, 4)).collect();
             let c = match &**callee {
                 Expr::Global(g) => g.clone(),
-                Expr::Name(_) | Expr::Member(..) => expr(callee, 16),
+                // `object.method(..)`; what a field of the frame holds is called through a cast
+                Expr::Name(_) => expr(callee, 16),
+                Expr::Member(_, m) if !m.starts_with("field_") => expr(callee, 16),
                 other => format!("(({} (*)()){})", Ty::Int(64).c(true), expr(other, 14)),
             };
             format!("{c}({})", a.join(", "))

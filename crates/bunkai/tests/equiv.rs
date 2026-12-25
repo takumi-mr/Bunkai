@@ -357,6 +357,22 @@ const X86_CASES: &[(&str, &str)] = &[
         r#"if (__builtin_cpu_supports("fma") && __builtin_cpu_supports("bmi2")) { VEC_INPUT; /* the sign of a NaN is not kept */ ((double *)in)[8] = 1.5; long a = rnd(), b = rnd(); CHECK(name, vec_vex(v1, in, a, b), D(vec_vex)(v2, in, a, b)); CHECK(name, memcmp(v1, v2, sizeof v1), 0); }"#,
     ),
     (
+        "vec_avx2",
+        r#"if (__builtin_cpu_supports("avx2")) { VEC_INPUT; CHECK(name, vec_avx2(v1, in), D(vec_avx2)(v2, in)); CHECK(name, memcmp(v1, v2, sizeof v1), 0); }"#,
+    ),
+    (
+        "vec_avx2_cross",
+        r#"if (__builtin_cpu_supports("avx2")) { VEC_INPUT; CHECK(name, vec_avx2_cross(v1, in), D(vec_avx2_cross)(v2, in)); CHECK(name, memcmp(v1, v2, sizeof v1), 0); }"#,
+    ),
+    (
+        "vec_avx",
+        r#"if (__builtin_cpu_supports("avx2")) { VEC_INPUT; CHECK(name, vec_avx(v1, in), D(vec_avx)(v2, in)); CHECK(name, memcmp(v1, v2, sizeof v1), 0); }"#,
+    ),
+    (
+        "vec_avx2_loop",
+        r#"if (__builtin_cpu_supports("avx2")) { int p[64], n = it % 65; for (int k = 0; k < 64; k++) p[k] = (int)rnd(); CHECK(name, vec_avx2_loop(p, n), D(vec_avx2_loop)(p, n)); }"#,
+    ),
+    (
         "ld_half",
         r#"long double x = (long double)fp_input(it) / 3, lhs = ld_half(x), rhs = ((long double (*)(long double))d_ld_half)(x);
            CHECK(name, memcmp(&lhs, &rhs, 10), 0);"#,
