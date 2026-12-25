@@ -38,6 +38,7 @@ use crate::extent::Ends;
 use crate::pointers::elements;
 use crate::proto;
 use crate::stack::{Uses as FrameUses, byte_array, each_child};
+use crate::votes::{self, Held, Votes};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -278,6 +279,8 @@ pub struct Facts {
     links: Vec<(usize, u64, usize)>,
     /// (group, byte offset, origin) of each non-null, pointer-sized store.
     writes: Vec<(usize, u64, FieldWrite)>,
+    /// what the uses of a value say that it is
+    held: Vec<(Source, Held)>,
     frames: Vec<FrameFacts>,
 }
 
@@ -669,7 +672,41 @@ pub fn facts(f: &Function, pointer: u32) -> Facts {
         _ => None,
     };
 
+    // the variables that a library function has given a type
+    let typed: HashMap<&str, &Ty> = f
+        .params
+        .iter()
+        .chain(&f.locals)
+        .filter(|(_, t)| proto::is_pointer(t) && !candidate(t, pointer))
+        .map(|(n, t)| (n.as_str(), t))
+        .collect();
+    let as_declared = |v: &str| Some(Held::To((*typed.get(v)?).clone()));
+    let mut held = vec![];
+    for s in &statements {
+        votes::of(s, pointer, &source, &mut |s, h| held.push((s, h)));
+        if let Stmt::Assign(v, e) = s
+            && let Some(held_there) = as_declared(v)
+            && let Some(from) = source(e)
+        {
+            held.push((from, held_there));
+        }
+        if let Stmt::Store { ptr, val, .. } = s
+            && let Some((base, offset)) = split(ptr)
+            && let (Some(owner), Ok(offset)) = (of(base), u64::try_from(offset))
+        {
+            let what = match uncast(val) {
+                Expr::Str(_) => Held::To(Ty::Other("char *".into())),
+                Expr::Global(_) => Held::Address,
+                Expr::Var(v) if let Some(t) = as_declared(v) => t,
+                _ if votes::number(val, pointer) => Held::Number,
+                _ => continue,
+            };
+            held.push((Source::Field(owner, offset), what));
+        }
+    }
+
     let mut out = Facts {
+        held,
         groups: number.len(),
         params: f.params.iter().map(|(n, _)| of(n)).collect(),
         accesses: uses.accesses.iter().map(|&(x, a)| (group[x], a)).collect(),
@@ -1002,6 +1039,13 @@ impl Shape {
         (!Shape::contradicts(&s.fields) && !s.misfits() && s.apart().is_some()).then_some(s)
     }
 
+    /// Are most of the fields of the smaller one those of the other?
+    fn resembles(&self, other: &Shape) -> bool {
+        let same = |(o, f): (&u64, &Seen)| self.fields.get(o).is_some_and(|g| g.bits == f.bits);
+        let common = other.fields.iter().filter(|f| same(*f)).count();
+        2 * common >= self.fields.len().min(other.fields.len())
+    }
+
     /// Says more than "points to a value": worth handing on to a caller.
     fn reaches_in(&self) -> bool {
         !self.broken
@@ -1068,6 +1112,65 @@ impl Sets {
         {
             self.parent[b] = a;
             self.shape[a] = s;
+        }
+    }
+}
+
+/// How many calls the type of a pointer is handed on through.
+const HANDED_ON: usize = 4;
+
+/// How often the structures that fields point to are joined, as that joins more fields.
+const JOINED: usize = 8;
+
+impl Sets {
+    /// The pointers that one field holds point to one kind of structure, of which each function
+    /// uses a part. `links` tells which pointers a field holds (owner, offset, pointer); the
+    /// `hinted` ones are of a structure the catalog knows.
+    fn one_for_each_field(
+        &mut self,
+        links: &[(usize, u64, usize)],
+        hinted: &[(usize, StructHint)],
+        pointer: u32,
+    ) {
+        for _ in 0..JOINED {
+            let known: HashSet<usize> = hinted.iter().map(|h| self.find(h.0)).collect();
+            let mut held: BTreeMap<(usize, u64), BTreeSet<usize>> = BTreeMap::new();
+            for &(owner, offset, value) in links {
+                let (owner, value) = (self.find(owner), self.find(value));
+                let whole = |s: &Shape| s.fields.get(&offset).is_some_and(|f| f.bits == pointer);
+                if self.shape[owner].reaches_in()
+                    && whole(&self.shape[owner])
+                    && !self.shape[value].fields.is_empty()
+                {
+                    held.entry((owner, offset)).or_default().insert(value);
+                }
+            }
+            let mut changed = false;
+            for all in held.into_values() {
+                let roots: BTreeSet<usize> = all.into_iter().map(|v| self.find(v)).collect();
+                if roots.len() < 2 || roots.iter().any(|r| known.contains(r)) {
+                    continue;
+                }
+                // from the one that is known best
+                let mut order: Vec<usize> = roots.into_iter().collect();
+                order.sort_by_key(|&r| std::cmp::Reverse(self.shape[r].fields.len()));
+                let mut whole = self.shape[order[0]].clone();
+                let one = whole.reaches_in()
+                    && order[1..].iter().all(|&r| {
+                        let part = &self.shape[r];
+                        let joined = whole.resembles(part).then(|| whole.merged(part));
+                        joined.flatten().map(|s| whole = s).is_some()
+                    });
+                if one {
+                    for &r in &order[1..] {
+                        self.unite(order[0], r);
+                    }
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
         }
     }
 }
@@ -1502,6 +1605,16 @@ fn solve_inner(
             sets.unite(u, d);
         }
     }
+    let links: Vec<(usize, u64, usize)> = functions
+        .iter()
+        .flat_map(|(addr, f)| {
+            let b = base[addr].0;
+            f.links.iter().map(move |&(o, at, g)| (b + o, at, b + g))
+        })
+        .chain(field_args.iter().copied())
+        .collect();
+    sets.one_for_each_field(&links, &hinted, pointer);
+
     // two different structures for one pointer: neither is known
     let mut hints: HashMap<usize, Option<StructHint>> = HashMap::new();
     for (n, tag) in hinted {
@@ -1584,12 +1697,8 @@ fn solve_inner(
     }
 
     // a pointer-sized field that holds one of these pointers points to that structure
-    let stored = functions.iter().flat_map(|(addr, f)| {
-        let b = base[addr].0;
-        f.links.iter().map(move |&(o, at, g)| (b + o, at, b + g))
-    });
     let mut targets: BTreeMap<(usize, u64), BTreeSet<usize>> = BTreeMap::new();
-    for (owner, offset, value) in stored.chain(field_args) {
+    for (owner, offset, value) in links.iter().copied() {
         let (owner, value) = (sets.find(owner), sets.find(value));
         if let (Some(&o), Some(&v)) = (class_of.get(&owner), class_of.get(&value))
             && table.classes[o]
@@ -1600,37 +1709,60 @@ fn solve_inner(
             targets.entry((o, offset)).or_default().insert(v);
         }
     }
-    let mut pointer_fields: BTreeMap<(usize, u64), Option<Ty>> = BTreeMap::new();
+    // the others hold what most of their uses say
+    let mut votes: Vec<Votes> = vec![Votes::default(); count];
+    let mut fields: BTreeMap<(usize, u64), Votes> = BTreeMap::new();
+    let field = |sets: &mut Sets, owner: usize, offset: u64| {
+        let class = *class_of.get(&sets.find(owner))?;
+        let at = table.classes[class].layout.get(&offset)?;
+        (at.0 == pointer && !targets.contains_key(&(class, offset))).then_some((class, offset))
+    };
     for (addr, f) in &functions {
         let b = base[addr].0;
-        for (owner, offset, write) in &f.writes {
-            let root = sets.find(b + owner);
-            let Some(&class) = class_of.get(&root) else {
-                continue;
-            };
-            let key = (class, *offset);
-            if targets.contains_key(&key)
-                || !table.classes[class]
-                    .layout
-                    .get(offset)
-                    .is_some_and(|f| f.0 == pointer)
-            {
-                continue;
-            }
-            let ty = match write {
-                FieldWrite::Call(name) if resolve(name).is_none() => {
-                    proto::typed_pointer_result(name)
+        let handed = f.args.iter().filter_map(|(name, i, from)| {
+            let held = resolve(name)
+                .is_none()
+                .then(|| proto::parameter(name, *i))??;
+            Some((from, held))
+        });
+        for (from, held) in f.held.iter().map(|(s, h)| (s, h.clone())).chain(handed) {
+            match *from {
+                Source::Group(g) => votes[b + g].add(&held),
+                Source::Field(g, offset) => {
+                    if let Some(key) = field(&mut sets, b + g, offset) {
+                        fields.entry(key).or_default().add(&held);
+                    }
                 }
-                _ => None,
-            };
-            let entry = pointer_fields.entry(key).or_insert_with(|| ty.clone());
-            if *entry != ty {
-                *entry = None;
+            }
+        }
+        for (owner, offset, write) in &f.writes {
+            if let FieldWrite::Call(name) = write
+                && resolve(name).is_none()
+                && let Some(ty) = proto::typed_pointer_result(name)
+                && let Some(key) = field(&mut sets, b + owner, *offset)
+            {
+                fields.entry(key).or_default().write(ty);
             }
         }
     }
-    for ((class, offset), ty) in pointer_fields {
-        if let Some(ty) = ty {
+    // what a function does with it that it is handed to, or that gives it, counts as one use
+    let own = votes.clone();
+    for _ in 0..HANDED_ON {
+        let known: Vec<Option<Ty>> = votes.iter().map(Votes::decide).collect();
+        votes.clone_from(&own);
+        for &(user, definer) in &edges {
+            if let Some(t) = &known[definer] {
+                votes[user].add(&Held::To(t.clone()));
+            }
+        }
+    }
+    for &(owner, offset, value) in &links {
+        if let Some(key) = field(&mut sets, owner, offset) {
+            fields.entry(key).or_default().merge(&votes[value]);
+        }
+    }
+    for ((class, offset), votes) in fields {
+        if let Some(ty) = votes.decide() {
             table.classes[class].pointer_fields.insert(offset, ty);
         }
     }

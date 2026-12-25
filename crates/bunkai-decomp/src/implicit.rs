@@ -83,6 +83,9 @@ impl Pass<'_> {
                 _ => with(ty, *signed)?,
             },
             Expr::Pointee(p) | Expr::Index(p, _) => {
+                if let Some(t) = self.pointed_to(p) {
+                    return self.integer(&t);
+                }
                 let Expr::Var(v) = &**p else { return None };
                 let Ty::Other(t) = self.vars.get(v)? else {
                     return None;

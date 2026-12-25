@@ -194,13 +194,23 @@ fn mentions(text: &str, word: &str) -> bool {
 struct PlainChar {
     /// the variables that are a `char *`
     texts: HashSet<String>,
+    /// the variables that point to a structure with a `char *`, with its field
+    fields: HashSet<(String, String)>,
     signed: bool,
 }
 
 impl PlainChar {
     fn is_read(&self, e: &Expr) -> bool {
-        matches!(e, Expr::Pointee(p) | Expr::Index(p, _)
-            if matches!(&**p, Expr::Var(v) if self.texts.contains(v)))
+        let (Expr::Pointee(p) | Expr::Index(p, _)) = e else {
+            return false;
+        };
+        match &**p {
+            Expr::Var(v) => self.texts.contains(v),
+            Expr::Deref { ptr, .. } => matches!(&**ptr, Expr::Field(base, name)
+                if matches!(&**base, Expr::Var(v)
+                    if self.fields.contains(&(v.clone(), name.clone())))),
+            _ => false,
+        }
     }
 
     fn expr(&self, e: &mut Expr) {
@@ -274,8 +284,23 @@ impl PlainChar {
             .filter(|v| text(&v.1))
             .map(|v| v.0.clone())
             .collect();
-        if !texts.is_empty() {
-            PlainChar { texts, signed }.stmts(&mut f.body);
+        let mut fields = HashSet::new();
+        for (v, t) in f.params.iter().chain(&f.locals) {
+            if let Ty::Other(t) = t
+                && let Some(tag) = t.strip_prefix("struct ").and_then(|t| t.strip_suffix('*'))
+                && let Some(s) = f.structs.iter().find(|s| s.name == tag.trim_end())
+            {
+                let own = s.fields.iter().filter(|f| text(&f.ty));
+                fields.extend(own.map(|f| (v.clone(), f.name.clone())));
+            }
+        }
+        if !texts.is_empty() || !fields.is_empty() {
+            PlainChar {
+                texts,
+                fields,
+                signed,
+            }
+            .stmts(&mut f.body);
         }
     }
 }

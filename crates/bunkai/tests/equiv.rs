@@ -288,6 +288,22 @@ const REQUIRED_CASES: &[(&str, &str)] = &[
         r#"struct record a[2], b[2]; for (int k = 0; k < sizeof a / 8; k++) ((long *)a)[k] = ((long *)b)[k] = rnd(); words_down((long *)a); D(words_down)((long *)b); CHECK(name, memcmp(a, b, sizeof a), 0);"#,
     ),
     (
+        "held_sum",
+        r#"struct held a[2], b[2]; long m[2][2][16]; for (int k = 0; k < 32; k++) m[0][0][k] = m[1][0][k] = rnd() | 0x0101010101010101; ((char *)m)[79] = ((char *)m)[207] = ((char *)m)[335] = ((char *)m)[463] = 0; for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) { long *w = m[j][i]; (j ? b : a)[i] = (struct held){m[0][i][0], (unsigned char *)(w + 8), (int *)(w + 2), (unsigned *)(w + 4), i ? 0 : (j ? b : a) + 1, (short *)(w + 6), (signed char *)(w + 10), w + 12}; } long n = rnd(); CHECK(name, held_sum(a, n), D(held_sum)(b, n));"#,
+    ),
+    (
+        "held_text",
+        r#"struct held a[2], b[2]; long m[2][2][16]; for (int k = 0; k < 32; k++) m[0][0][k] = m[1][0][k] = rnd() | 0x0101010101010101; ((char *)m)[79] = ((char *)m)[207] = ((char *)m)[335] = ((char *)m)[463] = 0; for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) { long *w = m[j][i]; (j ? b : a)[i] = (struct held){m[0][i][0], (unsigned char *)(w + 8), (int *)(w + 2), (unsigned *)(w + 4), i ? 0 : (j ? b : a) + 1, (short *)(w + 6), (signed char *)(w + 10), w + 12}; } long n = rnd(); CHECK(name, held_text(a, n), D(held_text)(b, n));"#,
+    ),
+    (
+        "held_set",
+        r#"struct held a[2], b[2]; long m[2][2][16]; for (int k = 0; k < 32; k++) m[0][0][k] = m[1][0][k] = rnd() | 0x0101010101010101; ((char *)m)[79] = ((char *)m)[207] = ((char *)m)[335] = ((char *)m)[463] = 0; for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) { long *w = m[j][i]; (j ? b : a)[i] = (struct held){m[0][i][0], (unsigned char *)(w + 8), (int *)(w + 2), (unsigned *)(w + 4), i ? 0 : (j ? b : a) + 1, (short *)(w + 6), (signed char *)(w + 10), w + 12}; } long n = rnd(); held_set(a, n); D(held_set)(b, n); CHECK(name, memcmp(m[0], m[1], sizeof m[0]), 0); CHECK(name, a[0].longs - m[0][0], b[0].longs - m[1][0]); CHECK(name, a[1].text - (unsigned char *)m[0], b[1].text - (unsigned char *)m[1]);"#,
+    ),
+    (
+        "held_walk",
+        r#"struct held a[2], b[2]; long m[2][2][16]; for (int k = 0; k < 32; k++) m[0][0][k] = m[1][0][k] = rnd() | 0x0101010101010101; ((char *)m)[79] = ((char *)m)[207] = ((char *)m)[335] = ((char *)m)[463] = 0; for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) { long *w = m[j][i]; (j ? b : a)[i] = (struct held){m[0][i][0], (unsigned char *)(w + 8), (int *)(w + 2), (unsigned *)(w + 4), i ? 0 : (j ? b : a) + 1, (short *)(w + 6), (signed char *)(w + 10), w + 12}; } long n = rnd() & 1 ? a[0].id : rnd(); CHECK(name, held_walk(a, n), D(held_walk)(b, n)); CHECK(name, memcmp(m[0], m[1], sizeof m[0]), 0); CHECK(name, a[0].counts - (int *)m[0], b[0].counts - (int *)m[1]);"#,
+    ),
+    (
         "small_divs",
         r#"long a = rnd(); CHECK(name, small_divs(a), D(small_divs)(a));"#,
     ),

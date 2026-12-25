@@ -141,23 +141,24 @@ fn library_returns_type_shared_pointer_fields() {
 }
 
 #[test]
-fn all_nonnull_writes_must_support_the_pointer_type() {
-    for (store, typed) in [
+fn most_uses_decide_what_a_pointer_field_holds() {
+    for (store, ty) in [
         (
             "%other = call i64 @getenv(i64 %name)\n  store i64 %other, ptr %a",
-            true,
+            "char *",
         ),
         (
             "%other = call i64 @fopen(i64 %name, i64 %mode)\n  store i64 %other, ptr %a",
-            false,
+            "void *",
         ),
-        ("store i64 %mode, ptr %a", false),
-        ("store i64 1, ptr %a", false),
+        // the text is measured and made elsewhere
+        ("store i64 %mode, ptr %a", "char *"),
+        ("store i64 1, ptr %a", "char *"),
     ] {
         let ir = LIBRARY_FIELDS.replace("store i64 0, ptr %a", store);
         let output = shared(&ir, &[]);
         for out in &output {
-            assert_eq!(out.contains("char *field_0;"), typed, "{out}");
+            assert!(out.contains(&format!("{ty}field_0;")), "{out}");
             assert!(out.contains("FILE *field_8;"), "{out}");
         }
     }
@@ -919,4 +920,73 @@ entry:
     assert!(out.contains("p->field_8[v1] = v;"), "{out}");
     assert!(out.contains("p->field_8[v1 + 1]"), "{out}");
     assert!(!out.contains("(char *)"), "{out}");
+}
+
+/// Two functions that look at different parts of the nodes of one list.
+const NODES: &str = r#"
+define i64 @first(i64 %p) {
+  %a = add i64 %p, 16
+  %q = inttoptr i64 %a to ptr
+  %n = load i64, ptr %q
+  %b = add i64 %n, 8
+  %r = inttoptr i64 %b to ptr
+  %x = load i32, ptr %r
+  %c = add i64 %n, 16
+  %s = inttoptr i64 %c to ptr
+  %y = load i64, ptr %s
+  call void @use(i32 %x, i64 %y)
+  %z = call i64 @second(i64 %p)
+  ret i64 %z
+}
+
+define i64 @second(i64 %p) {
+  %a = add i64 %p, 16
+  %q = inttoptr i64 %a to ptr
+  %n = load i64, ptr %q
+  %b = add i64 %n, 16
+  %r = inttoptr i64 %b to ptr
+  %x = load i64, ptr %r
+  %c = add i64 %n, 24
+  %s = inttoptr i64 %c to ptr
+  %y = load i64, ptr %s
+  %t = add i64 %p, 40
+  %u = inttoptr i64 %t to ptr
+  store i64 %x, ptr %u
+  ret i64 %y
+}
+"#;
+
+#[test]
+fn what_one_field_points_to_is_one_structure() {
+    let output = shared(NODES, &[]);
+    for out in &output {
+        assert!(out.contains("struct s2 *field_10;"), "{out}");
+        assert!(out.contains("int32_t field_8;"), "{out}");
+        assert!(out.contains("int64_t field_18;"), "{out}");
+    }
+}
+
+#[test]
+fn what_is_read_through_a_field_tells_its_type() {
+    let ir = r#"
+define i32 @f(i64 %p, i64 %i) {
+  %a = inttoptr i64 %p to ptr
+  %n = load i64, ptr %a
+  %k = shl i64 %i, 2
+  %b = add i64 %n, %k
+  %q = inttoptr i64 %b to ptr
+  %x = load i32, ptr %q
+  %c = add i64 %p, 8
+  %r = inttoptr i64 %c to ptr
+  %m = load i64, ptr %r
+  %y = and i64 %m, 255
+  %z = trunc i64 %y to i32
+  %w = add i32 %x, %z
+  ret i32 %w
+}
+"#;
+    let out = &shared(ir, &[])[0];
+    assert!(out.contains("*field_0;"), "{out}");
+    // a number is one
+    assert!(out.contains("int64_t field_8;"), "{out}");
 }

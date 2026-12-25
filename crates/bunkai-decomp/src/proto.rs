@@ -8,6 +8,7 @@
 use crate::ast::Ty;
 use crate::catalog::{self, Decl};
 use crate::datamodel::DataModel;
+use crate::votes::Held;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -196,7 +197,20 @@ fn struct_tag(p: &'static str) -> Option<&'static str> {
 
 /// A catalog result with a specific pointee type, independent of the data model.
 pub(crate) fn typed_pointer_result(name: &str) -> Option<Ty> {
-    pointer_type(declaration(name)?.ret.trim()).filter(|ty| *ty != Ty::Ptr)
+    let ret = declaration(name)?.ret.replace("const ", "");
+    pointer_type(ret.trim()).filter(|ty| *ty != Ty::Ptr)
+}
+
+/// What a library function takes at `index`, for [`crate::votes`].
+pub(crate) fn parameter(name: &str, index: usize) -> Option<Held> {
+    let t = declaration(name)?.params.get(index)?.replace("const ", "");
+    Some(match pointer_type(t.trim()) {
+        // those are found as structures
+        Some(Ty::Other(t)) if t.starts_with("struct ") => Held::Address,
+        Some(t) => Held::To(t),
+        None if HANDLES.contains(&t.trim()) => Held::Address,
+        None => Held::Number,
+    })
 }
 
 /// Windows handles: pointers whose spelling does not say so.

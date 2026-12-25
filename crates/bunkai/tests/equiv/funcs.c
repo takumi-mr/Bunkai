@@ -550,6 +550,12 @@ F void record_clear(struct record *r, long id) { __builtin_memset(r, 0, sizeof *
 F void record_pairs(struct record *r, struct record *q, long a, long b, int c, int d) { r->links[0] = a; r->links[1] = b; r->low = c; r->high = d; r->links[4] = q->links[5]; r->links[5] = q->links[4]; q->links[0] = 0; q->links[1] = 0; r->tail[0] = c; r->tail[1] = b; q->kind = d; q->flags = c; }
 F long record_swap(struct record *r, long n) { struct record t = r[0]; t.links[n & 3] += n; r[0] = r[1]; r[1] = t; return t.links[2] + r[0].links[2]; }
 F void words_down(long *p) { long a = p[1], b = p[2], c = p[3], d = p[4], e = p[5], f = p[6]; p[0] = a; p[1] = b; p[2] = c; p[3] = d; p[4] = e; p[5] = f; }
+// structures that hold pointers, and parts of a list that different functions look at
+struct held { long id; unsigned char *text; int *counts; unsigned *marks; struct held *next; short *small; signed char *signs; long *longs; };
+F long held_sum(struct held *h, long n) { long s = 0; for (; h; h = h->next) { s += h->counts[n & 3] * 3L + h->small[n & 7] + h->marks[1] / 7 + (h->marks[n & 3] > 0x90000000u) + (h->signs[2] >> 1); s ^= h->longs[1]; } return s; }
+F long held_text(struct held *h, long n) { extern unsigned long strlen(const char *); long s = strlen((char *)h->text) + strlen((char *)h->next->text) * 3; s += h->text[n & 7] * 5 + (h->text[1] > 0x80) + (h->next->text[2] >> 2) + (h->text[3] < h->next->text[3]); return s * 2 + h->id; }
+F void held_set(struct held *h, long n) { h->next->counts[1] = n; h->counts[n & 3] += 5; h->small[3] = h->small[2] - 1; *h->signs = n >> 8; h->marks[n & 3] >>= 3; h->text[n & 7] ^= 0x15; h->longs++; *h->longs = h->id; h->next->text += 1; }
+F long held_walk(struct held *h, long n) { while (h->next && h->id != n) { *h->text += 1; h->counts++; h = h->next; } return *h->counts + h->counts[-1] * 3L + *h->small; }
 // arrays inside a structure
 struct ring { long total; int slot[6]; short mark; unsigned char name[10]; long seen[3]; };
 F void ring_put(struct ring *r, long i, int v) { r->total += v; r->slot[i % 6] = v; r->mark ^= v; r->name[i % 10] = v; r->seen[i % 3] = i; }

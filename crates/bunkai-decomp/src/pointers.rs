@@ -213,20 +213,35 @@ fn masked(x: &Expr, m: i128, size: i128) -> Option<Expr> {
 
 /// `e` as an element of a variable of `typed`: the variable, what it points to and the index.
 fn place(e: &Expr, typed: &Typed) -> Option<(String, Element, Expr)> {
+    let known = |e: &Expr| match e {
+        Expr::Var(v) => typed.get(v).cloned(),
+        _ => None,
+    };
+    match element_in(e, &known)? {
+        (Expr::Var(v), element, index) => Some((v, element, index)),
+        _ => None,
+    }
+}
+
+/// `e` as an element of an array: the pointer, what it points to and the index. `known` tells
+/// what a pointer points to (`None`: something of unknown size).
+fn element_in(
+    e: &Expr,
+    known: &dyn Fn(&Expr) -> Option<Option<Element>>,
+) -> Option<(Expr, Element, Expr)> {
     let mut all = vec![];
     terms(e, &mut all);
     let mut base = None;
     for (i, t) in all.iter().enumerate() {
-        if let Expr::Var(v) = t
-            && let Some(element) = typed.get(v)
+        if let Some(element) = known(t)
             // two pointers are not added: one of them is an index then, and which is unknown
-            && base.replace((i, v, element)).is_some()
+            && base.replace((i, *t, element)).is_some()
         {
             return None;
         }
     }
-    let (at, v, element) = base?;
-    let element = element.clone()?;
+    let (at, pointer, element) = base?;
+    let element = element?;
     let mut index: Option<Expr> = None;
     let mut constant = 0;
     for (_, t) in all.iter().enumerate().filter(|(i, _)| *i != at) {
@@ -246,14 +261,62 @@ fn place(e: &Expr, typed: &Typed) -> Option<(String, Element, Expr)> {
         (Some(i), k) => Expr::bin(BinOp::Add, i, Expr::Int(k)),
         (None, k) => Expr::Int(k),
     };
-    Some((v.clone(), element, index))
+    Some((pointer.clone(), element, index))
 }
 
 fn element_at(v: String, index: Expr) -> Expr {
-    let v = Box::new(Expr::Var(v));
+    element_of(Expr::Var(v), index)
+}
+
+fn element_of(pointer: Expr, index: Expr) -> Expr {
+    let p = Box::new(pointer);
     match index {
-        Expr::Int(0) => Expr::Pointee(v),
-        i => Expr::Index(v, Box::new(i)),
+        Expr::Int(0) => Expr::Pointee(p),
+        i => Expr::Index(p, Box::new(i)),
+    }
+}
+
+/// Write what is read and written through the pointers that fields hold as what they are
+/// declared to point to: `*(int *)(v->field_8 + 4)` as `v->field_8[1]`.
+fn through_fields(f: &mut Function, env: &Env) {
+    let mut body = std::mem::take(&mut f.body);
+    {
+        let pass = Pass::new(f, env);
+        let known = |e: &Expr| match e {
+            Expr::Deref { ptr, .. } if let Expr::Field(base, name) = &**ptr => {
+                let t = pass.field(base, name)?;
+                crate::proto::is_pointer(&t).then(|| Element::of(&t, &env.model))
+            }
+            Expr::Var(v) => crate::proto::is_pointer(pass.vars.get(v)?).then_some(None),
+            _ => None,
+        };
+        for s in &mut body {
+            through(s, &known);
+        }
+    }
+    f.body = body;
+}
+
+fn through(s: &mut Stmt, known: &dyn Fn(&Expr) -> Option<Option<Element>>) {
+    if let Stmt::Store { ty, ptr, .. } = s
+        && let Some((p, element, index)) = element_in(ptr, known)
+        && element.written_as(ty)
+    {
+        *ptr = Expr::AddrOf(Box::new(element_of(p, index)));
+        *ty = element.ty;
+    }
+    s.each_expr_shallow_mut(&mut |e| {
+        e.walk_mut(&mut |x| {
+            if let Expr::Deref { ty, signed, ptr } = x
+                && let Some((p, element, index)) = element_in(ptr, known)
+                && element.read_as(ty, *signed)
+            {
+                *x = element_of(p, index);
+            }
+        });
+    });
+    for b in s.blocks_mut() {
+        b.iter_mut().for_each(|s| through(s, known));
     }
 }
 
@@ -927,6 +990,11 @@ pub fn signature(f: &Function, env: &Env) -> (Option<Ty>, Vec<Option<Ty>>) {
 /// Declare the variables of `f` as pointers where that leaves fewer casts, with its result
 /// and parameters as [`signature`] chose them. To be followed by [`crate::legalize`].
 pub fn declare(f: &mut Function, signature: &(Option<Ty>, Vec<Option<Ty>>), env: &Env) {
+    declare_variables(f, signature, env);
+    through_fields(f, env);
+}
+
+fn declare_variables(f: &mut Function, signature: &(Option<Ty>, Vec<Option<Ty>>), env: &Env) {
     let address =
         |t: &Ty| *t == Ty::Ptr || matches!(t, Ty::Int(b) | Ty::UInt(b) if *b == env.model.pointer);
     let mut typed = Typed::new();
