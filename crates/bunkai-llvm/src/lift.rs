@@ -503,6 +503,9 @@ struct Lifter<'a> {
     canary: HashSet<u64>,
     /// [`clobber::float_sig`] of the functions of the binary asked about so far
     float_sigs: HashMap<u64, crate::abi::FloatSig>,
+    /// the calls through a pointer that show floating-point arguments or a result, by address
+    /// (computed for the first such call)
+    pointer_sigs: Option<HashMap<u64, crate::abi::FloatSig>>,
 }
 
 /// Imports that never return. The analysis only sees this for direct calls.
@@ -759,6 +762,17 @@ impl Lifter<'_> {
         let count = target.and_then(|a| self.callee_stack_params(a));
         let longs = target.and_then(|a| self.long_params.get(&a)).cloned();
         (count, longs.unwrap_or_default())
+    }
+
+    /// What the call through a pointer at the current instruction passes and gets back.
+    fn pointer_float_sig(&mut self) -> crate::abi::FloatSig {
+        let (prog, f, abi) = (self.prog, self.f, &self.abi);
+        let sigs = self
+            .pointer_sigs
+            .get_or_insert_with(|| clobber::pointer_calls(prog, f, abi));
+        self.cur
+            .and_then(|at| sigs.get(&at).cloned())
+            .unwrap_or_default()
     }
 
     /// The floating-point parameters and result of an imported function, from the catalog.
@@ -2613,7 +2627,7 @@ impl Lifter<'_> {
         let mut float = match (target, import) {
             (Some(tg), _) => self.float_sig(tg),
             (None, Some(name)) => self.import_float_sig(name),
-            _ => Default::default(),
+            (None, None) => self.pointer_float_sig(),
         };
         let positional = self.abi.positional();
         if float.variadic && !positional {
@@ -3957,6 +3971,7 @@ pub fn lift_abi(prog: &Program, f: &Function, locs: bool, abi: &Abi) -> Result<L
         cleanup: call_cleanup(f),
         canary: canary::reports(prog, f),
         float_sigs: HashMap::new(),
+        pointer_sigs: None,
     };
     let fname = lf.func_ref(f.addr);
     let entry_args = lf.entry_args();

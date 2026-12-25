@@ -1981,6 +1981,36 @@ fn win64_floating_point_parameters_keep_their_positions() {
 }
 
 #[test]
+fn x86_a_call_through_a_pointer_shows_its_floating_point_arguments_and_result() {
+    let ir = |code: &[u8]| {
+        let p = raw(code);
+        bunkai_llvm::lift(&p, &p.functions[&0x1000]).unwrap().ir
+    };
+    // addsd xmm0, xmm1; call [rdi]; cvttsd2si eax, xmm0; ret
+    let double = ir(&[
+        0xf2, 0x0f, 0x58, 0xc1, 0xff, 0x17, 0xf2, 0x0f, 0x2c, 0xc0, 0xc3,
+    ]);
+    let call = double
+        .lines()
+        .find(|l| l.contains("= call double"))
+        .unwrap();
+    assert_eq!(call.matches("double").count(), 2, "{double}");
+    // the same with addss and cvttss2si
+    let single = ir(&[
+        0xf3, 0x0f, 0x58, 0xc1, 0xff, 0x17, 0xf3, 0x0f, 0x2c, 0xc0, 0xc3,
+    ]);
+    let call = single.lines().find(|l| l.contains("= call float")).unwrap();
+    assert_eq!(call.matches("float").count(), 2, "{single}");
+    // addsd xmm0, xmm1; movsd [rsi], xmm0; call [rdi]; xor eax, eax; ret: the sum is stored, and
+    // nothing looks at xmm0 after the call
+    let none = ir(&[
+        0xf2, 0x0f, 0x58, 0xc1, 0xf2, 0x0f, 0x11, 0x06, 0xff, 0x17, 0x31, 0xc0, 0xc3,
+    ]);
+    let call = none.lines().find(|l| l.contains("= call i64")).unwrap();
+    assert!(!call.contains("double"), "{none}");
+}
+
+#[test]
 fn x86_a_value_left_in_xmm0_is_no_result() {
     // call 0x1010; xor eax, eax; ret; ...; 0x1010: addsd xmm0, xmm0; movsd [rdi], xmm0; ret
     let mut code = vec![0xe8, 0x0b, 0x00, 0x00, 0x00, 0x31, 0xc0, 0xc3];

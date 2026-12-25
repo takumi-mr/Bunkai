@@ -951,6 +951,14 @@ pub fn expr(e: &Expr, min: u8) -> String {
                 // `object.method(..)`; what a field of the frame holds is called through a cast
                 Expr::Name(_) => expr(callee, 16),
                 Expr::Member(_, m) if !m.starts_with("field_") => expr(callee, 16),
+                Expr::Cast {
+                    ty: Ty::Other(t),
+                    e,
+                    ..
+                } if t.contains("(*)(") => {
+                    let t = t.replace("i64", &Ty::Int(64).c(true));
+                    format!("(({t}){})", expr(e, 14))
+                }
                 other => format!("(({} (*)()){})", Ty::Int(64).c(true), expr(other, 14)),
             };
             format!("{c}({})", a.join(", "))

@@ -95,7 +95,8 @@
 - [ ] 🟢 スレッド局所変数の残り：x86-64 と RISC-V の TLS 記述子（`-mtls-dialect=gnu2` / `desc`）、オブジェクトファイル（`.o`）、Windows の `gs:[0x58]` と macOS の TLV。GOT や命令に入っているオフセット、`__tls_get_addr`、AArch64 の TLS 記述子は名前で表示する
 - [ ] 🟡 浮動小数点の引数と戻り値の残り
   - 済んでいること：x86-64 の System V・AArch64・RISC-V（[ADR-0049](docs/adr/0049-give-x86-64-functions-floating-point-parameters-and-results.md)、[ADR-0050](docs/adr/0050-give-aarch64-and-riscv-functions-floating-point-parameters-and-results.md)）、Microsoft x64（[ADR-0051](docs/adr/0051-keep-microsoft-x64-floating-point-arguments-in-their-positions.md)）
-  - ポインタ経由の呼び出しと、カタログにないインポート：浮動小数点の引数を渡さず、戻り値も受け取らない（呼び出し後の xmm0 は `undef`）
+  - カタログにないインポート：浮動小数点の引数を渡さず、戻り値も受け取らない（呼び出し後の xmm0 は `undef`）。ポインタ経由の呼び出しの規則（[pointer.rs](crates/bunkai-llvm/src/clobber/pointer.rs)）を使うには、同じインポートの全呼び出しで 1 つの型に決める必要がある
+  - ポインタ経由の呼び出しで引数とみなさないもの：呼び出しの前に別の計算でも読まれる値（`fp(a * b, b)` の `b`、`t = g(); y = t * 2; fp(t)` の `t`）と、呼び出し元の引数をそのまま渡すもの（`fp(x)`）。作業用の値や無関係な引数と区別できない。末尾呼び出し（`jmp rax`）は対象外
   - 可変長引数の関数へそのまま渡す浮動小数点の値（`printf("%f", x)` の `x` が呼び出し元の引数のとき）は、呼び出し元の引数にならない（可変長引数の要約が入力を持たないため）。AArch64 では、その後ろの v レジスタを呼び出しの前に書かなければ、引数としても渡さない
   - AArch64 の可変長引数の呼び出しは、呼び出しの前に書いた v レジスタを数えるので、別の目的で書いたものも引数になる。書式の文字列が分かるときは、変換の数で数える
   - RISC-V の `gp` からの相対で読む小さなデータの定数（`.srodata` がリンク後に `.sdata` に入る）は、`*(double *)0x13018` のようなメモリの読み出しのまま。シンボルのない書き込めるデータと区別できない

@@ -318,6 +318,15 @@ impl<'a> Pass<'a> {
                 let (x, y) = (self.value(a), self.value(b));
                 self.binary(op, a, b, x, y)
             }
+            // the type of a function that is called through a pointer
+            Expr::Cast {
+                ty: Ty::Other(t),
+                e: inner,
+                ..
+            } if t.contains("(*)(") => {
+                self.value(inner);
+                Kind::Unknown
+            }
             Expr::Cast { ty, e: inner, .. } => {
                 let k = self.value(inner);
                 let to = kind(ty, &model);
@@ -392,8 +401,10 @@ impl<'a> Pass<'a> {
                     && matches!(&**callee, Expr::Global(g) if g.starts_with("__builtin_")
                         || g == "raw_syscall"
                         || g.rsplit_once("_i").is_some_and(|(_, n)| n.parse::<u32>().is_ok()));
+                let mut kinds = vec![];
                 for (i, a) in args.iter_mut().enumerate() {
                     let k = self.value(a);
+                    kinds.push(matches!(k, Kind::Ptr(_)));
                     if builtin {
                         self.number(a, &k);
                     }
@@ -401,7 +412,26 @@ impl<'a> Pass<'a> {
                         self.coerce(a, &k, &kind(t, &model), t);
                     }
                 }
+                // the list of a pointer to a function: an address is no `long`
+                let mut result = None;
+                if let Expr::Cast {
+                    ty: Ty::Other(t), ..
+                } = &mut **callee
+                    && let Some((ret, list)) = t.split_once(" (*)(")
+                {
+                    let list: Vec<&str> = (list.trim_end_matches(')').split(", ").enumerate())
+                        .map(|(k, t)| match kinds.get(k) {
+                            Some(true) if t == "i64" => "void *",
+                            _ => t,
+                        })
+                        .collect();
+                    if ret != "i64" {
+                        result = Some(Kind::Unknown);
+                    }
+                    *t = format!("{ret} (*)({})", list.join(", "));
+                }
                 match signature {
+                    _ if result.is_some() => Kind::Unknown,
                     Some(s) => kind(&s.ret, &model),
                     None if indirect => Kind::Int(64),
                     None => Kind::Int(64),
