@@ -422,7 +422,8 @@ fn structure(
     if lang.id() == "c" {
         // the same names are asked for with every type that is tried for a variable
         let of_call = remembered(|name| signature(whole.as_deref(), targets, edits, &model, name));
-        let of_global = remembered(|name| global_type(&analysis, whole.as_deref(), p, lang, name));
+        let of_global =
+            remembered(|name| global_type(&analysis, whole.as_deref(), p, lang, edits, name));
         let is_function =
             remembered(|name| targets.contains_key(name) || proto::lookup(name, &model).is_some());
         let env = legalize::Env {
@@ -432,7 +433,8 @@ fn structure(
             model,
         };
         if let Some(w) = &whole {
-            fs.iter_mut().for_each(|d| w.globals.apply(d));
+            let held = |name: &str, at| w.structs.held_by(name, at, edits, &model);
+            fs.iter_mut().for_each(|d| w.globals.apply(d, &held));
         }
         profile::time(Stage::Legalize, || {
             for (i, d) in fs.iter_mut().enumerate() {
@@ -470,15 +472,17 @@ fn global_type(
     whole: Option<&Whole>,
     p: &Program,
     lang: &dyn Lang,
+    edits: &[structs::Edit],
     name: &str,
 ) -> Option<ast::Ty> {
+    let held = || whole?.structs.held_by(name, 0, edits, &model_for(p));
     let found = whole
         .and_then(|w| w.globals.type_of(name))
         .or_else(|| analysis.global(p, lang, name));
     match found {
         // one value, which its use as an address tells less about than the library does
         Some(t) if matches!(t, ast::Ty::Int(64)) || proto::is_pointer(&t) => {
-            Some(proto::variable(name).unwrap_or(t))
+            Some(proto::variable(name).or_else(held).unwrap_or(t))
         }
         // one of each thread, or a variable of another file
         None => (p.bin.thread_data.width(name).map(ast::Ty::Int)).or_else(|| proto::variable(name)),
@@ -634,7 +638,8 @@ pub fn standalone(
     let targets = analysis.targets.get_or_init(|| call_targets(p, lang));
     // the names are asked for once for each place they are in
     let of_call = remembered(|name| signature(whole.as_deref(), targets, edits, &model, name));
-    let of_global = remembered(|name| global_type(&analysis, whole.as_deref(), p, lang, name));
+    let of_global =
+        remembered(|name| global_type(&analysis, whole.as_deref(), p, lang, edits, name));
     let threads: HashSet<String> = (p.bin.got_imports.values().filter(|i| i.thread))
         .map(|i| &i.name)
         .chain(p.bin.thread_data.variables.iter().map(|v| &v.name))

@@ -296,7 +296,8 @@ impl Table {
 
     /// Write what `f` reads and writes of the variables as what they are, and add the
     /// structures among them, with the fields it uses.
-    pub fn apply(&self, f: &mut Function) {
+    /// `held` gives the type of the pointer that a variable holds at an offset.
+    pub fn apply(&self, f: &mut Function, held: &dyn Fn(&str, u64) -> Option<Ty>) {
         let mut used: BTreeMap<String, Vec<i128>> = BTreeMap::new();
         let known = |e: &Expr| name_of(e).filter(|n| self.shapes.contains_key(n));
         let mut body = std::mem::take(&mut f.body);
@@ -410,6 +411,13 @@ impl Table {
                 starts = fields.keys().copied().collect();
             }
             let mut fields: Vec<_> = starts.into_iter().map(|k| field(k, &fields[&k])).collect();
+            for f in fields.iter_mut().filter(|_| size.is_none()) {
+                if matches!(f.ty, Ty::Int(64) | Ty::UInt(64))
+                    && let Some(ty) = held(&name, f.offset)
+                {
+                    f.ty = ty;
+                }
+            }
             let end = fields
                 .last()
                 .map_or(0, |f| f.offset + u64::from(f.bits / 8));

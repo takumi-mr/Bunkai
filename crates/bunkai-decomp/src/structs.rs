@@ -213,6 +213,26 @@ fn uncast(e: &Expr) -> &Expr {
     }
 }
 
+/// The global variable that is read or written whole at `ptr`, and the offset in it.
+fn global_place(ptr: &Expr) -> Option<(String, u64)> {
+    let mut all = vec![];
+    crate::pointers::terms(ptr, &mut all);
+    let (mut name, mut offset) = (None, 0);
+    for t in all {
+        match uncast(t) {
+            Expr::Int(k) => offset += k,
+            Expr::Global(g) if name.is_none() => name = Some(crate::ast::global_name(g)),
+            Expr::AddrOf(x) if name.is_none() => match &**x {
+                Expr::Name(n) => name = Some(n.clone()),
+                _ => return None,
+            },
+            _ => return None,
+        }
+    }
+    let known = (0..MAX_OFFSET).contains(&offset) && offset % 8 == 0;
+    known.then_some((name?, offset as u64))
+}
+
 /// The function a call names.
 fn called(e: &Expr) -> Option<(&str, &[Expr])> {
     match uncast(e) {
@@ -281,6 +301,9 @@ pub struct Facts {
     links: Vec<(usize, u64, usize)>,
     /// (group, byte offset, origin) of each non-null, pointer-sized store.
     writes: Vec<(usize, u64, FieldWrite)>,
+    /// global variables that hold pointers, as if each were what a pointer points to: its name
+    /// and a group of its own
+    globals: Vec<(String, usize)>,
     /// what the uses of a value say that it is
     held: Vec<(Source, Held)>,
     frames: Vec<FrameFacts>,
@@ -665,11 +688,53 @@ pub fn facts(f: &Function, pointer: u32) -> Facts {
         .collect();
     let var = std::mem::take(&mut uses.var);
     let of = |v: &str| var.get(v).map(|&x| group[x]);
+    let mut globals: Vec<(String, usize)> = vec![];
+    let mut held_there: Vec<(usize, Access)> = vec![];
+    if pointer == 64 {
+        let mut meet = |ty: &Ty, ptr: &Expr| {
+            if access_width(ty, pointer) == pointer
+                && !is_float(ty)
+                && let Some((name, offset)) = global_place(ptr)
+            {
+                let next = number.len() + globals.len();
+                let known = globals.iter().find(|g| g.0 == name).map(|g| g.1);
+                let g = known.unwrap_or_else(|| {
+                    globals.push((name, next));
+                    next
+                });
+                let read = Read {
+                    signed: Some(true),
+                    float: false,
+                };
+                held_there.push((g, (offset.into(), pointer, read)));
+            }
+        };
+        for s in &statements {
+            if let Stmt::Store { ty, ptr, .. } = s {
+                meet(ty, ptr);
+            }
+            s.each_expr_shallow(&mut |e| {
+                e.walk(&mut |x| {
+                    if let Expr::Deref { ty, ptr, .. } = x {
+                        meet(ty, ptr);
+                    }
+                });
+            });
+        }
+    }
+    // the field, or the global variable, at an address
+    let place = |ptr: &Expr| -> Option<(usize, u64)> {
+        if let Some((v, offset)) = split(ptr) {
+            return Some((of(v)?, u64::try_from(offset).ok()?));
+        }
+        let (name, offset) = global_place(ptr)?;
+        Some((globals.iter().find(|g| g.0 == name)?.1, offset))
+    };
     let source = |e: &Expr| match uncast(e) {
         Expr::Var(v) => of(v).map(Source::Group),
         Expr::Deref { ty, ptr, .. } if access_width(ty, pointer) == pointer => {
-            let (v, offset) = split(ptr)?;
-            Some(Source::Field(of(v)?, u64::try_from(offset).ok()?))
+            let (owner, offset) = place(ptr)?;
+            Some(Source::Field(owner, offset))
         }
         _ => None,
     };
@@ -693,8 +758,7 @@ pub fn facts(f: &Function, pointer: u32) -> Facts {
             held.push((from, held_there));
         }
         if let Stmt::Store { ptr, val, .. } = s
-            && let Some((base, offset)) = split(ptr)
-            && let (Some(owner), Ok(offset)) = (of(base), u64::try_from(offset))
+            && let Some((owner, offset)) = place(ptr)
         {
             let what = match uncast(val) {
                 Expr::Str(_) => Held::To(Ty::Other("char *".into())),
@@ -709,9 +773,12 @@ pub fn facts(f: &Function, pointer: u32) -> Facts {
 
     let mut out = Facts {
         held,
-        groups: number.len(),
+        groups: number.len() + globals.len(),
         params: f.params.iter().map(|(n, _)| of(n)).collect(),
-        accesses: uses.accesses.iter().map(|&(x, a)| (group[x], a)).collect(),
+        accesses: (uses.accesses.iter())
+            .map(|&(x, a)| (group[x], a))
+            .chain(held_there)
+            .collect(),
         strides: uses.strides.iter().map(|&(x, n)| (group[x], n)).collect(),
         rows: uses.rows.iter().map(|&(x, a)| (group[x], a)).collect(),
         guessed: (uses.guessed.iter()).map(|&(x, a)| (group[x], a)).collect(),
@@ -768,18 +835,14 @@ pub fn facts(f: &Function, pointer: u32) -> Facts {
                     if let Some((callee, _)) = called(e) {
                         out.results.push((g, callee.to_string()));
                     } else if let Expr::Deref { ptr, .. } = e
-                        && let Some((base, offset)) = split(ptr)
-                        && let (Some(owner), Ok(offset)) = (of(base), u64::try_from(offset))
+                        && let Some((owner, offset)) = place(ptr)
                     {
                         out.links.push((owner, offset, g));
                     }
                 }
             }
             Stmt::Store { ptr, val, ty } => {
-                if let Some((base, offset)) = split(ptr)
-                    && let Some(owner) = of(base)
-                    && let Ok(offset) = u64::try_from(offset)
-                {
+                if let Some((owner, offset)) = place(ptr) {
                     if let Expr::Var(v) = val
                         && let Some(g) = of(v)
                     {
@@ -801,6 +864,7 @@ pub fn facts(f: &Function, pointer: u32) -> Facts {
             _ => {}
         }
     }
+    out.globals = globals;
     out
 }
 
@@ -868,6 +932,8 @@ struct Shape {
     inside: BTreeSet<(u64, u64)>,
     /// read or written without an index
     direct: bool,
+    /// it is a global variable, and no pointer leads here
+    global: bool,
     /// the accesses contradict each other, or the pointer is computed with
     broken: bool,
 }
@@ -1006,16 +1072,20 @@ impl Shape {
     }
 
     /// Does `other` have a field that this one has none for? A part of a field that is only
-    /// read, as the flags of a number are, does not count.
+    /// read, as the flags of a number are, does not count, but the first character of a text is
+    /// no part of an address.
     fn contradicts(&self, other: &Shape) -> bool {
+        let part = |f: &Seen, g: &Seen, moved: bool| {
+            f.written || moved && f.bits > 8 || !moved && f.bits == 8 && g.bits == 64
+        };
         other.fields.iter().any(|(&offset, f)| {
             let near = self.fields.range(..f.end(offset)).rev();
             let mut near = near.take_while(|(o, g)| g.end(**o) > offset);
             near.any(|(&o, g)| {
                 (o, g.bits) != (offset, f.bits)
                     && match f.bits < g.bits {
-                        true => f.written || o != offset && f.bits > 8,
-                        false => g.written || o != offset && g.bits > 8,
+                        true => part(f, g, o != offset),
+                        false => part(g, f, o != offset),
                     }
             })
         })
@@ -1099,6 +1169,7 @@ impl Shape {
             .collect();
         s.inside.extend(&other.inside);
         s.direct |= other.direct;
+        s.global |= other.global;
         (!self.contradicts(other) && !s.misfits() && s.apart().is_some()).then_some(s)
     }
 
@@ -1200,7 +1271,8 @@ impl Sets {
             for &(owner, offset, value) in links {
                 let (owner, value) = (self.find(owner), self.find(value));
                 let whole = |s: &Shape| s.fields.get(&offset).is_some_and(|f| f.bits == pointer);
-                if self.shape[owner].reaches_in()
+                let place = &self.shape[owner];
+                if (place.global || place.reaches_in())
                     && whole(&self.shape[owner])
                     && !self.shape[value].fields.is_empty()
                 {
@@ -1486,6 +1558,16 @@ pub struct Table {
     returns: HashMap<u64, usize>,
     /// function -> the structure that each parameter points to
     params: HashMap<u64, Vec<Option<usize>>>,
+    /// global variable -> what the pointers in it point to, by offset
+    globals: HashMap<String, BTreeMap<u64, To>>,
+}
+
+/// What a pointer points to.
+#[derive(Debug, Clone)]
+enum To {
+    Class(usize),
+    /// the type of the pointer
+    Type(Ty),
 }
 
 /// Decide which pointers of `functions` (address, facts) point to the same structure.
@@ -1535,6 +1617,9 @@ fn solve_inner(
         for &(g, a) in &f.accesses {
             sets.shape[b + g].add(a);
         }
+        for (_, g) in &f.globals {
+            sets.shape[b + g].global = true;
+        }
         for &(g, n) in &f.strides {
             sets.shape[b + g].strides.insert(n);
         }
@@ -1566,6 +1651,26 @@ fn solve_inner(
             let shape = &mut sets.shape[b + g];
             shape.broken |= shape.all.contains_key(&(0, 8));
         }
+        // the library says that it is a text
+        let text = |t: &Ty| matches!(t, Ty::Other(t) if t == "char *" || t == "const char *");
+        let given = f.args.iter().filter_map(|(name, i, from)| {
+            let Source::Group(g) = *from else { return None };
+            let known = resolve(name)
+                .is_none()
+                .then(|| proto::parameter(name, *i))??;
+            matches!(known, Held::To(t) if text(&t)).then_some(g)
+        });
+        let got = f.results.iter().filter_map(|(g, name)| {
+            let known = resolve(name)
+                .is_none()
+                .then(|| proto::typed_pointer_result(name))??;
+            text(&known).then_some(*g)
+        });
+        for g in given.chain(got) {
+            let shape = &mut sets.shape[b + g];
+            shape.settle();
+            shape.broken |= !shape.distinct();
+        }
     }
     for s in &mut sets.shape {
         s.settle();
@@ -1573,6 +1678,16 @@ fn solve_inner(
         let numbers = !s.strides.is_empty() && !s.fields.is_empty() && s.size().is_none();
         s.broken |= numbers || s.misfits();
         s.broken = s.broken || (s.inside.is_empty() && s.apart().is_none());
+    }
+
+    // a global variable is the same one everywhere
+    let mut global: BTreeMap<&str, usize> = BTreeMap::new();
+    for (addr, f) in functions.iter().filter(|_| share_calls) {
+        for (name, g) in &f.globals {
+            let node = base[addr].0 + g;
+            let first = *global.entry(name).or_insert(node);
+            sets.unite(first, node);
+        }
     }
 
     // callee side of a call: a parameter's group, or the return value
@@ -1706,7 +1821,7 @@ fn solve_inner(
         let mut seen: Vec<((Layout, Rows), usize)> = vec![];
         for g in 0..f.groups {
             let root = sets.find(b + g);
-            if hints.contains_key(&root) {
+            if hints.contains_key(&root) || sets.shape[root].global {
                 continue;
             }
             let Some(l) = sets.shape[root].layout() else {
@@ -1752,6 +1867,24 @@ fn solve_inner(
             table.classes[k].sites.push((*addr, name.clone()));
             table.vars.entry(*addr).or_default().insert(name.clone(), k);
         }
+    }
+    // the global variables are among them as long as the pointers in them are looked for
+    let recovered = table.classes.len();
+    for node in global.values() {
+        let root = sets.find(*node);
+        let fields = sets.shape[root].fields.iter();
+        let k = table.classes.len();
+        class_of.insert(root, k);
+        table.classes.push(Class {
+            layout: fields.map(|(&o, f)| (o, f.number())).collect(),
+            rows: Rows::new(),
+            size: None,
+            reach: None,
+            hint: None,
+            links: BTreeMap::new(),
+            pointer_fields: BTreeMap::new(),
+            sites: vec![],
+        });
     }
     for (addr, f) in &functions {
         let root = sets.find(base[addr].0 + f.groups);
@@ -1849,6 +1982,13 @@ fn solve_inner(
                 .links
                 .extend(t.first().map(|&v| (offset, v)));
         }
+    }
+    let of_globals = table.classes.split_off(recovered);
+    for (name, class) in global.keys().zip(of_globals) {
+        let to = class.links.into_iter().map(|(o, k)| (o, To::Class(k)));
+        let types = class.pointer_fields.into_iter();
+        let all = to.chain(types.map(|(o, t)| (o, To::Type(t))));
+        table.globals.insert(name.to_string(), all.collect());
     }
     table
 }
@@ -2224,6 +2364,23 @@ impl Table {
             "struct {} *",
             self.names(edits, model)[k]
         )))
+    }
+
+    /// The type of the pointer that the global variable `name` holds at `offset`.
+    pub fn held_by(
+        &self,
+        name: &str,
+        offset: u64,
+        edits: &[Edit],
+        model: &DataModel,
+    ) -> Option<Ty> {
+        Some(match self.globals.get(name)?.get(&offset)? {
+            To::Class(k) => {
+                let tag = &self.names(edits, model)[*k];
+                Ty::Other(format!("struct {tag} *"))
+            }
+            To::Type(t) => t.clone(),
+        })
     }
 
     /// The type `function` returns, if that is a pointer to a structure.

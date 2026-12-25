@@ -101,6 +101,14 @@ pub struct Env<'a> {
     pub model: DataModel,
 }
 
+/// What a pointer type points to, if it says so.
+pub(crate) fn points_to(t: &Ty) -> Option<Ty> {
+    match t {
+        Ty::Other(t) => Some(Ty::Other(t.strip_suffix('*')?.trim_end().into())),
+        _ => None,
+    }
+}
+
 pub(crate) struct Pass<'a> {
     pub(crate) env: &'a Env<'a>,
     pub(crate) vars: HashMap<String, Ty>,
@@ -197,13 +205,12 @@ impl<'a> Pass<'a> {
         let Expr::Deref { ptr, .. } = p else {
             return None;
         };
-        let Expr::Field(base, name) = &**ptr else {
-            return None;
-        };
-        match self.field(base, name)? {
-            Ty::Other(t) => Some(Ty::Other(t.strip_suffix('*')?.trim_end().into())),
+        let held = match &**ptr {
+            Expr::Field(base, name) => self.field(base, name),
+            Expr::AddrOf(x) => self.global_place(x),
             _ => None,
-        }
+        };
+        points_to(&held?)
     }
 
     /// The type of a global variable, or of a field or an element of one.
