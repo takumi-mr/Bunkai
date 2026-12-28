@@ -23,7 +23,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 /// the function's optimized LLVM IR, read back ([`ParsedModule`])
-pub const LLVM_IR: Kind = Kind("llvm-ir");
+pub const MODULE: Kind = Kind("decompile-module");
 /// the structured function ([`Ast`])
 pub const AST: Kind = Kind("ast");
 /// the printed C and the machine address of each of its lines ([`Rendered`])
@@ -64,12 +64,21 @@ impl Stage<Request<'_>> for Lift {
     fn needs(&self) -> &[Need] {
         &[]
     }
+    fn optional(&self) -> &[Kind] {
+        &[bunkai_vuln::LLVM_IR]
+    }
     fn gives(&self) -> &[Kind] {
-        &[LLVM_IR]
+        &[MODULE]
     }
     fn run(&self, cx: &Request, store: &mut Store) -> Result<(), String> {
-        let module = analysis(cx.p, cx.lang).module(cx.p, cx.f, cx.lang)?;
-        store.put(LLVM_IR, module);
+        // The legacy pass has no debug locations and cannot supply the line map.
+        let raw = store.get::<bunkai_vuln::RawIr>(bunkai_vuln::LLVM_IR);
+        let text = raw
+            .as_ref()
+            .filter(|r| r.frame_entry.is_some())
+            .map(|r| r.text.as_str());
+        let module = analysis(cx.p, cx.lang).module_with(cx.p, cx.f, cx.lang, text)?;
+        store.put(MODULE, module);
         Ok(())
     }
 }
@@ -81,13 +90,13 @@ impl Stage<Request<'_>> for Structure {
         "structure"
     }
     fn needs(&self) -> &[Need] {
-        &[Need::One(LLVM_IR)]
+        &[Need::One(MODULE)]
     }
     fn gives(&self) -> &[Kind] {
         &[AST]
     }
     fn run(&self, cx: &Request, store: &mut Store) -> Result<(), String> {
-        let module = store.need::<ParsedModule>(LLVM_IR)?;
+        let module = store.need::<ParsedModule>(MODULE)?;
         let (functions, structs) = structure(cx.p, cx.f, &module, cx.lang, cx.edits)?;
         store.put(AST, Ast { functions, structs });
         Ok(())
@@ -422,11 +431,31 @@ pub(super) fn source(
     Ok(source)
 }
 
+/// Prepare the decompiler's view before the scanner drops this function's raw IR.
+pub(crate) fn prepare_module(
+    p: &Program,
+    f: &Function,
+    lang: &dyn Lang,
+    store: &mut Store,
+) -> Result<ParsedModule, String> {
+    let cx = Request {
+        p,
+        f,
+        lang,
+        style: TypeStyle::Fixed,
+        edits: &[],
+        renamed: &|_| None,
+    };
+    let module = route(p).run::<ParsedModule>(&cx, store, MODULE)?;
+    Ok(Arc::clone(&module))
+}
+
 /// What the rules for decompiled code find in one function. Only native code has them.
 pub(crate) fn findings(
     p: &Program,
     f: &Function,
     lang: &dyn Lang,
+    module: Option<&ParsedModule>,
 ) -> Result<Arc<Vec<bunkai_vuln::Finding>>, String> {
     let cx = Request {
         p,
@@ -437,6 +466,9 @@ pub(crate) fn findings(
         renamed: &|_| None,
     };
     let mut store = Store::new();
+    if let Some(module) = module {
+        store.put(MODULE, Arc::clone(module));
+    }
     let found = route(p).run::<Vec<bunkai_vuln::Finding>>(&cx, &mut store, FINDINGS)?;
     drop(store);
     Ok(found)

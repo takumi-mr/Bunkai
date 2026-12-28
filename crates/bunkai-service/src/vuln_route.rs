@@ -261,8 +261,15 @@ struct ProgramRequest<'a> {
     rules: Vec<bunkai_vuln::RuleMeta>,
 }
 
+// Hold only Arc handles to parsed modules across the two program stages.
+// Raw LLVM text lives for one worker iteration, even on large programs.
+const PREPARED: Kind = Kind("decompile-modules");
+type Prepared = std::collections::HashMap<u64, crate::decompile::ParsedModule>;
+
 /// the detectors of the lifted IR (and, for bytecode, of the program as a whole)
-struct IrScan;
+struct IrScan {
+    share: bool,
+}
 impl Stage<ProgramRequest<'_>> for IrScan {
     fn name(&self) -> &'static str {
         "ir-scan"
@@ -271,7 +278,11 @@ impl Stage<ProgramRequest<'_>> for IrScan {
         &[]
     }
     fn gives(&self) -> &[Kind] {
-        &[IR_FINDINGS]
+        if self.share {
+            &[IR_FINDINGS, PREPARED]
+        } else {
+            &[IR_FINDINGS]
+        }
     }
     fn run(&self, cx: &ProgramRequest, store: &mut Store) -> Result<(), String> {
         let o = bunkai_vuln::ScanOptions {
@@ -282,19 +293,46 @@ impl Stage<ProgramRequest<'_>> for IrScan {
             raw_ir: cx.opts.raw_ir,
             observer: cx.opts.observer.clone(),
         };
-        store.put(IR_FINDINGS, bunkai_vuln::scan(cx.p, &o)?);
+        let report = if self.share {
+            let lang = bunkai_lang::select(cx.p, o.lang.as_deref())?;
+            let modules = std::sync::Mutex::new(Prepared::new());
+            let available = bunkai_llvm::opt::backend().is_some();
+            let report =
+                bunkai_vuln::Scanner::builtin().scan_with_ir(cx.p, &o, |f, artifacts| {
+                    // A failed decompilation must not discard the detector's input.
+                    if available
+                        && let Ok(Ok(module)) =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                crate::decompile::prepare_module(cx.p, f, lang, artifacts)
+                            }))
+                    {
+                        modules.lock().unwrap().insert(f.addr, module);
+                    }
+                })?;
+            store.put(PREPARED, modules.into_inner().unwrap());
+            report
+        } else {
+            bunkai_vuln::scan(cx.p, &o)?
+        };
+        store.put(IR_FINDINGS, report);
         Ok(())
     }
 }
 
 /// the rules for decompiled code: each function through the decompilation route, then `detect`
-struct RecoveredScanStage;
+struct RecoveredScanStage {
+    shared: bool,
+}
 impl Stage<ProgramRequest<'_>> for RecoveredScanStage {
     fn name(&self) -> &'static str {
         "recovered-scan"
     }
     fn needs(&self) -> &[Need] {
-        &[]
+        if self.shared {
+            &[Need::One(PREPARED)]
+        } else {
+            &[]
+        }
     }
     fn gives(&self) -> &[Kind] {
         &[RECOVERED_FINDINGS]
@@ -307,7 +345,11 @@ impl Stage<ProgramRequest<'_>> for RecoveredScanStage {
             target: cx.opts.target,
             observer: cx.opts.observer.clone(),
         };
-        store.put(RECOVERED_FINDINGS, scan_decompiled(cx.p, lang, &o));
+        let prepared = store.get::<Prepared>(PREPARED);
+        store.put(
+            RECOVERED_FINDINGS,
+            scan_prepared(cx.p, lang, &o, prepared.as_deref()),
+        );
         Ok(())
     }
 }
@@ -396,13 +438,17 @@ fn program_route<'a>(
     };
     let mut needs = vec![];
     let mut stages: Vec<Box<dyn Stage<ProgramRequest>>> = vec![];
+    let share = !ir_rules.is_empty()
+        && !recovered_rules.is_empty()
+        && !crate::decompile::is_java(p)
+        && p.bin.info.arch != bunkai_core::Arch::Unknown;
     if !ir_rules.is_empty() {
         needs.push(Need::One(IR_FINDINGS));
-        stages.push(Box::new(IrScan));
+        stages.push(Box::new(IrScan { share }));
     }
     if !recovered_rules.is_empty() {
         needs.push(Need::One(RECOVERED_FINDINGS));
-        stages.push(Box::new(RecoveredScanStage));
+        stages.push(Box::new(RecoveredScanStage { shared: share }));
     }
     stages.push(Box::new(Merge { needs }));
     let rules = ir_rules.into_iter().chain(recovered_rules).collect();
@@ -431,6 +477,15 @@ pub fn scan_decompiled(
     lang: &dyn bunkai_lang::Lang,
     opts: &RecoveredScan,
 ) -> Report {
+    scan_prepared(p, lang, opts, None)
+}
+
+fn scan_prepared(
+    p: &bunkai_core::Program,
+    lang: &dyn bunkai_lang::Lang,
+    opts: &RecoveredScan,
+    prepared: Option<&Prepared>,
+) -> Report {
     use rayon::prelude::*;
     use std::panic::{AssertUnwindSafe, catch_unwind};
     let funcs: Vec<&bunkai_core::Function> = match opts.target {
@@ -458,7 +513,10 @@ pub fn scan_decompiled(
                 looked.one_more(&*o.0);
             }
             match catch_unwind(AssertUnwindSafe(|| {
-                crate::decompile::recovered_findings(p, f, lang)
+                let module = prepared
+                    .map(|modules| modules.get(&f.addr).ok_or("module unavailable"))
+                    .transpose()?;
+                crate::decompile::recovered_findings(p, f, lang, module)
             })) {
                 Ok(Ok(found)) => (true, found.as_ref().clone()),
                 _ => (false, vec![]),

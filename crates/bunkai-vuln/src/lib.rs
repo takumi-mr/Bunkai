@@ -7,7 +7,9 @@
 
 pub mod detectors;
 pub mod eval;
+mod ir_stage;
 mod memory;
+pub use ir_stage::{LLVM_IR, RawIr};
 pub mod recovered;
 pub mod sarif;
 pub mod source;
@@ -558,6 +560,17 @@ impl Scanner {
 
     /// Lift (and optimize, when available) target functions to LLVM IR and run all detectors.
     pub fn scan(&self, prog: &Program, opts: &ScanOptions) -> Result<Report, String> {
+        self.scan_with_ir(prog, opts, |_, _| {})
+    }
+
+    /// Run an additional consumer in each function's store before IR detection.
+    /// The store contains [`LLVM_IR`] and is dropped before program-wide refinement.
+    pub fn scan_with_ir(
+        &self,
+        prog: &Program,
+        opts: &ScanOptions,
+        consume: impl Fn(&Function, &mut bunkai_core::stage::Store) + Sync,
+    ) -> Result<Report, String> {
         let family = if prog.bin.info.arch == Arch::Jvm {
             "jvm"
         } else {
@@ -607,9 +620,7 @@ impl Scanner {
         let stopped = std::sync::atomic::AtomicBool::new(false);
 
         if !matches!(prog.bin.info.arch, Arch::Jvm | Arch::Unknown) {
-            // not the optimized module that the decompiler keeps: it is made with the built-in
-            // calls rewritten
-            let pre_opt: Option<&bunkai_llvm::IrModules> = None;
+            // The decompiler's optimized module can have built-in calls rewritten.
             let pre_raw = if !can_opt && opts.lang.is_none() {
                 prog.artifacts.get::<bunkai_llvm::IrModules>("ir.llvm")
             } else {
@@ -623,8 +634,8 @@ impl Scanner {
                 .then(|| taint::Taint::new(prog, opts.cwe))
                 .flatten()
                 .filter(|_| !active.is_empty());
-            type Scanned = (bool, Vec<Finding>, Option<taint::Piece>);
-            let per_function: Vec<Option<Scanned>> = candidates
+            let route = bunkai_core::stage::Route::new(vec![Box::new(ir_stage::Detect)]);
+            let per_function: Vec<Option<ir_stage::Scanned>> = candidates
                 .par_iter()
                 .map(|f| {
                     if stop() {
@@ -634,35 +645,27 @@ impl Scanner {
                     if let Some(o) = &opts.observer {
                         looked.one_more(&*o.0);
                     }
-                    let (ir_text, is_opt, frame_entry) =
-                        if let Some(cached) = pre_opt.and_then(|m| m.0.get(&f.addr)) {
-                            (cached.clone(), true, None)
-                        } else if let Some(cached) = pre_raw.and_then(|m| m.0.get(&f.addr)) {
-                            (cached.clone(), false, None)
-                        } else {
-                            let lifted = bunkai_llvm::lift_abi(prog, f, true, &abi).ok()?;
-                            let entry = Some(lifted.frame_entry);
-                            if can_opt
-                                && let Ok(opt_ir) = bunkai_llvm::optimize(&keep_calls(&lifted.ir))
-                            {
-                                (opt_ir, true, entry)
-                            } else {
-                                (lifted.ir, false, entry)
-                            }
-                        };
-                    let parsed = ir::parse_module(&ir_text).ok()?;
-                    let ir_fn = parsed.first()?;
-                    let mut found = Vec::new();
-                    let mut piece = None;
-                    if !active.is_empty() {
-                        let ctx =
-                            IrContext::new(prog, f, ir_fn, &ir_text, is_opt, &globals, frame_entry);
-                        for det in &active {
-                            det.check_ir(&ctx, &mut found);
-                        }
-                        piece = taint.as_ref().filter(|_| is_opt).map(|t| t.lower(&ctx));
-                    }
-                    Some((is_opt, found, piece))
+                    let raw = match pre_raw.and_then(|m| m.0.get(&f.addr)) {
+                        Some(text) => RawIr {
+                            text: text.clone(),
+                            frame_entry: None,
+                        },
+                        None => bunkai_llvm::lift_abi(prog, f, true, &abi).ok()?.into(),
+                    };
+                    let mut store = bunkai_core::stage::Store::new();
+                    store.put(LLVM_IR, raw);
+                    consume(f, &mut store);
+                    let cx = ir_stage::Request {
+                        prog,
+                        f,
+                        active: &active,
+                        globals: &globals,
+                        can_opt,
+                        taint: taint.as_ref(),
+                    };
+                    let result = route.run(&cx, &mut store, ir_stage::FINDINGS).ok()?;
+                    drop(store);
+                    Arc::into_inner(result)
                 })
                 .collect();
             let mut pieces = Vec::new();
