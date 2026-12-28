@@ -18,9 +18,9 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 mod route;
 
-pub(crate) use route::findings as recovered_findings;
+pub(crate) use route::{findings as recovered_findings, prepare_module};
 
-type ParsedModule = Arc<[ir::Func]>;
+pub(crate) type ParsedModule = Arc<[ir::Func]>;
 /// String literals by global name and by address.
 type Literals = (Arc<HashMap<String, String>>, Arc<HashMap<u64, String>>);
 type ModuleSlot = Arc<Mutex<Option<ParsedModule>>>;
@@ -123,8 +123,21 @@ impl Analysis {
     /// The same module serves the structurer and arity inference. Keep locations
     /// so that a function first seen as a callee can still be displayed later.
     fn module(&self, p: &Program, f: &Function, lang: &dyn Lang) -> Result<ParsedModule, String> {
+        self.module_with(p, f, lang, None)
+    }
+
+    fn module_with(
+        &self,
+        p: &Program,
+        f: &Function,
+        lang: &dyn Lang,
+        raw: Option<&str>,
+    ) -> Result<ParsedModule, String> {
         let parse = || {
-            let text = optimized(p, f, true, lang)?;
+            let text = match raw {
+                Some(ir) => profile::time(Stage::Optimize, || bunkai_llvm::optimize(ir))?,
+                None => optimized(p, f, true, lang)?,
+            };
             let layout = va_list(p, lang);
             let (syscalls, model) = (syscall_table(p), model_for(p));
             profile::time(Stage::Parse, || {
