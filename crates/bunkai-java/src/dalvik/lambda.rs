@@ -4,8 +4,8 @@
 //! that keeps the captured values in fields and calls the method from its one interface
 //! method. Both are written as `(x) -> body`, with the body decompiled from the method.
 
-use super::decompile;
 use crate::Method;
+use crate::decompile;
 use bunkai_core::arch::dalvik::{DexImage, DexMethod};
 use bunkai_core::{Function, Program};
 use bunkai_decomp::ast::{Expr, Stmt};

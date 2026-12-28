@@ -21,6 +21,7 @@ const ACC_STATIC: u16 = 0x0008;
 const ACC_FINAL: u16 = 0x0010;
 const ACC_SYNCHRONIZED: u16 = 0x0020;
 
+#[derive(Clone)]
 pub(crate) struct Block {
     pub addr: u64,
     pub stmts: Vec<Stmt>,
@@ -46,6 +47,7 @@ impl Block {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Simulated {
     pub name: String,
     pub modifiers: String,
@@ -72,6 +74,7 @@ pub(crate) struct Simulated {
     pub shared: Vec<bool>,
 }
 
+#[derive(Clone)]
 pub(crate) enum TryKind {
     /// handler block and caught types of each clause
     Catch(Vec<(usize, Vec<String>)>),
@@ -79,6 +82,7 @@ pub(crate) enum TryKind {
     Synchronized(Expr),
 }
 
+#[derive(Clone)]
 pub(crate) struct Try {
     pub kind: TryKind,
     /// the block it starts with

@@ -10,6 +10,8 @@ JVM のオペランドスタック、型、例外を扱う独自の経路で、�
 
 ## 実装をたどる
 
+サービスでは `java-expressions` が JVM / Dalvik の式をブロック単位で復元し、`java-decompile` が例外領域を復元してメソッドを構造化します。どの候補も元の保護範囲に合わなければ、最初のブロックを使ってハンドラを別に出力します。`decompile` を直接呼ぶ場合も同じ順序です。
+
 1. [lib.rs](src/lib.rs) の `decompile` が、メソッドの命令・CFG・型などを受け取ります。[types.rs](src/types.rs) が型ディスクリプタを解釈します。
 2. [simulate.rs](src/simulate.rs) が、スタックへの積み下ろしを記号的に追って式と代入を作ります。[exceptions.rs](src/exceptions.rs) は例外テーブルから保護範囲とハンドラをまとめます。
 3. [reach.rs](src/reach.rs) が Java の整数・型変換の意味を共通の到達可能性解析へ渡します。[cleanup.rs](src/cleanup.rs) が構造化前後のブロックや `goto` を整理します。
