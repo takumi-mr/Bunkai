@@ -17,7 +17,18 @@ use wasmparser::{
 
 type Validator = FuncValidator<ValidatorResources>;
 
-pub(crate) fn decompile(p: &Program, f: &Function) -> Result<ast::Function, String> {
+/// Typed statements and stack transfers, before control flow is structured.
+pub(crate) struct TypedBlocks {
+    source: Blocks,
+    edges: Vec<Vec<usize>>,
+    params: Vec<(String, Ty)>,
+    locals: BTreeMap<String, Ty>,
+    initializers: Vec<Stmt>,
+    ret: Ty,
+    name: String,
+}
+
+pub(crate) fn type_stack(p: &Program, f: &Function) -> Result<TypedBlocks, String> {
     let image = p.bin.wasm.as_ref().ok_or("missing WebAssembly module")?;
     let function = image
         .defined_function_at(f.addr)
@@ -131,23 +142,38 @@ pub(crate) fn decompile(p: &Program, f: &Function) -> Result<ast::Function, Stri
         // (the form that the native decompiler gives its frames, and the printer reads)
         locals.insert(FRAME.into(), Ty::Other(format!("uint8_t [{size}]")));
     }
-    initializers.extend(structured(source, edges)?);
     let ret = match signature.results() {
         [] => Ty::Void,
         [ty] => c_type(*ty),
         _ => Ty::Other("wasm_tuple".into()),
     };
-    Ok(ast::Function {
-        name: bunkai_llvm::ident(&f.name),
-        ret,
+    Ok(TypedBlocks {
+        source,
+        edges,
         params,
-        variadic: false,
-        locals: locals.into_iter().collect(),
-        body: initializers,
-        slots: vec![],
-        structs: vec![],
-        reaches: Default::default(),
+        locals,
+        initializers,
+        ret,
+        name: bunkai_llvm::ident(&f.name),
     })
+}
+
+impl TypedBlocks {
+    pub(crate) fn structure(&self) -> Result<ast::Function, String> {
+        let mut body = self.initializers.clone();
+        body.extend(structured(self.source.clone(), self.edges.clone())?);
+        Ok(ast::Function {
+            name: self.name.clone(),
+            ret: self.ret.clone(),
+            params: self.params.clone(),
+            variadic: false,
+            locals: self.locals.clone().into_iter().collect(),
+            body,
+            slots: vec![],
+            structs: vec![],
+            reaches: Default::default(),
+        })
+    }
 }
 
 /// The structured body. Most ways through a function meet in its last lines, which hides where
@@ -177,7 +203,7 @@ fn structured(mut source: Blocks, mut edges: Vec<Vec<usize>>) -> Result<Vec<Stmt
     Ok(body)
 }
 
-/// Keeps `frames` (see [`decompile`]) in step with the validator's control stack.
+/// Keeps `frames` (see [`type_stack`]) in step with the validator's control stack.
 fn follow_frames(op: &Operator<'_>, addr: u64, frames: &mut Vec<Option<(u64, Option<usize>)>>) {
     use Operator::*;
     match op {
@@ -384,6 +410,7 @@ fn tidy(mut body: Vec<Stmt>) -> Vec<Stmt> {
 
 /// A `try` or `try_table` that becomes a statement. The block that ends with the instruction
 /// leads to its body and to the clauses.
+#[derive(Clone)]
 struct Try {
     /// the address of the instruction
     addr: u64,
@@ -396,6 +423,7 @@ struct Try {
     delegate: Option<Expr>,
 }
 
+#[derive(Clone)]
 struct Clause {
     /// what it catches
     tag: String,
@@ -407,6 +435,7 @@ struct Clause {
     target: u64,
 }
 
+#[derive(Clone)]
 struct Blocks {
     indices: HashMap<u64, usize>,
     addrs: Vec<u64>,

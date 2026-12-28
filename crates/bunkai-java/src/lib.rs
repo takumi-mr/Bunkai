@@ -135,38 +135,58 @@ pub fn decompile(
     f: &Function,
     renamed: &dyn Fn(u64) -> Option<String>,
 ) -> Result<Method, String> {
-    if p.bin.dex.is_some() {
-        return dalvik::decompile(p, f, renamed);
-    }
-    let first = p.bin.handlers.partition_point(|h| h.start < f.addr);
-    let end = f.blocks.iter().map(|b| b.end).max().unwrap_or(f.addr);
-    let handlers: Vec<_> = p.bin.handlers[first..]
-        .iter()
-        .take_while(|h| h.start < end)
-        .collect();
-    if !handlers.is_empty()
-        && let Some(plan) = exceptions::analyze(f, &handlers)
-        && let Ok(Some(method)) = build(p, f, renamed, Some(&plan))
-    {
-        return Ok(method);
-    }
-    build(p, f, renamed, None)?.ok_or_else(|| "cannot structure the method".into())
+    expressions(p, f, renamed)?.structure(p, f, renamed)
 }
 
-/// `None` if the `try` statements of `plan` do not come out as the table has them.
-fn build(
+/// Expressions in the original control flow, before folding exception regions.
+#[derive(Clone)]
+pub struct Expressions(simulate::Simulated);
+
+/// Recover expressions from JVM stack operations or Dalvik registers.
+pub fn expressions(
     p: &Program,
     f: &Function,
     renamed: &dyn Fn(u64) -> Option<String>,
-    plan: Option<&exceptions::Plan>,
-) -> Result<Option<Method>, String> {
-    let sim = simulate::run(p, f, renamed, plan)?;
-    // prove on the code as it is in the file, where each copy of a `finally` runs
-    let decisions = match plan {
-        Some(_) => reach::decide(f, &simulate::run(p, f, renamed, None)?),
-        None => reach::decide(f, &sim),
-    };
-    finish(sim, &decisions)
+) -> Result<Expressions, String> {
+    if p.bin.dex.is_some() {
+        dalvik::expressions(p, f, renamed)
+    } else {
+        simulate::run(p, f, renamed, None)
+    }
+    .map(Expressions)
+}
+
+impl Expressions {
+    /// Recover exception regions and structure the same method with the same names.
+    pub fn structure(
+        self,
+        p: &Program,
+        f: &Function,
+        renamed: &dyn Fn(u64) -> Option<String>,
+    ) -> Result<Method, String> {
+        // Prove branches on the original code, where each copy of a finally runs.
+        let decisions = reach::decide(f, &self.0);
+        let first = p.bin.handlers.partition_point(|h| h.start < f.addr);
+        let end = f.blocks.iter().map(|b| b.end).max().unwrap_or(f.addr);
+        let handlers: Vec<_> = p.bin.handlers[first..]
+            .iter()
+            .take_while(|h| h.start < end)
+            .collect();
+        if !handlers.is_empty() {
+            if p.bin.dex.is_some() {
+                if let Some(method) = dalvik::recover(p, f, renamed, &handlers, &decisions) {
+                    return Ok(method);
+                }
+            } else if let Some(plan) = exceptions::analyze(f, &handlers)
+                && let Ok(sim) = simulate::run(p, f, renamed, Some(&plan))
+                && let Ok(Some(method)) = finish(sim, &decisions)
+            {
+                return Ok(method);
+            }
+        }
+        // Keep the handlers separate if no plan covers exactly the protected code.
+        finish(self.0, &decisions)?.ok_or_else(|| "cannot structure the method".into())
+    }
 }
 
 /// Structure the blocks of a simulated method and print them as a method.

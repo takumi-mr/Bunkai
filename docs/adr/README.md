@@ -97,3 +97,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0075](0075-show-cpp-names-in-webassembly-with-a-cpp-profile.md) | Show C++ names in WebAssembly with a C++ profile | Accepted |
 | [0076](0076-lift-256-bit-avx-as-two-halves.md) | Lift 256-bit AVX operations as two 128-bit halves | Accepted |
 | [0077](0077-accept-webassembly-simd-and-tail-calls.md) | Accept WebAssembly SIMD and tail calls | Accepted |
+| [0078](0078-reuse-bytecode-blocks-before-structuring.md) | Reuse bytecode blocks before structuring | Accepted |

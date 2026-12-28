@@ -3,7 +3,7 @@
 //!
 //! - native code: LLVM IR, then the AST, then the printed C;
 //! - WebAssembly: the AST from the typed stack, then the printed text;
-//! - JVM bytecode: the method, then its AST or its printed Java.
+//! - JVM and Dalvik: expressions, then the method, then its AST or its printed Java.
 //!
 //! Each step is a stage of [`bunkai_core::stage`], so that what a goal needs runs in order
 //! and nothing else does: the structured form (`ast`) never prints, and a caller that
@@ -29,7 +29,10 @@ pub const AST: Kind = Kind("ast");
 /// the printed C and the machine address of each of its lines ([`Rendered`])
 pub const SOURCE: Kind = Kind("source");
 
-/// the method of a JVM program ([`bunkai_java::Method`])
+const WASM_BLOCKS: Kind = Kind("wasm-blocks");
+const JAVA_EXPRESSIONS: Kind = Kind("java-expressions");
+
+/// the method of a JVM or Dalvik program ([`bunkai_java::Method`])
 pub const JAVA_METHOD: Kind = Kind("java-method");
 
 /// what the rules for decompiled code found (`Vec<Finding>`)
@@ -194,6 +197,23 @@ impl Stage<Request<'_>> for Detect {
     }
 }
 
+struct WasmStack;
+impl Stage<Request<'_>> for WasmStack {
+    fn name(&self) -> &'static str {
+        "wasm-stack"
+    }
+    fn needs(&self) -> &[Need] {
+        &[]
+    }
+    fn gives(&self) -> &[Kind] {
+        &[WASM_BLOCKS]
+    }
+    fn run(&self, cx: &Request, store: &mut Store) -> Result<(), String> {
+        store.put(WASM_BLOCKS, crate::wasm_decompile::type_stack(cx.p, cx.f)?);
+        Ok(())
+    }
+}
+
 /// the typed stack of a WebAssembly function to structured statements
 struct WasmStructure;
 impl Stage<Request<'_>> for WasmStructure {
@@ -201,13 +221,15 @@ impl Stage<Request<'_>> for WasmStructure {
         "wasm-structure"
     }
     fn needs(&self) -> &[Need] {
-        &[]
+        &[Need::One(WASM_BLOCKS)]
     }
     fn gives(&self) -> &[Kind] {
         &[AST]
     }
     fn run(&self, cx: &Request, store: &mut Store) -> Result<(), String> {
-        let mut function = crate::wasm_decompile::decompile(cx.p, cx.f)?;
+        let mut function = store
+            .need::<crate::wasm_decompile::TypedBlocks>(WASM_BLOCKS)?
+            .structure()?;
         super::show_names(cx.p, cx.lang, &mut function);
         let functions = vec![function];
         store.put(
@@ -221,20 +243,44 @@ impl Stage<Request<'_>> for WasmStructure {
     }
 }
 
-/// the operand stack and the exception table of a JVM method to its structured form
+struct JavaExpressions;
+impl Stage<Request<'_>> for JavaExpressions {
+    fn name(&self) -> &'static str {
+        "java-expressions"
+    }
+    fn needs(&self) -> &[Need] {
+        &[]
+    }
+    fn gives(&self) -> &[Kind] {
+        &[JAVA_EXPRESSIONS]
+    }
+    fn run(&self, cx: &Request, store: &mut Store) -> Result<(), String> {
+        store.put(
+            JAVA_EXPRESSIONS,
+            bunkai_java::expressions(cx.p, cx.f, cx.renamed)?,
+        );
+        Ok(())
+    }
+}
+
+/// Recover try regions and structure the method.
 struct JavaMethod;
 impl Stage<Request<'_>> for JavaMethod {
     fn name(&self) -> &'static str {
         "java-decompile"
     }
     fn needs(&self) -> &[Need] {
-        &[]
+        &[Need::One(JAVA_EXPRESSIONS)]
     }
     fn gives(&self) -> &[Kind] {
         &[JAVA_METHOD]
     }
     fn run(&self, cx: &Request, store: &mut Store) -> Result<(), String> {
-        store.put(JAVA_METHOD, bunkai_java::decompile(cx.p, cx.f, cx.renamed)?);
+        let expressions = store.need::<bunkai_java::Expressions>(JAVA_EXPRESSIONS)?;
+        store.put(
+            JAVA_METHOD,
+            (*expressions).clone().structure(cx.p, cx.f, cx.renamed)?,
+        );
         Ok(())
     }
 }
@@ -310,11 +356,13 @@ impl Stage<Request<'_>> for JavaPrint {
 fn route<'a>(p: &Program) -> Route<Request<'a>> {
     if p.bin.wasm.is_some() {
         Route::new(vec![
+            Box::new(WasmStack),
             Box::new(WasmStructure),
             Box::new(Print { native: false }),
         ])
     } else if is_java(p) {
         Route::new(vec![
+            Box::new(JavaExpressions),
             Box::new(JavaMethod),
             Box::new(JavaAst),
             Box::new(JavaPrint),
@@ -420,15 +468,69 @@ mod tests {
         assert_eq!(plan(&native, SOURCE), ["lift", "structure", "print"]);
 
         let java = sample("java/Hello.class");
-        assert_eq!(plan(&java, AST), ["java-decompile", "java-ast"]);
-        assert_eq!(plan(&java, SOURCE), ["java-decompile", "java-print"]);
+        assert_eq!(
+            plan(&java, AST),
+            ["java-expressions", "java-decompile", "java-ast"]
+        );
+        assert_eq!(
+            plan(&java, SOURCE),
+            ["java-expressions", "java-decompile", "java-print"]
+        );
 
         let wasm = program(
             "a.wasm",
             wat::parse_str("(module (func (result i32) i32.const 1))").unwrap(),
         );
-        assert_eq!(plan(&wasm, AST), ["wasm-structure"]);
-        assert_eq!(plan(&wasm, SOURCE), ["wasm-structure", "print"]);
+        assert_eq!(plan(&wasm, AST), ["wasm-stack", "wasm-structure"]);
+        assert_eq!(
+            plan(&wasm, SOURCE),
+            ["wasm-stack", "wasm-structure", "print"]
+        );
+    }
+
+    #[test]
+    fn bytecode_routes_resume_from_blocks_and_share_structure() {
+        let wasm = program(
+            "a.wasm",
+            wat::parse_str("(module (func (result i32) i32.const 1))").unwrap(),
+        );
+        for p in [
+            &sample("java/Hello.class"),
+            &sample("android/dec.dex"),
+            &wasm,
+        ] {
+            let cx = Request {
+                p,
+                f: p.functions.values().find(|f| !f.blocks.is_empty()).unwrap(),
+                lang: bunkai_lang::select(p, None).unwrap(),
+                style: TypeStyle::Fixed,
+                edits: &[],
+                renamed: &|_| None,
+            };
+            let mut store = Store::new();
+            let route = route(p);
+            if p.bin.wasm.is_some() {
+                route
+                    .run::<crate::wasm_decompile::TypedBlocks>(&cx, &mut store, WASM_BLOCKS)
+                    .unwrap();
+                assert_eq!(store.ran(), ["wasm-stack"]);
+            } else {
+                route
+                    .run::<bunkai_java::Expressions>(&cx, &mut store, JAVA_EXPRESSIONS)
+                    .unwrap();
+                assert_eq!(store.ran(), ["java-expressions"]);
+            }
+            route.run::<Ast>(&cx, &mut store, AST).unwrap();
+            assert_eq!(store.ran(), plan(p, AST));
+            route.run::<Rendered>(&cx, &mut store, SOURCE).unwrap();
+            let mut expected = plan(p, AST);
+            expected.push(if p.bin.wasm.is_some() {
+                "print"
+            } else {
+                "java-print"
+            });
+            assert_eq!(store.ran(), expected);
+        }
     }
 
     #[test]
