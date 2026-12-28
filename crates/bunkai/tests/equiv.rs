@@ -4,13 +4,16 @@
 //! `BUNKAI_EQUIV_CC=aarch64-linux-gnu-gcc` (or the RISC-V one) builds the originals
 //! for that CPU instead; the decompiled C is built and run for x86-64 all the same
 //! (`task docker:equiv` runs all three).
-//! `equiv/funcs.c` is built with gcc, each function is decompiled with
-//! `--standalone` and built with clang, and `equiv/driver.c` runs both on the
-//! same random inputs.
+//! Each build of `equiv/funcs.c` shares one analysis. Clang still compiles each
+//! standalone function separately, and `equiv/driver.c` compares both versions
+//! on the same random inputs.
 
+use bunkai_service::decompile;
 use rayon::prelude::*;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Instant;
 
 /// Function -> the statements that call both versions once and compare.
 const CASES: &[(&str, &str)] = &[
@@ -754,6 +757,40 @@ fn run(command: &mut Command) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
+fn standalone(p: &bunkai_core::Program, name: &str, style: bunkai_decomp::TypeStyle) -> String {
+    let f = p
+        .functions
+        .values()
+        .find(|f| f.name == name)
+        .unwrap_or_else(|| panic!("missing function {name}"));
+    decompile::standalone(p, Some(f), style, &[])
+        .unwrap_or_else(|err| panic!("decompiling {name}: {err}"))
+}
+
+#[test]
+fn standalone_cli_matches_the_service() {
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64"))
+        || bunkai_llvm::opt::backend().is_none()
+    {
+        return;
+    }
+    let sample = match std::env::var("BUNKAI_EQUIV_CC").as_deref() {
+        Ok("aarch64-linux-gnu-gcc") => "hello_arm64.elf",
+        Ok("riscv64-linux-gnu-gcc") => "hello_rv64.elf",
+        _ => "hello_x64.elf",
+    };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../samples")
+        .join(sample);
+    let cli = run(Command::new(env!("CARGO_BIN_EXE_bunkai"))
+        .arg("decompile")
+        .arg(&path)
+        .args(["fib", "--standalone"]));
+    let p = bunkai_service::analyze_file(path.to_str().unwrap(), &Default::default()).unwrap();
+    let style = decompile::style_for(&p, Some("auto")).unwrap();
+    assert_eq!(cli, standalone(&p, "fib", style));
+}
+
 #[test]
 fn recompiled_functions_behave_like_the_originals() {
     let linux = cfg!(all(target_os = "linux", target_arch = "x86_64"));
@@ -779,6 +816,9 @@ fn recompiled_functions_behave_like_the_originals() {
     };
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/equiv");
     for (k, (flags, char_flag)) in BUILDS.iter().enumerate() {
+        let start = Instant::now();
+        // Write directly so progress is visible even under cargo test's default capture.
+        writeln!(std::io::stderr(), "{cpu} {}: building original", flags[0]).unwrap();
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("equiv-{cpu}{k}"));
         std::fs::create_dir_all(&dir).unwrap();
         for file in ["funcs.c", "driver.c"] {
@@ -802,6 +842,17 @@ fn recompiled_functions_behave_like_the_originals() {
             .args(["orig.c", "-o", "orig", "-lm"])
             .current_dir(&dir));
 
+        // Warm the C profile once before workers ask for individual functions.
+        // Each optimization level has its own binary and therefore its own cache.
+        let p = bunkai_service::analyze_bytes(
+            "orig",
+            std::fs::read(dir.join("orig")).unwrap(),
+            &Default::default(),
+        )
+        .unwrap();
+        let style = decompile::style_for(&p, Some("auto")).unwrap();
+        decompile::prepare(&p, bunkai_lang::by_id("c").unwrap());
+
         let mut tests = String::new();
         let mut objects = vec![];
         let mut skipped = vec![];
@@ -819,9 +870,7 @@ fn recompiled_functions_behave_like_the_originals() {
         // decompile and rebuild one function; something in it is not lifted
         // (`None`), or the type of its result, as a caller declares it
         let rebuild = |name: &str| -> Option<&str> {
-            let c = run(Command::new(env!("CARGO_BIN_EXE_bunkai"))
-                .args(["decompile", "orig", name, "--standalone"])
-                .current_dir(&dir));
+            let c = standalone(&p, name, style);
             // jump tables and some instructions are not lifted yet
             if c.contains("__bunkai_unlifted") || c.contains("__bunkai_indirect_jump") {
                 assert!(
@@ -886,11 +935,14 @@ fn recompiled_functions_behave_like_the_originals() {
             .args(["-o", "driver", "-lm"])
             .current_dir(&dir));
         let out = run(&mut Command::new(dir.join("driver")));
-        eprintln!(
-            "{cpu} {}: compared {} functions, skipped {skipped:?}",
+        writeln!(
+            std::io::stderr(),
+            "{cpu} {}: compared {} functions, skipped {skipped:?} in {:.2?}",
             flags[0],
-            objects.len()
-        );
+            objects.len(),
+            start.elapsed()
+        )
+        .unwrap();
         assert!(out.contains(" functions differ"), "{flags:?}:\n{out}");
         let unexpected: Vec<&str> = out
             .lines()
