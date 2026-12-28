@@ -87,7 +87,8 @@ Python のケースは、`CWE<n>_<名前>_<番号>.py` のファイルか、同�
 
 [source.rs](src/source.rs) が、Python のソースを調べる規則を持ちます（[ADR-0029](../../docs/adr/0029-scan-script-sources-for-vulnerabilities.md)）。結果の場所は、アドレスではなくソースの範囲（`Location::span`：ファイル・行・列）です。SARIF では artifact の `region` になります。
 
-- 規則（`SourceRule`）は、対象の言語と、経路に求めるもの（`Needs`）を宣言します。`Syntax` は構文木だけで調べるもの、`AnalysisIr` は解析 IR とデータフローを使うものです。`select` が言語と `--cwe` に合う規則だけを選び、その規則が必要とするステージだけが走ります（`bunkai-service` の `vuln_route.rs`、[ADR-0037](../../docs/adr/0037-compose-analysis-as-typed-stages-chosen-by-language.md)）。たとえば `--cwe 798` では、ファイルを解析 IR に落とす処理は走りません。
+- 規則（`SourceRule`）は対象言語と入力を宣言します。言語と `--cwe` で絞ってから、必要なステージだけを実行します。`Needs::Syntax` はソースと構文木、`Needs::AnalysisIr` はソース・解析 IR・パッケージ情報を使う既存の規則群です。たとえば `--cwe 798` では IR を作りません。
+- `Needs::Inputs { required, check }` では、`required` に `&[Need::One(FILES), Need::Any(&[AST, ANALYSIS_IR])]` を指定すると、ソースと、経路が用意できる最初の候補を受け取れます。`check` には宣言順に `Input::Files` と `Input::Ast` または `Input::AnalysisIr` を渡します。両方の候補がある場合も実行は 1 回です。すべての入力を揃えられなければ経路の計画時にエラーを返します。規則の一覧を指定して実行する入口は `bunkai_service::vuln_route::scan_files_with_rules` です（[ADR-0080](../../docs/adr/0080-declare-source-rule-inputs.md)）。
 - 構文木の規則（`bunkai-py` の `syntax.rs`）：`hardcoded-credential`（CWE-798。代入・キーワード引数・辞書の項目・`==` での比較に書かれた秘密。`password` `secret` `api_key` など、名前が秘密を指すもの。`PASSWORD_ENV` のような変数名や `https://` を含む値、空文字、説明文は除く。テストのファイルでは、16 文字以上で英字と数字を含む、鍵らしい値だけを報告する）、`weak-random-secret`（CWE-338。秘密を作る代入や関数の戻り値に `random` モジュールを使う。`random.SystemRandom` と `secrets` は対象外）。次の 3 つはテストのファイル（`test_*.py`・`tests/` など）では調べません。
   - `assert-security-check`（CWE-703）：`assert user.is_admin` のように、権限・認証・秘密の確認を `assert` で書いたもの（`python -O` で消える）。型を絞るだけの `assert x is not None` は除く。
   - `timing-unsafe-comparison`（CWE-208）：秘密を `==` / `!=` で変数や呼び出しの結果と比べるもの。確認用の 2 つ目の入力（`password2` など）との比較と、`__eq__` の中は除く。

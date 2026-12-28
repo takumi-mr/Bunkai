@@ -1,6 +1,6 @@
 //! The route of the vulnerability scan of source files ([ADR-0037], [ADR-0029]).
 //!
-//! The rules that fit the language and the options are chosen first ([`bunkai_vuln::source::select`]);
+//! The rules that fit the language and the options are chosen first ([`SourceRule::matches`]);
 //! what they need decides which stages run. Asking for one CWE that a syntax rule gives
 //! never lowers the files, and a scan with only syntax rules never builds the data flow.
 //!
@@ -13,12 +13,9 @@ use bunkai_vuln::{Finding, Provenance, Report};
 use std::path::Path;
 use std::sync::Arc;
 
-/// the files of one language, as someone gave them ([`bunkai_vuln::Provenance::Original`])
-pub const FILES: Kind = Kind("source-files");
-/// the files lowered to the analysis IR ([`source::Lowered`])
-pub const ANALYSIS_IR: Kind = Kind("analysis-ir");
-/// the packages that the dependency manifests declare ([`source::Packages`])
-pub const PACKAGES: Kind = Kind("packages");
+pub use source::{ANALYSIS_IR, AST, FILES, PACKAGES};
+type Files = Arc<[SourceFile]>;
+const CHECK_FINDINGS: Kind = Kind("findings:checks");
 /// what the syntax rules found (`Vec<Finding>`)
 pub const SYNTAX_FINDINGS: Kind = Kind("findings:syntax");
 /// what the taint rules found (`Vec<Finding>`)
@@ -27,10 +24,28 @@ pub const TAINT_FINDINGS: Kind = Kind("findings:taint");
 pub const REPORT: Kind = Kind("report");
 
 struct Request {
-    files: Vec<SourceFile>,
+    provenance: Provenance,
     manifests: Vec<SourceFile>,
     rules: Vec<SourceRule>,
     min_confidence: f32,
+}
+
+struct Parse;
+impl Stage<Request> for Parse {
+    fn name(&self) -> &'static str {
+        "parse"
+    }
+    fn needs(&self) -> &[Need] {
+        &[Need::One(FILES)]
+    }
+    fn gives(&self) -> &[Kind] {
+        &[AST]
+    }
+    fn run(&self, _: &Request, store: &mut Store) -> Result<(), String> {
+        let files = store.need::<Files>(FILES)?;
+        store.put(AST, source::Parsed::new(Arc::clone(&files)));
+        Ok(())
+    }
 }
 
 struct Lower;
@@ -44,8 +59,16 @@ impl Stage<Request> for Lower {
     fn gives(&self) -> &[Kind] {
         &[ANALYSIS_IR]
     }
-    fn run(&self, cx: &Request, store: &mut Store) -> Result<(), String> {
-        store.put(ANALYSIS_IR, source::lower(&cx.files));
+    fn optional(&self) -> &[Kind] {
+        &[AST]
+    }
+    fn run(&self, _: &Request, store: &mut Store) -> Result<(), String> {
+        // IR-only scans can still parse one file at a time.
+        let lowered = match store.get::<source::Parsed>(AST) {
+            Some(parsed) => parsed.lower(),
+            None => source::lower(&store.need::<Files>(FILES)?),
+        };
+        store.put(ANALYSIS_IR, lowered);
         Ok(())
     }
 }
@@ -73,15 +96,16 @@ impl Stage<Request> for Syntax {
         "syntax"
     }
     fn needs(&self) -> &[Need] {
-        &[Need::One(FILES)]
+        Needs::Syntax.inputs()
     }
     fn gives(&self) -> &[Kind] {
         &[SYNTAX_FINDINGS]
     }
     fn run(&self, cx: &Request, store: &mut Store) -> Result<(), String> {
-        let provenance = *store.need::<Provenance>(FILES)?;
-        let mut found = source::run_syntax(&cx.files, &cx.rules);
-        found.iter_mut().for_each(|f| f.provenance = provenance);
+        let files = store.need::<Files>(FILES)?;
+        let ast = store.need::<source::Parsed>(AST)?;
+        let mut found = source::run_parsed(&files, &ast, &cx.rules);
+        found.iter_mut().for_each(|f| f.provenance = cx.provenance);
         store.put(SYNTAX_FINDINGS, found);
         Ok(())
     }
@@ -93,11 +117,7 @@ impl Stage<Request> for Taint {
         "taint"
     }
     fn needs(&self) -> &[Need] {
-        &[
-            Need::One(ANALYSIS_IR),
-            Need::One(PACKAGES),
-            Need::One(FILES),
-        ]
+        Needs::AnalysisIr.inputs()
     }
     fn gives(&self) -> &[Kind] {
         &[TAINT_FINDINGS]
@@ -105,10 +125,60 @@ impl Stage<Request> for Taint {
     fn run(&self, cx: &Request, store: &mut Store) -> Result<(), String> {
         let lowered = store.need::<source::Lowered>(ANALYSIS_IR)?;
         let packages = store.need::<source::Packages>(PACKAGES)?;
-        let provenance = *store.need::<Provenance>(FILES)?;
-        let mut found = source::run_taint(&cx.files, &lowered, &packages, &cx.rules);
-        found.iter_mut().for_each(|f| f.provenance = provenance);
+        let files = store.need::<Files>(FILES)?;
+        let mut found = source::run_taint(&files, &lowered, &packages, &cx.rules);
+        found.iter_mut().for_each(|f| f.provenance = cx.provenance);
         store.put(TAINT_FINDINGS, found);
+        Ok(())
+    }
+}
+
+/// Batch checks while resolving each rule's choices independently.
+struct Checks {
+    needs: Vec<Need>,
+}
+impl Stage<Request> for Checks {
+    fn name(&self) -> &'static str {
+        "checks"
+    }
+    fn needs(&self) -> &[Need] {
+        &self.needs
+    }
+    fn gives(&self) -> &[Kind] {
+        &[CHECK_FINDINGS]
+    }
+    fn run(&self, cx: &Request, store: &mut Store) -> Result<(), String> {
+        use source::Input;
+        let files = store.get::<Files>(FILES);
+        let ast = store.get::<source::Parsed>(AST);
+        let ir = store.get::<source::Lowered>(ANALYSIS_IR);
+        let packages = store.get::<source::Packages>(PACKAGES);
+        let resolve = |kind: Kind| match kind {
+            FILES => files.as_ref().map(|f| Input::Files(f)),
+            AST => ast.as_deref().map(Input::Ast),
+            ANALYSIS_IR => ir.as_deref().map(Input::AnalysisIr),
+            PACKAGES => packages.as_deref().map(Input::Packages),
+            _ => None,
+        };
+        let mut found = vec![];
+        for rule in &cx.rules {
+            let Needs::Inputs { required, check } = rule.needs else {
+                continue;
+            };
+            let inputs = required
+                .iter()
+                .map(|need| {
+                    match need {
+                        Need::One(k) => resolve(*k),
+                        Need::Any(choices) => choices.iter().copied().find_map(resolve),
+                    }
+                    .ok_or_else(|| format!("missing input {need:?} for {}", rule.meta.id))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            found.extend(check(&rule.meta, &inputs));
+        }
+        found.iter_mut().for_each(|f| f.provenance = cx.provenance);
+        store.put(CHECK_FINDINGS, found);
         Ok(())
     }
 }
@@ -129,7 +199,7 @@ impl Stage<Request> for Collect {
     }
     fn run(&self, cx: &Request, store: &mut Store) -> Result<(), String> {
         let mut findings: Vec<Finding> = vec![];
-        for k in [SYNTAX_FINDINGS, TAINT_FINDINGS] {
+        for k in [SYNTAX_FINDINGS, TAINT_FINDINGS, CHECK_FINDINGS] {
             if let Some(f) = store.get::<Vec<Finding>>(k) {
                 findings.extend(f.iter().cloned());
             }
@@ -152,18 +222,26 @@ impl Stage<Request> for Collect {
 
 /// The stages that the chosen rules need, and nothing else.
 fn route(rules: &[SourceRule]) -> Route<Request> {
-    let wants = |n: Needs| rules.iter().any(|r| r.needs == n);
     let mut needs = vec![];
-    let mut stages: Vec<Box<dyn Stage<Request>>> = vec![];
-    if wants(Needs::Syntax) {
+    let mut stages: Vec<Box<dyn Stage<Request>>> =
+        vec![Box::new(Parse), Box::new(Lower), Box::new(Manifests)];
+    if rules.iter().any(|r| matches!(r.needs, Needs::Syntax)) {
         needs.push(Need::One(SYNTAX_FINDINGS));
         stages.push(Box::new(Syntax));
     }
-    if wants(Needs::AnalysisIr) {
+    if rules.iter().any(|r| matches!(r.needs, Needs::AnalysisIr)) {
         needs.push(Need::One(TAINT_FINDINGS));
-        stages.push(Box::new(Lower));
-        stages.push(Box::new(Manifests));
         stages.push(Box::new(Taint));
+    }
+    let mut checks = rules
+        .iter()
+        .filter(|r| matches!(r.needs, Needs::Inputs { .. }))
+        .peekable();
+    if checks.peek().is_some() {
+        needs.push(Need::One(CHECK_FINDINGS));
+        stages.push(Box::new(Checks {
+            needs: checks.flat_map(|r| r.needs.inputs()).copied().collect(),
+        }));
     }
     stages.push(Box::new(Collect { needs }));
     Route::new(stages)
@@ -181,7 +259,16 @@ pub struct SourceScan {
 ///
 /// It runs on a thread with a stack for the deepest syntax tree that the front end takes.
 pub fn scan_files(files: Vec<SourceFile>, opts: &SourceScan) -> Result<Report, String> {
-    on_deep_stack(|| scan_files_here(&files, opts))?
+    scan_files_with_rules(files, opts, &source::source_rules())
+}
+
+/// Run a supplied catalog with the same language, CWE and confidence filters.
+pub fn scan_files_with_rules(
+    files: Vec<SourceFile>,
+    opts: &SourceScan,
+    rules: &[SourceRule],
+) -> Result<Report, String> {
+    on_deep_stack(|| scan_files_here(&files, opts, rules))?
 }
 
 /// Runs `f` on a thread with a stack for the deepest syntax tree that the front end takes.
@@ -197,7 +284,11 @@ pub(crate) fn on_deep_stack<T: Send>(f: impl FnOnce() -> T + Send) -> Result<T, 
     })
 }
 
-fn scan_files_here(files: &[SourceFile], opts: &SourceScan) -> Result<Report, String> {
+fn scan_files_here(
+    files: &[SourceFile],
+    opts: &SourceScan,
+    catalog: &[SourceRule],
+) -> Result<Report, String> {
     let mut out = Report::default();
     let manifests: Vec<SourceFile> = files
         .iter()
@@ -210,19 +301,23 @@ fn scan_files_here(files: &[SourceFile], opts: &SourceScan) -> Result<Report, St
             .filter(|f| source::language_of(&f.path) == Some(language))
             .cloned()
             .collect();
-        let rules = source::select(language, opts.cwe);
+        let rules: Vec<_> = catalog
+            .iter()
+            .filter(|r| r.matches(language, opts.cwe))
+            .cloned()
+            .collect();
         if mine.is_empty() || rules.is_empty() {
             continue;
         }
         let cx = Request {
-            files: mine,
+            provenance: Provenance::Original,
             manifests: manifests.clone(),
-            rules: rules.clone(),
+            rules,
             min_confidence: opts.min_confidence.clamp(0.0, 1.0),
         };
         let mut store = Store::new();
-        store.put(FILES, bunkai_vuln::Provenance::Original);
-        let r = route(&rules).run::<Report>(&cx, &mut store, REPORT)?;
+        store.put(FILES, Files::from(mine));
+        let r = route(&cx.rules).run::<Report>(&cx, &mut store, REPORT)?;
         out.analyzed_functions += r.analyzed_functions;
         out.findings.extend(r.findings.iter().cloned());
         out.rules.extend(r.rules.iter().cloned());
@@ -638,13 +733,130 @@ mod tests {
             route(&rules).plan(&[FILES], REPORT).unwrap()
         };
         // a syntax rule alone never lowers the files
-        assert_eq!(plan(Some(798)), ["syntax", "report"]);
-        // a taint rule alone never reads the syntax
+        assert_eq!(plan(Some(798)), ["parse", "syntax", "report"]);
+        // A taint rule alone does not retain a separate tree artifact.
         assert_eq!(plan(Some(78)), ["lower", "manifests", "taint", "report"]);
         assert_eq!(
             plan(None),
-            ["syntax", "lower", "manifests", "taint", "report"]
+            ["parse", "syntax", "lower", "manifests", "taint", "report"]
         );
+    }
+
+    fn probe(id: &str, required: &'static [Need]) -> SourceRule {
+        use source::Input;
+        let mut rule = source::select("python", Some(798)).remove(0);
+        rule.meta.id = id.into();
+        rule.needs = Needs::Inputs {
+            required,
+            check: |meta, inputs| {
+                let [Input::Files(files), view] = inputs else {
+                    panic!("expected the source followed by one view");
+                };
+                assert_eq!(files[0].text, "x = 1");
+                let message = match view {
+                    Input::Ast(ast) => {
+                        assert_eq!(ast.root(0).unwrap().kind(), "module");
+                        "ast"
+                    }
+                    Input::AnalysisIr(ir) => {
+                        assert_eq!(ir.unit.functions.len(), 1);
+                        "ir"
+                    }
+                    _ => panic!("unexpected view"),
+                };
+                vec![Finding {
+                    rule: meta.id.clone(),
+                    cwe: meta.cwe,
+                    severity: meta.severity,
+                    confidence: 0.5,
+                    message: message.into(),
+                    location: bunkai_vuln::Location {
+                        addr: None,
+                        func: None,
+                        func_name: None,
+                        span: None,
+                    },
+                    evidence: Default::default(),
+                    provenance: Provenance::Binary,
+                }]
+            },
+        };
+        rule
+    }
+
+    #[test]
+    fn checks_receive_only_their_declared_choice_once() {
+        let ast = probe("a", &[Need::One(FILES), Need::Any(&[AST, ANALYSIS_IR])]);
+        let ir = probe("b", &[Need::One(FILES), Need::Any(&[ANALYSIS_IR, AST])]);
+        let plan = |rules: &[SourceRule]| route(rules).plan(&[FILES], REPORT).unwrap();
+        assert_eq!(
+            plan(std::slice::from_ref(&ast)),
+            ["parse", "checks", "report"]
+        );
+        assert_eq!(
+            plan(std::slice::from_ref(&ir)),
+            ["lower", "checks", "report"]
+        );
+        let rules = [ast, ir];
+        assert_eq!(plan(&rules), ["parse", "lower", "checks", "report"]);
+        let report = scan_files_with_rules(files("x = 1"), &SourceScan::default(), &rules).unwrap();
+        let messages: Vec<_> = report.findings.iter().map(|f| f.message.as_str()).collect();
+        assert_eq!(messages, ["ast", "ir"]);
+        assert!(
+            report
+                .findings
+                .iter()
+                .all(|f| f.provenance == Provenance::Original)
+        );
+        let strict = SourceScan {
+            min_confidence: 0.6,
+            ..Default::default()
+        };
+        assert!(
+            scan_files_with_rules(files("x = 1"), &strict, &rules)
+                .unwrap()
+                .findings
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_same_rule_accepts_ir_when_the_route_has_no_ast_provider() {
+        let rule = probe("a", &[Need::One(FILES), Need::Any(&[AST, ANALYSIS_IR])]);
+        let route: Route<Request> = Route::new(vec![
+            Box::new(Lower),
+            Box::new(Checks {
+                needs: rule.needs.inputs().to_vec(),
+            }),
+        ]);
+        let cx = Request {
+            rules: vec![rule],
+            manifests: vec![],
+            provenance: Provenance::Original,
+            min_confidence: 0.0,
+        };
+        let mut store = Store::new();
+        store.put(FILES, Files::from(files("x = 1")));
+        let found = route
+            .run::<Vec<Finding>>(&cx, &mut store, CHECK_FINDINGS)
+            .unwrap();
+        assert_eq!(store.ran(), ["lower", "checks"]);
+        assert_eq!(found[0].message, "ir");
+    }
+
+    #[test]
+    fn only_selected_rules_require_their_inputs() {
+        const MISSING: Kind = Kind("unavailable");
+        let rules = [probe("missing", &[Need::One(FILES), Need::One(MISSING)])];
+        let err =
+            scan_files_with_rules(files("x = 1"), &SourceScan::default(), &rules).unwrap_err();
+        assert!(err.contains("unavailable"));
+        let filtered = SourceScan {
+            cwe: Some(78),
+            ..Default::default()
+        };
+        let r = scan_files_with_rules(files("x = 1"), &filtered, &rules).unwrap();
+        assert!(r.findings.is_empty() && r.rules.is_empty());
     }
 
     #[test]

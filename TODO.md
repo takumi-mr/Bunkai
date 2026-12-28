@@ -18,7 +18,6 @@
 - [ ] 🟢 パイプラインの設定の続き（[ADR-0042](docs/adr/0042-choose-the-pipeline-in-bunkai-toml.md)）：GUI から選ぶ、プロセスごとではなくファイルごとの設定、`vuln` / 診断をパイプラインに含める選択、外部プラグインのパスの設定
 - [ ] 🟢 関数の編集の続き（[ADR-0040](docs/adr/0040-edit-functions-and-run-only-the-passes-that-depend-on-them.md)）：`xrefs` を関数単位の差分で作り直す（今は全関数から作り直す）。ブロックや命令の範囲の編集、データの定義（`thunks` が付けた名前の扱い）
 - [ ] 🟡 型付きステージへの移行の続き（[ADR-0037](docs/adr/0037-compose-analysis-as-typed-stages-chosen-by-language.md)）。残り：
-  - 診断規則が複数入力（ソースと AST か IR）を宣言できるようにする（今の `Needs` は `Syntax` か `AnalysisIr` の 1 つ）。
   - デコンパイル結果への診断は入れた（`bunkai vuln --decompiled`。`decompile/route.rs` の `detect`：AST と印字した文字列の 2 入力。指摘は文のアドレスと行の両方を持つ）。残り：規則を増やすこと（`system` の引数、`gets` などは IR の検出器にある）。パスワードらしい定数の判定は、`/usr/bin` の 8 本（bash・openssl・curl・perl・python3 など）で誤検出 1 件（`curveSM2`）。本物のパスワードを埋め込んだバイナリでの検出率は、手元の 1 本のサンプル（`samples/vuln_recovered.elf`）でしか確かめていない
   - 種類 `Bytes` / `Program` を成果物にする（今はリクエストの文脈が持っている）。`AnalysisPass`（ADR-0004）との統合
   - 成果物を関数単位にする粒度と、一部の関数が失敗したときの扱い、CLI / API で経路を指定する方法

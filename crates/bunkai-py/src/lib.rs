@@ -13,7 +13,7 @@ pub use manifest::{is_manifest, read_manifest};
 pub use syntax::{SyntaxFinding, SyntaxRule, scan_syntax, syntax_rules};
 
 use bunkai_flow::{CallGraph, Catalog, Packages, ProgramFlows, Span, TaintFinding, Unit};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// The deepest syntax tree that is looked at. The front end walks the tree by recursion, so
 /// a source that nests deeper (nobody writes one by hand) is skipped: it must not end the
@@ -39,10 +39,48 @@ fn is_walkable(tree: &tree_sitter::Tree) -> bool {
 }
 
 /// One Python source file.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
     pub path: String,
     pub text: String,
+}
+
+/// Keep file indices stable, including files the parser skipped.
+pub struct Parsed {
+    files: Arc<[Source]>,
+    trees: Vec<Option<tree_sitter::Tree>>,
+}
+
+fn parse_files(files: &[Source]) -> impl Iterator<Item = Option<tree_sitter::Tree>> {
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&tree_sitter_python::LANGUAGE.into())
+        .expect("the bundled Python grammar matches the tree-sitter version");
+    files.iter().map(move |src| parser.parse(&src.text, None))
+}
+
+impl Parsed {
+    pub fn new(files: Arc<[Source]>) -> Self {
+        let trees = parse_files(&files).collect();
+        Self { files, trees }
+    }
+
+    /// Only expose roots that are safe to walk recursively.
+    pub fn root(&self, index: usize) -> Option<tree_sitter::Node<'_>> {
+        self.trees
+            .get(index)?
+            .as_ref()
+            .filter(|t| is_walkable(t))
+            .map(|t| t.root_node())
+    }
+
+    pub fn lower(&self) -> Lowered {
+        lower::lower(&self.files, self.trees.iter().cloned())
+    }
+
+    pub fn scan_syntax(&self, only: &[&str]) -> Vec<SyntaxFinding> {
+        syntax::scan(&self.files, self.trees.iter().cloned(), only)
+    }
 }
 
 /// A construct the front end does not lower. Its value is treated as
@@ -67,7 +105,7 @@ pub struct Lowered {
 /// named `<module>` holding its top-level code; every `def`, class body and
 /// `lambda` is a function of its own.
 pub fn lower(files: &[Source]) -> Lowered {
-    lower::lower(files)
+    lower::lower(files, parse_files(files))
 }
 
 /// Resolves the calls of the unit: names imported from other files of the
