@@ -143,7 +143,11 @@ def plan(files, metadata, full=False):
         f.replace("\\", "/") in LICENSE_FILES or f.replace("\\", "/").startswith("tools/licenses/")
         for f in files
     )
-    equiv = full or bool(affected & DECOMPILER)
+    # The harness lives in the CLI crate, outside the decompiler's dependencies.
+    equiv = full or bool(affected & DECOMPILER) or any(
+        path == "crates/bunkai/tests/equiv.rs" or path.startswith("crates/bunkai/tests/equiv/")
+        for path in (f.replace("\\", "/") for f in files)
+    )
     llvm = full or bool(affected & LLVM)
 
     test_args, clippy_args = [], []

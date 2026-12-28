@@ -104,6 +104,15 @@ class Affected(unittest.TestCase):
         p = run("crates/bunkai-decomp/src/lib.rs")
         self.assertIn("-p bunkai", p["test_args"])
 
+    def test_equivalence_harness_and_fixtures_run_native_and_cross_checks(self):
+        for path in ("crates/bunkai/tests/equiv.rs", "crates/bunkai/tests/equiv/driver.c",
+                     r"crates\bunkai\tests\equiv\funcs.c"):
+            p = run(path)
+            self.assertTrue(p["equiv"], path)
+            self.assertEqual(p["test_args"], ["-p bunkai"])
+            self.assertFalse(p["full"] or p["llvm"])
+        self.assertFalse(run("crates/bunkai/tests/wasm_plugins.rs")["equiv"])
+
     def test_documents_run_no_rust(self):
         p = run("docs/adr/0001-x.md", "README.md", "TODO.md", "tools/adr/check.py")
         self.assertFalse(p["rust"] or p["full"] or p["licenses"])
