@@ -1,28 +1,55 @@
 //! Vulnerabilities in source files (ADR-0029, ADR-0037).
 //!
-//! A rule says which language it is for and what it needs of the route: the syntax tree
-//! of the files, or their lowered analysis IR. [`select`] keeps the rules that fit the
+//! A rule declares its language, required inputs and alternatives.
+//! [`select`] keeps the rules that fit the
 //! language and the options, so the stages that only the rejected rules need never run.
 
 use crate::{Evidence, Finding, Location, Provenance, RuleMeta, Severity, SourceSpan};
+pub use bunkai_core::stage::{Kind, Need};
 pub use bunkai_flow::Packages;
 use bunkai_flow::Span;
-pub use bunkai_py::{Lowered, is_manifest};
+pub use bunkai_py::{Lowered, Parsed, Source as SourceFile, is_manifest};
 
-/// One source file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SourceFile {
-    pub path: String,
-    pub text: String,
+pub const FILES: Kind = Kind("source-files");
+pub const AST: Kind = Kind("source-ast");
+pub const ANALYSIS_IR: Kind = Kind("analysis-ir");
+pub const PACKAGES: Kind = Kind("packages");
+
+/// One resolved input per requirement, in declaration order.
+pub enum Input<'a> {
+    Files(&'a [SourceFile]),
+    Ast(&'a Parsed),
+    AnalysisIr(&'a Lowered),
+    Packages(&'a Packages),
 }
 
-/// What a rule takes from the route.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The two built-in batches and checks with their own input declarations.
+#[derive(Debug, Clone, Copy)]
 pub enum Needs {
-    /// the files; the rule reads their syntax tree
     Syntax,
-    /// the analysis IR that the files are lowered to, with its data flow
     AnalysisIr,
+    /// Run once with one [`Input`] for every requirement. For example,
+    /// `&[Need::One(FILES), Need::Any(&[AST, ANALYSIS_IR])]` asks for the
+    /// source and the first view the route can supply.
+    Inputs {
+        required: &'static [Need],
+        check: fn(&RuleMeta, &[Input<'_>]) -> Vec<Finding>,
+    },
+}
+
+impl Needs {
+    /// Every requirement must hold. A choice supplies just one input.
+    pub fn inputs(self) -> &'static [Need] {
+        match self {
+            Self::Syntax => &[Need::One(FILES), Need::One(AST)],
+            Self::AnalysisIr => &[
+                Need::One(FILES),
+                Need::One(ANALYSIS_IR),
+                Need::One(PACKAGES),
+            ],
+            Self::Inputs { required, .. } => required,
+        }
+    }
 }
 
 /// A rule for source files.
@@ -32,6 +59,12 @@ pub struct SourceRule {
     /// the language the rule is for (`python`)
     pub language: &'static str,
     pub needs: Needs,
+}
+
+impl SourceRule {
+    pub fn matches(&self, language: &str, cwe: Option<u32>) -> bool {
+        self.language == language && cwe.is_none_or(|c| self.meta.cwe == c)
+    }
 }
 
 /// The language of a file, from its name.
@@ -85,7 +118,7 @@ pub fn source_rules() -> Vec<SourceRule> {
 pub fn select(language: &str, cwe: Option<u32>) -> Vec<SourceRule> {
     source_rules()
         .into_iter()
-        .filter(|r| r.language == language && cwe.is_none_or(|c| r.meta.cwe == c))
+        .filter(|r| r.matches(language, cwe))
         .collect()
 }
 
@@ -103,19 +136,9 @@ pub fn span(files: &[SourceFile], s: Span) -> SourceSpan {
     }
 }
 
-fn py(files: &[SourceFile]) -> Vec<bunkai_py::Source> {
-    files
-        .iter()
-        .map(|f| bunkai_py::Source {
-            path: f.path.clone(),
-            text: f.text.clone(),
-        })
-        .collect()
-}
-
 /// Lowers the files of Python to the analysis IR.
 pub fn lower(files: &[SourceFile]) -> Lowered {
-    bunkai_py::lower(&py(files))
+    bunkai_py::lower(files)
 }
 
 /// The packages that the dependency manifests among the files declare.
@@ -129,15 +152,28 @@ pub fn packages(manifests: &[SourceFile]) -> Packages {
 
 /// The findings of the syntax rules among `rules`.
 pub fn run_syntax(files: &[SourceFile], rules: &[SourceRule]) -> Vec<Finding> {
+    syntax_findings(files, rules, |ids| bunkai_py::scan_syntax(files, ids))
+}
+
+/// Reuse the trees already supplied by the route.
+pub fn run_parsed(files: &[SourceFile], parsed: &Parsed, rules: &[SourceRule]) -> Vec<Finding> {
+    syntax_findings(files, rules, |ids| parsed.scan_syntax(ids))
+}
+
+fn syntax_findings(
+    files: &[SourceFile],
+    rules: &[SourceRule],
+    scan: impl FnOnce(&[&str]) -> Vec<bunkai_py::SyntaxFinding>,
+) -> Vec<Finding> {
     let ids: Vec<&str> = rules
         .iter()
-        .filter(|r| r.needs == Needs::Syntax)
+        .filter(|r| matches!(r.needs, Needs::Syntax))
         .map(|r| r.meta.id.as_str())
         .collect();
     if ids.is_empty() {
         return vec![];
     }
-    bunkai_py::scan_syntax(&py(files), &ids)
+    scan(&ids)
         .into_iter()
         .map(|f| Finding {
             rule: f.rule.id.into(),
@@ -170,7 +206,7 @@ pub fn run_taint(
 ) -> Vec<Finding> {
     let ids: Vec<&str> = rules
         .iter()
-        .filter(|r| r.needs == Needs::AnalysisIr)
+        .filter(|r| matches!(r.needs, Needs::AnalysisIr))
         .map(|r| r.meta.id.as_str())
         .collect();
     if ids.is_empty() {

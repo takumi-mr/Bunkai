@@ -5,7 +5,7 @@
 
 use crate::Source;
 use bunkai_flow::{Severity, Span};
-use tree_sitter::{Node, Parser};
+use tree_sitter::{Node, Tree};
 
 /// What a rule is: the same facts as the catalog gives for a rule of the taint analysis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,13 +75,17 @@ pub struct SyntaxFinding {
 
 /// Runs the rules in `only` (all of them when it is empty) on every file.
 pub fn scan_syntax(files: &[Source], only: &[&str]) -> Vec<SyntaxFinding> {
-    let mut parser = Parser::new();
-    parser
-        .set_language(&tree_sitter_python::LANGUAGE.into())
-        .expect("the bundled Python grammar matches the tree-sitter version");
+    scan(files, crate::parse_files(files), only)
+}
+
+pub(super) fn scan(
+    files: &[Source],
+    trees: impl Iterator<Item = Option<Tree>>,
+    only: &[&str],
+) -> Vec<SyntaxFinding> {
     let mut out = vec![];
-    for (i, src) in files.iter().enumerate() {
-        let Some(tree) = parser.parse(&src.text, None).filter(crate::is_walkable) else {
+    for (i, (src, tree)) in files.iter().zip(trees).enumerate() {
+        let Some(tree) = tree.filter(crate::is_walkable) else {
             continue;
         };
         let mut c = Checker {

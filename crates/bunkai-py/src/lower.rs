@@ -13,20 +13,16 @@ use bunkai_flow::{
     ScopeKind, Span, Stmt, StmtKind, SymbolKind, Terminator, Unit, VarId,
 };
 use std::collections::VecDeque;
-use tree_sitter::{Node, Parser};
+use tree_sitter::{Node, Tree};
 
-pub fn lower(files: &[Source]) -> Lowered {
+pub fn lower(files: &[Source], trees: impl Iterator<Item = Option<Tree>>) -> Lowered {
     let mut unit = Unit::default();
     let builtins = unit.add_scope(ScopeKind::Module, None, "<builtins>");
     let mut syntax_errors = Vec::new();
     let mut unsupported = Vec::new();
-    let mut parser = Parser::new();
-    parser
-        .set_language(&tree_sitter_python::LANGUAGE.into())
-        .expect("the bundled Python grammar matches the tree-sitter version");
-    for src in files {
+    for (src, tree) in files.iter().zip(trees) {
         let file = unit.add_file(&src.path);
-        let Some(tree) = parser.parse(&src.text, None) else {
+        let Some(tree) = tree else {
             continue;
         };
         let root = tree.root_node();

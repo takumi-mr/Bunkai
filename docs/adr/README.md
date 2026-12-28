@@ -99,3 +99,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0077](0077-accept-webassembly-simd-and-tail-calls.md) | Accept WebAssembly SIMD and tail calls | Accepted |
 | [0078](0078-reuse-bytecode-blocks-before-structuring.md) | Reuse bytecode blocks before structuring | Accepted |
 | [0079](0079-share-llvm-ir-before-optimization.md) | Share LLVM IR before optimization | Accepted |
+| [0080](0080-declare-source-rule-inputs.md) | Declare required and alternative inputs for source rules | Accepted |
