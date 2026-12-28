@@ -10,7 +10,7 @@
 
 1. [lib.rs](src/lib.rs) の `Finding` が検出結果です。CWE の番号、重大度（`Severity`）、確信度（0.0〜1.0）、場所（`Location`）、根拠（`Evidence`）を持ちます。根拠は、該当の IR と機械語の命令、要約、値がたどった経路（`TraceStep`：源・伝播・分岐・呼び出し・戻り・到達点）です。
 2. `Detector` トレイトが検出器です。関数ごとに `check_ir`（`IrContext` から IR と、IR の命令に対応する機械語のアドレスを引ける）、プログラム全体で 1 回 `check_program` が呼ばれます。
-3. `Scanner` が対象の関数を（全コアで並列に）リフトして最適化し、IR を読んで検出器に渡します。結果は、確信度と CWE で絞り、アドレスの順に並べ、関数名を付けます。JVM など IR のないものは対象外です。
+3. `Scanner` が対象の関数を並列にリフトし、`detect-ir` ステージが関数ごとの `llvm-ir` を最適化して検出器に渡します。結果は、確信度と CWE で絞り、アドレスの順に並べ、関数名を付けます。JVM など IR のないものは対象外です。
 4. `VulnPass` は同じ処理を解析パス（`AnalysisPass`）として提供します。結果は `Program::artifacts` の `vuln.findings` に入ります。
 5. [sarif.rs](src/sarif.rs) が結果を SARIF 2.1.0 に変えます。根拠の経路は `codeFlows` になります。
 
@@ -70,6 +70,8 @@ Python のケースは、`CWE<n>_<名前>_<番号>.py` のファイルか、同�
 - 今の見逃しと誤検出は、`bunkai-service` の `tests/vuln.rs` が一覧（`MISSED`・`FALSE_ALARMS`）で持ちます。直したら一覧から消します。
 
 `opt` が `strcpy` を `memcpy` に、`printf("x\n")` を `puts` に書き換えて、探している呼び出しが消えないように、スキャンでは呼び出しに `nobuiltin` を付けてから最適化します。
+
+`bunkai vuln --decompiled` で両方の規則が選ばれた場合、`Scanner::scan_with_ir` が最適化前の IR をデコンパイラにも渡します。診断だけが `nobuiltin` を付け、デコンパイラは通常の最適化を使います。生の IR は関数の処理中だけ保持します。旧パスの `ir.llvm` は行とアドレスを結ぶ位置情報を持たないので、診断だけに使います。集計の `analyzed_functions` は従来どおり各経路で成功した件数の合計です（[ADR-0079](../../docs/adr/0079-share-llvm-ir-before-optimization.md)）。
 
 ## 結果の出自
 

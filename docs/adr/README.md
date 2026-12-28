@@ -98,3 +98,4 @@ Accepted の ADR は編集・削除・リネームしない。決定を変える
 | [0076](0076-lift-256-bit-avx-as-two-halves.md) | Lift 256-bit AVX operations as two 128-bit halves | Accepted |
 | [0077](0077-accept-webassembly-simd-and-tail-calls.md) | Accept WebAssembly SIMD and tail calls | Accepted |
 | [0078](0078-reuse-bytecode-blocks-before-structuring.md) | Reuse bytecode blocks before structuring | Accepted |
+| [0079](0079-share-llvm-ir-before-optimization.md) | Share LLVM IR before optimization | Accepted |
